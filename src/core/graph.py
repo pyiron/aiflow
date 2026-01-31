@@ -172,6 +172,8 @@ class Graph:
 
     def add_node(self, node: Node):
         """Add a node to the graph, assigning a unique name if the provided name is already taken."""
+        if not isinstance(node, Node):
+            raise ValueError(f"add_node: node must be of type Node but is {type(node)}")
         original_name = node.label
         counter = 1
         while node.label in self.nodes:

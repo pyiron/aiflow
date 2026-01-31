@@ -56,10 +56,11 @@ import sys
 from IPython.display import display
 
 try:
-    from pyironflow.reactflow import ReactFlowWidget
-    from pyironflow.treeview import TreeView
+    from src.pyironflow.reactflow import ReactFlowWidget
+    from src.pyironflow.treeview import TreeView
 except ImportError:
     # Minimal stubs for environments where pyironflow is unavailable (e.g., unit tests)
+    print("Import of pyironflow failed")
     class ReactFlowWidget:
         def __init__(self, *args, **kwargs):
             self.mydata = None
@@ -826,7 +827,7 @@ class PyironFlow:
             nodes_path_abs = str(pathlib.Path(os.path.abspath(nodes_path_str)).parent)
             if nodes_path_abs not in sys.path:
                 print("added node path: ", nodes_path_abs)
-                sys.path.append(nodes_path_abs)
+                sys.path = [nodes_path_abs] + sys.path
 
         self.wf_widgets: List[PyironFlowWidget] = [] # list of PyironFlowWidget objects
         for wf in wf_list:
