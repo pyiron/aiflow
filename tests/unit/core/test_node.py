@@ -1,6 +1,6 @@
 import unittest
-from project_directory.core.node import Node, GroupNode, as_node_function, FunctionNode
-from project_directory.core.graph import Graph
+from core import Node, GroupNode, as_node_function, FunctionNode
+from core import Graph
 
 class TestFunctionNode(unittest.TestCase):
     def test_single_output_inference(self):
@@ -104,7 +104,7 @@ def dynamic(x):
         graph.add_node(input_node_inst)
         
         # Connect nodes
-        from project_directory.core.edge import Edge
+        from core import Edge
         graph.add_edge(Edge("input", "value", "square", "x"))
         
         # Execute graph

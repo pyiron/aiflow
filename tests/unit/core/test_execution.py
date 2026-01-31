@@ -3,7 +3,7 @@ Unit tests for graph execution capabilities.
 """
 
 import unittest
-from project_directory.core import Graph, Node, Edge
+from src.core import Graph, Node, Edge
 
 class SourceNode(Node):
     """Node that provides a constant value."""

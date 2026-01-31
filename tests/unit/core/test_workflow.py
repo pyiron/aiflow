@@ -6,8 +6,8 @@ including automatic edge creation, multi-output node handling, and error cases.
 """
 
 import unittest
-from project_directory.core import Workflow, Node, Edge, Graph
-from project_directory.core.node import as_node_function
+from src.core import Workflow, Node, Edge, Graph
+from src.core.node import as_node_function
 
 
 # Function-based node for squaring

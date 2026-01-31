@@ -1,5 +1,5 @@
 import unittest
-from project_directory.core import Graph, Node, Edge, GroupNode
+from src.core import Graph, Node, Edge, GroupNode
 
 class TestGraphValidation(unittest.TestCase):
     def setUp(self):

@@ -3,18 +3,18 @@
 ## Project Structure
 
 ### Core Modules
-- `project_directory/core/`: Contains the main graph, node, and edge implementations
+- `src/core/`: Contains the main graph, node, and edge implementations
   - `graph.py`: Graph container and grouping logic
   - `node.py`: Node and port-related classes
   - `edge.py`: Edge implementation
 
 ### Execution Layer (Future)
-- `project_directory/execution/`: Will contain workflow execution capabilities
+- `src/execution/`: Will contain workflow execution capabilities
   - `engine.py`: Execution engine (run/pull_node functionality)
   - `scheduler.py`: Advanced scheduling capabilities
 
 ### Utilities
-- `project_directory/utils/`: Shared utility functions
+- `src/utils/`: Shared utility functions
   - `validation.py`: Validation helpers
 
 ### Tests
@@ -23,7 +23,7 @@
 
 ## Backward Compatibility
 
-The refactoring maintains backward compatibility through re-exports in `project_directory/__init__.py`:
+The refactoring maintains backward compatibility through re-exports in `src/__init__.py`:
 
 ```python
 from .core import Graph, Node, GroupNode, Edge
@@ -31,14 +31,14 @@ from .core import Graph, Node, GroupNode, Edge
 
 Existing imports will continue to work:
 ```python
-from project_directory import Graph
+from src import Graph
 ```
 
 ## Usage Examples
 
 ### Basic Graph Creation
 ```python
-from project_directory import Graph, Node
+from src import Graph, Node
 
 graph = Graph()
 a = Node("A")

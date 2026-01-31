@@ -1,6 +1,6 @@
 """
 Top-level core.edge module that re-exports the implementation from
-project_directory.core.edge.
+src.core.edge.
 """
 
-from project_directory.core.edge import *
+from src.core.edge import *

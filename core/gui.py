@@ -1,19 +1,19 @@
-# Re-export the GUI components from the project_directory package.
+# Re-export the GUI components from the src package.
 # This file allows imports like `from core.gui import GuiGraph, _nodes_to_gui`
 # to work even though the actual implementation lives in
-# `project_directory/core/gui.py`.
+# `src/core/gui.py`.
 
 import sys
 import pathlib
 
-# Ensure the `project_directory` package (which contains `pyironflow`) is on the import path.
+# Ensure the `src` directory (which contains the `src.core.gui` implementation) is on the import path.
 # This allows the re-exported GUI module to access subpackages like `pyironflow`.
-# The `core` directory is a sibling of `project_directory`, so we need to go up one level.
-_project_dir = pathlib.Path(__file__).resolve().parent.parent / "project_directory"
-if str(_project_dir) not in sys.path:
-    sys.path.append(str(_project_dir))
+# The `core` directory is a sibling of `src`, so we need to go up one level.
+_src_dir = pathlib.Path(__file__).resolve().parent.parent / "src"
+if str(_src_dir) not in sys.path:
+    sys.path.append(str(_src_dir))
 
-from project_directory.core.gui import (
+from src.core.gui import (
     GuiGraph,
     _nodes_to_gui,
     _edges_to_gui,
