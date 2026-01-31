@@ -1,0 +1,143 @@
+from .graph import Graph, Node, Edge
+from .node import Port
+# from . import wf_graph_tools
+import collections
+import logging
+
+
+class Workflow:
+    """Proxy-free workflow implementation using direct node references and edge management."""
+    
+    def __init__(self, name: str):
+        self.name = name
+        self._graph = Graph(label=name)
+        super().__setattr__("_protected_names", ["add_node", "name", "run", "remove_node"])
+    
+    def _add_node(self, label: str, node: Node):
+        """Add a node to the workflow with automatic edge creation."""
+        # Handle duplicate labels
+        if label in self._graph.nodes:
+            parts = label.rsplit("_", 1)
+            if len(parts) > 1 and parts[-1].isdigit():
+                base_label = parts[0]
+                counter = int(parts[1])
+            else:
+                base_label = label
+                counter = 1
+            
+            label = f"{base_label}_{counter}"
+            while label in self._graph.nodes:
+                counter += 1
+                label = f"{base_label}_{counter}"
+        
+        node.label = label
+        node._workflow = self
+        self._graph.add_node(node)
+        super().__setattr__(label, node)
+        
+        # Process node inputs to create edges
+        for port_label, port in node.inputs.ports.items():
+            value = port.value
+            
+            # Convert string references to Node objects for Node-typed ports
+            if port.type == "Node" and isinstance(value, str):
+                if value in self._graph.nodes:
+                    value = self._graph.get_node(value)
+                    port.value = value
+                else:
+                    raise ValueError(f"Node '{value}' not found in workflow")
+            
+            if isinstance(value, Port):
+                edge = Edge(
+                    source=value.node.label,
+                    sourceHandle=value.label,
+                    target=node.label,
+                    targetHandle=port_label,
+                )
+                self._graph.add_edge(edge)
+                logging.info(f"{value.node.label}/{value.label} -> {node.label}/{port_label}")
+            
+            elif isinstance(value, Node):
+                if self._is_node_port(node, port_label):
+                    sourceHandle = "self"
+                elif len(value.outputs) == 1:
+                    sourceHandle = list(value.outputs.values())[0].label
+                else:
+                    available_ports = ", ".join(p for p in value.outputs.ports)
+                    raise ValueError(
+                        f"Node '{value.label}' has {len(value.outputs)} outputs ({available_ports}). "
+                        f"Specify port using: {value.label}.outputs.<port_name>"
+                    )
+                
+                edge = Edge(
+                    source=value.label,
+                    sourceHandle=sourceHandle,
+                    target=node.label,
+                    targetHandle=port_label,
+                )
+                self._graph.add_edge(edge)
+                logging.info(f"{value.label}/{sourceHandle} -> {node.label}/{port_label}")
+    
+    # def _remove_node(self, label: str):
+    #     """Remove a node and all associated edges."""
+    #     if label in self._graph.nodes:
+    #         self._graph.remove_node(label)
+    #         delattr(self, label)
+    #     else:
+    #         raise ValueError(f"Node with label {label} does not exist")
+    
+    def __setattr__(self, label: str, value: object):
+        """Handle node assignments and automatically create edges."""
+        if isinstance(value, Node) and not label.startswith("_") and label not in self._protected_names:
+            if label in self._graph.nodes:
+                raise ValueError(f"Node with label {label} already exists")
+            self._add_node(label, value)
+        else:
+            super().__setattr__(label, value)
+    
+    def _is_node_port(self, node: Node, input_label: str) -> bool:
+        """Determine if input expects a Node reference rather than value."""
+        for port_label, port in node.inputs.ports.items():
+            if port_label == input_label:
+                return port.type == "Node"
+        raise ValueError(f"Input label '{input_label}' not found for node '{node.label}'")
+    
+    def run(self):
+        """Execute the workflow."""
+        return self._graph.run()
+
+    def copy(self):
+        """Return a deep copy of the workflow."""
+        new_wf = Workflow(self.name)
+        new_wf._graph = self._graph.copy()
+        # Re‑assign node attributes to the new workflow instance
+        for label, node in new_wf._graph.nodes.items():
+            super(Workflow, new_wf).__setattr__(label, node)
+        return new_wf
+
+    # def run(self, debug: bool = False):
+    #     """Execute the workflow."""
+    #     return wf_graph_tools.run_wf(self, debug=debug)
+    
+    # def __repr__(self):
+    #     """String representation showing workflow structure."""
+    #     return (
+    #         "pyiron_core.pyiron_workflow instance: \n"
+    #         + wf_graph_tools.get_code_from_wf(self)
+    #     )
+    
+    # def save(self, filename: str, workflow_dir: str = None, overwrite: bool = False):
+    #     """Save workflow to file."""
+    #     graph = wf_graph_tools.get_graph_from_wf(self)
+    #     return wf_graph_tools._save_graph(
+    #         graph=graph,
+    #         filename=filename,
+    #         workflow_dir=workflow_dir,
+    #         overwrite=overwrite,
+    #     )
+    
+    # @staticmethod
+    # def load(filename: str, workflow_dir: str = None):
+    #     """Load workflow from file."""
+    #     graph = wf_graph_tools._load_graph(filename=filename, workflow_dir=workflow_dir)
+    #     return wf_graph_tools.get_wf_from_graph(graph)
