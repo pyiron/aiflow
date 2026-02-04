@@ -1,46 +1,16 @@
 """
-Graph container and grouping logic for the graph system.
+Graph container and grouping logic for the graph system. 
 """
 
 from .node import Node, GroupNode, Port, get_node_from_path
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
 from typing import Union
-# Attempt to import pandas; if unavailable, provide a minimal stub.
-try:
-    import pandas as pd
-except ImportError:  # pragma: no cover
-    class _DummyDataFrame(list):
-        """Fallback DataFrame implementation providing only the methods used in the graph code."""
-
-        def __init__(self, data):
-            super().__init__(data)
-
-        def __repr__(self):
-            return f"_DummyDataFrame({list(self)})"
-
-        def _repr_html_(self):
-            return self.__repr__()
-
-        def to_dict(self, orient=None):
-            if orient == "records" or orient is None:
-                return list(self)
-            return {"data": list(self)}
-
-        def to_json(self, *args, **kwargs):
-            import json
-
-            return json.dumps(list(self))
-
-    class _DummyPD:
-        DataFrame = _DummyDataFrame
-
-    pd = _DummyPD()
-import importlib
+import pandas as pd
 
 
 class EdgeCollection:
-    """Wrapper for edge list to provide pandas display while behaving like a list."""
+    """EdgeCollection is a lightweight wrapper around a Python list that stores Edge objects. It provides the full list interface (len, iteration, indexing, item assignment, deletion, etc.) while also implementing a custom HTML representation for Jupyter notebooks and other rich display environments. The `_repr_html_` method converts the contained edges into a pandas DataFrame, allowing users to view edge metadata (source, sourceHandle, target, targetHandle) in a tabular format. This class is used internally by Graph to manage edges and is deliberately kept minimal to avoid exposing list internals directly."""
 
     def __init__(self):
         self._list = []
@@ -327,7 +297,7 @@ class Graph:
             raise ValueError(f"Node '{group_name}' is not a GroupNode")
 
         if group_node.expanded:
-            self.collapse(group_name) # empirical fix
+            self.collapse(group_name)  # empirical fix
         # 1. Restore parent references for child nodes to the group's parent (or None)
         parent_label = None
         if isinstance(group_node.parent, GroupNode):
@@ -426,7 +396,9 @@ class Graph:
         node = self.nodes[node_name]
         # Prevent deletion of a node that belongs to a group
         if hasattr(node, "parent") and isinstance(node.parent, GroupNode):
-            raise ValueError(f"Node '{node_name}' is part of a group and cannot be deleted individually")
+            raise ValueError(
+                f"Node '{node_name}' is part of a group and cannot be deleted individually"
+            )
         # If a GroupNode is being deleted, also delete its children
         if isinstance(node, GroupNode):
             # Delete all edges connected to any child
@@ -554,7 +526,6 @@ class Graph:
                 hidden = getattr(node, "_hidden_edges", [])
                 for hidden_edge in hidden:
                     new_graph.edges.append(deepcopy(hidden_edge))
- 
 
         # Ensure all child nodes from GroupNode subgraphs are also present in the top‑level nodes dictionary.
         # This restores the original node count after a deep copy.
@@ -725,7 +696,11 @@ class Graph:
         def _collect(node, parent_label):
             label = node.label
             node_state = {
-                "type": getattr(node, "_module_path", f"{node.__class__.__module__}.{node.__class__.__name__}"),
+                "type": getattr(
+                    node,
+                    "_module_path",
+                    f"{node.__class__.__module__}.{node.__class__.__name__}",
+                ),
                 "label": label,
                 "parent": parent_label,
                 "inputs": {
@@ -851,7 +826,14 @@ class Graph:
             tgt_node = self.nodes.get(tgt)
             if isinstance(tgt_node, GroupNode) and "__" in tgt_handle:
                 tgt, tgt_handle = tgt_handle.split("__", 1)
-            self.edges.append(Edge(source=src, sourceHandle=src_handle, target=tgt, targetHandle=tgt_handle))
+            self.edges.append(
+                Edge(
+                    source=src,
+                    sourceHandle=src_handle,
+                    target=tgt,
+                    targetHandle=tgt_handle,
+                )
+            )
 
         # Preserve all edges as they were serialized, including those involving GroupNode ports.
         # This ensures that hidden edges are retained after deserialization.

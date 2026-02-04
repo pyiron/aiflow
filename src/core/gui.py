@@ -561,6 +561,17 @@ class PyironFlowWidget:
 
         self.log_widget = widgets.Output(layout=layout_accordion_widgets)
 
+        # Button to clear the log output
+        self.clear_log_button = widgets.Button(
+            description="Clear Log",
+            icon="trash",
+            layout=widgets.Layout(width="100%")
+        )
+        self.clear_log_button.on_click(lambda _: self.log_widget.clear_output())
+
+        # Container combining button and log output
+        self.log_container = widgets.VBox([self.clear_log_button, self.log_widget])
+
         self.out_widget = widgets.Output(layout=layout_accordion_widgets)
         self.tree_widget = TreeView(
             log=self.log_widget,
@@ -578,7 +589,7 @@ class PyironFlowWidget:
         self.accordion_widget.children = [
             self.tree_widget.gui,
             self.out_widget,
-            self.log_widget,
+            self.log_container,
         ]
         self.accordion_widget.titles = ["Node Library", "Output", "Logging Info"]
         self._counter = 0
