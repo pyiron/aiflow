@@ -3,6 +3,7 @@ import importlib
 from dataclasses import dataclass
 from pathlib import Path
 from ipytree import Node, Tree
+import ipywidgets as widgets
 
 __author__ = "Joerg Neugebauer"
 __version__ = "1.1"
@@ -65,10 +66,24 @@ class TreeView:
         self.flow_widget = flow_widget
         self.log = log
 
+        # Initialize layout and search components inside __init__
         if layout is None:
             layout = {"width": "400px"}
+        self._layout = layout          # Store original layout for rebuilding
+        self._filter = ""               # Current search filter
         self.gui = Tree(stripes=True, layout=layout)
-        self.add_nodes(self.gui, parent_node=self.path)
+
+        # Search box widget for filtering nodes
+        self.search_box = widgets.Text(
+            placeholder="Search nodes...",
+            description="Search:",
+            layout=widgets.Layout(width="100%")
+        )
+        self.search_box.observe(self._on_search_change, names="value")
+
+        # Build the initial tree view (full view)
+        self._build_tree()
+
         self._handle_click_is_last_event = True
 
     def handle_click(self, event):
@@ -215,3 +230,89 @@ class TreeView:
                             else FunctionNode(name=node_name, path=Path(file_name))
                         )
         return nodes
+
+    def _on_search_change(self, change):
+        """Callback for changes in the search box; rebuilds the tree."""
+        self._filter = change["new"]
+        self._build_tree()
+
+    def _build_tree(self):
+        """Recreates the tree widget based on the current filter and updates the UI."""
+        # Ensure a single Tree widget instance.
+        if not hasattr(self, "gui") or self.gui is None:
+            # Initial creation of the Tree widget.
+            self.gui = Tree(stripes=True, layout=self._layout)
+            # Set container children if flow_widget available.
+            if hasattr(self, "flow_widget") and self.flow_widget is not None:
+                self.flow_widget.tree_container.children = [self.search_box, self.gui]
+        else:
+            # Clear existing nodes to avoid duplicate trees.
+            try:
+                self.gui.nodes = []
+            except Exception:
+                # Fallback: close and recreate the widget.
+                try:
+                    self.gui.close()
+                except Exception:
+                    pass
+                self.gui = Tree(stripes=True, layout=self._layout)
+                if hasattr(self, "flow_widget") and self.flow_widget is not None:
+                    self.flow_widget.tree_container.children = [self.search_box, self.gui]
+
+        if not self._filter:
+            # No filter: show full tree
+            self.add_nodes(self.gui, parent_node=self.path)
+        else:
+            # Filtered view
+            self._add_nodes_filtered(self.gui, self.path, self._filter.lower())
+
+    def _add_nodes_filtered(self, tree, parent_node, query):
+        """
+        Recursively add nodes that match the search query.
+        Returns True if at least one child was added (used for parent visibility).
+        Matching is case‑insensitive and applies to folder names,
+        module filenames, and function/class node names.
+        """
+        added_any = False
+        for child in self.list_nodes(parent_node):
+            # Determine display name
+            display_name = (
+                child.stem if (child.is_file() and child.suffix == ".py") else child.name
+            )
+            name_match = query in display_name.lower()
+            if child.is_dir():
+                # Recurse into directory
+                sub_node = Node(display_name)
+                sub_node.icon = "folder"
+                sub_node.icon_style = "warning"
+                sub_node.path = child
+                sub_added = self._add_nodes_filtered(sub_node, child, query)
+                if sub_added:
+                    tree.add_node(sub_node)
+                    sub_node.on_click = self.on_click
+                    sub_node.observe(self.handle_click, "selected")
+                    added_any = True
+            elif child.is_file() and child.suffix == ".py":
+                module_children = self.list_pyiron_nodes(child)
+                # Check if any function/class matches the query
+                child_match = any(
+                    query in node.name.lower()
+                    for node in module_children
+                    if isinstance(node, (FunctionNode, DataClassNode))
+                )
+                if name_match or child_match:
+                    node_tree = Node(display_name)
+                    if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
+                        node_tree.icon = "exclamation-triangle"
+                        node_tree.icon_style = "warning"
+                        node_tree.tooltip = f"Error: {module_children[0].error}"
+                        node_tree.path = module_children[0]
+                    else:
+                        node_tree.icon = "archive"
+                        node_tree.icon_style = "success"
+                        node_tree.path = child
+                    tree.add_node(node_tree)
+                    node_tree.on_click = self.on_click
+                    node_tree.observe(self.handle_click, "selected")
+                    added_any = True
+        return added_any

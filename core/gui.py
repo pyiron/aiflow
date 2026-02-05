@@ -25,6 +25,8 @@ from src.core.gui import (
     _NodesGUIResult,
     gui_data,
     validate_gui_consistency,
+    PyironFlow,
+    PyironFlowWidget,
 )
 
 __all__ = [
@@ -38,4 +40,6 @@ __all__ = [
     "_NodesGUIResult",
     "gui_data",
     "validate_gui_consistency",
+    "PyironFlow",
+    "PyironFlowWidget",
 ]
