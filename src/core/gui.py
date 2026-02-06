@@ -493,7 +493,6 @@ class PyironFlowWidget:
             "border": "1px solid black",
             "width": "100%",
             "max_height": f"{gui_layout.flow_widget_height}px",
-            "height": f"{gui_layout.flow_widget_height}px",
             # Enable both horizontal and vertical scrolling when content exceeds the widget size.
             "overflow": "auto",
         }
