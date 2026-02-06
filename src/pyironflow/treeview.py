@@ -42,7 +42,12 @@ def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> int:
 
 
 class TreeView:
-    def __init__(self, root_path=None, flow_widget=None, log=None, layout=None):
+    def __init__(self, root_path=None, flow_widget=None, log=None, layout=None, extensions=None):
+        """
+        extensions: optional list of file suffixes (including the dot, e.g. ".json").
+        If provided, the tree view will display files matching these extensions
+        instead of the default Python (.py) files. Directories are always shown.
+        """
         import copy
         if root_path is None:
             try:
@@ -50,7 +55,7 @@ class TreeView:
                 pyiron_nodes = importlib.reload(pyiron_nodes)
             except Exception as e:
                 if log:
-                    log.append_stdout(f"Failed to import pyiron_nodes: {e}\n")
+                    log.append_stdout(f"Failed to import pyiron_nodes: {e}\\n")
                 raise
             root_path = Path(pyiron_nodes.__path__[0])
             self.node_path = "core"
@@ -65,13 +70,15 @@ class TreeView:
         self.path = copy.copy(root_path)
         self.flow_widget = flow_widget
         self.log = log
+        # Store extensions (list of suffixes) for file filtering; None means default Python files.
+        self.extensions = extensions  # e.g., [".json"]
 
         # Initialize layout and search components inside __init__
         if layout is None:
             layout = {"width": "400px"}
         self._layout = layout          # Store original layout for rebuilding
         self._filter = ""               # Current search filter
-        self.gui = Tree(stripes=True, layout=layout)
+        self.gui = Tree(layout=layout)
 
         # Search box widget for filtering nodes
         self.search_box = widgets.Text(
@@ -95,13 +102,26 @@ class TreeView:
 
         selected_node = event["owner"]
 
+        # JSON workflow file clicked – trigger loading via the attached flow_widget.
         if isinstance(selected_node.path, Path) and selected_node.path.is_file():
-            # Module clicked; show functions/classes
+            if selected_node.path.suffix == ".json":
+                if self.flow_widget is not None:
+                    # Construct a command that the PyironFlowWidget understands.
+                    command_str = f"loadWorkflowFile:{selected_node.path.name}"
+                    # Directly invoke the widget's handler to simulate a command change.
+                    # Provide a full change dict expected by the widget's handler.
+                    self.flow_widget.on_value_change({
+                        "new": command_str,
+                        "old": "",
+                        "name": "commands"
+                    })
+                return None
+            # Regular Python module clicked; show functions/classes.
             self.add_module_nodes(selected_node, selected_node.path)
         elif isinstance(selected_node.path, ErrorNode):
             if self.log:
                 self.log.append_stdout(
-                    f"⚠ {selected_node.path.name} has errors:\n{selected_node.path.error}\n"
+                    f"⚠ {selected_node.path.name} has errors:\\n{selected_node.path.error}\\n"
                 )
         elif isinstance(selected_node.path, (FunctionNode, DataClassNode)):
             selected_node.on_click(selected_node)
@@ -119,33 +139,43 @@ class TreeView:
                 self.flow_widget.add_node(path_str, node.path.name)
 
     def add_nodes(self, tree, parent_node):
-        """Add folders and module files to the tree view."""
+        """Add folders and files (including those matching extensions) to the tree view."""
         for child in self.list_nodes(parent_node):
-            # Display without .py extension for modules
-            display_name = child.stem if (child.is_file() and child.suffix == ".py") else child.name
-            node_tree = Node(display_name)
-
             if child.is_dir():
+                # Folder node
+                node_tree = Node(child.name)
                 node_tree.icon = "folder"
                 node_tree.icon_style = "warning"
                 node_tree.path = child
-            elif child.is_file() and child.suffix == ".py":
-                module_children = self.list_pyiron_nodes(child)
-                if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
-                    node_tree.icon = "exclamation-triangle"
-                    node_tree.icon_style = "warning"
-                    node_tree.tooltip = f"Error: {module_children[0].error}"
-                    node_tree.path = module_children[0]
+                tree.add_node(node_tree)
+                node_tree.on_click = self.on_click
+                node_tree.observe(self.handle_click, "selected")
+            elif child.is_file():
+                # File handling based on extensions
+                if self.extensions is None and child.suffix == ".py":
+                    # Python module
+                    display_name = child.stem
+                    module_children = self.list_pyiron_nodes(child)
+                    node_tree = Node(display_name)
+                    if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
+                        node_tree.icon = "exclamation-triangle"
+                        node_tree.icon_style = "warning"
+                        node_tree.tooltip = f"Error: {module_children[0].error}"
+                        node_tree.path = module_children[0]
+                    else:
+                        node_tree.icon = "archive"
+                        node_tree.icon_style = "success"
+                        node_tree.path = child
                 else:
-                    node_tree.icon = "archive"
-                    node_tree.icon_style = "success"
+                    # Generic file (e.g., .json)
+                    display_name = child.name
+                    node_tree = Node(display_name)
+                    node_tree.icon = "file"
+                    node_tree.icon_style = "info"
                     node_tree.path = child
-            else:
-                continue
-
-            tree.add_node(node_tree)
-            node_tree.on_click = self.on_click
-            node_tree.observe(self.handle_click, "selected")
+                tree.add_node(node_tree)
+                node_tree.on_click = self.on_click
+                node_tree.observe(self.handle_click, "selected")
 
     def add_module_nodes(self, module_tree_node, module_path):
         """Add functions/classes inside a specific Python module node."""
@@ -176,16 +206,24 @@ class TreeView:
         error_tree_node.add_node(msg_node)
 
     def list_nodes(self, node: Path):
-        """Return directories first, then Python files, sorted alphabetically."""
+        """Return directories first, then files matching the configured extensions, sorted alphabetically."""
         dirs = []
         files = []
         if node.is_dir():
             for child in node.iterdir():
                 if child.is_dir() and not child.name.startswith(".") and not child.name.startswith("_"):
                     dirs.append(child)
-            for child in node.glob("*.py"):
-                if not child.name.startswith(".") and not child.name.startswith("_"):
-                    files.append(child)
+            # Determine which file extensions to include.
+            if self.extensions is None:
+                # Default behavior: only Python files.
+                patterns = ["*.py"]
+            else:
+                # Include files matching any of the provided extensions.
+                patterns = [f"*{ext}" for ext in self.extensions]
+            for pattern in patterns:
+                for child in node.glob(pattern):
+                    if not child.name.startswith(".") and not child.name.startswith("_"):
+                        files.append(child)
         dirs.sort(key=lambda n: n.name.lower())
         files.sort(key=lambda n: n.name.lower())
         return dirs + files
@@ -241,23 +279,21 @@ class TreeView:
         # Ensure a single Tree widget instance.
         if not hasattr(self, "gui") or self.gui is None:
             # Initial creation of the Tree widget.
-            self.gui = Tree(stripes=True, layout=self._layout)
-            # Set container children if flow_widget available.
-            if hasattr(self, "flow_widget") and self.flow_widget is not None:
-                self.flow_widget.tree_container.children = [self.search_box, self.gui]
+            self.gui = Tree(layout=self._layout)
         else:
-            # Clear existing nodes to avoid duplicate trees.
+            # Clear existing nodes without recreating the widget.
             try:
+                # ipytree.Tree uses the 'nodes' attribute to hold child nodes.
                 self.gui.nodes = []
             except Exception:
-                # Fallback: close and recreate the widget.
-                try:
-                    self.gui.close()
-                except Exception:
-                    pass
-                self.gui = Tree(stripes=True, layout=self._layout)
-                if hasattr(self, "flow_widget") and self.flow_widget is not None:
-                    self.flow_widget.tree_container.children = [self.search_box, self.gui]
+                # As a fallback, explicitly remove all children.
+                self.gui.close()
+                self.gui = Tree(layout=self._layout)
+
+        # Update the container's children if a flow_widget with a tree_container is attached.
+        if hasattr(self, "flow_widget") and self.flow_widget is not None:
+            if hasattr(self.flow_widget, "tree_container"):
+                self.flow_widget.tree_container.children = [self.search_box, self.gui]
 
         if not self._filter:
             # No filter: show full tree
@@ -276,9 +312,13 @@ class TreeView:
         added_any = False
         for child in self.list_nodes(parent_node):
             # Determine display name
-            display_name = (
-                child.stem if (child.is_file() and child.suffix == ".py") else child.name
-            )
+            if child.is_file():
+                if self.extensions is None and child.suffix == ".py":
+                    display_name = child.stem
+                else:
+                    display_name = child.name
+            else:
+                display_name = child.name
             name_match = query in display_name.lower()
             if child.is_dir():
                 # Recurse into directory
@@ -292,27 +332,39 @@ class TreeView:
                     sub_node.on_click = self.on_click
                     sub_node.observe(self.handle_click, "selected")
                     added_any = True
-            elif child.is_file() and child.suffix == ".py":
-                module_children = self.list_pyiron_nodes(child)
-                # Check if any function/class matches the query
-                child_match = any(
-                    query in node.name.lower()
-                    for node in module_children
-                    if isinstance(node, (FunctionNode, DataClassNode))
-                )
-                if name_match or child_match:
-                    node_tree = Node(display_name)
-                    if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
-                        node_tree.icon = "exclamation-triangle"
-                        node_tree.icon_style = "warning"
-                        node_tree.tooltip = f"Error: {module_children[0].error}"
-                        node_tree.path = module_children[0]
-                    else:
-                        node_tree.icon = "archive"
-                        node_tree.icon_style = "success"
+            elif child.is_file():
+                if self.extensions is None and child.suffix == ".py":
+                    # Handle Python modules
+                    module_children = self.list_pyiron_nodes(child)
+                    child_match = any(
+                        query in node.name.lower()
+                        for node in module_children
+                        if isinstance(node, (FunctionNode, DataClassNode))
+                    )
+                    if name_match or child_match:
+                        node_tree = Node(display_name)
+                        if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
+                            node_tree.icon = "exclamation-triangle"
+                            node_tree.icon_style = "warning"
+                            node_tree.tooltip = f"Error: {module_children[0].error}"
+                            node_tree.path = module_children[0]
+                        else:
+                            node_tree.icon = "archive"
+                            node_tree.icon_style = "success"
+                            node_tree.path = child
+                        tree.add_node(node_tree)
+                        node_tree.on_click = self.on_click
+                        node_tree.observe(self.handle_click, "selected")
+                        added_any = True
+                else:
+                    # Generic file (e.g., .json)
+                    if name_match:
+                        node_tree = Node(display_name)
+                        node_tree.icon = "file"
+                        node_tree.icon_style = "info"
                         node_tree.path = child
-                    tree.add_node(node_tree)
-                    node_tree.on_click = self.on_click
-                    node_tree.observe(self.handle_click, "selected")
-                    added_any = True
+                        tree.add_node(node_tree)
+                        node_tree.on_click = self.on_click
+                        node_tree.observe(self.handle_click, "selected")
+                        added_any = True
         return added_any

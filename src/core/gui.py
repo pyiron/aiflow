@@ -493,6 +493,8 @@ class PyironFlowWidget:
             "border": "1px solid black",
             "width": "100%",
             "max_height": f"{gui_layout.flow_widget_height}px",
+            "height": f"{gui_layout.flow_widget_height}px",
+            # Enable both horizontal and vertical scrolling when content exceeds the widget size.
             "overflow": "auto",
         }
 
@@ -505,26 +507,51 @@ class PyironFlowWidget:
         self.clear_log_button.on_click(lambda _: self.log_widget.clear_output())
 
         # Container combining button and log output
-        self.log_container = widgets.VBox([self.clear_log_button, self.log_widget])
+        self.log_container = widgets.VBox([self.clear_log_button, self.log_widget], layout=layout_accordion_widgets)
 
+        # Ensure the Output tab is scrollable both horizontally and vertically.
         self.out_widget = widgets.Output(layout=layout_accordion_widgets)
+        # Node Library tree view
         self.tree_widget = TreeView(
             log=self.log_widget, layout=layout_accordion_widgets, root_path=nodes_path
         )
         self.tree_widget.flow_widget = self
 
+        # Workflow Library tree view (shows contents of workflow_path)
+        self.workflow_tree_widget = TreeView(
+            log=self.log_widget,
+            layout=layout_accordion_widgets,
+            root_path=self.workflow_path,
+            extensions=[".json"],
+        )
+        # Assign flow_widget so that clicking a workflow file can trigger loading.
+        self.workflow_tree_widget.flow_widget = self
+        # Do not assign flow_widget to workflow_tree_widget to avoid interfering with node library container updates.
+        # self.workflow_tree_widget.flow_widget = self
+
         self.accordion_widget = widgets.Accordion(
             layout={"height": f"{gui_layout.flow_widget_height}px", "overflow": "auto"}
         )
-        self.tree_container = widgets.VBox(
+        # Containers for accordion tabs
+        self.workflow_container = widgets.VBox(
+            [self.workflow_tree_widget.search_box, self.workflow_tree_widget.gui]
+        )
+        self.node_container = widgets.VBox(
             [self.tree_widget.search_box, self.tree_widget.gui]
         )
+        # Output and Logging Info tabs are directly scrollable via their own layout.
         self.accordion_widget.children = [
-            self.tree_container,
+            self.workflow_container,
+            self.node_container,
             self.out_widget,
             self.log_container,
         ]
-        self.accordion_widget.titles = ["Node Library", "Output", "Logging Info"]
+        self.accordion_widget.titles = [
+            "Workflow Library",
+            "Node Library",
+            "Output",
+            "Logging Info",
+        ]
         self._counter = 0
         # Immediately send graph data to the frontend to avoid an empty initial view.
         self.update_gui(export_data=True, sleep_time=0)
@@ -577,15 +604,45 @@ class PyironFlowWidget:
                 elif command == "refreshGraphView":
                     self.update_gui()
                 elif command == "saveFlow":
-                    print("saveFlow")
-                    # graph_json._save_graph(
-                    #     self.graph, overwrite=True, workflow_dir=self.workflow_path
-                    # )
+                    # Save the current workflow to a JSON file in the workflow directory.
+                    save_path = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    try:
+                        self.graph.save(str(save_path))
+                        print(f"Workflow saved to {save_path}")
+                    except Exception as e:
+                        print(f"Error saving workflow: {e}")
                 elif command == "restoreFlow":
-                    print("restoreFlow")
-                    # self.graph = graph_json._load_graph(
-                    #     f"{self.graph.label}.json", workflow_dir=self.workflow_path
-                    # )
+                    # Load a saved workflow from a JSON file in the workflow directory.
+                    load_path = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    if load_path.is_file():
+                        try:
+                            self.graph = Graph.load(str(load_path))
+                            print(f"Workflow loaded from {load_path}")
+                        except Exception as e:
+                            print(f"Error loading workflow: {e}")
+                    else:
+                        print(f"No saved workflow found at {load_path}")
+                    self.update_gui()
+                # New command: load a workflow file selected from the Workflow Library.
+                elif command == "loadWorkflowFile":
+                    # `node_name` contains the filename (with or without extension) as reported by the TreeView.
+                    # Construct the absolute path to the JSON workflow file.
+                    load_path = pathlib.Path(self.workflow_path) / node_name
+                    if not load_path.is_file():
+                        # Attempt to add .json extension if missing.
+                        load_path = pathlib.Path(self.workflow_path) / f"{node_name}.json"
+                    if load_path.is_file():
+                        try:
+                            self.graph = Graph.load(str(load_path))
+                            # Update the tab title to reflect the loaded workflow's label.
+                            self.main_widget.tab_widget.set_title(
+                                self.main_widget.tab_widget.selected_index, self.graph.label
+                            )
+                            print(f"Workflow loaded from {load_path}")
+                        except Exception as e:
+                            print(f"Error loading workflow from {load_path}: {e}")
+                    else:
+                        print(f"No workflow file found at {load_path}")
                     self.update_gui()
                 elif command == "clearFlow":
                     self.graph = Graph(label=self.graph.label)
@@ -593,6 +650,8 @@ class PyironFlowWidget:
                         self.main_widget.tab_widget.selected_index, self.graph.label
                     )
                     self.update_gui()
+                    # After clearing the workflow, also remove its tab using existing delete logic
+                    self.main_widget.delete_tab()
                 elif command == "saveWorkflowName":
                     self.graph.label = node_name
                     self.main_widget.tab_widget.set_title(
@@ -632,7 +691,7 @@ class PyironFlowWidget:
                 elif node_name in self.graph.nodes:
                     node = self.graph.nodes[node_name]
                     if command == "source":
-                        self.accordion_widget.selected_index = 1
+                        self.accordion_widget.selected_index = 2
                         if isinstance(node, GroupNode):
                             code = "# Needs implementation"
                         else:
@@ -643,7 +702,8 @@ class PyironFlowWidget:
                             pygments.formatters.TerminalFormatter(),
                         )
                     elif command == "run":
-                        self.accordion_widget.selected_index = 1
+                        # Switch to the Output tab when running a node
+                        self.accordion_widget.selected_index = 2
                         self.out_widget.clear_output()
                         out_dict = self.graph.pull_node(node.label)
                         out = (
@@ -654,7 +714,6 @@ class PyironFlowWidget:
                         # out = run.pull_node(
                         #     base.get_updated_graph(self.graph), node.label, db=self.db
                         # )
-
                     elif command in ["expand", "collapse"]:
                         if self.graph.nodes[node_name].expanded:
                             self.graph.collapse(node_name)
@@ -703,12 +762,182 @@ class PyironFlowWidget:
             self._thread.start()
 
     def add_node(self, node_path, label):
-        node = get_node_from_path(node_path)
-        node.label = label
-        self.graph.add_node(node)
+        """
+        Load a node from the library and add it to the current graph.
+        Provides detailed feedback via the widget's log area.
+        """
+        # -----------------------------------------------------------------
+        # Primary attempt: use the existing helper which supports .py files
+        # and dotted import paths.
+        # -----------------------------------------------------------------
+        try:
+            node = get_node_from_path(node_path)
+        except Exception:
+            node = None
+
+        # -----------------------------------------------------------------
+        # Fallback: try importing the module directly and retrieve the node
+        # class/function using the provided label.
+        # -----------------------------------------------------------------
+        if node is None:
+            try:
+                import importlib
+                # Import the module specified by node_path (e.g., "my_pkg.my_node_module")
+                module = importlib.import_module(node_path)
+                # Attempt to get the attribute matching the label (class or function name)
+                candidate = getattr(module, label, None)
+                if candidate is None:
+                    # As a fallback, try a capitalized version of the label
+                    candidate = getattr(module, label.capitalize(), None)
+                if candidate is None:
+                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'.")
+                # Instantiate if it is a class; otherwise assume it is already a node instance.
+                node = candidate() if isinstance(candidate, type) else candidate
+            except Exception as e:
+                msg = f"⚠ Failed to load node '{node_path}': {e}"
+                if hasattr(self, "log_widget"):
+                    self.log_widget.append_stdout(msg + "\n")
+                else:
+                    print(msg)
+                return
+
+        # -----------------------------------------------------------------
+        # At this point we have a valid node instance. Assign the label
+        # supplied by the UI and add it to the graph.
+        # -----------------------------------------------------------------
+        try:
+            node.label = label
+            self.graph.add_node(node)
+        except Exception as e:
+            err_msg = f"⚠ Error adding node to graph: {e}"
+            if hasattr(self, "log_widget"):
+                self.log_widget.append_stdout(err_msg + "\n")
+            else:
+                print(err_msg)
+            return
+
+        # Track newly added nodes for positioning logic.
         if not hasattr(self.graph, "_new_nodes"):
             self.graph._new_nodes = set()
         self.graph._new_nodes.add(label)
+
+        # Refresh the GUI to display the new node.
+        self.update_gui()
+
+        # -----------------------------------------------------------------
+        # If get_node_from_path returned None, attempt to import the module
+        # and retrieve the node class/function using the provided label.
+        # -----------------------------------------------------------------
+        if node is None:
+            try:
+                import importlib
+                # Import the module specified by node_path (e.g., "core.node")
+                module = importlib.import_module(node_path)
+                # Attempt to get the attribute with the given label (e.g., class/function name)
+                candidate = getattr(module, label, None)
+                if candidate is None:
+                    # As a fallback, try attribute name derived from label (capitalized)
+                    alt_name = label.capitalize()
+                    candidate = getattr(module, alt_name, None)
+                if candidate is None:
+                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'")
+                # Instantiate if it is a class; otherwise assume it is already a node instance.
+                node = candidate() if isinstance(candidate, type) else candidate
+                load_error = None
+            except Exception as e:
+                load_error = f"⚠ Failed to import node '{label}' from '{node_path}': {e}"
+                node = None
+
+        # -----------------------------------------------------------------
+        # Report any loading problems to the user.
+        # -----------------------------------------------------------------
+        if node is None:
+            msg = load_error or f"⚠ Unable to load node from path '{node_path}'. Verify the module and node name."
+            if hasattr(self, "log_widget"):
+                self.log_widget.append_stdout(msg + "\n")
+            else:
+                print(msg)
+            return
+
+        # -----------------------------------------------------------------
+        # At this point we have a Node instance. Attach the desired label
+        # and insert it into the graph, handling any errors gracefully.
+        # -----------------------------------------------------------------
+        try:
+            node.label = label
+            self.graph.add_node(node)
+        except Exception as e:
+            err_msg = f"⚠ Error adding node to graph: {e}"
+            if hasattr(self, "log_widget"):
+                self.log_widget.append_stdout(err_msg + "\n")
+            else:
+                print(err_msg)
+            return
+
+        # Track newly added nodes for positioning logic.
+        if not hasattr(self.graph, "_new_nodes"):
+            self.graph._new_nodes = set()
+        self.graph._new_nodes.add(label)
+
+        # Refresh the GUI to display the new node.
+        self.update_gui()
+
+        # -----------------------------------------------------------------
+        # If get_node_from_path returned None, attempt to import the module
+        # and retrieve the node class/function using the provided label.
+        # -----------------------------------------------------------------
+        if node is None:
+            try:
+                import importlib
+                # Import the module specified by node_path (e.g., "core.node")
+                module = importlib.import_module(node_path)
+                # Attempt to get the attribute with the given label (e.g., class/function name)
+                candidate = getattr(module, label, None)
+                if candidate is None:
+                    # As a fallback, try attribute name derived from label (capitalized)
+                    alt_name = label.capitalize()
+                    candidate = getattr(module, alt_name, None)
+                if candidate is None:
+                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'")
+                # Instantiate if it is a class; otherwise assume it is already a node instance.
+                node = candidate() if isinstance(candidate, type) else candidate
+                load_error = None
+            except Exception as e:
+                load_error = f"⚠ Failed to import node '{label}' from '{node_path}': {e}"
+                node = None
+
+        # -----------------------------------------------------------------
+        # Report any loading problems to the user.
+        # -----------------------------------------------------------------
+        if node is None:
+            msg = load_error or f"⚠ Unable to load node from path '{node_path}'. Verify the module and node name."
+            if hasattr(self, "log_widget"):
+                self.log_widget.append_stdout(msg + "\n")
+            else:
+                print(msg)
+            return
+
+        # -----------------------------------------------------------------
+        # At this point we have a Node instance. Attach the desired label
+        # and insert it into the graph, handling any errors gracefully.
+        # -----------------------------------------------------------------
+        try:
+            node.label = label
+            self.graph.add_node(node)
+        except Exception as e:
+            err_msg = f"⚠ Error adding node to graph: {e}"
+            if hasattr(self, "log_widget"):
+                self.log_widget.append_stdout(err_msg + "\n")
+            else:
+                print(err_msg)
+            return
+
+        # Track newly added nodes for positioning logic.
+        if not hasattr(self.graph, "_new_nodes"):
+            self.graph._new_nodes = set()
+        self.graph._new_nodes.add(label)
+
+        # Refresh the GUI to display the new node.
         self.update_gui()
 
 
@@ -792,7 +1021,7 @@ class PyironFlow:
         wf.update_gui(export_data=True, sleep_time=0)
 
         self.h_scroll = widgets.IntSlider(
-            value=10,
+            value=gui_layout.output_widget_width,
             min=0,
             max=gui_layout.flow_widget_width + gui_layout.output_widget_width,
             readout=False,
@@ -805,21 +1034,38 @@ class PyironFlow:
         self.h_scroll.layout.height = "5px"
 
         self.h_scroll.observe(self.update_width, names="value")
-
+        self.h_scroll.value = gui_layout.output_widget_width
+        # Layout widths will be initialized by the update_width observer
+        # Assemble the main GUI layout without a global delete button.
         self.gui = widgets.VBox(
             [
                 widgets.HBox(
                     [self.accordion_widget, self.tab_widget],
-                    layout={"border": "1px solid black"},
+                    layout=widgets.Layout(border="1px solid black", width="100%"),
                 ),
                 self.h_scroll,
             ]
         )
-        # call h_scroll event to set the initial width
-        self.h_scroll.value = gui_layout.output_widget_width
+        # Ensure layout widths are correctly applied at initialization
+        self.update_width({"new": self.h_scroll.value})
+        # Explicitly set the tab widget to full width to guarantee correct initial layout
+        self.tab_widget.layout.width = f"{self.gui_layout.flow_widget_width + self.gui_layout.output_widget_width}px"
+        # Explicitly set the overall GUI width to avoid narrow initial rendering
+        self.gui.layout.width = f"{self.gui_layout.flow_widget_width + self.gui_layout.output_widget_width}px"
+        # The explicit width setting for the tab widget ensures the GUI displays correctly without requiring the user to move the slider.
+        # self.tab_widget.layout.width = f"{self.gui_layout.flow_widget_width + self.gui_layout.output_widget_width}px"
 
     def update_width(self, change):
         new_width = f'{change["new"]}px'
+        # Adjust accordion visibility: hide completely when width is zero
+        if change["new"] == 0:
+            self.accordion_widget.layout.display = 'none'
+            # Collapse flex space when hidden
+            self.accordion_widget.layout.flex = '0 0 0px'
+        else:
+            self.accordion_widget.layout.display = ''
+            # Restore flex to allow accordion to occupy its width
+            self.accordion_widget.layout.flex = '0 0 auto'
         self.accordion_widget.layout.width = new_width
         flow_width = (
             self.gui_layout.flow_widget_width
@@ -827,27 +1073,96 @@ class PyironFlow:
             - change["new"]
         )
         self.tab_widget.layout.width = f"{flow_width}px"
+        # Ensure the tab widget expands to fill remaining space
+        self.tab_widget.layout.flex = '1 1 auto'
+
+    def _make_tab_content(self, wf_widget, index):
+        """Return the flow widget for the tab without extra buttons."""
+        return wf_widget.flow_widget
+
+    def _rebuild_tab_children(self):
+        """Re‑build the Tab widget children with per‑tab close buttons."""
+        children = [self._make_tab_content(wf, i) for i, wf in enumerate(self.wf_widgets)]
+        children.append(widgets.Output())  # placeholder for '+'
+        self.tab_widget.children = tuple(children)
+        # Update titles
+        for i, wf in enumerate(self.wf_widgets):
+            self.tab_widget.set_title(i, wf.graph.label)
+        self.tab_widget.set_title(len(self.wf_widgets), "+")
 
     def set_tab_widget(self):
         self.tab_widget = widgets.Tab()
-        self.tab_widget.children = [
-            widget.flow_widget for widget in self.wf_widgets
-        ] + [widgets.Output()]
-        self.tab_widget.titles = [
-            wf.graph.label for wf in self.wf_widgets
-        ] + ["+"]
+        self._rebuild_tab_children()
         return self.tab_widget
 
-    # Other methods (delete_tab, on_tab_change, redraw, etc.) remain unchanged.
+    def delete_tab(self, index: int = None):
+        """
+        Delete a workflow tab.
+
+        If ``index`` is ``None``, the currently selected tab is used.
+        The special ``+`` tab cannot be deleted.
+        Guarantees at least one workflow tab remains – creates a default if none remain.
+        """
+        if index is None:
+            index = self.tab_widget.selected_index
+
+        # Identify the index of the “+” tab
+        plus_index = len(self.wf_widgets)  # '+' tab is always after the last workflow
+        if index == plus_index:
+            # Do not delete the “+” tab
+            return
+
+        # Validate index bounds
+        if index < 0 or index >= len(self.wf_widgets):
+            return
+
+        # Remove the workflow widget and its corresponding tab
+        del self.wf_widgets[index]
+        children = list(self.tab_widget.children)
+        del children[index]
+        self.tab_widget.children = tuple(children)
+
+        # Re‑assign titles for all remaining workflow tabs
+        for i, wf in enumerate(self.wf_widgets):
+            self.tab_widget.set_title(i, wf.graph.label)
+
+        # Ensure the '+' placeholder tab remains at the end with the correct title
+        self.tab_widget.set_title(len(self.wf_widgets), "+")
+
+        # If no workflow tabs remain, create a default one
+        if not self.wf_widgets:
+            default_wf = Graph(label="Workflow")
+            self.wf_widgets.append(
+                PyironFlowWidget(
+                    wf=default_wf,
+                    gui_layout=self.gui_layout,
+                    main_widget=self,
+                    db=self.db,
+                    workflow_path=self.workflow_path,
+                    nodes_path=self.nodes_path,
+                )
+            )
+            self.tab_widget.children = (
+                self.wf_widgets[0].flow_widget,
+                widgets.Output(),
+            )
+            self.tab_widget.set_title(0, default_wf.label)
+            self.tab_widget.set_title(1, "+")
+
+        # Adjust selected_index to point to a valid workflow tab
+        if self.tab_widget.selected_index >= len(self.wf_widgets):
+            self.tab_widget.selected_index = max(0, len(self.wf_widgets) - 1)
+
+        # Ensure layout widths are consistent after any tab change or deletion
+        self.update_width({"new": self.h_scroll.value})
 
     def on_tab_change(self, change):
         """Handle tab selection changes, including adding new tabs."""
         new_index = change["new"]
         if change["name"] == "selected_index":
+            # If the user clicked the '+' placeholder tab, create a new workflow tab
             if self.tab_widget.titles[new_index] == "+":
-                # Create a new tab
-                new_index = len(self.tab_widget.children) - 1
-                new_wf = Graph(label="Workflow_" + str(new_index))
+                new_wf = Graph(label=f"Workflow_{len(self.wf_widgets)}")
                 self.wf_widgets.append(
                     PyironFlowWidget(
                         wf=new_wf,
@@ -858,18 +1173,9 @@ class PyironFlow:
                         nodes_path=self.nodes_path,
                     )
                 )
-                # Add the new tab to the Tab widget
-                self.tab_widget.children = self.tab_widget.children[:-1] + (
-                    self.wf_widgets[-1].flow_widget,
-                    widgets.Output(),
-                )
-                # Update titles
-                for i, title in enumerate(
-                    list(self.tab_widget.titles[:-2])
-                    + [self.wf_widgets[-1].graph.label, "+"]
-                ):
-                    self.tab_widget.set_title(i, title)
-
+                # Rebuild tab children to include per‑tab close button
+                self._rebuild_tab_children()
+            # After any tab change (including addition), update the displayed workflow
             selected_index = self.tab_widget.selected_index
             wf_widget = self.wf_widgets[selected_index]
             wf_widget.update_gui()
@@ -900,6 +1206,8 @@ class PyironFlow:
     #     self.tab_widget.children = tab_children
 
     def _repr_html_(self):
+        # Ensure layout widths are correct before display
+        self.update_width({"new": self.h_scroll.value})
         # Display the GUI and immediately push the graph data to the frontend.
         display(self.gui)
 

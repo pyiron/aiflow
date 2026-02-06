@@ -7,6 +7,8 @@ from .edge import Edge
 from .graph_utils import expand_node, collapse_node
 from typing import Union
 import pandas as pd
+import json
+import numpy as np
 
 
 class EdgeCollection:
@@ -706,7 +708,17 @@ class Graph:
                 "inputs": {
                     name: {"value": port.value}
                     for name, port in node.inputs.ports.items()
-                    if (port.value != port.default)
+                    if (
+                        (
+                            (isinstance(port.value, np.ndarray) or isinstance(port.default, np.ndarray))
+                            and not np.array_equal(port.value, port.default)
+                        )
+                        or (
+                            not isinstance(port.value, np.ndarray)
+                            and not isinstance(port.default, np.ndarray)
+                            and port.value != port.default
+                        )
+                    )
                     and (label, name) not in connected_inputs
                     and not isinstance(port.value, (Node, Port))
                 },
@@ -775,6 +787,10 @@ class Graph:
             for inp_name, inp_data in nstate.get("inputs", {}).items():
                 if inp_name in node.inputs:
                     node.inputs[inp_name].value = inp_data["value"]
+                else:
+                    # Port does not exist yet; directly add it to the inputs collection.
+                    # Use the saved value as the current value; default is set to None.
+                    node.inputs.add(inp_name, None, None, inp_data["value"])
             if "state" in nstate:
                 setattr(node, "state", nstate["state"])
             if "expanded" in nstate:
@@ -845,3 +861,38 @@ class Graph:
             if isinstance(node, GroupNode):
                 for child_label, child_node in node.subgraph.nodes.items():
                     self.nodes[child_label] = child_node
+
+    def save(self, path: str) -> None:
+        """Save the graph to a JSON file.
+
+        Parameters
+        ----------
+        path: str
+            File path where the JSON representation of the graph will be stored.
+        """
+        def _json_converter(obj):
+            # Convert numpy arrays and other non‑serialisable objects to JSON‑friendly types.
+            if isinstance(obj, np.ndarray):
+                return obj.tolist()
+            # Allow Port and Node objects to be represented as strings (they should have been filtered out already)
+            if isinstance(obj, (Node, Port)):
+                return str(obj)
+            raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(self.__getstate__(), f, indent=2, default=_json_converter)
+
+    @classmethod
+    def load(cls, path: str) -> "Graph":
+        """Load a graph from a JSON file.
+
+        Parameters
+        ----------
+        path: str
+            File path to a JSON file previously created with ``Graph.save``.
+        """
+        with open(path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+        graph = cls()
+        graph.__setstate__(state)
+        return graph
