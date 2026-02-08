@@ -3,6 +3,7 @@ Graph container and grouping logic for the graph system.
 """
 
 from .node import Node, GroupNode, Port, get_node_from_path, NotData
+from types import SimpleNamespace
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
 from typing import Union
@@ -223,6 +224,8 @@ class Graph:
                 # Store a direct reference to the source port on the target input.
                 tgt_port._value = src_port
                 tgt_port.ready = True
+                # Record connection metadata used by node_to_jsongroup
+                tgt_port.connections = [SimpleNamespace(owner=src_node, label=edge.sourceHandle)]
 
     def group_nodes(self, node_names: list, group_name: str = None) -> GroupNode:
         """Group selected nodes into a new GroupNode, filtering out child nodes of

@@ -7,7 +7,8 @@ without needing to know the internal src layout.
 # Re-export core classes and functions
 from src.core.graph import Graph
 from src.core.workflow import Workflow
-from src.core.node import Node, GroupNode, as_node_function, as_inp_dataclass_node, FunctionNode, Port, get_node_from_path, as_out_dataclass_node, as_macro_node
+from src.core.node import Node, GroupNode, as_node_function, as_inp_dataclass_node, FunctionNode, Port, get_node_from_path, as_out_dataclass_node, as_macro_node 
+from src.core.node import NotData as NOT_DATA
 from src.core.node import as_node_function as as_function_node
 
 from src.core.edge import Edge
@@ -32,4 +33,5 @@ __all__ = [
     "collapse_node",
     "Workflow",
     "PyironFlow",
+    "NotData",
 ]

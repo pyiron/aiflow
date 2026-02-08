@@ -157,7 +157,7 @@ class Port:
             except Exception:
                 pass  # Let the subsequent type check handle invalid conversions
         if self.type is not None and not _type_check(value, self.type):
-            raise TypeError(f"Value must be of type {self.type}")
+            raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
         self.value = value
         self.ready = True
         return self
@@ -197,6 +197,17 @@ class Port:
         return f"Port(label='{self.label}', type={self.type.__name__ if self.type else 'None'}, " \
                f"value={self.value}, default={self.default}, ready={self.ready})"
 
+    @property
+    def connected(self) -> bool:
+        """
+        Return True if this port is connected to another port via an Edge.
+        In the current implementation, a connected input has its ``_value``
+        set to the source Port object (handled in ``Graph.add_edge`` and
+        deserialization logic).  Unconnected ports hold either their default
+        value, ``NotData``, or a plain data value.
+        """
+        return isinstance(self._value, Port)
+
 
 class PortCollection:
     """Container for node ports supporting both dot and dictionary access."""
@@ -228,8 +239,8 @@ class PortCollection:
         return name in self.ports
 
     def __iter__(self):
-        """Iterate over port names."""
-        return iter(self.ports)
+        """Iterate over port objects."""
+        return iter(self.ports.values())
 
     def __len__(self):
         """Return the number of ports."""
