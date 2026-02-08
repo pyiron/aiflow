@@ -682,5 +682,86 @@ def as_inp_dataclass_node(cls):
 def as_macro_node(x):
     return x
 
-def as_out_dataclass_node(x):
-    return x
+def as_out_dataclass_node(cls):
+    """Convert a dataclass into a Node subclass that takes an instance of the
+    dataclass as input and provides an output port for each field.
+
+    This decorator creates a node with:
+    * One input port named ``input`` (type = the dataclass) that must be
+      supplied before execution.
+    * One output port per dataclass field, preserving type annotations
+      when they are available.
+
+    Example:
+        @dataclass
+        class Point:
+            x: float
+            y: float = 0.0
+
+        PointNode = as_out_dataclass_node(Point)
+
+        # The node expects a ``Point`` instance as input and produces two
+        # output ports ``x`` and ``y`` containing the respective field values.
+    """
+    if not hasattr(cls, '__dataclass_fields__'):
+        # Allow passing a regular class that can be turned into a dataclass.
+        cls = dataclass(cls)
+
+    from dataclasses import fields, MISSING
+
+    class DataclassOutNode(Node):
+        def __init__(self, *pos_args, label=None, **kwargs):
+            super().__init__(label or cls.__name__)
+
+            # Single input port that receives the dataclass instance.
+            self.add_input('input', port_type=cls)
+
+            # Output ports for each field.
+            for field in fields(cls):
+                port_type = field.type if field.type is not MISSING else None
+                self.add_output(field.name, port_type=port_type)
+
+            # Store source code and module path for serialization,
+            # mirroring the behaviour of ``as_inp_dataclass_node``.
+            try:
+                self._source = inspect.getsource(cls)
+            except Exception:
+                self._source = None
+            if hasattr(cls, '__module__'):
+                self._module_path = f"{cls.__module__}.{cls.__name__}"
+            else:
+                self._module_path = cls.__name__
+
+            # Handle optional positional / keyword arguments for the input.
+            # ``pos_args`` – treat the first positional argument as the dataclass instance.
+            if pos_args:
+                self.inputs['input'].value = pos_args[0]
+
+            # ``kwargs`` – allow an explicit ``input=`` keyword.
+            if 'input' in kwargs:
+                self.inputs['input'].value = kwargs.pop('input')
+
+            # Any remaining kwargs are unexpected.
+            if kwargs:
+                unexpected = ', '.join(kwargs.keys())
+                raise ValueError(f'Unexpected keyword arguments for node \"{self.label}\": {unexpected}')
+
+        def execute(self):
+            # Ensure the input is ready.
+            inp_port = self.inputs['input']
+            if not inp_port.ready:
+                raise ValueError(f'Input port \"input\" is not ready on node \"{self.label}\"')
+
+            instance = inp_port.value
+            if not isinstance(instance, cls):
+                raise TypeError(f'Expected instance of {cls.__name__}, got {type(instance)}')
+
+            # Set each output port to the corresponding field value.
+            for field in fields(cls):
+                value = getattr(instance, field.name)
+                self.outputs[field.name].set_value(value)
+
+    DataclassOutNode.__name__ = cls.__name__
+    DataclassOutNode.__doc__ = cls.__doc__
+    DataclassOutNode.node_type = "out_dataclass_node"
+    return DataclassOutNode
