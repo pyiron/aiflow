@@ -179,7 +179,13 @@ class TreeView:
 
     def add_module_nodes(self, module_tree_node, module_path):
         """Add functions/classes inside a specific Python module node."""
-        for node in self.list_pyiron_nodes(module_path):
+        nodes = self.list_pyiron_nodes(module_path)
+        error_nodes = [n for n in nodes if isinstance(n, ErrorNode)]
+        sortable_nodes = [n for n in nodes if not isinstance(n, ErrorNode)]
+        sortable_nodes.sort(key=lambda n: n.name.lower())
+        sorted_nodes = error_nodes + sortable_nodes
+
+        for node in sorted_nodes:
             fn_tree = Node(node.name)
             if isinstance(node, FunctionNode):
                 fn_tree.icon = "codepen"
