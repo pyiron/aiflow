@@ -570,7 +570,7 @@ def as_inp_dataclass_node(cls):
                 if key in self.inputs:
                     self.inputs[key].value = val
                 else:
-                    raise ValueError(f'Input port "{key}" does not exist on node "{self.label}"')
+                    raise ValueError(f'Input port \"{key}\" does not exist on node \"{self.label}\"')
 
         def execute(self):
             inputs = {}
@@ -585,3 +585,98 @@ def as_inp_dataclass_node(cls):
     DataclassNode.__doc__ = cls.__doc__
     DataclassNode.node_type = "inp_dataclass_node"
     return DataclassNode
+
+
+def as_out_dataclass_node(cls):
+    """Convert a dataclass into a Node subclass that takes an instance of the
+    dataclass as input and provides an output port for each field.
+
+    This decorator creates a node with:
+    * One input port named ``input`` (type = the dataclass) that must be
+      supplied before execution.
+    * One output port per dataclass field, preserving type annotations
+      when they are available.
+
+    Example:
+        @dataclass
+        class Point:
+            x: float
+            y: float = 0.0
+
+        PointNode = as_out_dataclass_node(Point)
+
+        # The node expects a ``Point`` instance as input and produces two
+        # output ports ``x`` and ``y`` containing the respective field values.
+    """
+    if not hasattr(cls, '__dataclass_fields__'):
+        # Allow passing a regular class that can be turned into a dataclass.
+        cls = dataclass(cls)
+
+    from dataclasses import fields, MISSING
+
+    class DataclassOutNode(Node):
+        _original_dataclass = cls
+        dataclass_type = _original_dataclass
+
+        def __init__(self, *pos_args, label=None, **kwargs):
+            super().__init__(label or cls.__name__)
+
+            # Single input port that receives the dataclass instance.
+            self.add_input('input', port_type=cls)
+
+            # Output ports for each field.
+            for field in fields(cls):
+                port_type = field.type if field.type is not MISSING else None
+                self.add_output(field.name, port_type=port_type)
+
+            try:
+                self._source = inspect.getsource(cls)
+            except Exception:
+                self._source = None
+            if hasattr(cls, '__module__'):
+                self._module_path = f"{cls.__module__}.{cls.__name__}"
+            else:
+                self._module_path = cls.__name__
+
+            if pos_args:
+                self.inputs['input'].value = pos_args[0]
+
+            if 'input' in kwargs:
+                self.inputs['input'].value = kwargs.pop('input')
+
+            if kwargs:
+                unexpected = ', '.join(kwargs.keys())
+                raise ValueError(f'Unexpected keyword arguments for node \"{self.label}\": {unexpected}')
+
+        def execute(self):
+            inp_port = self.inputs['input']
+            if not inp_port.ready:
+                raise ValueError(f'Input port \"input\" is not ready on node \"{self.label}\"')
+
+            instance = inp_port.value
+            if not isinstance(instance, cls):
+                raise TypeError(f'Expected instance of {cls.__name__}, got {type(instance)}')
+
+            for field in fields(cls):
+                value = getattr(instance, field.name)
+                self.outputs[field.name].set_value(value)
+
+        @classmethod
+        def dataclass(cls, **kwargs):
+            """Convenience constructor that creates a node instance from the dataclass."""
+            dataclass_instance = cls._original_dataclass(**kwargs)
+            return cls(dataclass_instance)
+
+        @classmethod
+        def pure_dataclass(cls, **kwargs):
+            """Return the pure dataclass instance."""
+            return cls._original_dataclass(**kwargs)
+
+    DataclassOutNode.__name__ = cls.__name__
+    DataclassOutNode.__doc__ = cls.__doc__
+    DataclassOutNode.node_type = "out_dataclass_node"
+    return DataclassOutNode
+
+def as_macro_node(x):
+    """Placeholder macro node decorator. Returns the argument unchanged."""
+    return x

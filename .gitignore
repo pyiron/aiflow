@@ -1,7 +1,11 @@
 # Byte-compiled / optimized / DLL files
 *.pyc
 __pycache__/
-notebooks/pyiron.log
+*.log
 .ipynb_checkpoints/
-notebooks/data.json
-data.json
+*.json
+*.inp
+*.h5
+*.msg
+
+
