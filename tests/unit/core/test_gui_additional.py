@@ -31,7 +31,7 @@ def test_gui_data_basic_node():
     # The input value should be converted to a JSON‑serialisable form
     assert data.target_values == [42]
     # The input type should be string representation
-    assert data.target_types == ["<class 'str'>"]
+    assert data.target_types == ["str"]
     # Source values list last entry should be the node status
     assert data.source_values[-1] == "Done"
     # Not a group node

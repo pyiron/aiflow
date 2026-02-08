@@ -36,7 +36,8 @@ import os
 import pathlib
 import threading
 import time
-from typing import Optional, Union, List
+import typing
+from typing import Any, Union, get_origin, get_args, Optional, Union, List
 import pygments
 import warnings
 
@@ -126,13 +127,72 @@ def _to_jsonifyable(obj):
         return "NonPrimitive"
 
 
+def _simple_name(tp: Any) -> str:
+    if tp is None or tp is type(None):
+        return "None"
+    if tp is Any:
+        return "Any"
+    if isinstance(tp, type):
+        return tp.__name__
+    return str(tp)
+
+def type_to_str(tp: Any) -> str:
+    """Return a human‑readable representation for any annotation."""
+    origin = get_origin(tp)
+
+    # Union / Optional
+    if origin is Union:
+        args = get_args(tp)
+        # Optional[T] is Union[T, None]
+        non_none = [a for a in args if a is not type(None)]
+        if len(non_none) == 1 and len(args) != len(non_none):
+            return f"Optional[{type_to_str(non_none[0])}]"
+        return " | ".join(type_to_str(a) for a in args)
+
+    # Callable
+    if origin is typing.Callable:
+        arg_t, ret_t = get_args(tp)
+        if arg_t is ...:
+            args_str = "..."
+        else:
+            args_str = ", ".join(type_to_str(a) for a in arg_t)
+        return f"Callable[[{args_str}], {type_to_str(ret_t)}]"
+
+    # Literal
+    if origin is typing.Literal:
+        literals = ", ".join(repr(v) for v in get_args(tp))
+        return f"Literal[{literals}]"
+
+    # Simple containers (list, dict, tuple, set, frozenset)
+    simple = {list: "list", dict: "dict", tuple: "tuple",
+              set: "set", frozenset: "frozenset"}
+    if origin in simple:
+        name = simple[origin]
+        args = get_args(tp)
+        if origin is tuple and args == ((),):
+            return "tuple[()]"
+        if origin is tuple and len(args) == 2 and args[1] is ...:
+            return f"tuple[{type_to_str(args[0])}, ...]"
+        inner = ", ".join(type_to_str(a) for a in args)
+        return f"{name}[{inner}]"
+
+    # PEP‑585 generic where origin is not None (e.g. collections.abc.Sequence[int])
+    if origin is not None:
+        inner = ", ".join(type_to_str(a) for a in get_args(tp))
+        return f"{type_to_str(origin)}[{inner}]" if inner else type_to_str(origin)
+
+    # Fallback – concrete type or unknown object
+    return _simple_name(tp)
+    
+
 def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     """Create GuiData for a node, correctly flagging groups."""
     label = key
     if node is None:
         return GuiData(label=label)
 
-    port_types = [str(p.type) for p in node.inputs.values()]
+    port_types = [type_to_str(p.type) for p in node.inputs.values()]
+    
     port_values = [p.value for p in node.inputs.values()]
     target_values = [
         (_to_jsonifyable(v) if not isinstance(v, Node) else NotData)
