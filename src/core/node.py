@@ -5,39 +5,8 @@ Node and port-related classes for the graph system.
 import importlib
 import typing
 # Attempt to import pandas; if unavailable, provide a minimal stub to avoid import errors.
-try:
-    import pandas as pd
-except ImportError:  # pragma: no cover
-    class _DummyDataFrame(list):
-        """A minimal stand‑in for pandas.DataFrame used in the limited contexts of this project."""
+import pandas as pd
 
-        def __init__(self, data):
-            super().__init__(data)
-
-        def __repr__(self):
-            # Simple representation suitable for debugging and test output.
-            return f"_DummyDataFrame({list(self)})"
-
-        def _repr_html_(self):
-            # Return a string representation; the GUI does not rely on actual HTML rendering in tests.
-            return self.__repr__()
-
-        def to_dict(self, orient=None):
-            # Mimic pandas.DataFrame.to_dict(orient='records')
-            if orient == "records" or orient is None:
-                return list(self)
-            return {"data": list(self)}
-
-        def to_json(self, *args, **kwargs):
-            # Simple JSON‑like string representation.
-            import json
-
-            return json.dumps(list(self))
-
-    class _DummyPD:
-        DataFrame = _DummyDataFrame
-
-    pd = _DummyPD()
 NotData = "NotData"  # sentinel for ports without default
 
 def _resolve_type(type_spec):
@@ -60,7 +29,7 @@ def _resolve_type(type_spec):
         return eval(type_spec, {}, ns)
     except Exception:
         # Unable to resolve – return the original string so that further checks
-        # can decide to ignore type validation for unknown types.
+        # can decide to ignore type validation for unknown external types.
         return type_spec
 
 def _type_check(value, typ):
@@ -110,7 +79,7 @@ def get_node_from_path(import_path, log=None):
     ----------
     import_path : str
         Import path to the object. Can be a dotted path, a plain module name,
-        or a filesystem path to a Python file.
+        or a filesystem path to a .py file.
     log : optional
         Logger object with an ``append_stderr`` method; if ``None`` the error is printed.
 
@@ -265,7 +234,7 @@ class PortCollection:
         return iter(self.ports)
 
     def __len__(self):
-        """Return the number of ports in the collection."""
+        """Return the number of ports."""
         return len(self.ports)
 
     def __setattr__(self, name, value):
@@ -291,7 +260,7 @@ class PortCollection:
         """HTML representation for Jupyter notebooks: a DataFrame of ports."""
         data = {
             "label": [port.label for port in self.ports.values()],
-            "type": [str(port.type) if port.type else None for port in self.ports.values()],
+                "type": [port.type.__name__ if isinstance(port.type, type) else (str(port.type).replace('typing.', '') if port.type else None) for port in self.ports.values()],
             "value": [port.value for port in self.ports.values()],
             "default": [port.default for port in self.ports.values()],
             "ready": [port.ready for port in self.ports.values()],
@@ -343,7 +312,7 @@ class Node:
         - Stores the class import path.
         - Stores label and parent (as a label string if present).
         - Stores expanded flag.
-        - Stores non‑default input values that are JSON‑serialisable (excludes Node/Port objects).
+        - Stores non‑default input values that are JSON‑serialisable (excluding Node/Port objects).
         - Stores any extra ``state`` attribute.
         """
         node_state = {
@@ -390,7 +359,6 @@ class GroupNode(Node):
         self.subgraph = subgraph
         for node in subgraph.nodes.values():
             # Store a direct reference to the parent GroupNode for proper hierarchy handling.
-            # JSON‑serializable representations are handled elsewhere (e.g., in GUI and DataFrames).
             node.parent = self  # Propagate parent reference to children
 
 
@@ -627,6 +595,7 @@ def as_node_function(output_label=None):
 
         FunctionNodeClass.__name__ = func.__name__
         FunctionNodeClass.__doc__ = func.__doc__
+        FunctionNodeClass.node_type = "function_node"
         return FunctionNodeClass
 
     if callable(output_label):
@@ -635,3 +604,83 @@ def as_node_function(output_label=None):
         return actual_decorator(func)
     else:
         return actual_decorator
+
+
+# ---------------------------------------------------------------------------
+# Module-level decorator: as_inp_dataclass_node
+# ---------------------------------------------------------------------------
+#
+# This decorator converts a dataclass (or a class that will be turned into a dataclass)
+# into a graph node. It creates input ports for each dataclass field and a single
+# output port named 'output' that contains an instance of the dataclass.
+#
+from dataclasses import dataclass, fields, MISSING
+
+def as_inp_dataclass_node(cls):
+    """Convert a dataclass into a Node subclass with input ports for each field."""
+    if not hasattr(cls, '__dataclass_fields__'):
+        cls = dataclass(cls)
+
+    class DataclassNode(Node):
+        def __init__(self, *pos_args, label=None, **kwargs):
+            super().__init__(label or cls.__name__)
+
+            for field in fields(cls):
+                port_type = field.type if field.type is not MISSING else None
+                # Determine if the dataclass field has a default value
+                has_default = field.default is not MISSING
+                default = field.default if has_default else None
+                # Handle default_factory if present
+                if getattr(field, 'default_factory', MISSING) is not MISSING:  # type: ignore
+                    default = field.default_factory()
+                    has_default = True
+                self.add_input(field.name, port_type=port_type, default=default)
+                # Set ready flag for inputs that have a default value (mirrors FunctionNode behavior)
+                if has_default:
+                    self.inputs[field.name]._value = default
+                    self.inputs[field.name].ready = True
+                else:
+                    self.inputs[field.name]._value = NotData
+                    self.inputs[field.name].ready = False
+
+            self.add_output('output', port_type=cls)
+            # Store source code and module path for the dataclass, mirroring FunctionNode behavior
+            try:
+                self._source = inspect.getsource(cls)
+            except Exception:
+                self._source = None
+            if hasattr(cls, '__module__'):
+                self._module_path = f"{cls.__module__}.{cls.__name__}"
+            else:
+                self._module_path = cls.__name__
+
+            for arg_val, field in zip(pos_args, fields(cls)):
+                self.inputs[field.name].value = arg_val
+
+            for key, val in kwargs.items():
+                if key in self.inputs:
+                    self.inputs[key].value = val
+                else:
+                    raise ValueError(f'Input port "{key}" does not exist on node "{self.label}"')
+
+        def execute(self):
+            inputs = {}
+            for field in fields(cls):
+                port = self.inputs[field.name]
+                inputs[field.name] = port.value if port.ready else port.default
+
+            instance = cls(**inputs)
+            self.outputs['output'].set_value(instance)
+
+    DataclassNode.__name__ = cls.__name__
+    DataclassNode.__doc__ = cls.__doc__
+    DataclassNode.node_type = "inp_dataclass_node"
+    return DataclassNode
+
+
+# dummy, needs to be implemented
+def as_macro_node(x):
+    return x
+
+def as_out_dataclass_node(x):
+    return x

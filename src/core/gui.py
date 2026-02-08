@@ -139,6 +139,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         for v in port_values
     ]
     is_connected = [isinstance(v, (Port, Node)) for v in port_values]
+    # print("is_connected: ", label, is_connected, port_values)
     target_types = [
         "None" if (t == "builtins.NoneType") or connected else t
         for t, connected in zip(port_types, is_connected)
@@ -258,6 +259,13 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
                 gui_node.extent = "parent"
         if hasattr(v, "subgraph"):
             gui_node.style.backgroundColor = "rgba(255, 165, 0, 0.3)"
+        elif hasattr(v, "node_type"):    
+            if v.node_type == "out_dataclass_node":
+                # light purple
+                gui_node.style.backgroundColor = "rgba(200, 200, 255, 0.3)"
+            elif v.node_type == "inp_dataclass_node":
+                # light blue
+                gui_node.style.backgroundColor = "rgba(100, 100, 255, 0.3)"            
         rows.append(asdict(gui_node))
     return _NodesGUIResult(rows)
 
@@ -438,6 +446,8 @@ class GuiGraph:
             "edges": _edges_to_gui(self.graph),
         }
         w.mydata = json.dumps(data)
+        with open("data.json", "w") as f:
+            json.dump(data, f)
 
         time.sleep(self._sleep)  # wait to give the gui time to finalize the graph
 
@@ -528,15 +538,31 @@ class PyironFlowWidget:
         # Do not assign flow_widget to workflow_tree_widget to avoid interfering with node library container updates.
         # self.workflow_tree_widget.flow_widget = self
 
+        # Accordion widget containing the workflow and node libraries, output, and log tabs
         self.accordion_widget = widgets.Accordion(
             layout={"height": f"{gui_layout.flow_widget_height}px", "overflow": "auto"}
         )
         # Containers for accordion tabs
+        # Wrap ipytree.Tree widgets in Output containers
+        self._workflow_tree_output = widgets.Output()
+        with self._workflow_tree_output:
+            display(self.workflow_tree_widget.gui)
+
+        self._node_tree_output = widgets.Output()
+        with self._node_tree_output:
+            display(self.tree_widget.gui)
+
         self.workflow_container = widgets.VBox(
-            [self.workflow_tree_widget.search_box, self.workflow_tree_widget.gui]
+            [
+                self.workflow_tree_widget.search_box,
+                self._workflow_tree_output,
+            ]
         )
         self.node_container = widgets.VBox(
-            [self.tree_widget.search_box, self.tree_widget.gui]
+            [
+                self.tree_widget.search_box,
+                self._node_tree_output,
+            ]
         )
         # Output and Logging Info tabs are directly scrollable via their own layout.
         self.accordion_widget.children = [
@@ -551,8 +577,9 @@ class PyironFlowWidget:
             "Output",
             "Logging Info",
         ]
+
         self._counter = 0
-        # Immediately send graph data to the frontend to avoid an empty initial view.
+        # Immediately send graph data to the frontend.
         self.update_gui(export_data=True, sleep_time=0)
         self._selected_nodes = None
 
@@ -749,6 +776,8 @@ class PyironFlowWidget:
         time.sleep(sleep_time)
         if export_data:
             self.flow_widget.mydata = json.dumps(data)
+            with open("data.json", "w") as f:
+                json.dump(data, f)
 
         return data
 
@@ -774,6 +803,7 @@ class PyironFlowWidget:
         except Exception:
             node = None
 
+        print("add node: ", node, node_path, label)
         # -----------------------------------------------------------------
         # Fallback: try importing the module directly and retrieve the node
         # class/function using the provided label.
@@ -815,129 +845,15 @@ class PyironFlowWidget:
                 print(err_msg)
             return
 
-        # Track newly added nodes for positioning logic.
-        if not hasattr(self.graph, "_new_nodes"):
-            self.graph._new_nodes = set()
-        self.graph._new_nodes.add(label)
+        # # Track newly added nodes for positioning logic.
+        # if not hasattr(self.graph, "_new_nodes"):
+        #     self.graph._new_nodes = set()
+        # self.graph._new_nodes.add(label)
 
         # Refresh the GUI to display the new node.
         self.update_gui()
 
-        # -----------------------------------------------------------------
-        # If get_node_from_path returned None, attempt to import the module
-        # and retrieve the node class/function using the provided label.
-        # -----------------------------------------------------------------
-        if node is None:
-            try:
-                import importlib
-                # Import the module specified by node_path (e.g., "core.node")
-                module = importlib.import_module(node_path)
-                # Attempt to get the attribute with the given label (e.g., class/function name)
-                candidate = getattr(module, label, None)
-                if candidate is None:
-                    # As a fallback, try attribute name derived from label (capitalized)
-                    alt_name = label.capitalize()
-                    candidate = getattr(module, alt_name, None)
-                if candidate is None:
-                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'")
-                # Instantiate if it is a class; otherwise assume it is already a node instance.
-                node = candidate() if isinstance(candidate, type) else candidate
-                load_error = None
-            except Exception as e:
-                load_error = f"⚠ Failed to import node '{label}' from '{node_path}': {e}"
-                node = None
-
-        # -----------------------------------------------------------------
-        # Report any loading problems to the user.
-        # -----------------------------------------------------------------
-        if node is None:
-            msg = load_error or f"⚠ Unable to load node from path '{node_path}'. Verify the module and node name."
-            if hasattr(self, "log_widget"):
-                self.log_widget.append_stdout(msg + "\n")
-            else:
-                print(msg)
-            return
-
-        # -----------------------------------------------------------------
-        # At this point we have a Node instance. Attach the desired label
-        # and insert it into the graph, handling any errors gracefully.
-        # -----------------------------------------------------------------
-        try:
-            node.label = label
-            self.graph.add_node(node)
-        except Exception as e:
-            err_msg = f"⚠ Error adding node to graph: {e}"
-            if hasattr(self, "log_widget"):
-                self.log_widget.append_stdout(err_msg + "\n")
-            else:
-                print(err_msg)
-            return
-
-        # Track newly added nodes for positioning logic.
-        if not hasattr(self.graph, "_new_nodes"):
-            self.graph._new_nodes = set()
-        self.graph._new_nodes.add(label)
-
-        # Refresh the GUI to display the new node.
-        self.update_gui()
-
-        # -----------------------------------------------------------------
-        # If get_node_from_path returned None, attempt to import the module
-        # and retrieve the node class/function using the provided label.
-        # -----------------------------------------------------------------
-        if node is None:
-            try:
-                import importlib
-                # Import the module specified by node_path (e.g., "core.node")
-                module = importlib.import_module(node_path)
-                # Attempt to get the attribute with the given label (e.g., class/function name)
-                candidate = getattr(module, label, None)
-                if candidate is None:
-                    # As a fallback, try attribute name derived from label (capitalized)
-                    alt_name = label.capitalize()
-                    candidate = getattr(module, alt_name, None)
-                if candidate is None:
-                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'")
-                # Instantiate if it is a class; otherwise assume it is already a node instance.
-                node = candidate() if isinstance(candidate, type) else candidate
-                load_error = None
-            except Exception as e:
-                load_error = f"⚠ Failed to import node '{label}' from '{node_path}': {e}"
-                node = None
-
-        # -----------------------------------------------------------------
-        # Report any loading problems to the user.
-        # -----------------------------------------------------------------
-        if node is None:
-            msg = load_error or f"⚠ Unable to load node from path '{node_path}'. Verify the module and node name."
-            if hasattr(self, "log_widget"):
-                self.log_widget.append_stdout(msg + "\n")
-            else:
-                print(msg)
-            return
-
-        # -----------------------------------------------------------------
-        # At this point we have a Node instance. Attach the desired label
-        # and insert it into the graph, handling any errors gracefully.
-        # -----------------------------------------------------------------
-        try:
-            node.label = label
-            self.graph.add_node(node)
-        except Exception as e:
-            err_msg = f"⚠ Error adding node to graph: {e}"
-            if hasattr(self, "log_widget"):
-                self.log_widget.append_stdout(err_msg + "\n")
-            else:
-                print(err_msg)
-            return
-
-        # Track newly added nodes for positioning logic.
-        if not hasattr(self.graph, "_new_nodes"):
-            self.graph._new_nodes = set()
-        self.graph._new_nodes.add(label)
-
-        # Refresh the GUI to display the new node.
-        self.update_gui()
+        
 
 
 ############################################################################################################
@@ -1045,6 +961,8 @@ class PyironFlow:
                 self.h_scroll,
             ]
         )
+        # Ensure the VBox has a layout object (override with a minimal Layout stub)
+        self.gui.layout = widgets.Layout()
         # Ensure layout widths are correctly applied at initialization
         self.update_width({"new": self.h_scroll.value})
         # Explicitly set the tab widget to full width to guarantee correct initial layout
@@ -1120,6 +1038,9 @@ class PyironFlow:
         children = list(self.tab_widget.children)
         del children[index]
         self.tab_widget.children = tuple(children)
+
+        # Reset titles list to avoid duplicate '+' entries
+        self.tab_widget.titles = []
 
         # Re‑assign titles for all remaining workflow tabs
         for i, wf in enumerate(self.wf_widgets):

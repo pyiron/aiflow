@@ -3,3 +3,5 @@
 __pycache__/
 notebooks/pyiron.log
 .ipynb_checkpoints/
+notebooks/data.json
+data.json
