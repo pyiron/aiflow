@@ -47,7 +47,9 @@ def _type_check(value, typ):
         if isinstance(resolved, str):
             return True
         typ = resolved
-    # Direct type
+    # Direct type (with special handling for Node subclasses that wrap a dataclass)
+    if isinstance(typ, type) and issubclass(typ, Node) and hasattr(typ, "_original_dataclass"):
+        typ = typ._original_dataclass
     if isinstance(typ, type):
         # Allow integers where float is expected
         if typ is float and isinstance(value, (int, float)):
@@ -86,7 +88,7 @@ def get_node_from_path(import_path, log=None):
     Returns
     -------
     object or None
-        The imported object, or ``None`` if the import fails.
+        The object may be a node instance, a module, or ``None`` if import fails.
     """
     import os
     import importlib.util
@@ -121,14 +123,10 @@ def get_node_from_path(import_path, log=None):
         if module_path:  # dotted path, import module then get attribute
             module = importlib.import_module(module_path)
             node = getattr(module, attr_name)()
-            return node # return node instance
-            # ai_node = as_node_function(node.outputs.keys())(node._func)()
-            # return ai_node
-            # return getattr(module, attr_name)
+            return node  # return node instance
         else:  # simple module name, return the module itself
             return importlib.import_module(attr_name)
     except Exception as e:
-        # handle import or attribute errors
         if log is None:
             print(f"Error importing '{import_path}': {e}")
         else:
@@ -287,14 +285,14 @@ class Node:
         """Add an input port to the node with optional type, default, and value."""
         if name in self.inputs.ports:
             raise ValueError(f"Input port '{name}' already exists in node '{self.label}'")
-        # Keep the original port_type (may be a string). Type resolution is performed lazily during value checks.
+        # Keep the original port_type (may be a string). Type resolution is performed lazily during type checks.
         self.inputs.add(name, port_type, default, value)
 
     def add_output(self, name: str, port_type: type = None, default=None, value=None):
         """Add an output port to the node with optional type, default, and value."""
         if name in self.outputs.ports:
             raise ValueError(f"Output port '{name}' already exists in node '{self.label}'")
-        # Keep the original port_type (may be a string). Type resolution is performed lazily during value checks.
+        # Keep the original port_type (may be a string). Type resolution is performed lazily during type checks.
         self.outputs.add(name, port_type, default, value)
 
     def execute(self):
@@ -348,11 +346,7 @@ class Node:
 
 class GroupNode(Node):
 
-    """Special node representing a grouped subgraph with parent propagation.
-
-    Automatically sets parent reference for all contained nodes during initialization
-    and restores grandparent reference during ungroup operations.
-    """
+    """Special node representing a grouped subgraph with parent propagation."""
 
     def __init__(self, label: str, subgraph: 'Graph', parent=None):
         super().__init__(label, parent)
@@ -367,10 +361,7 @@ import ast
 import textwrap
 
 class FunctionNode(Node):
-    """Node that wraps Python functions with hierarchical awareness.
-
-    Maintains parent reference through execution pipeline.
-    """
+    """Node that wraps Python functions with hierarchical awareness."""
 
     def __init__(self, func, output_labels=None, name=None, parent=None):
         super().__init__(name or func.__name__, parent)
@@ -378,8 +369,7 @@ class FunctionNode(Node):
         self._setup_ports(output_labels)
 
     def _setup_ports(self, output_labels):
-        """Configure input and output ports based on function signature and return statement."""
-        # Setup input ports from function parameters
+        """Configure input and output ports based on function signature."""
         sig = inspect.signature(self.func)
         for name, param in sig.parameters.items():
             port_type = param.annotation if param.annotation != inspect.Parameter.empty else None
@@ -391,13 +381,11 @@ class FunctionNode(Node):
                 port._value = default
                 port.ready = True
             else:
-                # No default value; use NotData sentinel and mark not ready
                 self.add_input(name, port_type=port_type)
                 port = self.inputs[name]
                 port._value = NotData
                 port.ready = False
 
-        # Setup output ports
         return_type = sig.return_annotation
         if return_type == inspect.Parameter.empty:
             return_type = None
@@ -428,22 +416,18 @@ class FunctionNode(Node):
                         return [node.value.id]
             return None
         except (OSError, TypeError, SyntaxError):
-            # Source unavailable (e.g., dynamically created functions)
             return None
 
     def execute(self):
         """Execute the wrapped function and set output values."""
-        # Gather input values
         inputs = {}
         for name, port in self.inputs.ports.items():
             if not port.ready and port.default is None:
                 raise ValueError(f"Input '{name}' is not ready and has no default")
             inputs[name] = port.value if port.ready else port.default
 
-        # Execute function
         result = self.func(**inputs)
 
-        # Set output values
         output_ports = list(self.outputs.ports.values())
         if len(output_ports) == 1:
             output_ports[0].set_value(result)
@@ -455,47 +439,9 @@ class FunctionNode(Node):
 
 
 def as_node_function(output_label=None):
-    """Decorator that converts a function into a node definition.
+    """Decorator that converts a function into a node definition."""
 
-    This decorator analyzes the function's signature and return statement to automatically
-    configure input and output ports for the node.
-
-    Args:
-        output_label: Optional name(s) for output port(s). Required when:
-                      - The return statement contains expressions (e.g., `return a + b`)
-                      - Working with dynamically created functions (e.g., via `exec`)
-                      - For multi-output functions where explicit naming is preferred
-
-    Returns:
-        A FunctionNode subclass that can be instantiated to create executable graph nodes.
-
-    Example:
-        # Basic usage with inferred output name from variable
-        @as_node_function
-        def square(x: float) -> float:
-            result = x * x
-            return result  # Creates output port named 'result'
-
-        # Multi-output with automatic naming from return variables
-        @as_node_function
-        def calculate(a: int, b: int):
-            sum_val = a + b
-            prod = a * b
-            return sum_val, prod  # Creates outputs 'sum_val' and 'prod'
-
-        # Multi-output with explicit labels (required for expression returns)
-        @as_node_function(output_label=["sum", "product"])
-        def calc(a, b):
-            return a + b, a * b  # Expressions require explicit labels
-
-        # Dynamic function requires explicit output labels
-        func_str = "def dynamic(x): return x**2, x**3"
-        namespace = {}
-        exec(func_str, namespace)
-        DynamicNode = as_node_function(output_label=["square", "cube"])(namespace['dynamic'])
-    """
     def actual_decorator(func):
-        # Infer output labels if not provided
         inferred_output = None
         if output_label is None:
             try:
@@ -510,7 +456,7 @@ def as_node_function(output_label=None):
                             inferred_output = [node.value.id]
                         break
             except (OSError, TypeError, SyntaxError):
-                pass  # Source unavailable (e.g., dynamic functions)
+                pass
 
         final_output = inferred_output if inferred_output is not None else output_label
 
@@ -519,48 +465,25 @@ def as_node_function(output_label=None):
 
         class FunctionNodeClass(FunctionNode):
             def __init__(self, *pos_args, label=None, **kwargs):
-                """
-                * `*pos_args` – positional arguments that map to the function's
-                  input parameters in declaration order.
-                * `label` – optional node label. Use this to set a custom label for the node.
-                * `**kwargs` – keyword arguments for the node's input ports.
-                """
-
-                # Initialise the node (creates ports). The node label defaults to the
-                # function name unless a custom ``label`` is provided.
-                # Determine effective label: if a ``label`` is given use it,
-                # otherwise fall back to a ``name=`` keyword (for backward compatibility)
-                # when the node does NOT have an input port called ``name``.
                 effective_label = label
                 if effective_label is None and "name" in kwargs:
-                    # Defer check until after ports are created.
                     pass
 
                 super().__init__(func, output_labels=final_output, name=effective_label)
 
-                # Store the full source code of the original function, including its @as_node_function decorator
                 try:
                     self._source = inspect.getsource(func)
                 except (OSError, TypeError):
                     self._source = None
-                # Store the module path for serialization.
-                # For dynamically created functions (e.g., via exec), __module__ may be None.
-                # In that case, store only the function name; reconstruction will rely on the function name.
                 if func.__module__:
                     self._module_path = f"{func.__module__}.{func.__name__}"
                 else:
                     self._module_path = func.__name__
 
-                # After initialization, if the label is still not set and a ``name`` kwarg
-                # was supplied (and there is no input port named ``name``), use it as the node label.
                 if label is None and "name" in kwargs and "name" not in self.inputs:
                     self.label = kwargs.pop("name")
 
-                # -----------------------------------------------------------------
-                # 1️⃣  Positional‑argument handling
-                # -----------------------------------------------------------------
                 sig = inspect.signature(func)
-                # Only consider parameters that can be supplied positionally.
                 param_names = [
                     p.name
                     for p in sig.parameters.values()
@@ -570,18 +493,8 @@ def as_node_function(output_label=None):
 
                 for arg_val, param_name in zip(pos_args, param_names):
                     if param_name in self.inputs:
-                        # Assign the positional argument to the corresponding input port.
-                        self.inputs[param_name].value = arg_val  # triggers type‑check & ready flag
+                        self.inputs[param_name].value = arg_val
 
-                # -----------------------------------------------------------------
-                # 2️⃣  Keyword‑argument handling for the *node label*
-                # -----------------------------------------------------------------
-                # No special handling needed – ``label`` is already used for the node label.
-                # Any keyword argument that matches an input port name is assigned below.
-
-                # -----------------------------------------------------------------
-                # 3️⃣  Remaining keyword arguments map to input ports
-                # -----------------------------------------------------------------
                 for key, val in kwargs.items():
                     if key in self.inputs:
                         port = self.inputs[key]
@@ -627,15 +540,12 @@ def as_inp_dataclass_node(cls):
 
             for field in fields(cls):
                 port_type = field.type if field.type is not MISSING else None
-                # Determine if the dataclass field has a default value
                 has_default = field.default is not MISSING
                 default = field.default if has_default else None
-                # Handle default_factory if present
                 if getattr(field, 'default_factory', MISSING) is not MISSING:  # type: ignore
                     default = field.default_factory()
                     has_default = True
                 self.add_input(field.name, port_type=port_type, default=default)
-                # Set ready flag for inputs that have a default value (mirrors FunctionNode behavior)
                 if has_default:
                     self.inputs[field.name]._value = default
                     self.inputs[field.name].ready = True
@@ -644,7 +554,6 @@ def as_inp_dataclass_node(cls):
                     self.inputs[field.name].ready = False
 
             self.add_output('output', port_type=cls)
-            # Store source code and module path for the dataclass, mirroring FunctionNode behavior
             try:
                 self._source = inspect.getsource(cls)
             except Exception:
@@ -676,92 +585,3 @@ def as_inp_dataclass_node(cls):
     DataclassNode.__doc__ = cls.__doc__
     DataclassNode.node_type = "inp_dataclass_node"
     return DataclassNode
-
-
-# dummy, needs to be implemented
-def as_macro_node(x):
-    return x
-
-def as_out_dataclass_node(cls):
-    """Convert a dataclass into a Node subclass that takes an instance of the
-    dataclass as input and provides an output port for each field.
-
-    This decorator creates a node with:
-    * One input port named ``input`` (type = the dataclass) that must be
-      supplied before execution.
-    * One output port per dataclass field, preserving type annotations
-      when they are available.
-
-    Example:
-        @dataclass
-        class Point:
-            x: float
-            y: float = 0.0
-
-        PointNode = as_out_dataclass_node(Point)
-
-        # The node expects a ``Point`` instance as input and produces two
-        # output ports ``x`` and ``y`` containing the respective field values.
-    """
-    if not hasattr(cls, '__dataclass_fields__'):
-        # Allow passing a regular class that can be turned into a dataclass.
-        cls = dataclass(cls)
-
-    from dataclasses import fields, MISSING
-
-    class DataclassOutNode(Node):
-        def __init__(self, *pos_args, label=None, **kwargs):
-            super().__init__(label or cls.__name__)
-
-            # Single input port that receives the dataclass instance.
-            self.add_input('input', port_type=cls)
-
-            # Output ports for each field.
-            for field in fields(cls):
-                port_type = field.type if field.type is not MISSING else None
-                self.add_output(field.name, port_type=port_type)
-
-            # Store source code and module path for serialization,
-            # mirroring the behaviour of ``as_inp_dataclass_node``.
-            try:
-                self._source = inspect.getsource(cls)
-            except Exception:
-                self._source = None
-            if hasattr(cls, '__module__'):
-                self._module_path = f"{cls.__module__}.{cls.__name__}"
-            else:
-                self._module_path = cls.__name__
-
-            # Handle optional positional / keyword arguments for the input.
-            # ``pos_args`` – treat the first positional argument as the dataclass instance.
-            if pos_args:
-                self.inputs['input'].value = pos_args[0]
-
-            # ``kwargs`` – allow an explicit ``input=`` keyword.
-            if 'input' in kwargs:
-                self.inputs['input'].value = kwargs.pop('input')
-
-            # Any remaining kwargs are unexpected.
-            if kwargs:
-                unexpected = ', '.join(kwargs.keys())
-                raise ValueError(f'Unexpected keyword arguments for node \"{self.label}\": {unexpected}')
-
-        def execute(self):
-            # Ensure the input is ready.
-            inp_port = self.inputs['input']
-            if not inp_port.ready:
-                raise ValueError(f'Input port \"input\" is not ready on node \"{self.label}\"')
-
-            instance = inp_port.value
-            if not isinstance(instance, cls):
-                raise TypeError(f'Expected instance of {cls.__name__}, got {type(instance)}')
-
-            # Set each output port to the corresponding field value.
-            for field in fields(cls):
-                value = getattr(instance, field.name)
-                self.outputs[field.name].set_value(value)
-
-    DataclassOutNode.__name__ = cls.__name__
-    DataclassOutNode.__doc__ = cls.__doc__
-    DataclassOutNode.node_type = "out_dataclass_node"
-    return DataclassOutNode
