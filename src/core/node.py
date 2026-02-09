@@ -4,6 +4,7 @@ Node and port-related classes for the graph system.
 
 import importlib
 import typing
+from pydoc import locate
 # Attempt to import pandas; if unavailable, provide a minimal stub to avoid import errors.
 import pandas as pd
 
@@ -135,6 +136,31 @@ def get_node_from_path(import_path, log=None):
 
 
 class Port:
+    # Postfix used to identify node class names when stored as strings.
+    NODE_CLASS_NAME_POSTFIX = "_Node"
+    
+    def type_hint(self, v):
+        """Resolve a stored value according to the port's type hint.
+
+        This method is used during deserialization of node outputs. It handles:
+        * ``NoneType`` values.
+        * Node dataclass reconstruction when the stored type ends with the
+          ``NODE_CLASS_NAME_POSTFIX``.
+        * Evaluation of simple builtin types.
+        """
+        if self.type is None:
+            # No type information; return the value unchanged
+            return v
+        if isinstance(self.type, str):
+            if self.type == "builtins.NoneType":
+                # let the deserializer handle NoneType
+                return v
+            if self.type.endswith(self.NODE_CLASS_NAME_POSTFIX):
+                my_type = self.type.replace(self.NODE_CLASS_NAME_POSTFIX, "")
+                Cls = locate(my_type)
+                return Cls().dataclass(**v["__getstate__"])
+            return eval(self.type)(v)
+        return self.type(v)
     """Represents a node port with value, type, default, and ready state."""
 
     def __init__(self, label: str, node, port_type: type = None, default=None, value=None):

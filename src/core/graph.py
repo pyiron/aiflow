@@ -648,7 +648,7 @@ class Graph:
                     raise ValueError(
                         f"Node '{node.label}' has unready input port '{port.label}'"
                     )
-            node.execute()
+            node.run()
 
             for edge in self.edges:
                 if edge.source == node.label:
