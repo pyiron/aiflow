@@ -310,10 +310,152 @@ class Node:
         """Execute the node's logic. Must be implemented by concrete node subclasses."""
         raise NotImplementedError("Subclasses must implement execute()")
 
-    def run(self):
+    def run(self, db=None):
+        """
+        Execute the node, handling optional restoration and storage of outputs.
+
+        Parameters
+        ----------
+        db : optional
+            Database connection object for storing node results. If ``None`` the
+            node outputs are stored via ``store_node_outputs``; otherwise
+            ``store_node_in_database`` is used.
+
+        Returns
+        -------
+        The node's output value(s). Returns a single value if there is only one
+        output port, otherwise returns a tuple of output values.
+        """
+        # Lazy imports to avoid hard dependencies at module import time.
+        import getpass
+        from datetime import datetime
+
+        # Attempt to import the database API. Fall back gracefully if unavailable.
+        try:
+            import pyiron_database as pyiron_database
+        except ImportError:
+            try:
+                import pyiron_core.pyiron_database.api as pyiron_database
+            except ImportError:
+                pyiron_database = None  # Database functionality will be disabled.
+
+        # ------------------------------------------------------------------
+        # Attempt to restore stored outputs when a ``store`` input is present.
+        # ------------------------------------------------------------------
+        if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
+            restored = False
+            if pyiron_database and hasattr(pyiron_database, "restore_node_outputs"):
+                try:
+                    restored = pyiron_database.restore_node_outputs(self)
+                    print("restored node")
+                except FileNotFoundError:
+                    print("No stored data found for node: ", self.label)
+                except Exception as e:
+                    print("Error restoring node outputs: ", e)
+                    # Try a second restoration attempt as in legacy code.
+                    restored = pyiron_database.restore_node_outputs(self)
+
+            if restored:
+                # ``self.outputs`` now contains the restored data.
+                # Return it in the same shape as normal execution.
+                if len(self.outputs.ports) == 1:
+                    first_port = next(iter(self.outputs.ports.values()))
+                    return first_port.value
+                else:
+                    return tuple(port.value for port in self.outputs.ports.values())
+
+        # ------------------------------------------------------------------
+        # Normal execution path – run the node logic and record metadata.
+        # ------------------------------------------------------------------
+        self._start_time = datetime.now()
         self.execute()
+
         outputs = list(self.outputs.values())
-        return outputs[0].value if len(outputs) == 1 else tuple(p.value for p in outputs)
+        out = outputs[0].value if len(outputs) == 1 else tuple(p.value for p in outputs)
+
+        self._execution_time = (datetime.now() - self._start_time).total_seconds()
+        self._user = getpass.getuser()
+
+        # ------------------------------------------------------------------
+        # Store outputs if requested.
+        # ------------------------------------------------------------------
+        print("store: ", "store" in self.inputs.ports)
+        if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
+            if pyiron_database:
+                if db is not None:
+                    if hasattr(pyiron_database, "store_node_in_database"):
+                        pyiron_database.store_node_in_database(
+                            db,
+                            self,
+                            store_outputs=True,
+                            store_input_nodes_recursively=True,
+                        )
+                else:
+                    if hasattr(pyiron_database, "store_node_outputs"):
+                        pyiron_database.store_node_outputs(self)
+                        print("stored node output")
+
+        return out
+
+    def _get_value(self, inp_port, inp_type):
+        """
+        Resolve the actual value that will be passed to the wrapped function.
+        If the value is a Node (or a Port that points to a Node) we also
+        compute and store a hash on that node.
+        """
+        # ------------------------------------------------------------------
+        # Resolve the raw value (Node, Port, Data, or plain literal)
+        # ------------------------------------------------------------------
+        if isinstance(inp_port, Node):
+            # The caller explicitly passed a Node object.
+            if inp_type == "Node":
+                val = inp_port.copy()          # we work on a copy (closure semantics)
+            else:
+                # The node is used for its *output* value.
+                val = inp_port.outputs.data["value"][0]
+
+        elif isinstance(inp_port, Port):
+            # The caller passed a Port that belongs to some node.
+            if inp_type == "Node":
+                # Same “closure” case – we need a copy of the *owner* node.
+                val = inp_port.node.copy()
+            else:
+                val = inp_port.value
+
+        elif isinstance(inp_port, Data):
+            # Rare case – the whole Data object is used as an argument.
+            # Preserve original behaviour.
+            print("from Data (self)")
+            val = inp_port.data["node"][0]
+
+        else:
+            # Plain literal (int, float, str, …)
+            val = inp_port
+
+        # ------------------------------------------------------------------
+        # If the resolved value is a Node, compute its hash and store it.
+        # ------------------------------------------------------------------
+        if isinstance(val, Node):
+            try:
+                # Lazy import to avoid hard dependency on pyiron_database at module load time.
+                try:
+                    import pyiron_database as pyiron_database
+                except ImportError:
+                    try:
+                        import pyiron_core.pyiron_database.api as pyiron_database
+                    except ImportError:
+                        pyiron_database = None
+                if pyiron_database:
+                    hash_val = pyiron_database.get_hash(val)
+                else:
+                    hash_val = None
+            except Exception as exc:          # pragma: no cover – defensive
+                print("Error getting hash for node:", getattr(val, "label", None), exc)
+                hash_val = None
+            # Store the hash on the node instance for later use by the DB layer.
+            val._hash_parent = hash_val
+
+        return val
 
     def __getstate__(self):
         """
