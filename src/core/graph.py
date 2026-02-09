@@ -633,16 +633,36 @@ class Graph:
     def run(self):
         """Execute the full graph in topological order."""
         for node in self.topological_sort():
+            # --------------------------------------------------------------
+            # Pre‑execution wiring: connect inputs from source nodes / ports.
+            # Handles the special "self" sourceHandle which should pass the
+            # source node itself when the target input expects a Node.
+            # --------------------------------------------------------------
             for edge in self.edges:
                 if edge.target == node.label:
                     src_node = self.nodes.get(edge.source)
                     if src_node is None:
                         continue
-                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
                     tgt_port = node.inputs.ports.get(edge.targetHandle)
+                    if edge.sourceHandle == "self":
+                        # Pass the source node itself if the target expects a Node.
+                        expected_type = tgt_port.type
+                        # Resolve string type names if needed.
+                        if isinstance(expected_type, str):
+                            try:
+                                from .node import _resolve_type
+                                expected_type = _resolve_type(expected_type)
+                            except Exception:
+                                expected_type = None
+                        if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                            tgt_port.value = src_node
+                            tgt_port.ready = True
+                        continue
+                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
                     if src_port is not None:
                         tgt_port.set_value(src_port.value)
 
+            # Ensure all inputs are ready before executing the node.
             for port in node.inputs.ports.values():
                 if not port.ready:
                     raise ValueError(
@@ -650,10 +670,27 @@ class Graph:
                     )
             node.run()
 
+            # --------------------------------------------------------------
+            # Post‑execution propagation: copy outputs to downstream inputs.
+            # Handles the special "self" sourceHandle analogously.
+            # --------------------------------------------------------------
             for edge in self.edges:
                 if edge.source == node.label:
                     target_node = self.nodes[edge.target]
                     target_port = target_node.inputs.ports[edge.targetHandle]
+                    if edge.sourceHandle == "self":
+                        # Target expects a Node; assign the source node itself.
+                        expected_type = target_port.type
+                        if isinstance(expected_type, str):
+                            try:
+                                from .node import _resolve_type
+                                expected_type = _resolve_type(expected_type)
+                            except Exception:
+                                expected_type = None
+                        if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                            target_port.value = node
+                            target_port.ready = True
+                        continue
                     source_port = node.outputs.ports[edge.sourceHandle]
                     target_port.set_value(source_port.value)
 

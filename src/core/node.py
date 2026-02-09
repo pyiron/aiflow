@@ -423,6 +423,52 @@ class Node:
 
         return out
 
+    def __call__(self, *args, **kwargs):
+        """
+        Make a Node callable, enabling functional‑style usage.
+
+        Positional arguments are assigned to input ports in the order they
+        were defined. Keyword arguments are matched by name.
+        The node is then executed via ``run()`` and the raw output(s) are
+        returned.
+        """
+        # Map positional arguments to input ports
+        input_names = list(self.inputs.ports.keys())
+        if len(args) > len(input_names):
+            raise TypeError(
+                f"{self.__class__.__name__} takes at most {len(input_names)} positional arguments "
+                f"({len(args)} given)"
+            )
+        for name, value in zip(input_names, args):
+            self.inputs[name].value = value
+
+        # Map keyword arguments
+        for key, value in kwargs.items():
+            if key not in self.inputs:
+                raise TypeError(f"Unexpected keyword argument '{key}'")
+            self.inputs[key].value = value
+
+        # Execute the node and return its output
+        return self.run()
+
+    # ----------------------------------------------------------------------
+    # Example rewrite of the user's loop_until node using the new __call__
+    # ----------------------------------------------------------------------
+    # @as_node_function
+    # def loop_until(recursive_function: Node, max_steps: int = 10):
+    #     """
+    #     Functional‑style loop that repeatedly calls ``recursive_function`` until
+    #     a break condition is met or ``max_steps`` is reached.
+    #     """
+    #     x = (recursive_function.inputs.x.value
+    #          if "x" in recursive_function.inputs else None)
+    #     for i in range(max_steps):
+    #         x, break_condition = recursive_function(x)  # now callable
+    #         print("loop:", i, x, break_condition)
+    #         if break_condition:
+    #             break
+    #     return x
+
     def _get_value(self, inp_port, inp_type):
         """
         Resolve the actual value that will be passed to the wrapped function.
