@@ -99,7 +99,12 @@ class Workflow:
         """Determine if input expects a Node reference rather than value."""
         for port_label, port in node.inputs.ports.items():
             if port_label == input_label:
-                return port.type == "Node"
+                # Accept both string hint "Node" and actual Node class (or subclass)
+                if isinstance(port.type, str):
+                    return port.type == "Node"
+                if isinstance(port.type, type) and issubclass(port.type, Node):
+                    return True
+                return False
         raise ValueError(f"Input label '{input_label}' not found for node '{node.label}'")
     
     def run(self):

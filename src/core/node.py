@@ -244,6 +244,8 @@ class PortCollection:
 
     def add(self, name: str, port_type: type = None, default=None, value=None):
         """Add a new port to the collection with optional type, default, and value."""
+        if name == "self":
+            raise ValueError("Invalid port name!")
         self.ports[name] = Port(name, self.node, port_type, default, value)
 
     def __getattr__(self, name: str) -> Port:
@@ -658,7 +660,7 @@ class FunctionNode(Node):
             output_ports[0].set_value(result)
         else:
             if not isinstance(result, tuple) or len(result) != len(output_ports):
-                raise ValueError(f"Function returned {type(result)}, expected tuple of length {len(output_ports)}")
+                raise ValueError(f"Function returned {type(result)}, expected tuple of length {len(output_ports)} {self.label} {self.outputs.keys()} {result}")
             for port, value in zip(output_ports, result):
                 port.set_value(value)
 

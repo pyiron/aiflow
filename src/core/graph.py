@@ -184,9 +184,10 @@ class Graph:
                 src_node = self.nodes[edge.source]
                 # Only validate the handle if the node actually defines output ports
                 if src_node.outputs.ports and edge.sourceHandle not in src_node.outputs:
-                    raise ValueError(
-                        f"Source handle '{edge.sourceHandle}' not in outputs of '{edge.source}'"
-                    )
+                    if edge.sourceHandle != "self":
+                        raise ValueError(
+                            f"Source handle '{edge.sourceHandle}' not in outputs of '{edge.source}'"
+                        )
             # Validate target node existence and port if node present
             if edge.target in self.nodes:
                 tgt_node = self.nodes[edge.target]
@@ -218,14 +219,20 @@ class Graph:
         src_node = self.nodes.get(edge.source)
         tgt_node = self.nodes.get(edge.target)
         if src_node and tgt_node:
-            src_port = src_node.outputs.ports.get(edge.sourceHandle)
             tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-            if src_port and tgt_port:
-                # Store a direct reference to the source port on the target input.
-                tgt_port._value = src_port
-                tgt_port.ready = True
-                # Record connection metadata used by node_to_jsongroup
-                tgt_port.connections = [SimpleNamespace(owner=src_node, label=edge.sourceHandle)]
+            if edge.sourceHandle == "self":
+                # Connect the whole source node to the target input.
+                if tgt_port:
+                    tgt_port._value = src_node
+                    tgt_port.ready = True
+            else:
+                src_port = src_node.outputs.ports.get(edge.sourceHandle)
+                if src_port and tgt_port:
+                    # Store a direct reference to the source port on the target input.
+                    tgt_port._value = src_port
+                    tgt_port.ready = True
+                    # Record connection metadata used by node_to_jsongroup
+                    tgt_port.connections = [SimpleNamespace(owner=src_node, label=edge.sourceHandle)]
 
     def group_nodes(self, node_names: list, group_name: str = None) -> GroupNode:
         """Group selected nodes into a new GroupNode, filtering out child nodes of
@@ -662,12 +669,30 @@ class Graph:
                     if src_port is not None:
                         tgt_port.set_value(src_port.value)
 
-            # Ensure all inputs are ready before executing the node.
+            # Ensure all required inputs are ready before executing the node.
+            # Node-type inputs (type hint is a subclass of Node) are considered optional;
+            # they may remain unready if not connected, as they often represent references
+            # to other nodes rather than data required for execution.
             for port in node.inputs.ports.values():
-                if not port.ready:
-                    raise ValueError(
-                        f"Node '{node.label}' has unready input port '{port.label}'"
-                    )
+                if port.ready:
+                    continue
+                # Resolve string type hints if necessary.
+                expected_type = port.type
+                # Direct match with the Node class.
+                if expected_type is Node:
+                    continue
+                if isinstance(expected_type, str):
+                    try:
+                        from .node import _resolve_type
+                        expected_type = _resolve_type(expected_type)
+                    except Exception:
+                        expected_type = None
+                # If the expected type is a Node subclass, skip readiness check.
+                if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                    continue
+                raise ValueError(
+                    f"Node '{node.label}' has unready input port '{port.label}'"
+                )
             node.run()
 
             # --------------------------------------------------------------
@@ -716,7 +741,8 @@ class Graph:
             if tgt_node is None:
                 errors.append(f"Edge target node '{edge.target}' does not exist")
                 continue
-            if src_node.outputs.ports and edge.sourceHandle not in src_node.outputs:
+            # Allow "self" as a valid source handle (passes the whole node).
+            if src_node.outputs.ports and edge.sourceHandle not in src_node.outputs and edge.sourceHandle != "self":
                 errors.append(
                     f"Edge source handle '{edge.sourceHandle}' not found in outputs of node '{edge.source}'"
                 )
@@ -743,7 +769,7 @@ class Graph:
                     added_edges.add(key)
         sub.run()
         target = sub.nodes[node_name]
-        return {p.label: p.value for p in target.outputs.ports.values()}
+        return {p.label: p.value for p in target.outputs.ports.values() if p.label != "self"}
 
     def _get_dependency_subgraph(self, node_name: str) -> set:
         """Return the set of all ancestor nodes needed for a given node."""
@@ -897,7 +923,7 @@ class Graph:
             tgt_label = edge_dict["target"]
             tgt_handle = edge_dict["targetHandle"]
             src_node = self.nodes.get(src_label)
-            if src_node is not None and src_handle not in src_node.outputs:
+            if src_node is not None and src_handle not in src_node.outputs and src_handle != "self":
                 src_node.outputs.add(src_handle)
             tgt_node = self.nodes.get(tgt_label)
             if tgt_node is not None and tgt_handle not in tgt_node.inputs:
@@ -938,11 +964,18 @@ class Graph:
             src_node = self.nodes.get(edge.source)
             tgt_node = self.nodes.get(edge.target)
             if src_node and tgt_node:
-                src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-                if src_port and tgt_port:
-                    tgt_port._value = src_port
-                    tgt_port.ready = True
+                if edge.sourceHandle == "self":
+                    # Connect the whole source node to the target input port.
+                    tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
+                    if tgt_port:
+                        tgt_port._value = src_node
+                        tgt_port.ready = True
+                else:
+                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
+                    tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
+                    if src_port and tgt_port:
+                        tgt_port._value = src_port
+                        tgt_port.ready = True
 
         # Ensure that all nodes, including those nested inside collapsed GroupNodes,
         # are present in the top‑level ``self.nodes`` dictionary.
@@ -950,7 +983,6 @@ class Graph:
             if isinstance(node, GroupNode):
                 for child_label, child_node in node.subgraph.nodes.items():
                     self.nodes[child_label] = child_node
-
     def save(self, path: str) -> None:
         """Save the graph to a JSON file.
 
