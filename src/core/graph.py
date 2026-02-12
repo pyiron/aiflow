@@ -773,7 +773,8 @@ class Graph:
         return {p.label: p.value for p in target.outputs.ports.values() if p.label != "self"}
 
     def _get_dependency_subgraph(self, node_name: str) -> set:
-        """Return the set of all ancestor nodes needed for a given node."""
+        """Return the set of all ancestor nodes needed for a given node,
+        excluding ancestors that are connected via a sourceHandle of "self"."""
         visited = set()
         stack = [node_name]
         while stack:
@@ -781,7 +782,8 @@ class Graph:
             if cur not in visited:
                 visited.add(cur)
                 for edge in self.edges:
-                    if edge.target == cur:
+                    # Only follow edges that provide data (i.e., not "self")
+                    if edge.target == cur and edge.sourceHandle != "self":
                         stack.append(edge.source)
         return visited
 
