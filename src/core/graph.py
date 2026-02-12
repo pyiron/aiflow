@@ -156,6 +156,7 @@ class Graph:
             node.label = f"{original_name}_{counter}"
             counter += 1
         self.nodes[node.label] = node
+        node._graph = self
 
     def add_edge(self, edge: Edge):
         """Add an edge to the graph.

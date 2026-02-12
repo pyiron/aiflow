@@ -316,6 +316,7 @@ class Node:
     def __init__(self, label: str, parent=None):
         self.label = label
         self.parent = parent  # Hierarchical parent reference
+        self._graph = None
         self.expanded = False  # Indicates whether the node is expanded in the UI
         self.inputs = PortCollection(self)
         self.outputs = PortCollection(self)
@@ -407,7 +408,7 @@ class Node:
         # ------------------------------------------------------------------
         # Store outputs if requested.
         # ------------------------------------------------------------------
-        print("store: ", "store" in self.inputs.ports)
+        # print("store: ", "store" in self.inputs.ports)
         if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
             if pyiron_database:
                 if db is not None:
@@ -570,6 +571,13 @@ class Node:
                 self.inputs[inp_name].value = inp_data["value"]
         if "state" in state:
             setattr(self, "state", state["state"])
+
+    def pull(self):
+        if self._graph is None:
+            return self.execute()
+        else:
+            return self._graph.pull_node(self.label)
+        
 
 class GroupNode(Node):
 
