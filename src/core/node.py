@@ -136,9 +136,19 @@ def get_node_from_path(import_path, log=None):
 
 
 class Port:
-    # Postfix used to identify node class names when stored as strings.
+    """Represents a node port with value, type, default, ready state, and connection flag."""
+
     NODE_CLASS_NAME_POSTFIX = "_Node"
-    
+
+    def __init__(self, label: str, node, port_type: type = None, default=None, value=None):
+        self.label = label
+        self.node = node
+        self.type = port_type
+        self.default = default
+        self._value = value if value is not None else default
+        self.ready = False
+        self._connected = False
+
     def type_hint(self, v):
         """Resolve a stored value according to the port's type hint.
 
@@ -161,15 +171,6 @@ class Port:
                 return Cls().dataclass(**v["__getstate__"])
             return eval(self.type)(v)
         return self.type(v)
-    """Represents a node port with value, type, default, and ready state."""
-
-    def __init__(self, label: str, node, port_type: type = None, default=None, value=None):
-        self.label = label
-        self.node = node
-        self.type = port_type
-        self.default = default
-        self._value = value if value is not None else default
-        self.ready = False
 
     def set_value(self, value):
         """Set the port value and mark as ready."""
@@ -233,16 +234,12 @@ class Port:
     def connected(self) -> bool:
         """
         Return True if this port is connected to another port via an Edge.
-        In the current implementation, a connected input has its ``_value``
-        set to the source Port object (handled in ``Graph.add_edge`` and
-        deserialization logic).  Unconnected ports hold either their default
-        value, ``NotData``, or a plain data value.
+        The flag is managed by the Graph when edges are added or removed.
         """
-        return isinstance(self._value, Port)
+        return self._connected
 
-    def set_value(self, value):
+    def set_input_value(self, value):
         """Set the port's value directly (used by Graph execution wiring)."""
-        # Reuse the existing value setter logic to handle type checking and readiness.
         self.value = value
 
 

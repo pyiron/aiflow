@@ -195,10 +195,11 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     
     port_values = [p.value for p in node.inputs.values()]
     target_values = [
-        (_to_jsonifyable(v) if not isinstance(v, Node) else NotData)
+        (_to_jsonifyable(v) if not isinstance(v, (Port, Node)) else NotData)
         for v in port_values
     ]
-    is_connected = [isinstance(v, (Port, Node)) for v in port_values]
+    # is_connected = [isinstance(v, (Port, Node)) for v in port_values]
+    is_connected = [v.connected for v in node.inputs.ports.values()]
     # print("is_connected: ", label, is_connected, port_values)
     target_types = [
         "None" if (t == "builtins.NoneType") or connected else t

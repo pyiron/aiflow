@@ -222,19 +222,17 @@ class Graph:
         if src_node and tgt_node:
             tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
             if edge.sourceHandle == "self":
-                # Connect the whole source node to the target input.
                 if tgt_port:
                     tgt_port._value = src_node
                     tgt_port.ready = True
+                    tgt_port._connected = True
             else:
                 src_port = src_node.outputs.ports.get(edge.sourceHandle)
                 if src_port and tgt_port:
-                    # Store a direct reference to the source port on the target input.
                     tgt_port._value = src_port
                     tgt_port.ready = True
-                    # Record connection metadata used by node_to_jsongroup
+                    tgt_port._connected = True
                     tgt_port.connections = [SimpleNamespace(owner=src_node, label=edge.sourceHandle)]
-
     def group_nodes(self, node_names: list, group_name: str = None) -> GroupNode:
         """Group selected nodes into a new GroupNode, filtering out child nodes of
         any groups that are also provided. This handles GUI input where an expanded
@@ -420,6 +418,7 @@ class Graph:
                     # Use the NotData sentinel to represent an unconnected input.
                     tgt_port._value = NotData
                     tgt_port.ready = False
+                    tgt_port._connected = False
 
                 return
         raise ValueError(
@@ -969,17 +968,19 @@ class Graph:
             tgt_node = self.nodes.get(edge.target)
             if src_node and tgt_node:
                 if edge.sourceHandle == "self":
-                    # Connect the whole source node to the target input port.
+                    # Connect the whole source node to the target input.
                     tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
                     if tgt_port:
                         tgt_port._value = src_node
                         tgt_port.ready = True
+                        tgt_port._connected = True
                 else:
                     src_port = src_node.outputs.ports.get(edge.sourceHandle)
                     tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
                     if src_port and tgt_port:
                         tgt_port._value = src_port
                         tgt_port.ready = True
+                        tgt_port._connected = True
 
         # Ensure that all nodes, including those nested inside collapsed GroupNodes,
         # are present in the top‑level ``self.nodes`` dictionary.
