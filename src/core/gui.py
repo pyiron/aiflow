@@ -292,12 +292,30 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
         # Preserve ordering: children after their parent.
         sorted_nodes = list(sorted_nodes) + expanded_children
 
+    # FILTER OUT CHILD NODES OF COLLAPSED GROUPS
+    # --------------------------------------------------------------
+    # A node should be omitted from the GUI when its parent GroupNode
+    # is collapsed, even if the node also exists as a top‑level entry.
+    # This handles the situation where a child node is added to the
+    # graph before the group is created (as done in the unit tests).
+    # --------------------------------------------------------------
+    collapsed_child_labels = set()
+    for grp in graph.nodes.values():
+        if isinstance(grp, GroupNode) and not getattr(grp, "expanded", False):
+            collapsed_child_labels.update(grp.subgraph.nodes.keys())
+
+    filtered_nodes = [
+        n for n in sorted_nodes if n.label not in collapsed_child_labels
+    ]
+    sorted_nodes = filtered_nodes
+
     max_x = max(
         (getattr(v, "position", {}).get("x", 0) for v in sorted_nodes),
         default=0,
     )
     for i, node in enumerate(sorted_nodes):
-        if not _is_visible(node):
+        # Exclude child nodes of collapsed groups.
+        if isinstance(node.parent, GroupNode) and not getattr(node.parent, "expanded", False):
             continue
         k = node.label
         v = node

@@ -240,6 +240,11 @@ class Port:
         """
         return isinstance(self._value, Port)
 
+    def set_value(self, value):
+        """Set the port's value directly (used by Graph execution wiring)."""
+        # Reuse the existing value setter logic to handle type checking and readiness.
+        self.value = value
+
 
 class PortCollection:
     """Container for node ports supporting both dot and dictionary access."""

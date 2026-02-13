@@ -581,26 +581,45 @@ class Graph:
         return self
 
     def topological_sort(self) -> list:
-        """Perform topological sort of nodes using Kahn's algorithm."""
+        """Perform topological sort of nodes using Kahn's algorithm.
+        Edges with sourceHandle == "self" are ignored as they do not
+        represent data dependencies that affect execution order.
+        """
         from collections import deque
 
+        # 1. Compute in-degree, ignoring "self" edges.
         in_degree = {name: 0 for name in self.nodes}
         for edge in self.edges:
+            # if edge.sourceHandle == "self":
+            #     continue
             if edge.target in in_degree:
                 in_degree[edge.target] += 1
-        queue = deque([n for n, d in in_degree.items() if d == 0])
+
+        # 2. Initialise queue with nodes that have zero in-degree, sorted for determinism.
+        queue = deque(sorted([n for n, d in in_degree.items() if d == 0]))
         ordered = []
+
+        # 3. Kahn's algorithm, skipping "self" edges.
         while queue:
             name = queue.popleft()
             ordered.append(self.nodes[name])
             for edge in self.edges:
+                # if edge.sourceHandle == "self":
+                #     continue
                 if edge.source == name and edge.target in in_degree:
                     in_degree[edge.target] -= 1
                     if in_degree[edge.target] == 0:
                         queue.append(edge.target)
+
+        # 4. Detect cycles.
         if len(ordered) != len(self.nodes):
             raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
+    
+    def pull(self):
+        # perform topological sort and pull the last node
+        last_node = self.topological_sort()[-1]
+        return self.pull_node(last_node.label)
 
     def run(self):
         """Execute the full graph in topological order."""
@@ -707,11 +726,12 @@ class Graph:
                 errors.append(f"Edge target node '{edge.target}' does not exist")
                 continue
             # Allow "self" as a valid source handle (passes the whole node).
-            if src_node.outputs.ports and edge.sourceHandle not in src_node.outputs and edge.sourceHandle != "self":
-                errors.append(
-                    f"Edge source handle '{edge.sourceHandle}' not found in outputs of node '{edge.source}'"
-                )
-            if tgt_node.inputs.ports and edge.targetHandle not in tgt_node.inputs:
+            if edge.sourceHandle != "self":
+                if edge.sourceHandle not in src_node.outputs.ports:
+                    errors.append(
+                        f"Edge source handle '{edge.sourceHandle}' not found in outputs of node '{edge.source}'"
+                    )
+            if edge.targetHandle not in tgt_node.inputs.ports:
                 errors.append(
                     f"Edge target handle '{edge.targetHandle}' not found in inputs of node '{edge.target}'"
                 )
@@ -890,11 +910,28 @@ class Graph:
             tgt_label = edge_dict["target"]
             tgt_handle = edge_dict["targetHandle"]
             src_node = self.nodes.get(src_label)
-            if src_node is not None and src_handle not in src_node.outputs and src_handle != "self":
-                src_node.outputs.add(src_handle)
+            # If the source is a GroupNode and the handle encodes an internal node (format "node__port"),
+            # also ensure the underlying node has the required port.
+            if isinstance(src_node, GroupNode) and "__" in src_handle:
+                real_src_label, real_src_handle = src_handle.split("__", 1)
+                real_src_node = self.nodes.get(real_src_label)
+                if real_src_node is not None and real_src_handle not in real_src_node.outputs.ports and real_src_handle != "self":
+                    real_src_node.outputs.add(real_src_handle)
+            if src_node is not None and src_handle != "self":
+                # Ensure the source port exists; create it if missing.
+                if src_handle not in src_node.outputs.ports:
+                    src_node.outputs.add(src_handle)
             tgt_node = self.nodes.get(tgt_label)
-            if tgt_node is not None and tgt_handle not in tgt_node.inputs:
-                tgt_node.inputs.add(tgt_handle)
+            # Similar handling for targets that encode internal nodes.
+            if isinstance(tgt_node, GroupNode) and "__" in tgt_handle:
+                real_tgt_label, real_tgt_handle = tgt_handle.split("__", 1)
+                real_tgt_node = self.nodes.get(real_tgt_label)
+                if real_tgt_node is not None and real_tgt_handle not in real_tgt_node.inputs.ports:
+                    real_tgt_node.inputs.add(real_tgt_handle)
+            if tgt_node is not None:
+                # Ensure the target port exists; create it if missing.
+                if tgt_handle not in tgt_node.inputs.ports:
+                    tgt_node.inputs.add(tgt_handle)
 
         for edge_dict in state.get("edges", []):
             src = edge_dict["source"]

@@ -110,6 +110,9 @@ class Workflow:
     def run(self):
         """Execute the workflow."""
         return self._graph.run()
+    
+    def pull(self):
+        return self._graph.pull()
 
     def copy(self):
         """Return a deep copy of the workflow."""
