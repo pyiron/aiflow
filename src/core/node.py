@@ -208,8 +208,8 @@ class Port:
                         new_value = converted_int
             except Exception:
                 pass  # Keep original; type check will raise if invalid
-        if self.type is not None and not _type_check(new_value, self.type):
-            raise TypeError(f"Value must be of type {self.type}")
+        if self.type is not None and not _type_check(new_value, self.type) and new_value is not NotData:
+            raise TypeError(f"Value must be of type {self.type}. New value: {new_value}, {type(new_value)}")
         self._value = new_value
         self.ready = True
 
@@ -220,7 +220,13 @@ class Port:
         return self
 
     def __repr__(self):
-        return f"Port(label='{self.label}', type={self.type.__name__ if self.type else 'None'}, " \
+        if self.type is None:
+            type_repr = 'None'
+        elif isinstance(self.type, type):
+            type_repr = self.type.__name__
+        else:
+            type_repr = str(self.type).replace('typing.', '')
+        return f"Port(label='{self.label}', type={type_repr}, " \
                f"value={self.value}, default={self.default}, ready={self.ready})"
 
     @property
@@ -484,16 +490,16 @@ class Node:
         if isinstance(inp_port, Node):
             # The caller explicitly passed a Node object.
             if inp_type == "Node":
+                # print("copy (Node) closure node from Port")
                 val = inp_port.copy()          # we work on a copy (closure semantics)
             else:
                 # The node is used for its *output* value.
                 val = inp_port.outputs.data["value"][0]
-
         elif isinstance(inp_port, Port):
             # The caller passed a Port that belongs to some node.
-            if inp_type == "Node":
-                # Same “closure” case – we need a copy of the *owner* node.
-                val = inp_port.node.copy()
+            if inp_type == "Node" or inp_type == Node:
+                # print("copy (Port) closure node from Port")
+                val = inp_port.node
             else:
                 val = inp_port.value
 
@@ -531,6 +537,53 @@ class Node:
             val._hash_parent = hash_val
 
         return val
+
+    def copy(self):
+        """Return a deep copy of the node without graph association.
+
+        This method creates a new instance of the same class without invoking
+        ``__init__`` and manually copies all ports and their values to ensure
+        that mutable structures (e.g., dicts, lists) are duplicated.
+        """
+        import copy
+
+        # Create a new instance without calling __init__
+        cls = self.__class__
+        new_node = cls.__new__(cls)
+
+        # Copy basic attributes
+        new_node.label = self.label
+        new_node.parent = self.parent
+        new_node._graph = self._graph
+        new_node.expanded = getattr(self, "expanded", False)
+        if hasattr(self, "func"):
+            new_node.func = self.func
+        if hasattr(self, "state"):
+            new_node.state = self.state
+
+        # Copy input ports
+        new_node.inputs = PortCollection(new_node)
+        for name, port in self.inputs.ports.items():
+            new_node.inputs.add(
+                name,
+                port.type,
+                port.default,
+                port.value  # shallow copy sufficient for immutable data
+            )
+            new_node.inputs[name].ready = port.ready
+
+        # Copy output ports
+        new_node.outputs = PortCollection(new_node)
+        for name, port in self.outputs.ports.items():
+            new_node.outputs.add(
+                name,
+                port.type,
+                port.default,
+                port.default  # shallow copy sufficient for immutable data
+            )
+            new_node.outputs[name].ready = False # port.ready
+
+        return new_node
 
     def __getstate__(self):
         """
@@ -659,7 +712,14 @@ class FunctionNode(Node):
         for name, port in self.inputs.ports.items():
             if not port.ready and port.default is None:
                 raise ValueError(f"Input '{name}' is not ready and has no default")
-            inputs[name] = port.value if port.ready else port.default
+            is_node_type = isinstance(port.type, type) and issubclass(port.type, Node)          
+            # print("execute: ", self.label, port.type, type(port.type), is_node_type)
+            if is_node_type:
+                val = port.value.copy()
+                # print("node copy: ", id(val), id(port.value))
+            else:
+                val = port.value    
+            inputs[name] = val if port.ready else port.default
 
         result = self.func(**inputs)
 

@@ -544,44 +544,8 @@ class Graph:
                     pass
 
     def copy(self):
-        """Return a deep copy of the Graph, preserving its structure, including child nodes of GroupNodes."""
-        from copy import deepcopy
-
-        # Deep‑copy the entire graph first.
-        new_graph = deepcopy(self)
-
-        # Re‑create the edges collection to ensure it matches the original exactly.
-        # This avoids any accidental inclusion of hidden edges or duplicate references.
-        new_graph.edges = EdgeCollection()
-        for edge in self.edges:
-            # Edge objects are simple containers; a shallow copy is sufficient,
-            # but we use deepcopy for safety in case future extensions add mutable state.
-            new_graph.edges.append(deepcopy(edge))
-
-        # Also copy hidden edges stored on GroupNode instances.
-        # Hidden edges are not part of self.edges but are attached to groups via
-        # the ``_hidden_edges`` attribute. They must be included to preserve the
-        # exact edge count.
-        for node in self.nodes.values():
-            if isinstance(node, GroupNode):
-                hidden = getattr(node, "_hidden_edges", [])
-                for hidden_edge in hidden:
-                    new_graph.edges.append(deepcopy(hidden_edge))
-
-        # Ensure all child nodes from GroupNode subgraphs are also present in the top‑level nodes dictionary.
-        # This restores the original node count after a deep copy.
-        def _inject_subgraph_nodes(g):
-            added = True
-            while added:
-                added = False
-                for n in list(g.nodes.values()):
-                    if isinstance(n, GroupNode):
-                        for child_label, child_node in n.subgraph.nodes.items():
-                            if child_label not in g.nodes:
-                                g.nodes[child_label] = child_node
-                                added = True
-
-        _inject_subgraph_nodes(new_graph)
+        new_graph = Graph()
+        new_graph.__setstate__(self.__getstate__())
         return new_graph
 
     def change_node_input(
