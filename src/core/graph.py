@@ -788,19 +788,7 @@ class Graph:
                 "inputs": {
                     name: {"value": port.value}
                     for name, port in node.inputs.ports.items()
-                    if (
-                        (
-                            (isinstance(port.value, np.ndarray) or isinstance(port.default, np.ndarray))
-                            and not np.array_equal(port.value, port.default)
-                        )
-                        or (
-                            not isinstance(port.value, np.ndarray)
-                            and not isinstance(port.default, np.ndarray)
-                            and port.value != port.default
-                        )
-                    )
-                    and (label, name) not in connected_inputs
-                    and not isinstance(port.value, (Node, Port))
+                    if not port.connected and isinstance(port.value, (str, int, float, bool, type(None)))
                 },
                 "expanded": getattr(node, "expanded", None),
             }
