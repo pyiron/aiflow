@@ -1,9 +1,15 @@
 import ast
 import importlib
+import copy
+import logging
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
+
+from IPython.display import display
 from ipytree import Node, Tree
 import ipywidgets as widgets
+
 
 __author__ = "Joerg Neugebauer"
 __version__ = "1.1"
@@ -31,8 +37,8 @@ class ErrorNode:
     error: str        # error message
 
 
-def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> int:
-    """Find the relative path from the last occurrence of relpath_start in path."""
+def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> Path:
+    """Return the relative path from the last occurrence of ``relpath_start`` in ``path``."""
     if relpath_start in path.parts:
         reversed_parts = path.parts[::-1]
         last_occurrence = len(path.parts) - 1 - reversed_parts.index(relpath_start)
@@ -42,32 +48,65 @@ def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> int:
 
 
 class TreeView:
+    """
+    A tree view that can display either Python modules (default) or
+    arbitrary files (e.g. workflow ``.json`` files).  The widget can
+    optionally be wrapped in an ``ipywidgets.Output`` container – this
+    is required to avoid orphaned tree views after a delete operation
+    (Option C).
+    """
+
     @property
     def _target_container(self):
         """
-        Return the appropriate container on the flow_widget where the tree view
-        and toolbar should be placed.
-        Preference order:
-        1. If flow_widget defines a ``tree_container`` attribute (used in tests), use it.
-        2. If this TreeView is for the Workflow Library (extensions include ".json"), use ``workflow_container``.
-        3. Otherwise, use ``node_container`` for the Node Library.
+        Choose the appropriate container on the parent ``flow_widget``:
+
+        1. If ``flow_widget`` defines ``tree_container`` (used in tests) → use it.
+        2. If this TreeView is for the workflow library (``extensions`` contains ``".json"``)
+           → use ``workflow_container``.
+        3. Otherwise → use ``node_container``.
         """
         if not hasattr(self, "flow_widget") or self.flow_widget is None:
             return None
-        # 1. Test dummy container
         if hasattr(self.flow_widget, "tree_container"):
             return getattr(self.flow_widget, "tree_container")
-        # 2. Real PyironFlowWidget containers
         if self.extensions and ".json" in self.extensions:
             return getattr(self.flow_widget, "workflow_container", None)
         return getattr(self.flow_widget, "node_container", None)
-    def __init__(self, root_path=None, flow_widget=None, log=None, layout=None, extensions=None):
+
+    def __init__(
+        self,
+        root_path: Optional[Path] = None,
+        flow_widget=None,
+        log=None,
+        layout: Optional[dict] = None,
+        extensions: Optional[list] = None,
+        output_widget: Optional[widgets.Output] = None,
+        show_toolbar: bool = True,
+    ):
         """
-        extensions: optional list of file suffixes (including the dot, e.g. ".json").
-        If provided, the tree view will display files matching these extensions
-        instead of the default Python (.py) files. Directories are always shown.
+        Parameters
+        ----------
+        root_path: Path | str | None
+            Directory that forms the root of the tree.  If ``None`` the
+            default ``pyiron_nodes`` package directory is used.
+        flow_widget
+            Reference to the surrounding ``PyironFlowWidget`` – needed for
+            callbacks (e.g. loading a workflow) and for locating the target
+            container.
+        log
+            Optional ``ipywidgets.Output`` used for status messages.
+        layout
+            Dictionary passed to ``ipytree.Tree`` for sizing.
+        extensions
+            List of file suffixes (including the dot) that should be shown.
+            ``None`` → only ``.py`` files are displayed (default behaviour).
+        output_widget
+            The ``ipywidgets.Output`` that wraps the tree view in ``gui.py``.
+            Supplying this prevents orphaned trees after a delete.
+        show_toolbar
+            Whether to show the search/refresh/delete toolbar.
         """
-        import copy
         if root_path is None:
             try:
                 import core as pyiron_nodes
@@ -89,52 +128,56 @@ class TreeView:
         self.path = copy.copy(root_path)
         self.flow_widget = flow_widget
         self.log = log
-        # Store extensions (list of suffixes) for file filtering; None means default Python files.
-        self.extensions = extensions  # e.g., [".json"]
+        self.extensions = extensions          # e.g. [".json"]
+        self.output_widget = output_widget   # may be None
+        self.show_toolbar = show_toolbar
 
-        # Initialize layout and search components inside __init__
+        # Layout / filter
         if layout is None:
             layout = {"width": "400px"}
-        self._layout = layout          # Store original layout for rebuilding
-        self._filter = ""               # Current search filter
-        self.gui = Tree(layout=layout)
+        self._layout = layout
+        self._filter = ""
 
-        # Search box widget for filtering nodes
+        # Core widgets
+        self.gui = Tree(layout=self._layout)
+
         self.search_box = widgets.Text(
             placeholder="Search nodes...",
             description="Search:",
-            layout=widgets.Layout(width="100%")
+            layout=widgets.Layout(width="100%"),
         )
         self.search_box.observe(self._on_search_change, names="value")
 
         self.refresh_button = widgets.Button(description="Refresh", icon="refresh")
         self.refresh_button.on_click(lambda b: self._build_tree())
 
-        self.delete_button = widgets.Button(description="Delete", icon="trash", disabled=True)
+        self.delete_button = widgets.Button(
+            description="Delete", icon="trash", disabled=True
+        )
         self.delete_button.on_click(self._on_delete_clicked)
 
-        # Toolbar: search box on top, refresh and delete buttons below it
-        self.toolbar = widgets.VBox([
-            self.search_box,
-            widgets.HBox([self.refresh_button, self.delete_button])
-        ])
+        if self.show_toolbar:
+            self.toolbar = widgets.VBox(
+                [
+                    self.search_box,
+                    widgets.HBox([self.refresh_button, self.delete_button]),
+                ]
+            )
+        else:
+            self.toolbar = widgets.VBox([self.search_box])
 
-        # Build the tree and attach toolbar/tree to the appropriate container on the flow widget
-        self._build_tree()
-        if hasattr(self, "flow_widget") and self.flow_widget is not None:
-            target = self._target_container
-            if target is not None:
-                # If the container is the dummy 'tree_container' used in tests,
-                # attach the search box and tree directly (no toolbar).
-                if hasattr(self.flow_widget, "tree_container"):
-                    target.children = [self.search_box, self.gui]
-                else:
-                    target.children = [self.toolbar, self.gui]
-
+        # State flags
         self._handle_click_is_last_event = True
+        self._building = False
 
+        # Initial build
+        self._build_tree()
+
+    # -----------------------------------------------------------------
+    # Core interaction methods
+    # -----------------------------------------------------------------
     def handle_click(self, event):
-        """Triggered when a node in the tree is clicked."""
+        """Called when a tree node is selected."""
         if not self._handle_click_is_last_event:
             self._handle_click_is_last_event = True
             return None
@@ -142,25 +185,18 @@ class TreeView:
 
         selected_node = event["owner"]
         print("DEBUG: selected_node =", selected_node)
-        if hasattr(selected_node, "path"):
-            try:
-                is_file = selected_node.path.is_file()
-                suffix = getattr(selected_node.path, "suffix", None)
-                print(f"DEBUG: path is_file={is_file}, suffix={suffix}")
-            except Exception as e:
-                print(f"DEBUG: error checking path – {e}")
 
+        # Determine node type
         if isinstance(selected_node.path, Path) and selected_node.path.is_file():
             if selected_node.path.suffix == ".json":
+                # Workflow file – ask the parent widget to load it
                 if self.flow_widget is not None:
-                    command_str = f"loadWorkflowFile:{selected_node.path.name}"
-                    self.flow_widget.on_value_change({
-                        "new": command_str,
-                        "old": "",
-                        "name": "commands"
-                    })
-                # Do not return early; allow Delete button state to be updated
+                    cmd = f"loadWorkflowFile:{selected_node.path.name}"
+                    self.flow_widget.on_value_change(
+                        {"new": cmd, "old": "", "name": "commands"}
+                    )
             else:
+                # Regular Python module – expand to show functions / classes
                 self.add_module_nodes(selected_node, selected_node.path)
         elif isinstance(selected_node.path, ErrorNode):
             if self.log:
@@ -173,7 +209,8 @@ class TreeView:
             self.add_nodes(selected_node, selected_node.path)
 
         self._last_selected_node = selected_node
-        # Enable Delete button only for JSON workflow files
+
+        # Delete button only for JSON workflow files
         if (
             isinstance(selected_node.path, Path)
             and selected_node.path.is_file()
@@ -184,223 +221,194 @@ class TreeView:
             self.delete_button.disabled = True
 
     def on_click(self, node):
-        """Callback when a FunctionNode/DataClassNode is clicked."""
-        if isinstance(node.path, ErrorNode):
-            return
+        """Callback for FunctionNode / DataClassNode clicks."""
         if isinstance(node.path, (FunctionNode, DataClassNode)):
-            path = get_rel_path_for_last_occurrence(node.path.path, self.node_path) / node.path.name
-            path_str = str(path).replace("/", ".")
+            rel = get_rel_path_for_last_occurrence(node.path.path, self.node_path) / node.path.name
+            path_str = str(rel).replace("/", ".")
             if self.flow_widget is not None:
                 self.flow_widget.add_node(path_str, node.path.name)
 
+    # -----------------------------------------------------------------
+    # Tree construction helpers
+    # -----------------------------------------------------------------
     def add_nodes(self, tree, parent_node):
-        """Add folders and files (including those matching extensions) to the tree view."""
+        """Add folders and files (including extensions) to the tree."""
         for child in self.list_nodes(parent_node):
             if child.is_dir():
-                # Folder node
-                node_tree = Node(child.name)
-                node_tree.icon = "folder"
-                node_tree.icon_style = "warning"
-                node_tree.path = child
-                tree.add_node(node_tree)
-                node_tree.on_click = self.on_click
-                node_tree.observe(self.handle_click, "selected")
+                n = Node(child.name)
+                n.icon = "folder"
+                n.icon_style = "warning"
+                n.path = child
+                tree.add_node(n)
+                n.on_click = self.on_click
+                n.observe(self.handle_click, "selected")
             elif child.is_file():
-                # File handling based on extensions
                 if self.extensions is None and child.suffix == ".py":
-                    # Python module
                     display_name = child.stem
                     module_children = self.list_pyiron_nodes(child)
-                    node_tree = Node(display_name)
+                    n = Node(display_name)
                     if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
-                        node_tree.icon = "exclamation-triangle"
-                        node_tree.icon_style = "warning"
-                        node_tree.tooltip = f"Error: {module_children[0].error}"
-                        node_tree.path = module_children[0]
+                        n.icon = "exclamation-triangle"
+                        n.icon_style = "warning"
+                        n.tooltip = f"Error: {module_children[0].error}"
+                        n.path = module_children[0]
                     else:
-                        node_tree.icon = "archive"
-                        node_tree.icon_style = "success"
-                        node_tree.path = child
+                        n.icon = "archive"
+                        n.icon_style = "success"
+                        n.path = child
                 else:
-                    # Generic file (e.g., .json)
                     display_name = child.name
-                    node_tree = Node(display_name)
-                    node_tree.icon = "file"
-                    node_tree.icon_style = "info"
-                    node_tree.path = child
-                tree.add_node(node_tree)
-                node_tree.on_click = self.on_click
-                node_tree.observe(self.handle_click, "selected")
+                    n = Node(display_name)
+                    n.icon = "file"
+                    n.icon_style = "info"
+                    n.path = child
+                tree.add_node(n)
+                n.on_click = self.on_click
+                n.observe(self.handle_click, "selected")
 
     def add_module_nodes(self, module_tree_node, module_path):
-        """Add functions/classes inside a specific Python module node."""
+        """Add functions / classes from a Python module node."""
         nodes = self.list_pyiron_nodes(module_path)
         error_nodes = [n for n in nodes if isinstance(n, ErrorNode)]
-        sortable_nodes = [n for n in nodes if not isinstance(n, ErrorNode)]
-        sortable_nodes.sort(key=lambda n: n.name.lower())
-        sorted_nodes = error_nodes + sortable_nodes
+        good_nodes = [n for n in nodes if not isinstance(n, ErrorNode)]
+        good_nodes.sort(key=lambda n: n.name.lower())
+        ordered = error_nodes + good_nodes
 
-        for node in sorted_nodes:
-            fn_tree = Node(node.name)
+        for node in ordered:
+            fn = Node(node.name)
             if isinstance(node, FunctionNode):
-                fn_tree.icon = "codepen"
-                fn_tree.icon_style = "danger"
+                fn.icon = "codepen"
+                fn.icon_style = "danger"
             elif isinstance(node, DataClassNode):
-                fn_tree.icon = "table"
-                fn_tree.icon_style = "success"
-            elif isinstance(node, ErrorNode):
-                fn_tree.icon = "exclamation-triangle"
-                fn_tree.icon_style = "warning"
-                fn_tree.tooltip = f"Error: {node.error}"
-            fn_tree.path = node
-            module_tree_node.add_node(fn_tree)
-            fn_tree.on_click = self.on_click
-            fn_tree.observe(self.handle_click, "selected")
-
-    def add_error_detail_node(self, error_tree_node, error_node: ErrorNode):
-        """Add a child node showing error details for broken modules."""
-        # Show error message
-        msg_node = Node(f"Error: {error_node.error}")
-        msg_node.icon = "file-alt"
-        msg_node.icon_style = "danger"
-        msg_node.tooltip = str(error_node.path)  # show file path on hover
-        error_tree_node.add_node(msg_node)
+                fn.icon = "table"
+                fn.icon_style = "success"
+            else:  # ErrorNode
+                fn.icon = "exclamation-triangle"
+                fn.icon_style = "warning"
+                fn.tooltip = f"Error: {node.error}"
+            fn.path = node
+            module_tree_node.add_node(fn)
+            fn.on_click = self.on_click
+            fn.observe(self.handle_click, "selected")
 
     def list_nodes(self, node: Path):
-        """Return directories first, then files matching the configured extensions, sorted alphabetically."""
-        dirs = []
-        files = []
+        """Return directories first, then matching files, sorted alphabetically."""
+        dirs, files = [], []
         if node.is_dir():
             for child in node.iterdir():
-                if child.is_dir() and not child.name.startswith(".") and not child.name.startswith("_"):
+                if child.is_dir() and not child.name.startswith((".", "_")):
                     dirs.append(child)
-            # Determine which file extensions to include.
-            if self.extensions is None:
-                # Default behavior: only Python files.
-                patterns = ["*.py"]
-            else:
-                # Include files matching any of the provided extensions.
-                patterns = [f"*{ext}" for ext in self.extensions]
-            for pattern in patterns:
-                for child in node.glob(pattern):
-                    if not child.name.startswith(".") and not child.name.startswith("_"):
+            patterns = ["*.py"] if self.extensions is None else [f"*{ext}" for ext in self.extensions]
+            for pat in patterns:
+                for child in node.glob(pat):
+                    if not child.name.startswith((".", "_")):
                         files.append(child)
-        dirs.sort(key=lambda n: n.name.lower())
-        files.sort(key=lambda n: n.name.lower())
+        dirs.sort(key=lambda p: p.name.lower())
+        files.sort(key=lambda p: p.name.lower())
         return dirs + files
 
     @staticmethod
     def list_pyiron_nodes(file_name, decorators=(
-            "as_function_node",
-            "as_macro_node",
-            "as_inp_dataclass_node",
-            "as_out_dataclass_node",
-        )):
-        """Parse Python file and return FunctionNode/DataClassNode objects or ErrorNode if parsing fails."""
+        "as_function_node",
+        "as_macro_node",
+        "as_inp_dataclass_node",
+        "as_out_dataclass_node",
+    )):
+        """Parse a Python file and return FunctionNode / DataClassNode objects."""
         try:
-            with open(file_name, "r") as file:
-                source = file.read()
+            with open(file_name, "r") as f:
+                source = f.read()
             tree = ast.parse(source)
         except SyntaxError as e:
             return [ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))]
         except Exception as e:
             return [ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))]
 
-        nodes = []
+        result = []
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-                for decorator in node.decorator_list:
+                for deco in node.decorator_list:
                     if (
-                        isinstance(decorator, ast.Call)
-                        and hasattr(decorator.func, "id")
-                        and decorator.func.id in decorators
+                        isinstance(deco, ast.Call)
+                        and hasattr(deco.func, "id")
+                        and deco.func.id in decorators
                     ):
-                        node_name = node.name
-                        nodes.append(
-                            DataClassNode(name=node_name, path=Path(file_name))
+                        result.append(
+                            DataClassNode(name=node.name, path=Path(file_name))
                             if isinstance(node, ast.ClassDef)
-                            else FunctionNode(name=node_name, path=Path(file_name))
+                            else FunctionNode(name=node.name, path=Path(file_name))
                         )
-                    elif hasattr(decorator, "id") and decorator.id in decorators:
-                        node_name = node.name
-                        nodes.append(
-                            DataClassNode(name=node_name, path=Path(file_name))
+                    elif hasattr(deco, "id") and deco.id in decorators:
+                        result.append(
+                            DataClassNode(name=node.name, path=Path(file_name))
                             if isinstance(node, ast.ClassDef)
-                            else FunctionNode(name=node_name, path=Path(file_name))
+                            else FunctionNode(name=node.name, path=Path(file_name))
                         )
-        return nodes
+        return result
 
+    # -----------------------------------------------------------------
+    # Search handling
+    # -----------------------------------------------------------------
     def _on_search_change(self, change):
-        """Callback for changes in the search box; rebuilds the tree."""
+        """Rebuild the tree when the search box changes."""
         self._filter = change["new"]
+        if self._building:
+            return
+        self._building = True
+
+        # Reset UI state
+        self._last_selected_node = None
+        self.delete_button.disabled = True
+
+        # Re‑build tree with new filter
         self._build_tree()
+        self._building = False
 
     def _build_tree(self):
-        """Recreates the tree widget based on the current filter and updates the UI."""
-        # Ensure a single Tree widget instance.
+        """Re‑create the tree widget (respecting filter) and attach it to the container."""
         if self.log:
-            self.log.append_stdout(f"_build_tree \n")
-            # print("build:: ")
+            self.log.append_stdout("_build_tree \\n")
+        # Ensure ``self.gui`` exists
         if not hasattr(self, "gui") or self.gui is None:
-            # Initial creation of the Tree widget.
-            if self.log:
-                self.log.append_stdout(f"Initialized treeview \n")
             self.gui = Tree(layout=self._layout)
         else:
-            # Clear existing nodes without recreating the widget.
             try:
-                # ipytree.Tree uses the 'nodes' attribute to hold child nodes.
                 self.gui.nodes = []
-                if self.log:
-                    self.log.append_stdout(f"reset treeview: {self.gui} \n")                
             except Exception:
-                # As a fallback, explicitly remove all children.
-                if self.log:
-                    self.log.append_stdout(f"error handling in reset treeview: {self.gui} \n")
                 self.gui.close()
                 self.gui = Tree(layout=self._layout)
-                if self.log:
-                    self.log.append_stdout(f"error handling finished in reset treeview: {self.gui} \n")                
 
-        # Update the container's children if a flow_widget with a tree_container is attached.
+        # Populate tree
+        if not self._filter:
+            self.add_nodes(self.gui, parent_node=self.path)
+        else:
+            self._add_nodes_filtered(self.gui, self.path, self._filter.lower())
+
+        # Attach to appropriate container (using ``output_widget`` if provided)
         if hasattr(self, "flow_widget") and self.flow_widget is not None:
             target = self._target_container
             if target is not None:
-                if hasattr(self.flow_widget, "tree_container"):
-                    target.children = [self.search_box, self.gui]
+                if self.output_widget is not None:
+                    self.output_widget.clear_output()
+                    with self.output_widget:
+                        display(self.gui)
+                    if hasattr(self.flow_widget, "tree_container"):
+                        target.children = [self.search_box, self.output_widget]
+                    else:
+                        target.children = [self.toolbar, self.output_widget]
                 else:
-                    target.children = [self.toolbar, self.gui]
-
-        if self.log:
-            self.log.append_stdout(f"reset treeview filters: {self._filter} \n")
-        if not self._filter:
-            # No filter: show full tree
-            self.add_nodes(self.gui, parent_node=self.path)
-        else:
-            # Filtered view
-            self._add_nodes_filtered(self.gui, self.path, self._filter.lower())
+                    if hasattr(self.flow_widget, "tree_container"):
+                        target.children = [self.search_box, self.gui]
+                    else:
+                        target.children = [self.toolbar, self.gui]
 
     def _add_nodes_filtered(self, tree, parent_node, query):
-        """
-        Recursively add nodes that match the search query.
-        Returns True if at least one child was added (used for parent visibility).
-        Matching is case‑insensitive and applies to folder names,
-        module filenames, and function/class node names.
-        """
+        """Recursive filtered addition – returns ``True`` if any child was added."""
         added_any = False
         for child in self.list_nodes(parent_node):
-            # Determine display name
-            if child.is_file():
-                if self.extensions is None and child.suffix == ".py":
-                    display_name = child.stem
-                else:
-                    display_name = child.name
-            else:
-                display_name = child.name
-            name_match = query in display_name.lower()
             if child.is_dir():
-                # Recurse into directory
-                sub_node = Node(display_name)
+                name = child.name
+                sub_node = Node(name)
                 sub_node.icon = "folder"
                 sub_node.icon_style = "warning"
                 sub_node.path = child
@@ -412,58 +420,59 @@ class TreeView:
                     added_any = True
             elif child.is_file():
                 if self.extensions is None and child.suffix == ".py":
-                    # Handle Python modules
                     module_children = self.list_pyiron_nodes(child)
+                    name_match = query in child.stem.lower()
                     child_match = any(
-                        query in node.name.lower()
-                        for node in module_children
-                        if isinstance(node, (FunctionNode, DataClassNode))
+                        query in n.name.lower()
+                        for n in module_children
+                        if isinstance(n, (FunctionNode, DataClassNode))
                     )
                     if name_match or child_match:
-                        node_tree = Node(display_name)
+                        node = Node(child.stem)
                         if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
-                            node_tree.icon = "exclamation-triangle"
-                            node_tree.icon_style = "warning"
-                            node_tree.tooltip = f"Error: {module_children[0].error}"
-                            node_tree.path = module_children[0]
+                            node.icon = "exclamation-triangle"
+                            node.icon_style = "warning"
+                            node.tooltip = f"Error: {module_children[0].error}"
+                            node.path = module_children[0]
                         else:
-                            node_tree.icon = "archive"
-                            node_tree.icon_style = "success"
-                            node_tree.path = child
-                        tree.add_node(node_tree)
-                        node_tree.on_click = self.on_click
-                        node_tree.observe(self.handle_click, "selected")
+                            node.icon = "archive"
+                            node.icon_style = "success"
+                            node.path = child
+                        tree.add_node(node)
+                        node.on_click = self.on_click
+                        node.observe(self.handle_click, "selected")
                         added_any = True
                 else:
-                    # Generic file (e.g., .json)
-                    if name_match:
-                        node_tree = Node(display_name)
-                        node_tree.icon = "file"
-                        node_tree.icon_style = "info"
-                        node_tree.path = child
-                        tree.add_node(node_tree)
-                        node_tree.on_click = self.on_click
-                        node_tree.observe(self.handle_click, "selected")
+                    if query in child.name.lower():
+                        node = Node(child.name)
+                        node.icon = "file"
+                        node.icon_style = "info"
+                        node.path = child
+                        tree.add_node(node)
+                        node.on_click = self.on_click
+                        node.observe(self.handle_click, "selected")
                         added_any = True
         return added_any
 
+    # -----------------------------------------------------------------
+    # Delete handling
+    # -----------------------------------------------------------------
     def _on_keypress(self, change):
-        """Handle Delete keypress events (fallback when ipyevents is unavailable)."""
-        key = change.get('key')
-        if key != 'Delete':
+        """Fallback delete handling for environments without ipyevents."""
+        if change.get("key") != "Delete":
             return
         node = getattr(self, "_last_selected_node", None)
         if node and isinstance(node.path, Path) and node.path.suffix == ".json":
             self._show_delete_confirmation(node)
 
     def _on_delete_clicked(self, b):
-        """Handle click on the Delete toolbar button."""
+        """Toolbar delete button handler."""
         node = getattr(self, "_last_selected_node", None)
         if node and isinstance(node.path, Path) and node.path.suffix == ".json":
             self._show_delete_confirmation(node)
 
     def _clear_tree_selection(self, node):
-        """Recursively clear the selected state of all nodes."""
+        """Recursively clear ``selected`` flags in the tree."""
         if hasattr(node, "selected"):
             node.selected = False
         if hasattr(node, "nodes"):
@@ -471,17 +480,16 @@ class TreeView:
                 self._clear_tree_selection(child)
 
     def _show_delete_confirmation(self, node):
-        """Display a confirmation dialog before deleting a JSON workflow file."""
-        confirm_label = widgets.Label(
+        """Display a modal confirmation dialog before deleting a workflow file."""
+        label = widgets.Label(
             value=f"Delete file {node.path.name}? This action cannot be undone."
         )
-        yes_button = widgets.Button(description="Yes", button_style="danger")
-        no_button = widgets.Button(description="No", button_style="")
+        yes = widgets.Button(description="Yes", button_style="danger")
+        no = widgets.Button(description="No")
+        btn_box = widgets.HBox([yes, no])
+        dialog = widgets.VBox([label, btn_box])
 
-        button_box = widgets.HBox([yes_button, no_button])
-        dialog = widgets.VBox([confirm_label, button_box])
-
-        def on_yes(b):
+        def on_yes(_):
             try:
                 node.path.unlink()
                 if self.log:
@@ -489,46 +497,40 @@ class TreeView:
             except Exception as e:
                 if self.log:
                     self.log.append_stdout(f"Failed to delete {node.path}: {e}\\n")
-            # Clear any highlighted nodes in the tree before rebuilding
-            if hasattr(self, "gui"):
-                self._clear_tree_selection(self.gui)
-            # Reset internal state and disable delete button
+            # Reset UI state
+            self._clear_tree_selection(self.gui)
             self._last_selected_node = None
             self.delete_button.disabled = True
-            self._remove_dialog()
+            # Re‑build tree and restore UI
             self._build_tree()
-            # Ensure no residual selection after rebuild
-            # if hasattr(self, "gui"):
-            #     self._clear_tree_selection(self.gui)
-            #     # Additional safeguard: force unselect in the Tree widget
-            #     try:
-            #         self.gui.unselect_all()
-            #     except Exception:
-            #         # Fallback for ipytree versions without unselect_all
-            #         if hasattr(self.gui, "selected_nodes"):
-            #             self.gui.selected_nodes = []
-
-        def on_no(b):
             self._remove_dialog()
 
-        yes_button.on_click(on_yes)
-        no_button.on_click(on_no)
+        def on_no(_):
+            self._remove_dialog()
+
+        yes.on_click(on_yes)
+        no.on_click(on_no)
 
         if hasattr(self, "flow_widget") and self.flow_widget is not None:
             target = self._target_container
             if target is not None:
-                # In dummy container mode, replace contents with the dialog.
-                if hasattr(self.flow_widget, "tree_container"):
-                    target.children = [dialog]
-                else:
-                    target.children = [dialog]
+                target.children = [dialog]
 
     def _remove_dialog(self):
         """Restore the original UI after the confirmation dialog is closed."""
         if hasattr(self, "flow_widget") and self.flow_widget is not None:
             target = self._target_container
             if target is not None:
-                if hasattr(self.flow_widget, "tree_container"):
-                    target.children = [self.search_box, self.gui]
+                if self.output_widget is not None:
+                    self.output_widget.clear_output()
+                    with self.output_widget:
+                        display(self.gui)
+                    if hasattr(self.flow_widget, "tree_container"):
+                        target.children = [self.search_box, self.output_widget]
+                    else:
+                        target.children = [self.toolbar, self.output_widget]
                 else:
-                    target.children = [self.toolbar, self.gui]
+                    if hasattr(self.flow_widget, "tree_container"):
+                        target.children = [self.search_box, self.gui]
+                    else:
+                        target.children = [self.toolbar, self.gui]

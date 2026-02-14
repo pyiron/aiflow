@@ -599,49 +599,45 @@ class PyironFlowWidget:
 
         # Ensure the Output tab is scrollable both horizontally and vertically.
         self.out_widget = widgets.Output(layout=layout_accordion_widgets)
-        # Node Library tree view
-        self.tree_widget = TreeView(
-            log=self.log_widget, layout=layout_accordion_widgets, root_path=nodes_path
-        )
-        self.tree_widget.flow_widget = self
 
-        # Workflow Library tree view (shows contents of workflow_path)
+        # Create Output containers for the tree views
+        self._workflow_tree_output = widgets.Output()
+        self._node_tree_output = widgets.Output()
+
+        # Node Library tree view – uses the node output widget
+        self.tree_widget = TreeView(
+            log=self.log_widget,
+            flow_widget=self,
+            layout=layout_accordion_widgets,
+            root_path=nodes_path,
+            output_widget=self._node_tree_output,
+        )
+
+        # Workflow Library tree view – uses the workflow output widget
         self.workflow_tree_widget = TreeView(
             log=self.log_widget,
+            flow_widget=self,
             layout=layout_accordion_widgets,
             root_path=self.workflow_path,
             extensions=[".json"],
+            output_widget=self._workflow_tree_output,
         )
-        # Assign flow_widget so that clicking a workflow file can trigger loading.
-        self.workflow_tree_widget.flow_widget = self
-        # Do not assign flow_widget to workflow_tree_widget to avoid interfering with node library container updates.
-        # self.workflow_tree_widget.flow_widget = self
 
         # Accordion widget containing the workflow and node libraries, output, and log tabs
         self.accordion_widget = widgets.Accordion(
             layout={"height": f"{gui_layout.flow_widget_height}px", "overflow": "auto"}
         )
-        # Containers for accordion tabs
-        # Wrap ipytree.Tree widgets in Output containers
-        self._workflow_tree_output = widgets.Output()
-        with self._workflow_tree_output:
-            display(self.workflow_tree_widget.gui)
 
-        self._node_tree_output = widgets.Output()
-        with self._node_tree_output:
-            display(self.tree_widget.gui)
-
+        # Containers for accordion tabs – each contains its toolbar and the corresponding Output widget
         self.workflow_container = widgets.VBox(
             [
-                self.workflow_tree_widget.search_box,
-                # self.workflow_tree_widget.delete_button,
+                self.workflow_tree_widget.toolbar,
                 self._workflow_tree_output,
             ]
         )
         self.node_container = widgets.VBox(
             [
-                self.tree_widget.search_box,
-                # self.tree_widget.delete_button,
+                self.tree_widget.toolbar,
                 self._node_tree_output,
             ]
         )
