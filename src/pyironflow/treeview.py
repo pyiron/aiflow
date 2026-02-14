@@ -156,11 +156,21 @@ class TreeView:
         )
         self.delete_button.on_click(self._on_delete_clicked)
 
+        # New Folder button – creates a new folder in the workflow library.
+        self.new_folder_button = widgets.Button(
+            description="New Folder", icon="folder"
+        )
+        self.new_folder_button.on_click(self._on_new_folder_clicked)
+
         if self.show_toolbar:
+            # Include the New Folder button only for the workflow library (JSON extensions).
+            buttons = [self.refresh_button, self.delete_button]
+            if self.extensions and ".json" in self.extensions:
+                buttons.append(self.new_folder_button)
             self.toolbar = widgets.VBox(
                 [
                     self.search_box,
-                    widgets.HBox([self.refresh_button, self.delete_button]),
+                    widgets.HBox(buttons),
                 ]
             )
         else:
@@ -366,8 +376,6 @@ class TreeView:
 
     def _build_tree(self):
         """Re‑create the tree widget (respecting filter) and attach it to the container."""
-        if self.log:
-            self.log.append_stdout("_build_tree \\n")
         # Ensure ``self.gui`` exists
         if not hasattr(self, "gui") or self.gui is None:
             self.gui = Tree(layout=self._layout)
@@ -470,6 +478,49 @@ class TreeView:
         node = getattr(self, "_last_selected_node", None)
         if node and isinstance(node.path, Path) and node.path.suffix == ".json":
             self._show_delete_confirmation(node)
+
+    def _on_new_folder_clicked(self, b):
+        """Toolbar New Folder button handler – creates a new folder in the workflow library."""
+        # Prompt the user for a folder name.
+        name_input = widgets.Text(
+            description="Folder name:", placeholder="Enter folder name"
+        )
+        create_btn = widgets.Button(description="Create", button_style="success")
+        cancel_btn = widgets.Button(description="Cancel")
+        btn_box = widgets.HBox([create_btn, cancel_btn])
+        dialog = widgets.VBox(
+            [
+                widgets.Label(value="Create new folder in workflow library"),
+                name_input,
+                btn_box,
+            ]
+        )
+
+        def create_folder(_):
+            folder_name = name_input.value.strip()
+            if folder_name:
+                new_path = self.path / folder_name
+                try:
+                    new_path.mkdir()
+                    if self.log:
+                        self.log.append_stdout(f"Created folder {new_path}\\n")
+                except Exception as e:
+                    if self.log:
+                        self.log.append_stdout(f"Failed to create folder {new_path}: {e}\\n")
+            self._remove_dialog()
+            self._build_tree()
+
+        def cancel(_):
+            self._remove_dialog()
+
+        create_btn.on_click(create_folder)
+        cancel_btn.on_click(cancel)
+
+        # Display the dialog in the appropriate container.
+        if hasattr(self, "flow_widget") and self.flow_widget is not None:
+            target = self._target_container
+            if target is not None:
+                target.children = [dialog]
 
     def _clear_tree_selection(self, node):
         """Recursively clear ``selected`` flags in the tree."""
