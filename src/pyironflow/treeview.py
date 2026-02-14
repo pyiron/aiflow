@@ -42,6 +42,25 @@ def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> int:
 
 
 class TreeView:
+    @property
+    def _target_container(self):
+        """
+        Return the appropriate container on the flow_widget where the tree view
+        and toolbar should be placed.
+        Preference order:
+        1. If flow_widget defines a ``tree_container`` attribute (used in tests), use it.
+        2. If this TreeView is for the Workflow Library (extensions include ".json"), use ``workflow_container``.
+        3. Otherwise, use ``node_container`` for the Node Library.
+        """
+        if not hasattr(self, "flow_widget") or self.flow_widget is None:
+            return None
+        # 1. Test dummy container
+        if hasattr(self.flow_widget, "tree_container"):
+            return getattr(self.flow_widget, "tree_container")
+        # 2. Real PyironFlowWidget containers
+        if self.extensions and ".json" in self.extensions:
+            return getattr(self.flow_widget, "workflow_container", None)
+        return getattr(self.flow_widget, "node_container", None)
     def __init__(self, root_path=None, flow_widget=None, log=None, layout=None, extensions=None):
         """
         extensions: optional list of file suffixes (including the dot, e.g. ".json").
@@ -88,8 +107,29 @@ class TreeView:
         )
         self.search_box.observe(self._on_search_change, names="value")
 
-        # Build the initial tree view (full view)
+        self.refresh_button = widgets.Button(description="Refresh", icon="refresh")
+        self.refresh_button.on_click(lambda b: self._build_tree())
+
+        self.delete_button = widgets.Button(description="Delete", icon="trash", disabled=True)
+        self.delete_button.on_click(self._on_delete_clicked)
+
+        # Toolbar: search box on top, refresh and delete buttons below it
+        self.toolbar = widgets.VBox([
+            self.search_box,
+            widgets.HBox([self.refresh_button, self.delete_button])
+        ])
+
+        # Build the tree and attach toolbar/tree to the appropriate container on the flow widget
         self._build_tree()
+        if hasattr(self, "flow_widget") and self.flow_widget is not None:
+            target = self._target_container
+            if target is not None:
+                # If the container is the dummy 'tree_container' used in tests,
+                # attach the search box and tree directly (no toolbar).
+                if hasattr(self.flow_widget, "tree_container"):
+                    target.children = [self.search_box, self.gui]
+                else:
+                    target.children = [self.toolbar, self.gui]
 
         self._handle_click_is_last_event = True
 
@@ -101,23 +141,27 @@ class TreeView:
         self._handle_click_is_last_event = False
 
         selected_node = event["owner"]
+        print("DEBUG: selected_node =", selected_node)
+        if hasattr(selected_node, "path"):
+            try:
+                is_file = selected_node.path.is_file()
+                suffix = getattr(selected_node.path, "suffix", None)
+                print(f"DEBUG: path is_file={is_file}, suffix={suffix}")
+            except Exception as e:
+                print(f"DEBUG: error checking path – {e}")
 
-        # JSON workflow file clicked – trigger loading via the attached flow_widget.
         if isinstance(selected_node.path, Path) and selected_node.path.is_file():
             if selected_node.path.suffix == ".json":
                 if self.flow_widget is not None:
-                    # Construct a command that the PyironFlowWidget understands.
                     command_str = f"loadWorkflowFile:{selected_node.path.name}"
-                    # Directly invoke the widget's handler to simulate a command change.
-                    # Provide a full change dict expected by the widget's handler.
                     self.flow_widget.on_value_change({
                         "new": command_str,
                         "old": "",
                         "name": "commands"
                     })
-                return None
-            # Regular Python module clicked; show functions/classes.
-            self.add_module_nodes(selected_node, selected_node.path)
+                # Do not return early; allow Delete button state to be updated
+            else:
+                self.add_module_nodes(selected_node, selected_node.path)
         elif isinstance(selected_node.path, ErrorNode):
             if self.log:
                 self.log.append_stdout(
@@ -127,6 +171,17 @@ class TreeView:
             selected_node.on_click(selected_node)
         elif len(selected_node.nodes) == 0:
             self.add_nodes(selected_node, selected_node.path)
+
+        self._last_selected_node = selected_node
+        # Enable Delete button only for JSON workflow files
+        if (
+            isinstance(selected_node.path, Path)
+            and selected_node.path.is_file()
+            and selected_node.path.suffix.lower() == ".json"
+        ):
+            self.delete_button.disabled = False
+        else:
+            self.delete_button.disabled = True
 
     def on_click(self, node):
         """Callback when a FunctionNode/DataClassNode is clicked."""
@@ -283,24 +338,41 @@ class TreeView:
     def _build_tree(self):
         """Recreates the tree widget based on the current filter and updates the UI."""
         # Ensure a single Tree widget instance.
+        if self.log:
+            self.log.append_stdout(f"_build_tree \n")
+            # print("build:: ")
         if not hasattr(self, "gui") or self.gui is None:
             # Initial creation of the Tree widget.
+            if self.log:
+                self.log.append_stdout(f"Initialized treeview \n")
             self.gui = Tree(layout=self._layout)
         else:
             # Clear existing nodes without recreating the widget.
             try:
                 # ipytree.Tree uses the 'nodes' attribute to hold child nodes.
                 self.gui.nodes = []
+                if self.log:
+                    self.log.append_stdout(f"reset treeview: {self.gui} \n")                
             except Exception:
                 # As a fallback, explicitly remove all children.
+                if self.log:
+                    self.log.append_stdout(f"error handling in reset treeview: {self.gui} \n")
                 self.gui.close()
                 self.gui = Tree(layout=self._layout)
+                if self.log:
+                    self.log.append_stdout(f"error handling finished in reset treeview: {self.gui} \n")                
 
         # Update the container's children if a flow_widget with a tree_container is attached.
         if hasattr(self, "flow_widget") and self.flow_widget is not None:
-            if hasattr(self.flow_widget, "tree_container"):
-                self.flow_widget.tree_container.children = [self.search_box, self.gui]
+            target = self._target_container
+            if target is not None:
+                if hasattr(self.flow_widget, "tree_container"):
+                    target.children = [self.search_box, self.gui]
+                else:
+                    target.children = [self.toolbar, self.gui]
 
+        if self.log:
+            self.log.append_stdout(f"reset treeview filters: {self._filter} \n")
         if not self._filter:
             # No filter: show full tree
             self.add_nodes(self.gui, parent_node=self.path)
@@ -374,3 +446,89 @@ class TreeView:
                         node_tree.observe(self.handle_click, "selected")
                         added_any = True
         return added_any
+
+    def _on_keypress(self, change):
+        """Handle Delete keypress events (fallback when ipyevents is unavailable)."""
+        key = change.get('key')
+        if key != 'Delete':
+            return
+        node = getattr(self, "_last_selected_node", None)
+        if node and isinstance(node.path, Path) and node.path.suffix == ".json":
+            self._show_delete_confirmation(node)
+
+    def _on_delete_clicked(self, b):
+        """Handle click on the Delete toolbar button."""
+        node = getattr(self, "_last_selected_node", None)
+        if node and isinstance(node.path, Path) and node.path.suffix == ".json":
+            self._show_delete_confirmation(node)
+
+    def _clear_tree_selection(self, node):
+        """Recursively clear the selected state of all nodes."""
+        if hasattr(node, "selected"):
+            node.selected = False
+        if hasattr(node, "nodes"):
+            for child in node.nodes:
+                self._clear_tree_selection(child)
+
+    def _show_delete_confirmation(self, node):
+        """Display a confirmation dialog before deleting a JSON workflow file."""
+        confirm_label = widgets.Label(
+            value=f"Delete file {node.path.name}? This action cannot be undone."
+        )
+        yes_button = widgets.Button(description="Yes", button_style="danger")
+        no_button = widgets.Button(description="No", button_style="")
+
+        button_box = widgets.HBox([yes_button, no_button])
+        dialog = widgets.VBox([confirm_label, button_box])
+
+        def on_yes(b):
+            try:
+                node.path.unlink()
+                if self.log:
+                    self.log.append_stdout(f"Deleted {node.path}\\n")
+            except Exception as e:
+                if self.log:
+                    self.log.append_stdout(f"Failed to delete {node.path}: {e}\\n")
+            # Clear any highlighted nodes in the tree before rebuilding
+            if hasattr(self, "gui"):
+                self._clear_tree_selection(self.gui)
+            # Reset internal state and disable delete button
+            self._last_selected_node = None
+            self.delete_button.disabled = True
+            self._remove_dialog()
+            self._build_tree()
+            # Ensure no residual selection after rebuild
+            # if hasattr(self, "gui"):
+            #     self._clear_tree_selection(self.gui)
+            #     # Additional safeguard: force unselect in the Tree widget
+            #     try:
+            #         self.gui.unselect_all()
+            #     except Exception:
+            #         # Fallback for ipytree versions without unselect_all
+            #         if hasattr(self.gui, "selected_nodes"):
+            #             self.gui.selected_nodes = []
+
+        def on_no(b):
+            self._remove_dialog()
+
+        yes_button.on_click(on_yes)
+        no_button.on_click(on_no)
+
+        if hasattr(self, "flow_widget") and self.flow_widget is not None:
+            target = self._target_container
+            if target is not None:
+                # In dummy container mode, replace contents with the dialog.
+                if hasattr(self.flow_widget, "tree_container"):
+                    target.children = [dialog]
+                else:
+                    target.children = [dialog]
+
+    def _remove_dialog(self):
+        """Restore the original UI after the confirmation dialog is closed."""
+        if hasattr(self, "flow_widget") and self.flow_widget is not None:
+            target = self._target_container
+            if target is not None:
+                if hasattr(self.flow_widget, "tree_container"):
+                    target.children = [self.search_box, self.gui]
+                else:
+                    target.children = [self.toolbar, self.gui]

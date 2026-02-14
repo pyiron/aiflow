@@ -634,12 +634,14 @@ class PyironFlowWidget:
         self.workflow_container = widgets.VBox(
             [
                 self.workflow_tree_widget.search_box,
+                # self.workflow_tree_widget.delete_button,
                 self._workflow_tree_output,
             ]
         )
         self.node_container = widgets.VBox(
             [
                 self.tree_widget.search_box,
+                # self.tree_widget.delete_button,
                 self._node_tree_output,
             ]
         )
@@ -656,6 +658,15 @@ class PyironFlowWidget:
             "Output",
             "Logging Info",
         ]
+
+        # Re‑attach tree views now that the containers exist.
+        # This ensures the toolbar (search + Refresh + Delete) is added to the
+        # appropriate container (workflow_container for the workflow library,
+        # node_container for the node library). The TreeView's _build_tree()
+        # method will handle the proper attachment based on its _target_container
+        # logic.
+        self.workflow_tree_widget._build_tree()
+        self.tree_widget._build_tree()
 
         self._counter = 0
         # Immediately send graph data to the frontend.
