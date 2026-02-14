@@ -723,6 +723,7 @@ class PyironFlowWidget:
                         print(f"Workflow saved to {save_path}")
                     except Exception as e:
                         print(f"Error saving workflow: {e}")
+                    self.workflow_tree_widget._build_tree()       
                 elif command == "restoreFlow":
                     # Load a saved workflow from a JSON file in the workflow directory.
                     load_path = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
@@ -734,8 +735,8 @@ class PyironFlowWidget:
                             print(f"Error loading workflow: {e}")
                     else:
                         print(f"No saved workflow found at {load_path}")
-                    self.update_gui()
-                # New command: load a workflow file selected from the Workflow Library.
+                    # Refresh the workflow library tree view so it reflects any changes (e.g., new files)
+                    self.update_gui()                    
                 elif command == "loadWorkflowFile":
                     # `node_name` contains the filename (with or without extension) as reported by the TreeView.
                     # Construct the absolute path to the JSON workflow file.
@@ -755,6 +756,7 @@ class PyironFlowWidget:
                             print(f"Error loading workflow from {load_path}: {e}")
                     else:
                         print(f"No workflow file found at {load_path}")
+
                     self.update_gui()
                 elif command == "clearFlow":
                     self.graph = Graph(label=self.graph.label)
