@@ -623,10 +623,29 @@ class PyironFlowWidget:
             output_widget=self._workflow_tree_output,
         )
 
+        self.node_collection = None
+
         # Accordion widget containing the workflow and node libraries, output, and log tabs
         self.accordion_widget = widgets.Accordion(
             layout={"height": f"{gui_layout.flow_widget_height}px", "overflow": "auto"}
         )
+        # ----------------------------------------------------------------------
+        # AI chat widget – placeholder implementation
+        # ----------------------------------------------------------------------
+        self.ai_input = widgets.Textarea(
+            placeholder='Type your prompt here...',
+            layout=widgets.Layout(width='100%', height='80px')
+        )
+        self.ai_send = widgets.Button(description='Send', icon='paper-plane')
+        self.ai_clear = widgets.Button(description='Clear', icon='trash')
+        self.ai_output = widgets.Output(layout=widgets.Layout(width='100%', height='200px'))
+
+        # Connect buttons to handlers
+        self.ai_send.on_click(self._handle_ai_send)
+        self.ai_clear.on_click(lambda _: self.ai_output.clear_output())
+
+        # Include the clear button in the AI container
+        self.ai_container = widgets.VBox([self.ai_input, self.ai_send, self.ai_clear, self.ai_output])
 
         # Containers for accordion tabs – each contains its toolbar and the corresponding Output widget
         self.workflow_container = widgets.VBox(
@@ -645,12 +664,14 @@ class PyironFlowWidget:
         self.accordion_widget.children = [
             self.workflow_container,
             self.node_container,
+            self.ai_container,
             self.out_widget,
             self.log_container,
         ]
         self.accordion_widget.titles = [
             "Workflow Library",
             "Node Library",
+            "AI",
             "Output",
             "Logging Info",
         ]
@@ -805,7 +826,7 @@ class PyironFlowWidget:
                 elif node_name in self.graph.nodes:
                     node = self.graph.nodes[node_name]
                     if command == "source":
-                        self.accordion_widget.selected_index = 2
+                        self.accordion_widget.selected_index = 3
                         if isinstance(node, GroupNode):
                             code = "# Needs implementation"
                         else:
@@ -817,7 +838,7 @@ class PyironFlowWidget:
                         )
                     elif command == "run":
                         # Switch to the Output tab when running a node
-                        self.accordion_widget.selected_index = 2
+                        self.accordion_widget.selected_index = 3
                         self.out_widget.clear_output()
                         out_dict = self.graph.pull_node(node.label)
                         out = (
@@ -845,6 +866,57 @@ class PyironFlowWidget:
                     display(out)
                 elif command == "source":
                     print(out)
+
+    def _handle_ai_send(self, b):
+        """Handle AI prompt, display prompt, response and runtime."""
+        from src.pyiron_ai.node_store import get_node_catalog_collection, generate_workflow
+        # clear the ai_output window
+        self.ai_output.clear_output()
+        if self.node_collection is None:
+            import chromadb
+            
+            client = chromadb.Client()
+            self.node_collection = get_node_catalog_collection(
+                "pyiron_node_catalog.json", chroma_client=client
+            )
+
+        prompt = self.ai_input.value
+
+        # Display prompt and indicate processing (content persists across sends)
+        with self.ai_output:
+            print("\n---")
+            print(f"User prompt: {prompt}")
+            print("Generating answer...")
+
+        # Record start time and generate workflow
+        start_time = time.time()
+        out = generate_workflow(collection=self.node_collection, task=prompt, max_tokens=30000, debug=True)
+        elapsed = time.time() - start_time
+
+        # Show answer with runtime (does not clear previous messages)
+        with self.ai_output:
+            print(f"AI answer (took {elapsed:.2f}s): {getattr(out, 'raw', out)}")
+
+        # If AI generated a workflow, load it into the current tab
+        if hasattr(out, "wf") and out.wf is not None:
+            # Replace current graph with the generated workflow
+            if isinstance(out.wf, Workflow):
+                self.graph = out.wf._graph.copy()
+            elif isinstance(out.wf, Graph):
+                self.graph = out.wf.copy()
+            else:
+                self.graph = out.wf
+            # Update tab title to reflect the new workflow label (if available)
+            new_label = getattr(out.wf, "label", getattr(self.graph, "label", None))
+            if new_label is not None:
+                self.main_widget.tab_widget.set_title(
+                    self.main_widget.tab_widget.selected_index, new_label
+                )
+            # Refresh the GUI to reflect the new workflow
+            self.update_gui(export_data=True, sleep_time=0.5)
+            print("AI created workflow (loaded in current tab)")
+        else:
+            print("Invalid code - workflow creation failed:", getattr(out, 'wf', None))
 
     def update_gui(self, export_data=True, sleep_time=0.2):
         data = {
