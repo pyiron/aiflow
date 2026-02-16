@@ -645,7 +645,7 @@ class PyironFlowWidget:
         self.ai_clear.on_click(lambda _: self.ai_output.clear_output())
 
         # Include the clear button in the AI container
-        self.ai_container = widgets.VBox([self.ai_input, self.ai_send, self.ai_clear, self.ai_output])
+        self.ai_container = widgets.VBox([self.ai_input, widgets.HBox([self.ai_send, self.ai_clear]), self.ai_output])
 
         # Containers for accordion tabs – each contains its toolbar and the corresponding Output widget
         self.workflow_container = widgets.VBox(
@@ -890,7 +890,8 @@ class PyironFlowWidget:
 
         # Record start time and generate workflow
         start_time = time.time()
-        out = generate_workflow(collection=self.node_collection, task=prompt, max_tokens=30000, debug=True)
+        with self.ai_output:
+            out = generate_workflow(collection=self.node_collection, task=prompt, max_tokens=30000, debug=True)
         elapsed = time.time() - start_time
 
         # Show answer with runtime (does not clear previous messages)
@@ -914,9 +915,10 @@ class PyironFlowWidget:
                 )
             # Refresh the GUI to reflect the new workflow
             self.update_gui(export_data=True, sleep_time=0.5)
-            print("AI created workflow (loaded in current tab)")
-        else:
-            print("Invalid code - workflow creation failed:", getattr(out, 'wf', None))
+
+        with self.ai_output:
+            if out.error is not None:
+                print("Invalid code - workflow creation failed:", out.error)
 
     def update_gui(self, export_data=True, sleep_time=0.2):
         data = {

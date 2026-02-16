@@ -876,7 +876,7 @@ def _ollama_generate(
 
 
 def ask_llm_for_nodes(
-    task_description: str, model: str = MODEL, max_tokens: int = 2000
+    task_description: str, model: str = MODEL, max_tokens: int = 5000
 ) -> str:
     """Return the raw description string produced by the LLM."""
     prompt = (
@@ -913,7 +913,7 @@ def _decode_meta_fields(meta: dict) -> dict:
     return meta
 
 
-def get_nodes_for_task(task, collection):
+def get_nodes_for_task(task, collection, num_nodes_per_task=2):
     # 2️⃣ Ask the LLM which nodes are needed (raw string)
     raw_node_output = ask_llm_for_nodes(task)
 
@@ -934,12 +934,13 @@ def get_nodes_for_task(task, collection):
         )
         # `results["metadatas"][0]` is a list of candidate metadata dicts.
         # We pick the *first* candidate that matches the node name.
-        candidate_meta = results["metadatas"][0][0]  # first dict in the list
-        candidate_meta = _decode_meta_fields(candidate_meta)
+        for i in range(num_nodes_per_task):
+            candidate_meta = results["metadatas"][0][i]  # first dict in the list
+            candidate_meta = _decode_meta_fields(candidate_meta)
 
-        node_name = candidate_meta.get("name")
-        nodes_map[node_name] = candidate_meta  # store a **single** dict, not a list
-        print("✔️  Added node:", node_name)
+            node_name = candidate_meta.get("name")
+            nodes_map[node_name] = candidate_meta  # store a **single** dict, not a list
+            print("✔️  Added node:", node_name)
 
     return nodes_map
 
@@ -957,7 +958,7 @@ from pyiron_nodes.atomistic.structure.build import Bulk
 from pyiron_nodes.atomistic.structure.transform import CreateVacancy
 
 wf = Workflow("myWorkflow") # preferred or  Workflow(label="myWorkflow")
-wf.bulk = Bulk(element="Al", cubic=True)
+wf.bulk = Bulk(name="Al", cubic=True)
 wf.vacancy = CreateVacancy(structure=wf.bulk.outputs.structure, index=0) 
 
 
@@ -1041,9 +1042,10 @@ def generate_workflow(
     prompt_only: bool = False,
     as_gui: bool = True,
     debug: bool = False,
+    num_nodes_per_task=2
 ):
 
-    node_meta_data = get_nodes_for_task(task, collection)
+    node_meta_data = get_nodes_for_task(task, collection, num_nodes_per_task=num_nodes_per_task)
     prompt = generate_workflow_prompt(task, node_meta_data)
 
     if print_prompt:
@@ -1062,10 +1064,13 @@ def generate_workflow(
     if debug:
         print(out.raw)
 
+    out.error = None
     try:
         exec(extract_code(out.raw), {}, local_ns)
     except Exception as e:
         print("LLM generated code fails: ", e)
+        out.error = e
+        out.wf = None
         return out
 
     out.wf = local_ns["wf"]
