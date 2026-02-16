@@ -833,10 +833,10 @@ class PyironFlowWidget:
                             self.graph.collapse(node_name)
                         else:
                             self.graph.expand(node_name)
-                        self.main_widget.redraw()
+                        self.update_gui()
                     elif command == "ungroup":
                         self.graph.ungroup_node(node_name)
-                        self.main_widget.redraw()
+                        self.update_gui()
 
         if out is not None:
             self.out_widget.clear_output()

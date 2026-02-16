@@ -152,24 +152,57 @@ class Port:
     def type_hint(self, v):
         """Resolve a stored value according to the port's type hint.
 
-        This method is used during deserialization of node outputs. It handles:
+        Handles:
         * ``NoneType`` values.
-        * Node dataclass reconstruction when the stored type ends with the
-          ``NODE_CLASS_NAME_POSTFIX``.
+        * Dataclass reconstruction when the stored type ends with the
+          ``NODE_CLASS_NAME_POSTFIX`` (string based).
+        * Dataclass reconstruction when the type is a dataclass class object.
+        * Dataclass reconstruction when the stored value contains an ``__import_path__`` entry.
         * Evaluation of simple builtin types.
         """
         if self.type is None:
             # No type information; return the value unchanged
+            print("None::")
             return v
+
+        # --- String based type hints (existing logic) ---
         if isinstance(self.type, str):
             if self.type == "builtins.NoneType":
-                # let the deserializer handle NoneType
+                print("builtin::")
                 return v
             if self.type.endswith(self.NODE_CLASS_NAME_POSTFIX):
+                print("PostFix::")
                 my_type = self.type.replace(self.NODE_CLASS_NAME_POSTFIX, "")
                 Cls = locate(my_type)
                 return Cls().dataclass(**v["__getstate__"])
             return eval(self.type)(v)
+
+        # --- Handling for stored dicts with import path (e.g., dataclasses) ---
+        if isinstance(v, dict):
+            print(f"type_hint: {v.keys()}")
+            # Case 1: dict with '__import_path__' and '__getstate__' (used by pyiron_database)
+            if "__import_path__" in v and "__getstate__" in v:
+                import_path = v["__import_path__"]
+                module = import_path.get("module")
+                qualname = import_path.get("qualname")
+                full_name = f"{module}.{qualname}"
+                Cls = locate(full_name)
+                print("Cls: ", Cls)
+                print("Full name: ", full_name)
+                if Cls is not None:
+                    try:
+                        new_object = Cls.__new__(Cls)
+                        print("try: ", type(new_object))
+                        if isinstance(new_object, Node) and hasattr(new_object, "node_type") and new_object.node_type == "out_dataclass_node":
+                            return new_object.dataclass_type(**v["__getstate__"])
+                        new_object.__setstate__(v["__getstate__"])
+                        return new_object
+                    except Exception as e:
+                        print("Exception: ", e)
+                        pass  # fall back to other methods
+
+        # Default: try to instantiate the type with the raw value
+        print("default_type")
         return self.type(v)
 
     def set_value(self, value):
@@ -384,7 +417,7 @@ class Node:
             if pyiron_database and hasattr(pyiron_database, "restore_node_outputs"):
                 try:
                     restored = pyiron_database.restore_node_outputs(self)
-                    print("restored node")
+                    print("restored node", restored)
                 except FileNotFoundError:
                     print("No stored data found for node: ", self.label)
                 except Exception as e:
