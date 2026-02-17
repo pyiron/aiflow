@@ -290,8 +290,11 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             if isinstance(grp, GroupNode) and getattr(grp, "expanded", False):
                 # Add all children (and their descendants) from the group's subgraph.
                 expanded_children.extend(grp.subgraph.nodes.values())
+        # Deduplicate: keep only children whose label is not already in sorted_nodes.
+        existing_labels = {node.label for node in sorted_nodes}
+        unique_expanded = [n for n in expanded_children if n.label not in existing_labels]
         # Preserve ordering: children after their parent.
-        sorted_nodes = list(sorted_nodes) + expanded_children
+        sorted_nodes = list(sorted_nodes) + unique_expanded
 
     # FILTER OUT CHILD NODES OF COLLAPSED GROUPS
     # --------------------------------------------------------------

@@ -261,7 +261,7 @@ class Port:
     def set_value(self, value):
         """Set the port value and mark as ready."""
         # Debug: print attempted value and expected type
-        print(f"Port.set_value called on '{self.label}' with value={value!r}, expected type={self.type}")
+        # print(f"Port.set_value called on '{self.label}' with value={value!r}, expected type={self.type}")
 
         # Strip surrounding quotes from string literals (e.g., "'fcc'" -> "fcc")
         if isinstance(value, str):
@@ -291,7 +291,7 @@ class Port:
         # Perform type check using _type_check (which resolves string types internally)
         if not _type_check(value, self.type):
             # Otherwise, raise a TypeError for invalid values
-            print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
+            # print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
             raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
         # Directly assign to internal storage
         self._value = value
