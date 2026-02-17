@@ -36,37 +36,90 @@ def _resolve_type(type_spec):
 def _type_check(value, typ):
     """Return True if *value* conforms to *typ*.
 
-    Handles built‑in types, typing.Union / Optional and typing.Literal.
-    If *typ* is a string (unresolved external type), the check is bypassed
-    and the value is accepted.
+    Handles built‑in types, typing.Union / Optional, typing.Literal,
+    and string type specifications.
     """
+    from typing import get_origin, get_args, Literal, Union
+
+    # Debug output to trace type checking
+    # print(f"_type_check called with value={value!r}, typ={typ}")
+
     if typ is None:
+        # print("_type_check: typ is None -> True")
         return True
-    # If typ is a string, try to resolve it. If it cannot be resolved (still a string), skip checking.
+
+    # Resolve string type specifications
     if isinstance(typ, str):
         resolved = _resolve_type(typ)
         if isinstance(resolved, str):
+            # Unresolved type specification – cannot validate, treat as permissive (skip validation)
+            # print(f"_type_check: could not resolve type string '{typ}', skipping validation")
             return True
+        # print(f"_type_check: resolved string type to {resolved}")
         typ = resolved
-    # Direct type (with special handling for Node subclasses that wrap a dataclass)
+
+    # Resolve Node dataclass wrappers
     if isinstance(typ, type) and issubclass(typ, Node) and hasattr(typ, "_original_dataclass"):
+        # print(f"_type_check: unwrap Node dataclass wrapper for {typ}")
         typ = typ._original_dataclass
+
+    origin = get_origin(typ)
+    args = get_args(typ)
+    # print(f"_type_check: origin={origin}, args={args}")
+
+    # Handle Union (including Optional)
+    if origin is Union:
+        # print("_type_check: handling Union")
+        for arg in args:
+            arg_origin = get_origin(arg)
+            # print(f"_type_check: Union arg={arg}, arg_origin={arg_origin}")
+            if arg_origin is Literal:
+                lit_args = get_args(arg)
+                # print(f"_type_check: Literal inside Union with args={lit_args}")
+                cleaned = value
+                if isinstance(value, str):
+                    stripped = value.strip('\'"')
+                    if stripped != value:
+                        cleaned = stripped
+                if cleaned in lit_args:
+                    # print("_type_check: value matches Literal inside Union -> True")
+                    return True
+        result = any(_type_check(value, arg) for arg in args)
+        # print(f"_type_check: Union recursion result={result}")
+        return result
+
+    # Handle Literal (including cases where __origin__ is None)
+    if origin is Literal or (getattr(typ, '__origin__', None) is None and hasattr(typ, '__args__')):
+        # print("_type_check: handling Literal")
+        try:
+            cleaned = value
+            if isinstance(value, str):
+                stripped = value.strip('\'"')
+                if stripped != value:
+                    cleaned = stripped
+            result = cleaned in args
+            # print(f"_type_check: Literal check result={result}")
+            return result
+        except Exception as e:
+            # print(f"_type_check: error checking Literal: {e}")
+            pass
+
+    # Direct type check
     if isinstance(typ, type):
-        # Allow integers where float is expected
         if typ is float and isinstance(value, (int, float)):
+            # print("_type_check: float handling -> True")
             return True
-        return isinstance(value, typ)
-    # typing.Union (including Optional)
-    origin = getattr(typ, '__origin__', None)
-    if origin is typing.Union:
-        return any(_type_check(value, arg) for arg in typ.__args__)
-    # typing.Literal
-    if origin is typing.Literal:
-        return value in typ.__args__
+        result = isinstance(value, typ)
+        # print(f"_type_check: isinstance check result={result}")
+        return result
+
     # Fallback – try isinstance (may raise for unsupported generics)
     try:
-        return isinstance(value, typ)
-    except Exception:
+        result = isinstance(value, typ)
+        # print(f"_type_check: fallback instanceof result={result}")
+        return result
+    except Exception as e:
+        # print(f"_type_check: fallback instanceof raised {e}")
         return False
 
 def get_node_from_path(import_path, log=None):
@@ -207,8 +260,17 @@ class Port:
 
     def set_value(self, value):
         """Set the port value and mark as ready."""
+        # Debug: print attempted value and expected type
+        print(f"Port.set_value called on '{self.label}' with value={value!r}, expected type={self.type}")
+
+        # Strip surrounding quotes from string literals (e.g., "'fcc'" -> "fcc")
+        if isinstance(value, str):
+            stripped = value.strip('\'"')
+            if stripped != value:
+                value = stripped
+
         # Convert string inputs to the expected numeric type when possible
-        if self.type is not None and isinstance(value, str):
+        if isinstance(value, str):
             try:
                 if self.type is float:
                     value = float(value)
@@ -216,9 +278,23 @@ class Port:
                     value = int(value)
             except Exception:
                 pass  # Let the subsequent type check handle invalid conversions
-        if self.type is not None and not _type_check(value, self.type):
+
+        # If the expected type is a string identifier (unresolved external type), skip validation
+        if isinstance(self.type, str):
+            resolved = _resolve_type(self.type)
+            if isinstance(resolved, str):
+                # Unresolved external type – accept the value without validation
+                self._value = value
+                self.ready = True
+                return self
+
+        # Perform type check using _type_check (which resolves string types internally)
+        if not _type_check(value, self.type):
+            # Otherwise, raise a TypeError for invalid values
+            print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
             raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
-        self.value = value
+        # Directly assign to internal storage
+        self._value = value
         self.ready = True
         return self
 
@@ -228,22 +304,41 @@ class Port:
 
     @value.setter
     def value(self, new_value):
-        # Attempt to convert string inputs to a compatible numeric type before type checking
-        if self.type is not None and isinstance(new_value, str):
+        """Set the port value via property assignment with validation."""
+        # Debug: print attempted value and expected type
+        # print(f"Port.value setter called on '{self.label}' with value={new_value!r}, expected type={self.type}")
+
+        # Strip surrounding quotes from string literals
+        if isinstance(new_value, str):
+            stripped = new_value.strip('\'"')
+            if stripped != new_value:
+                new_value = stripped
+
+        # Convert string inputs to the expected numeric type when possible
+        if isinstance(new_value, str):
             try:
-                # Try converting to float first
-                converted = float(new_value)
-                if _type_check(converted, self.type):
-                    new_value = converted
-                else:
-                    # If float not acceptable, try int conversion
-                    converted_int = int(new_value)
-                    if _type_check(converted_int, self.type):
-                        new_value = converted_int
+                if self.type is float:
+                    new_value = float(new_value)
+                elif self.type is int:
+                    new_value = int(new_value)
             except Exception:
-                pass  # Keep original; type check will raise if invalid
-        if self.type is not None and not _type_check(new_value, self.type) and new_value is not NotData:
-            raise TypeError(f"Value must be of type {self.type}. New value: {new_value}, {type(new_value)}")
+                pass  # Let the subsequent type check handle invalid conversions
+
+        # If the expected type is a string identifier (unresolved external type), skip validation
+        if isinstance(self.type, str):
+            resolved = _resolve_type(self.type)
+            if isinstance(resolved, str):
+                # Unresolved external type – accept the value without validation
+                self._value = new_value
+                self.ready = True
+                return
+
+        # Perform type check using _type_check (which resolves string types internally)
+        if not _type_check(new_value, self.type):
+            # Otherwise, raise a TypeError for invalid values
+            print(f"Port.value TypeError: value={new_value!r} (type={type(new_value)}), expected type={self.type}")
+            raise TypeError(f"Value must be of type {self.type} but is {type(new_value)}")
+        # Directly assign to internal storage
         self._value = new_value
         self.ready = True
 
@@ -273,6 +368,8 @@ class Port:
 
     def set_input_value(self, value):
         """Set the port's value directly (used by Graph execution wiring)."""
+        # Debug: show direct set_input_value call
+        print(f"Port.set_input_value called on '{self.label}' with value={value!r}")
         self.value = value
 
 
