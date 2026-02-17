@@ -194,12 +194,12 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     port_types = [type_to_str(p.type) for p in node.inputs.values()]
     
     port_values = [p.value for p in node.inputs.values()]
+    is_connected = [v.connected for v in node.inputs.ports.values()]
     target_values = [
-        (_to_jsonifyable(v) if not isinstance(v, (Port, Node)) else NotData)
-        for v in port_values
+        NotData if connected else _to_jsonifyable(v)
+        for v, connected in zip(port_values, is_connected)
     ]
     # is_connected = [isinstance(v, (Port, Node)) for v in port_values]
-    is_connected = [v.connected for v in node.inputs.ports.values()]
     # print("is_connected: ", label, is_connected, port_values)
     target_types = [
         "None" if (t == "builtins.NoneType") or connected else t
@@ -1010,15 +1010,8 @@ class PyironFlowWidget:
                 print(err_msg)
             return
 
-        # # Track newly added nodes for positioning logic.
-        # if not hasattr(self.graph, "_new_nodes"):
-        #     self.graph._new_nodes = set()
-        # self.graph._new_nodes.add(label)
-
         # Refresh the GUI to display the new node.
         self.update_gui()
-
-        
 
 
 ############################################################################################################
@@ -1268,27 +1261,6 @@ class PyironFlow:
             with self.accordion_widget:
                 self.accordion_widget.clear_output()
                 display(wf_widget.accordion_widget)
-
-    # def redraw(self):
-    #     print("redraw", self.tab_widget.selected_index)
-    #     wf_widget = self.wf_widgets[self.tab_widget.selected_index]
-
-    #     # graph = base.copy_graph(wf_widget.graph)
-    #     graph = wf_widget.graph  # TODO: copy
-    #     wf_widget.graph = Graph(label=graph.label)
-    #     wf_widget.update_graph_view(sleep_time=0.1)
-    #     time.sleep(0.2)
-    #     print("redraw_reset: ", wf_widget.graph.label)
-    #     wf_widget.graph = graph
-    #     wf_widget.update_graph_view()
-
-    # def update_tab_children(self):
-    #     tab_children = list(self.tab_widget.children)
-    #     for i, wf_widget in enumerate(self.wf_widgets):
-    #         if i == self.tab_widget.selected_index:
-    #             print("Updating tab ", i)
-    #             tab_children[i] = wf_widget.flow_widget
-    #     self.tab_widget.children = tab_children
 
     def _repr_html_(self):
         # Ensure layout widths are correct before display
