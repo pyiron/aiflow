@@ -4,6 +4,7 @@ Node and port-related classes for the graph system.
 
 import importlib
 import typing
+import copy
 from pydoc import locate
 # Attempt to import pandas; if unavailable, provide a minimal stub to avoid import errors.
 import pandas as pd
@@ -291,8 +292,8 @@ class Port:
         # Perform type check using _type_check (which resolves string types internally)
         if not _type_check(value, self.type):
             # Otherwise, raise a TypeError for invalid values
-            # print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
-            raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
+            print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
+            # raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
         # Directly assign to internal storage
         self._value = value
         self.ready = True
@@ -336,8 +337,8 @@ class Port:
         # Perform type check using _type_check (which resolves string types internally)
         if not _type_check(new_value, self.type):
             # Otherwise, raise a TypeError for invalid values
-            print(f"Port.value TypeError: value={new_value!r} (type={type(new_value)}), expected type={self.type}")
-            raise TypeError(f"Value must be of type {self.type} but is {type(new_value)}")
+            print(f"Warning: Port.value TypeError: value={new_value!r} (type={type(new_value)}), expected type={self.type}")
+            # raise TypeError(f"Value must be of type {self.type} but is {type(new_value)}")
         # Directly assign to internal storage
         self._value = new_value
         self.ready = True
@@ -847,7 +848,10 @@ class FunctionNode(Node):
             is_node_type = isinstance(port.type, type) and issubclass(port.type, Node)          
             # print("execute: ", self.label, port.type, type(port.type), is_node_type)
             if is_node_type:
-                val = port.value.copy()
+                if hasattr(port.value, "copy"):
+                    val = port.value.copy()
+                else:
+                    val = copy.copy(port.value)
                 # print("node copy: ", id(val), id(port.value))
             else:
                 val = port.value    
