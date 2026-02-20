@@ -4,10 +4,10 @@ Unit tests for the new ``Port.connected`` flag and its integration with the GUI 
 
 import pytest
 
-from src.core.graph import Graph
-from src.core.node import Node, Port
-from src.core.edge import Edge
-from src.core.gui import gui_data
+from core.graph import Graph
+from core.node import Node, Port
+from core.edge import Edge
+from core.gui import gui_data
 
 
 def test_port_connected_flag_on_edge_addition():
@@ -56,7 +56,7 @@ def test_port_connected_flag_on_edge_deletion():
     # After deletion, the input port should be reset and marked as not connected
     assert inp_port.connected is False, "Port should be marked as not connected after edge deletion"
     # The value should be reset to NotData sentinel (imported in node module)
-    from src.core.node import NotData
+    from core.node import NotData
     assert inp_port.value == NotData
 
 

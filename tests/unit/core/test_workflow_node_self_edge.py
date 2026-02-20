@@ -1,7 +1,7 @@
 import pytest
-from src.core.workflow import Workflow
-from src.core.graph import Edge
-from src.core.node import Node
+from core.workflow import Workflow
+from core.graph import Edge
+from core.node import Node
 from pyiron_nodes.controls import IterToDataFrame, as_function_node
 
 # Simple source node that returns a constant value

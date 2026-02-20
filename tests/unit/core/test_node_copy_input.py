@@ -1,9 +1,9 @@
 import copy
 import pytest
 
-from src.core.node import Node, Port
-from src.core.graph import Graph, Edge
-from src.core.workflow import Workflow
+from core.node import Node, Port
+from core.graph import Graph, Edge
+from core.workflow import Workflow
 
 
 class SimpleNode(Node):

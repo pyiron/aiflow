@@ -1,10 +1,10 @@
 import json
 import pytest
 
-from src.core.graph import Graph
-from src.core.node import Node, Port, GroupNode
-from src.core.edge import Edge
-from src.core.gui import (
+from core.graph import Graph
+from core.node import Node, Port, GroupNode
+from core.edge import Edge
+from core.gui import (
     gui_data,
     _nodes_to_gui,
     _edges_to_gui,

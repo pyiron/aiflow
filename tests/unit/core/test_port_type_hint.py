@@ -5,7 +5,7 @@ Unit tests for the ``Port.type_hint`` method added to ``src/core/node.py``.
 import pytest
 
 # Import the Port and Node classes from the package.
-from src.core.node import Port, Node
+from core.node import Port, Node
 
 
 @pytest.fixture

@@ -1,7 +1,7 @@
 import pytest
 
-from src.core.graph import Graph, Edge
-from src.core.node import Node, Port
+from core.graph import Graph, Edge
+from core.node import Node, Port
 
 class SimpleNode(Node):
     """A minimal node with an integer output and a Node‑type input."""

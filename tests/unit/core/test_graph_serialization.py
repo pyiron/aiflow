@@ -1,8 +1,8 @@
 import pytest
 
-from src.core.graph import Graph
-from src.core.node import Node, GroupNode
-from src.core.gui import validate_gui_consistency
+from core.graph import Graph
+from core.node import Node, GroupNode
+from core.gui import validate_gui_consistency
 
 
 def test_serialization_nested_groups():
@@ -26,7 +26,7 @@ def test_serialization_nested_groups():
     g.add_node(repeat_2)
 
     # Create edges (the actual ports are irrelevant for this test)
-    from src.core.edge import Edge
+    from core.edge import Edge
     g.add_edge(Edge("repeat_2", "structure", "plot", "structure"))
     g.add_edge(Edge("bulk", "output", "repeat_1", "input"))
     g.add_edge(Edge("repeat_1", "output", "repeat_2", "input"))
@@ -69,7 +69,7 @@ def test_save_and_load(tmp_path):
     g.add_node(repeat_1)
     g.add_node(repeat_2)
 
-    from src.core.edge import Edge
+    from core.edge import Edge
     g.add_edge(Edge("repeat_2", "structure", "plot", "structure"))
     g.add_edge(Edge("bulk", "output", "repeat_1", "input"))
     g.add_edge(Edge("repeat_1", "output", "repeat_2", "input"))

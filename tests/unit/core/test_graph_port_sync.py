@@ -16,9 +16,9 @@ import tempfile
 
 import pytest
 
-from src.core.graph import Graph
-from src.core.node import as_node_function, Port, NotData
-from src.core.edge import Edge
+from core.graph import Graph
+from core.node import as_node_function, Port, NotData
+from core.edge import Edge
 
 
 # Helper functions -----------------------------------------------------------

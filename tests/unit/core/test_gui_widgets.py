@@ -5,10 +5,10 @@ import pytest
 import ipytree
 import ipywidgets as widgets
 
-from src.core.graph import Graph, Node, GroupNode
-from src.core.edge import Edge
-from src.core.gui import PyironFlowWidget
-from src.pyironflow.treeview import TreeView
+from core.graph import Graph, Node, GroupNode
+from core.edge import Edge
+from core.gui import PyironFlowWidget
+from pyironflow.treeview import TreeView
  
 
 def _create_dummy_flow():

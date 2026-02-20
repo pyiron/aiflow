@@ -24,3 +24,4 @@ jobs:
         pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyiron_nodes ./pyironflow --no-deps --no-build-isolation
         cd tests/unit/core
         python -m unittest discover .
+s

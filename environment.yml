@@ -33,3 +33,4 @@ dependencies:
 - scipy =1.15.2
 - seaborn =0.13.2
 - structuretoolkit = 0.0.32
+- pytest

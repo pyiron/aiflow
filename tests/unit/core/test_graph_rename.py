@@ -7,7 +7,7 @@ These tests verify that:
 """
 
 import unittest
-from src.core import Graph, Node, Edge, GroupNode
+from core import Graph, Node, Edge, GroupNode
 
 class TestGraphRenameNode(unittest.TestCase):
     def setUp(self):
