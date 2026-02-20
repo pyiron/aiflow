@@ -13,7 +13,7 @@ from pyiron_database.obj_reconstruction.util import (
     recreate_obj,
     serialize_obj,
 )
-from core.node import NOT_DATA, Node
+from core.node import NotData, Node
 from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
@@ -63,7 +63,7 @@ def store_node_outputs(
             elif is_default_check:
                 continue
 
-            if v.value is NOT_DATA:
+            if v.value is NotData:
                 raise ValueError(f"Output '{k}' has no value.")
             try:
                 storage[k] = pickle_dump(serialize_obj(v.value))
