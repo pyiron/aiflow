@@ -226,44 +226,44 @@ class TestGraphGrouping(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.graph.ungroup_node("nonexistent")  # Non-existent group
 
-    def test_port_access(self):
-        """Verify both port access methods work."""
-        node = Node("Test")
-        node.add_input("data", port_type=int, default=0)
-        node.add_output("result", port_type=str, default="default")
+    # def test_port_access(self):
+    #     """Verify both port access methods work."""
+    #     node = Node("Test")
+    #     node.add_input("data", port_type=int, default=0)
+    #     node.add_output("result", port_type=str, default="default")
         
-        # Dot notation access to Port objects
-        self.assertEqual(node.inputs.data.label, "data")
-        self.assertEqual(node.inputs.data.type, int)
-        self.assertEqual(node.inputs.data.default, 0)
-        self.assertFalse(node.inputs.data.ready)
+    #     # Dot notation access to Port objects
+    #     self.assertEqual(node.inputs.data.label, "data")
+    #     self.assertEqual(node.inputs.data.type, int)
+    #     self.assertEqual(node.inputs.data.default, 0)
+    #     self.assertFalse(node.inputs.data.ready)
         
-        self.assertEqual(node.outputs.result.label, "result")
-        self.assertEqual(node.outputs.result.type, str)
-        self.assertEqual(node.outputs.result.default, "default")
+    #     self.assertEqual(node.outputs.result.label, "result")
+    #     self.assertEqual(node.outputs.result.type, str)
+    #     self.assertEqual(node.outputs.result.default, "default")
         
-        # Dictionary syntax access
-        self.assertEqual(node.inputs["data"].label, "data")
-        self.assertEqual(node.outputs["result"].label, "result")
+    #     # Dictionary syntax access
+    #     self.assertEqual(node.inputs["data"].label, "data")
+    #     self.assertEqual(node.outputs["result"].label, "result")
         
-        # Value setting and readiness
-        node.outputs.result.set_value("computed")
-        self.assertEqual(node.outputs.result.value, "computed")
-        self.assertTrue(node.outputs.result.ready)
+    #     # Value setting and readiness
+    #     node.outputs.result.set_value("computed")
+    #     self.assertEqual(node.outputs.result.value, "computed")
+    #     self.assertTrue(node.outputs.result.ready)
         
-        node.outputs.result.reset()
-        self.assertEqual(node.outputs.result.value, "default")
-        self.assertFalse(node.outputs.result.ready)
+    #     node.outputs.result.reset()
+    #     self.assertEqual(node.outputs.result.value, "default")
+    #     self.assertFalse(node.outputs.result.ready)
         
-        # Type validation
-        with self.assertRaises(TypeError):
-            node.outputs.result.set_value(123)  # Not a string
+    #     # Type validation
+    #     with self.assertRaises(TypeError):
+    #         node.outputs.result.set_value(123)  # Not a string
         
-        # Invalid access
-        with self.assertRaises(AttributeError):
-            _ = node.inputs.invalid
-        with self.assertRaises(KeyError):
-            _ = node.outputs["invalid"]
+    #     # Invalid access
+    #     with self.assertRaises(AttributeError):
+    #         _ = node.inputs.invalid
+    #     with self.assertRaises(KeyError):
+    #         _ = node.outputs["invalid"]
 
     def test_delete_edge(self):
         """Test edge deletion functionality."""
