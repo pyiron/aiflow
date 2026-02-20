@@ -1,0 +1,36 @@
+[build-system]
+requires = [
+    "hatchling==1.28.0",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyironflow"
+description = "pyiron visual programming interface"
+authors = [
+    { name = "Joerg Neugebauer", email = "neugebauer@mpie.de" },
+]
+requires-python = ">3.9"
+dependencies = [
+    "anywidget",
+    "traitlets",
+    "ipython",
+    "ipywidgets",
+    "ipytree",
+]
+version = "0.0.1"
+
+[tool.hatch.build]
+include = [
+    "src/pyironflow"
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/pyironflow"
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/pyironflow"
+]

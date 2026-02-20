@@ -16,8 +16,8 @@ import sys
 from IPython.display import display
 
 try:
-    from src.pyironflow.reactflow import ReactFlowWidget
-    from src.pyironflow.treeview import TreeView
+    from pyironflow.reactflow import ReactFlowWidget
+    from pyironflow.treeview import TreeView
 except ImportError:
     # Minimal stubs for environments where pyironflow is unavailable (e.g., unit tests)
     print("Import of pyironflow failed")
@@ -872,7 +872,7 @@ class PyironFlowWidget:
 
     def _handle_ai_send(self, b):
         """Handle AI prompt, display prompt, response and runtime."""
-        from src.pyiron_ai.node_store import get_node_catalog_collection, generate_workflow
+        from pyiron_ai.node_store import get_node_catalog_collection, generate_workflow
         # clear the ai_output window
         self.ai_output.clear_output()
         if self.node_collection is None:
