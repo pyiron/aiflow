@@ -28,7 +28,7 @@ import traitlets
 
 
 class ReactFlowWidget(anywidget.AnyWidget):
-    path = pathlib.Path(__file__).parent.parent.parent.parent / "pyiron_core2/pyiron_core/static"
+    path = pathlib.Path(__file__).parent / "static"
     _esm = path / "widget.js"
     _css = path / "widget.css"
     nodes = traitlets.Unicode("[]").tag(sync=True)
