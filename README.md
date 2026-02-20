@@ -21,6 +21,11 @@
 - `tests/unit/core/`: Unit tests for core functionality
 - `tests/integration/`: Integration tests for workflow execution
 
+## Installation 
+```
+pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyiron_nodes ./pyironflow
+```
+
 ## Backward Compatibility
 
 The refactoring maintains backward compatibility through re-exports in `src/__init__.py`:
