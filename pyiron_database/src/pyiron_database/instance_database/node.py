@@ -13,7 +13,7 @@ from pyiron_database.obj_reconstruction.util import (
     recreate_obj,
     serialize_obj,
 )
-from core import NOT_DATA, Node
+from core.node import NOT_DATA, Node
 from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
