@@ -292,7 +292,8 @@ class Port:
         # Perform type check using _type_check (which resolves string types internally)
         if not _type_check(value, self.type):
             # Otherwise, raise a TypeError for invalid values
-            print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
+            pass
+            # print(f"Port.set_value TypeError: value={value!r} (type={type(value)}), expected type={self.type}")
             # raise TypeError(f"Value must be of type {self.type} but is {type(value)}")
         # Directly assign to internal storage
         self._value = value
@@ -336,8 +337,10 @@ class Port:
 
         # Perform type check using _type_check (which resolves string types internally)
         if not _type_check(new_value, self.type):
+            pass
             # Otherwise, raise a TypeError for invalid values
-            print(f"Warning: Port.value TypeError: value={new_value!r} (type={type(new_value)}), expected type={self.type}")
+            # DEBUG
+            # print(f"Warning: Port.value TypeError: value={new_value!r} (type={type(new_value)}), expected type={self.type}")
             # raise TypeError(f"Value must be of type {self.type} but is {type(new_value)}")
         # Directly assign to internal storage
         self._value = new_value
@@ -716,6 +719,9 @@ class Node:
             )
             new_node.outputs[name].ready = False # port.ready
 
+        # print("copy: ", self.label, self._graph, id(self), id(new_node))
+        new_node._graph = self._graph.copy()  # TODO: for closures we need only subgraph
+        new_node._graph.nodes[self.label] = new_node
         return new_node
 
     def __getstate__(self):
@@ -759,6 +765,7 @@ class Node:
             setattr(self, "state", state["state"])
 
     def pull(self):
+        # print("pull: ", self.label, self._graph, id(self))
         if self._graph is None:
             return self.execute()
         else:
@@ -841,6 +848,7 @@ class FunctionNode(Node):
 
     def execute(self):
         """Execute the wrapped function and set output values."""
+        # print("execute: ", self.label, id(self))
         inputs = {}
         for name, port in self.inputs.ports.items():
             if not port.ready and port.default is None:
