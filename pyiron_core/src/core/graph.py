@@ -104,6 +104,13 @@ class NodesDict(dict):
                     return node.subgraph.nodes[key]
         raise KeyError(key)
 
+    def copy(self):
+        """Return a shallow copy of the NodesDict (references to the same node objects)."""
+        new = NodesDict()
+        for k, v in self.items():
+            new[k] = v
+        return new
+
 
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
@@ -544,7 +551,10 @@ class Graph:
 
     def copy(self):
         new_graph = Graph()
-        new_graph.__setstate__(self.__getstate__())
+        new_graph.label = self.label
+        new_graph.edges = self.edges.copy()
+        new_graph.nodes = self.nodes.copy()
+        # new_graph.__setstate__(self.__getstate__())
         return new_graph
 
     def change_node_input(
@@ -869,6 +879,7 @@ class Graph:
             if "expanded" in nstate:
                 setattr(node, "expanded", nstate["expanded"])
             node._parent_label = nstate.get("parent")
+            node._graph = self
             temp_nodes[label] = node
 
         # Second pass: establish parent relationships and build group subgraphs
