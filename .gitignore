@@ -9,6 +9,13 @@ __pycache__/
 *.hdf5
 *.msg
 *.bz2
+*.dat
+*.data
+*.lammps
+input_file.yaml
+metadata.yaml
+report.yaml
+
 
 
 
