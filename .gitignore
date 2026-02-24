@@ -3,7 +3,6 @@
 __pycache__/
 *.log
 .ipynb_checkpoints/
-*.json
 *.inp
 *.h5
 *.hdf5
@@ -15,7 +14,5 @@ __pycache__/
 input_file.yaml
 metadata.yaml
 report.yaml
-
-
-
-
+data.json
+*settings.json
