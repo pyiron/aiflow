@@ -60,6 +60,62 @@ class paths:
     DATA_STORAGE: str = PYIRON_CORE_ROOT / ".storage"
 
 
+# Configuration handling for paths
+_CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
+
+
+def _save_default_paths():
+    """Write the current default paths and GUI layout to the config file."""
+    defaults = {
+        "PYIRON_CORE_ROOT": str(paths.PYIRON_CORE_ROOT),
+        "WORKFLOW_STORAGE": str(paths.WORKFLOW_STORAGE),
+        "DATA_STORAGE": str(paths.DATA_STORAGE),
+        "GUI_LAYOUT": {
+            "flow_widget_width": GUILayout.flow_widget_width,
+            "flow_widget_height": GUILayout.flow_widget_height,
+            "output_widget_width": GUILayout.output_widget_width,
+        },
+    }
+    try:
+        with open(_CONFIG_PATH, "w") as f:
+            json.dump(defaults, f, indent=2)
+    except Exception as e:
+        warnings.warn(f"Failed to write default paths config: {e}")
+
+
+def _load_paths():
+    """Load path values and GUI layout from the config file, creating it with defaults if missing."""
+    if not _CONFIG_PATH.is_file():
+        _save_default_paths()
+        return
+    try:
+        with open(_CONFIG_PATH) as f:
+            data = json.load(f)
+        if "PYIRON_CORE_ROOT" in data:
+            paths.PYIRON_CORE_ROOT = pathlib.Path(data["PYIRON_CORE_ROOT"])
+        if "WORKFLOW_STORAGE" in data:
+            paths.WORKFLOW_STORAGE = pathlib.Path(data["WORKFLOW_STORAGE"])
+        if "DATA_STORAGE" in data:
+            paths.DATA_STORAGE = pathlib.Path(data["DATA_STORAGE"])
+        # Load GUI layout defaults if present
+        if "GUI_LAYOUT" in data:
+            layout_cfg = data["GUI_LAYOUT"]
+            GUILayout.flow_widget_width = layout_cfg.get("flow_widget_width", GUILayout.flow_widget_width)
+            GUILayout.flow_widget_height = layout_cfg.get("flow_widget_height", GUILayout.flow_widget_height)
+            GUILayout.output_widget_width = layout_cfg.get("output_widget_width", GUILayout.output_widget_width)
+    except Exception as e:
+        warnings.warn(f"Failed to load paths config: {e}")
+
+
+# Initialize paths from configuration on module import
+_load_paths()
+
+# Ensure that the storage directories exist.
+# This creates the root, workflow, and data storage directories if they are missing.
+for _p in (paths.PYIRON_CORE_ROOT, paths.WORKFLOW_STORAGE, paths.DATA_STORAGE):
+    pathlib.Path(_p).mkdir(parents=True, exist_ok=True)
+
+
 @dataclass
 class GuiNode:
     id: str  # unique identifier for the node (no two nodes can have the same id)
@@ -561,6 +617,11 @@ class PyironFlowWidget:
         db=None,
     ):
         gui_layout = GUILayout() if gui_layout is None else gui_layout
+        # Apply layout settings from the configuration (loaded into the class attributes).
+        if isinstance(gui_layout, GUILayout):
+            gui_layout.flow_widget_width = GUILayout.flow_widget_width
+            gui_layout.flow_widget_height = GUILayout.flow_widget_height
+            gui_layout.output_widget_width = GUILayout.output_widget_width
 
         if wf is None:
             graph = Graph("Workflow")
@@ -1027,9 +1088,14 @@ class PyironFlow:
         gui_layout: GUILayout | None = None,
         # db: pyiron_database.PostgreSQLInstanceDatabase | None = None,
         db=None,
-        workflow_path: str | pathlib.Path = paths.WORKFLOW_STORAGE,
+        workflow_path: str | pathlib.Path = None,
         nodes_path: Optional[str | pathlib.Path] = None,
     ):
+        # Resolve default paths from configuration if not provided.
+        if workflow_path is None:
+            workflow_path = paths.WORKFLOW_STORAGE
+        if nodes_path is None:
+            nodes_path = paths.WORKFLOW_STORAGE
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
         # create empty workflow directory if it does not exist
