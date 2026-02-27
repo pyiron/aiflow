@@ -21,6 +21,25 @@ from pathlib import Path
 from typing import Any, Callable, List, Optional, Union, get_type_hints, Literal
 import textwrap
 import keyring
+import pathlib
+
+# Configuration handling for paths
+_CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
+
+# Load prompt templates from separate Markdown files for better readability.
+_PROMPT_FILES = {
+    "ask_llm_for_nodes": pathlib.Path(__file__).with_name("ask_llm_for_nodes.md"),
+    "generate_workflow_prompt": pathlib.Path(__file__).with_name("generate_workflow_prompt.md"),
+}
+
+def _load_prompt(file_path: pathlib.Path) -> str:
+    """Read a Markdown file and return its raw text."""
+    return file_path.read_text(encoding="utf-8")
+
+# Build the prompts dictionary mapping names to their contents.
+_PROMPTS = {
+    name: _load_prompt(path) for name, path in _PROMPT_FILES.items()
+}
 
 # from node_store import get_nodes_for_task, _ollama_generate
 
@@ -311,7 +330,7 @@ def get_output_ports(node_name: str, module: str, pyiron_nodes="pyiron_nodes") -
 # ------------------------------------------------------------------
 def generate_node_catalog(
     pyiron_nodes_path: Union[str, Path],
-    output_file: Union[str, Path] = "pyiron_node_catalog.json",
+    output_file: Union[str, Path] = None,
     update: bool = False,
     debug: bool = False,
 ) -> int:
@@ -348,6 +367,14 @@ def generate_node_catalog(
     if not root.is_dir():
         raise NotADirectoryError(f"{root} is not a directory")
 
+    # Determine default output location based on config file presence
+    if output_file is None:
+        if _CONFIG_PATH.is_file():
+            # Config file exists; place catalog alongside it
+            output_file = _CONFIG_PATH.with_name("pyiron_node_catalog.json")
+        else:
+            # No config file; use a file inside a config‑named directory or fallback to cwd
+            output_file = _CONFIG_PATH / "pyiron_node_catalog.json"
     out_path = Path(output_file).expanduser().resolve()
     # If the file already exists and we are not allowed to overwrite, abort early.
     if out_path.is_file():
@@ -879,17 +906,7 @@ def ask_llm_for_nodes(
     task_description: str, model: str = MODEL, max_tokens: int = 5000
 ) -> str:
     """Return the raw description string produced by the LLM."""
-    prompt = (
-        "You are an expert in pyiron node‑based workflows. "
-        "Given the following scientific task description, write a concise but detailed description of the node(s) that would be needed to accomplish the task. "
-        'For each node you describe, start a new section with the marker **"Node Name: "** followed by the node’s name. '
-        "In that section include the node’s purpose, required input ports (with data types), output ports (with data types), and any important parameters or settings. "
-        'After listing all nodes, add a final section that begins with the marker **"Typical Workflow: "** and provide a short, human‑readable description of the recommended workflow (e.g., the order in which the nodes should be connected). '
-        "Do **not** use any markdown formatting, JSON, or other markup – only plain text with the two markers above to separate sections. "
-        "\n\n"
-        f"Task: {task_description}\n\n"
-        "Answer:"
-    )
+    prompt = _PROMPTS["ask_llm_for_nodes"].format(task_description=task_description)
     raw = _openai_generate(model=model, prompt=prompt, max_tokens=max_tokens).strip()
     # print("LLM raw response:", raw)
     return raw
@@ -946,67 +963,11 @@ def get_nodes_for_task(task, collection, num_nodes_per_task=2):
 
 
 def generate_workflow_prompt(task, node_meta_data) -> str:
-    return textwrap.dedent(
-        f"""
-Write a pyiron workflow for the following task: \n{task} \n
-Use the following nodes with their parameters: \n{json.dumps(node_meta_data, indent=2)}\n
-Below is a simple template of a pyiron workflow: 
-
-from core import Workflow
-# import all nodes
-from pyiron_nodes.atomistic.structure.build import Bulk
-from pyiron_nodes.atomistic.structure.transform import CreateVacancy
-
-wf = Workflow("myWorkflow") # preferred or  Workflow(label="myWorkflow")
-wf.bulk = Bulk(name="Al", cubic=True)
-wf.vacancy = CreateVacancy(structure=wf.bulk.outputs.structure, index=0) 
-
-
-Create a workflow following this template. Follow the template closely.
-Do not create a project, i.e., proj = Project("Al_vacancy_workflow") is not allowed and needed.
-Do not come up with node imports if not explicitly given. 
-If you really need additional functionality write one or more nodes. A template of a node is given below:
-
-from core import as_function_node
-
-@as_function_node
-def my_missing_function(arg1: int, arg2: str) -> str:  # provide type hints
-    result = arg2 + str(arg1)
-
-    # return argument should be a python variable, not a value such as True, a function like np.sin(arg1), or a list
-    # valid return statements are: return arg1 or return arg1, arg2 
-    # also, there should be only a single return statement at the end of the function
-    return result  
-
-General rule
-When a function is decorated with @as_function_node it must return a single Python variable (or a tuple of variables).
-Never return a literal value, a literal collection, a function call, or an expression directly.
-There must be exactly one return statement and it has to be the last line of the function body.
-If the logic requires several branches, assign the desired result to a variable (or to a tuple of variables) inside the branches and return that variable only once at the end.
-
-Checklist (to be satisfied before the node is accepted)
-✅ Requirement	How to verify
-Only one return statement	Scan the function – there must be exactly one line that starts with return.
-Returned object is a variable (or tuple of variables)	The return line must be return <var> or return <var1>, <var2>. No literals, no function calls, no list/dict literals.
-Variable is defined before the return	The variable used in the return must be assigned somewhere earlier in the function.
-Type hints are present for all arguments and the return value	Every argument and the return annotation must be explicit (int, str, List[str], Literal[…], …).
-Docstring follows the NumPy style (optional but recommended)	Includes Parameters and Returns sections.
-No early returns	All conditional logic must only assign to the result variable; the function must flow to the final return.
-Fallback/default value	The result variable should be initialised with a sensible default (e.g. empty list) so that the function always returns a valid object even if none of the branches match.
-
-Goal – Return only the Python source code you generate, wrapped in a single fenced code block so that the helper function extract_code can retrieve it without any extra characters.
-Instructions
-Wrap the entire program (all import statements, function / class definitions, and any top‑level code) in one fenced block that starts with ````python` and ends with `````.
-Do not place any other text (explanations, comments outside the block, headings, etc.) before the opening fence or after the closing fence.
-If you need to give a short description, put it outside the fenced block before the opening fence, but the block itself must contain the complete, runnable code.
-Inside the block you may use normal Python comments (# …) and doc‑strings, but do not include additional fences or stray back‑ticks.
-The block must be syntactically correct Python; the extract_code function will:
-first look for python … ,
-then for any …,
-and finally fall back to the whole response if no fences are found.
-Therefore, always use the ````python fence**.
-    """
-    )
+    """Generate workflow prompt from markdown template."""
+    template = _PROMPTS["generate_workflow_prompt"]
+    meta_json = json.dumps(node_meta_data, indent=2)
+    return template.format(task=task, node_meta_data=meta_json)
+   
 
 from dataclasses import dataclass
 from typing import Any, Optional
