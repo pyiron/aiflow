@@ -333,6 +333,7 @@ def generate_node_catalog(
     output_file: Union[str, Path] = None,
     update: bool = False,
     debug: bool = False,
+    start_dir: str = "."
 ) -> int:
     """
     Scan a directory tree that contains pyiron‑workflow function nodes,
@@ -363,7 +364,7 @@ def generate_node_catalog(
     >>> n = generate_node_catalog("src/pyiron_nodes", "catalog.json", update=True)
     >>> print(f"catalog contains {n} nodes")
     """
-    root = Path(pyiron_nodes_path).expanduser().resolve()
+    root = Path(pyiron_nodes_path).expanduser().resolve() / start_dir
     if not root.is_dir():
         raise NotADirectoryError(f"{root} is not a directory")
 
@@ -396,7 +397,12 @@ def generate_node_catalog(
     print(f"🔍 Found {len(node_funcs)} function nodes in {root}")
 
     # ------️⃣  Build the catalog (list of dicts)
-    catalog = [_node_info(fn, root, debug=debug) for fn in node_funcs]
+    if start_dir == ".":
+        path_root = root
+    else:
+        path_root = root.parent
+
+    catalog = [_node_info(fn, path_root, debug=debug) for fn in node_funcs]
     print(f"🗂  Built catalog with {len(catalog)} entries")
 
     # ------🔧  Write JSON – with better error reporting
@@ -908,7 +914,7 @@ def ask_llm_for_nodes(
     """Return the raw description string produced by the LLM."""
     prompt = _PROMPTS["ask_llm_for_nodes"].format(task_description=task_description)
     raw = _openai_generate(model=model, prompt=prompt, max_tokens=max_tokens).strip()
-    # print("LLM raw response:", raw)
+    print("LLM raw response:", raw)
     return raw
 
 

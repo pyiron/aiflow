@@ -21,8 +21,8 @@ Below is the minimal template you should follow when constructing a workflow.
 from core import Workflow
 
 # Import all required nodes
-from pyiron_nodes.atomistic.structure.build import Bulk
-from pyiron_nodes.atomistic.structure.transform import CreateVacancy
+from pyiron_nodes.dpg2026.atomistic.structure.build import Bulk
+from pyiron_nodes.dpg2026.atomistic.structure.transform import CreateVacancy
 
 # Create the workflow instance
 wf = Workflow("myWorkflow")          # or Workflow(label="myWorkflow")
@@ -61,8 +61,8 @@ When you generate the final workflow (or custom node), wrap **all** Python code 
 
 ```python
 from core import Workflow, as_function_node
-from pyiron_nodes.atomistic.structure.build import Bulk
-from pyiron_nodes.atomistic.structure.transform import CreateVacancy
+from pyiron_nodes.dpg2026.atomistic.structure.build import Bulk
+from pyiron_nodes.dpg2026.atomistic.structure.transform import CreateVacancy
 
 
 
