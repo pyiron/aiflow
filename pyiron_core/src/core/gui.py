@@ -58,6 +58,7 @@ class paths:
     PYIRON_CORE_ROOT: str = pathlib.Path.home() / "pyiron_core_data"
     WORKFLOW_STORAGE: str = PYIRON_CORE_ROOT / "workflows"
     DATA_STORAGE: str = PYIRON_CORE_ROOT / ".storage"
+    AI_STORAGE: str = pathlib.Path.home() / "pyiron_core_data" / "ai_storage"
 
 
 # Configuration handling for paths
@@ -70,6 +71,7 @@ def _save_default_paths():
         "PYIRON_CORE_ROOT": str(paths.PYIRON_CORE_ROOT),
         "WORKFLOW_STORAGE": str(paths.WORKFLOW_STORAGE),
         "DATA_STORAGE": str(paths.DATA_STORAGE),
+        "AI_STORAGE": str(paths.AI_STORAGE),
         "GUI_LAYOUT": {
             "flow_widget_width": GUILayout.flow_widget_width,
             "flow_widget_height": GUILayout.flow_widget_height,
@@ -97,6 +99,8 @@ def _load_paths():
             paths.WORKFLOW_STORAGE = pathlib.Path(data["WORKFLOW_STORAGE"])
         if "DATA_STORAGE" in data:
             paths.DATA_STORAGE = pathlib.Path(data["DATA_STORAGE"])
+        if "AI_STORAGE" in data:
+            paths.AI_STORAGE = pathlib.Path(data["AI_STORAGE"])
         # Load GUI layout defaults if present
         if "GUI_LAYOUT" in data:
             layout_cfg = data["GUI_LAYOUT"]
@@ -112,7 +116,7 @@ _load_paths()
 
 # Ensure that the storage directories exist.
 # This creates the root, workflow, and data storage directories if they are missing.
-for _p in (paths.PYIRON_CORE_ROOT, paths.WORKFLOW_STORAGE, paths.DATA_STORAGE):
+for _p in (paths.PYIRON_CORE_ROOT, paths.WORKFLOW_STORAGE, paths.DATA_STORAGE, paths.AI_STORAGE):
     pathlib.Path(_p).mkdir(parents=True, exist_ok=True)
 
 
@@ -933,56 +937,24 @@ class PyironFlowWidget:
 
     def _handle_ai_send(self, b):
         """Handle AI prompt, display prompt, response and runtime."""
-        from pyiron_ai.node_store import get_node_catalog_collection, generate_workflow
-        # clear the ai_output window
-        self.ai_output.clear_output()
-        if self.node_collection is None:
-            import chromadb
-            
-            client = chromadb.Client()
-            self.node_collection = get_node_catalog_collection(
-                "pyiron_node_catalog.json", chroma_client=client
-            )
+        # Attempt to load the node_store module from the AI_STORAGE directory first.
+        try:
+            from pathlib import Path
+            import importlib.util
+            import sys
 
-        prompt = self.ai_input.value
-
-        # Display prompt and indicate processing (content persists across sends)
-        with self.ai_output:
-            print("\n---")
-            print(f"User prompt: {prompt}")
-            print("Generating answer...")
-
-        # Record start time and generate workflow
-        start_time = time.time()
-        with self.ai_output:
-            out = generate_workflow(collection=self.node_collection, task=prompt, max_tokens=30000, debug=True)
-        elapsed = time.time() - start_time
-
-        # Show answer with runtime (does not clear previous messages)
-        with self.ai_output:
-            print(f"AI answer (took {elapsed:.2f}s): {getattr(out, 'raw', out)}")
-
-        # If AI generated a workflow, load it into the current tab
-        if hasattr(out, "wf") and out.wf is not None:
-            # Replace current graph with the generated workflow
-            if isinstance(out.wf, Workflow):
-                self.graph = out.wf._graph.copy()
-            elif isinstance(out.wf, Graph):
-                self.graph = out.wf.copy()
+            module_path = Path(paths.AI_STORAGE) / "node_store.py"
+            if module_path.is_file():
+                spec = importlib.util.spec_from_file_location("node_store_ai", module_path)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["node_store_ai"] = mod
+                spec.loader.exec_module(mod)  # type: ignore[assignment]
+                handle = getattr(mod, "handle_ai_send")
             else:
-                self.graph = out.wf
-            # Update tab title to reflect the new workflow label (if available)
-            new_label = getattr(out.wf, "label", getattr(self.graph, "label", None))
-            if new_label is not None:
-                self.main_widget.tab_widget.set_title(
-                    self.main_widget.tab_widget.selected_index, new_label
-                )
-            # Refresh the GUI to reflect the new workflow
-            self.update_gui(export_data=True, sleep_time=0.5)
-
-        with self.ai_output:
-            if out.error is not None:
-                print("Invalid code - workflow creation failed:", out.error)
+                from src.pyiron_ai.node_store import handle_ai_send as handle
+        except Exception:
+            from src.pyiron_ai.node_store import handle_ai_send as handle
+        handle(self)
 
     def update_gui(self, export_data=True, sleep_time=0.2):
         data = {

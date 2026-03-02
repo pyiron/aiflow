@@ -23,13 +23,116 @@ import textwrap
 import keyring
 import pathlib
 
-# Configuration handling for paths
+from dataclasses import dataclass
+import json
+import warnings
+
 _CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
 
-# Load prompt templates from separate Markdown files for better readability.
+@dataclass
+class paths:
+    AI_STORAGE: str = pathlib.Path.home() / "pyiron_core_data" / "ai_storage"
+
+def _save_default_paths():
+    """Add AI_STORAGE to the config if missing, without altering existing entries."""
+    try:
+        if _CONFIG_PATH.is_file():
+            # Load existing config
+            with open(_CONFIG_PATH) as f:
+                data = json.load(f)
+            # Only add AI_STORAGE if it does not already exist
+            if "AI_STORAGE" not in data:
+                data["AI_STORAGE"] = str(paths.AI_STORAGE)
+                with open(_CONFIG_PATH, "w") as f:
+                    json.dump(data, f, indent=2)
+            # If AI_STORAGE is already present, leave the file unchanged
+        else:
+            # No config yet, create one with AI_STORAGE only
+            with open(_CONFIG_PATH, "w") as f:
+                json.dump({"AI_STORAGE": str(paths.AI_STORAGE)}, f, indent=2)
+    except Exception as e:
+        warnings.warn(f"Failed to write default paths config: {e}")
+
+def _load_paths():
+    """Load path values from the config file, creating it with defaults if missing."""
+    if not _CONFIG_PATH.is_file():
+        _save_default_paths()
+        return
+    try:
+        with open(_CONFIG_PATH) as f:
+            data = json.load(f)
+        # Preserve existing AI_STORAGE entry; if missing, add it without affecting other keys.
+        if "AI_STORAGE" in data:
+            paths.AI_STORAGE = pathlib.Path(data["AI_STORAGE"])
+        else:
+            # Ensure AI_STORAGE is present in the config file.
+            _save_default_paths()
+    except Exception as e:
+        warnings.warn(f"Failed to load paths config: {e}")
+
+# Initialize paths from configuration on module import
+_load_paths()
+
+# Ensure AI_STORAGE directory exists and copy markdown prompt files into it if missing.
+import shutil
+
+def _ensure_ai_storage():
+    """Create AI_STORAGE directory and copy markdown prompt files if they are not already present."""
+    # Create the directory if it does not exist
+    paths.AI_STORAGE.mkdir(parents=True, exist_ok=True)
+    # Source directory: the directory containing this file
+    src_dir = pathlib.Path(__file__).parent
+    # List of markdown files expected by the module
+    md_files = ["ask_llm_for_nodes.md", "generate_workflow_prompt.md"]
+    for md in md_files:
+        src_path = src_dir / md
+        dst_path = paths.AI_STORAGE / md
+        if src_path.is_file() and not dst_path.is_file():
+            try:
+                shutil.copy2(src_path, dst_path)
+            except Exception as copy_err:
+                warnings.warn(f"Failed to copy {md} to AI_STORAGE: {copy_err}")
+
+# Run the sync routine
+_ensure_ai_storage()
+
+
+# ------------------------------------------------------------------
+# Ensure the node catalog exists in AI_STORAGE
+# ------------------------------------------------------------------
+def _ensure_node_catalog():
+    """Generate the node catalog JSON in AI_STORAGE if it does not already exist."""
+    catalog_path = pathlib.Path(paths.AI_STORAGE) / "pyiron_node_catalog.json"
+    if catalog_path.is_file():
+        return
+    try:
+        import pyiron_nodes
+        pyiron_nodes_path = pyiron_nodes.__path__[0]
+        # Generate the catalog; do not overwrite if it somehow appears concurrently.
+        generate_node_catalog(
+            pyiron_nodes_path=pyiron_nodes_path,
+            output_file=catalog_path,
+            update=False,
+        )
+    except Exception as e:
+        warnings.warn(f"Failed to generate node catalog in AI_STORAGE: {e}")
+
+# Call the routine after the module has been fully defined (post‑definition hook)
+def _post_module_init():
+    # This function is invoked at the end of the file to perform any lazy
+    # initialisation that depends on functions defined later.
+    _ensure_node_catalog()
+
+
+# Initialise AI module on import so that the AI_STORAGE directory and node
+# catalog are created automatically.
+_post_module_init()
+
+
+# Load prompt templates from separate Markdown files located in AI_STORAGE.
 _PROMPT_FILES = {
-    "ask_llm_for_nodes": pathlib.Path(__file__).with_name("ask_llm_for_nodes.md"),
-    "generate_workflow_prompt": pathlib.Path(__file__).with_name("generate_workflow_prompt.md"),
+    "ask_llm_for_nodes": pathlib.Path(str(paths.AI_STORAGE)).joinpath("ask_llm_for_nodes.md"),
+    "generate_workflow_prompt": pathlib.Path(str(paths.AI_STORAGE)).joinpath("generate_workflow_prompt.md"),
 }
 
 def _load_prompt(file_path: pathlib.Path) -> str:
@@ -223,7 +326,7 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
         "output_labels": output_labels,
         "tags": getattr(func, "_node_tags", []),
         "source": source_code,
-        "example": f"{func.__name__}({', '.join(f'{i['name']}={i['default']!r}' for i in raw_inputs if i['default'] is not None)})",
+        "example": f"{func.__name__}(" + ", ".join(f"{i['name']}={i['default']!r}" for i in raw_inputs if i['default'] is not None) + ")",
     }
 
 
@@ -371,10 +474,8 @@ def generate_node_catalog(
     # Determine default output location based on config file presence
     if output_file is None:
         if _CONFIG_PATH.is_file():
-            # Config file exists; place catalog alongside it
-            output_file = _CONFIG_PATH.with_name("pyiron_node_catalog.json")
+            output_file = pathlib.Path(paths.AI_STORAGE) / "pyiron_node_catalog.json"
         else:
-            # No config file; use a file inside a config‑named directory or fallback to cwd
             output_file = _CONFIG_PATH / "pyiron_node_catalog.json"
     out_path = Path(output_file).expanduser().resolve()
     # If the file already exists and we are not allowed to overwrite, abort early.
@@ -586,24 +687,18 @@ def get_node_catalog_collection(
     """
     Load the node catalog JSON and return the Chroma collection.
 
-    Parameters
-    ----------
-    json_path : str
-        Path to the JSON file containing the node catalog.
-    chroma_client : Any
-        An initialized Chroma client (e.g., ``chromadb.Client``).
-    collection_name : str, optional
-        Name of the collection to retrieve or create. Defaults to ``"node_catalog"``.
-    update : bool, optional
-        If ``True``, any existing collection with the same name is deleted and
-        recreated from ``json_path``. If ``False`` (default) the existing
-        collection is returned unchanged.
-
-    Returns
-    -------
-    chromadb.Collection
-        The Chroma collection populated with the node catalog entries.
+    This function now resolves ``json_path`` relative to ``paths.AI_STORAGE`` if
+    a relative path is given, ensuring all AI‑related files are stored under the
+    dedicated AI storage directory.
     """
+    # Resolve the catalog path – if a relative path is provided, place it in AI_STORAGE.
+    json_path_obj = Path(json_path)
+    if not json_path_obj.is_absolute():
+        json_path_obj = pathlib.Path(paths.AI_STORAGE) / json_path_obj
+    # Update the variable used later.
+    json_path = str(json_path_obj)
+    print("json_path: ", json_path)
+
     # Check whether the collection already exists
     existing_names = [c.name for c in chroma_client.list_collections()]
 
@@ -1023,6 +1118,7 @@ def generate_workflow(
     if prompt_only:
         return out
 
+    # Generate the workflow using the LLM
     out.raw = _openai_generate(
         model=model, prompt=prompt, max_tokens=max_tokens, temperature=temperature
     ).strip()
@@ -1049,3 +1145,55 @@ def generate_workflow(
         return out
 
     return out
+
+def handle_ai_send(widget):
+    """Delegate AI handling from the GUI to this module."""
+    # Clear the AI output window
+    widget.ai_output.clear_output()
+    if widget.node_collection is None:
+        import chromadb
+
+        client = chromadb.Client()
+        widget.node_collection = get_node_catalog_collection(
+            "pyiron_node_catalog.json", chroma_client=client
+        )
+
+    prompt = widget.ai_input.value
+
+    # Display prompt and indicate processing (content persists across sends)
+    with widget.ai_output:
+        print("\n---")
+        print(f"User prompt: {prompt}")
+        print("Generating answer...")
+
+    # Record start time and generate workflow
+    start_time = time.time()
+    with widget.ai_output:
+        out = generate_workflow(collection=widget.node_collection, task=prompt, max_tokens=30000, debug=True)
+    elapsed = time.time() - start_time
+
+    # Show answer with runtime (does not clear previous messages)
+    with widget.ai_output:
+        print(f"AI answer (took {elapsed:.2f}s): {getattr(out, 'raw', out)}")
+
+    # If AI generated a workflow, load it into the current tab
+    if hasattr(out, "wf") and out.wf is not None:
+        # Replace current graph with the generated workflow
+        if isinstance(out.wf, Workflow):
+            widget.graph = out.wf._graph.copy()
+        elif isinstance(out.wf, Graph):
+            widget.graph = out.wf.copy()
+        else:
+            widget.graph = out.wf
+        # Update tab title to reflect the new workflow label (if available)
+        new_label = getattr(out.wf, "label", getattr(widget.graph, "label", None))
+        if new_label is not None:
+            widget.main_widget.tab_widget.set_title(
+                widget.main_widget.tab_widget.selected_index, new_label
+            )
+        # Refresh the GUI to reflect the new workflow
+        widget.update_gui(export_data=True, sleep_time=0.5)
+
+    with widget.ai_output:
+        if out.error is not None:
+            print("Invalid code - workflow creation failed:", out.error)

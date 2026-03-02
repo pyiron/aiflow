@@ -1,11 +1,13 @@
 """
-Utilities to convert a :class:`~pyiron_aiflow.core.graph.Graph` instance back into
-executable Python code that recreates the original :class:`~pyiron_aiflow.core.workflow.Workflow`.
+Utilities to convert a :class:`~pyiron_aiflow.core.graph.Graph` instance back
+into executable Python code that recreates the original
+:class:`~pyiron_aiflow.core.workflow.Workflow`.
 
-The primary public function is :func:`graph_to_workflow_code`. It walks the graph,
-generates the necessary import statements, and emits code that constructs a
-``Workflow`` object and assigns each node to it using the same attribute‑style
-syntax that the original ``Workflow`` implementation expects.
+The public function :func:`graph_to_workflow_code` walks a graph, generates
+compact import statements (grouping nodes that originate from the same module)
+and emits code that constructs a ``Workflow`` instance.  Input arguments that
+match a port's default value and are not connected are omitted, producing a
+cleaner script.
 
 Typical usage
 -------------
@@ -15,18 +17,18 @@ from pyiron_aiflow.core.graph_to_workflow import graph_to_workflow_code
 
 graph = Graph.load("some_graph.json")
 code = graph_to_workflow_code(graph, workflow_name="my_wf")
-print(code)               # or write to a .py file
-exec(code)                # reproduces the workflow (assuming imports are available)
+print(code)               # view generated script
+# exec(code)              # recreate the workflow (requires the node imports)
 ```
 """
 
 from __future__ import annotations
 
-from typing import Dict, Set, Tuple, List
+from typing import Dict, List, Set, Tuple
 
 from .graph import Graph
-from core import Workflow
 from .node import NotData
+from core import Workflow
 
 
 def _collect_imports(graph: Graph) -> Set[Tuple[str, str]]:
@@ -34,9 +36,9 @@ def _collect_imports(graph: Graph) -> Set[Tuple[str, str]]:
     Return a set of ``(module, class_name)`` tuples required to instantiate all
     nodes in *graph*.
 
-    The module name and class name are obtained from the node's stored
-    ``_module_path`` attribute if present (this matches the ``type`` field in the
-    JSON representation), otherwise they are derived from the class itself.
+    The information is taken from the node's ``_module_path`` attribute when
+    present (this matches the ``type`` field stored in a saved JSON file); if it
+    is absent the class's own module and name are used.
     """
     imports: Set[Tuple[str, str]] = set()
     for node in graph.nodes.values():
@@ -63,8 +65,11 @@ def _build_edge_lookup(
     """
     lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
     for edge in graph.edges:
-        # ``sourceHandle`` may be "self" when the whole node is passed.
-        lookup[(edge.target, edge.targetHandle)] = (edge.source, edge.sourceHandle)
+        # ``sourceHandle`` may be ``self`` when the whole node is passed.
+        lookup[(edge.target, edge.targetHandle)] = (
+            edge.source,
+            edge.sourceHandle,
+        )
     return lookup
 
 
@@ -73,13 +78,16 @@ def _format_literal(value) -> str:
     Convert a literal value to a source‑code representation.
 
     ``repr`` handles built‑in types (str, int, float, bool, None, list, dict,
-    etc.). Objects that are not JSON‑serialisable are unlikely to appear in a
+    etc.).  Objects that are not JSON‑serialisable are unlikely to appear in a
     saved graph because the serialization logic strips them.
     """
     return repr(value)
 
 
-def graph_to_workflow_code(graph: Graph, workflow_name: str = "example") -> str:
+def graph_to_workflow_code(
+    graph: Graph,
+    workflow_name: str = "example",
+) -> str:
     """
     Generate Python source code that recreates *graph* as a ``Workflow``.
 
@@ -94,21 +102,26 @@ def graph_to_workflow_code(graph: Graph, workflow_name: str = "example") -> str:
     Returns
     -------
     A string containing valid Python code.  The code imports the required node
-    classes, creates a ``Workflow`` instance, adds each node in topological
-    order and leaves the workflow object bound to the name ``wf``.
+    classes (grouped per module), creates a ``Workflow`` instance, adds each
+    node in topological order and leaves the workflow object bound to the name
+    ``wf``.
     """
-    # 1️⃣ Gather imports
+    # 1️⃣ Gather imports and group them by module
     imports = _collect_imports(graph)
+    module_to_names: Dict[str, Set[str]] = {}
+    for module, name in imports:
+        module_to_names.setdefault(module, set()).add(name)
 
-    # 2️⃣ Build edge lookup (includes source handle)
+    # 2️⃣ Build a lookup for edges (includes source handle)
     edge_lookup = _build_edge_lookup(graph)
 
-    # 3️⃣ Assemble code lines
+    # 3️⃣ Assemble the code lines
     lines: List[str] = []
 
-    # Import statements for node classes
-    for module, cls_name in sorted(imports):
-        lines.append(f"from {module} import {cls_name}")
+    # Import statements for node classes (combined per module)
+    for module in sorted(module_to_names):
+        names = sorted(module_to_names[module])
+        lines.append(f"from {module} import {', '.join(names)}")
 
     # Import the Workflow class using the correct package import
     lines.append("from core import Workflow")
@@ -135,10 +148,11 @@ def graph_to_workflow_code(graph: Graph, workflow_name: str = "example") -> str:
 
             # Literal value (skip sentinel)
             if port.value is not None and port.value != NotData:
+                # Omit the argument when it equals the default value
+                if port.default is not None and port.value == port.default:
+                    continue
                 arg_parts.append(f"{port_name}={_format_literal(port.value)}")
-                continue
 
-            # No connection and no explicit value – omit argument (use default)
         arg_str = ", ".join(arg_parts)
         lines.append(
             f"wf.{node.label} = {node.__class__.__name__}({arg_str})"
