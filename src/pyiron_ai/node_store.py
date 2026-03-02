@@ -697,6 +697,7 @@ def get_node_catalog_collection(
         json_path_obj = pathlib.Path(paths.AI_STORAGE) / json_path_obj
     # Update the variable used later.
     json_path = str(json_path_obj)
+    print("json_path: ", json_path)
 
     # Check whether the collection already exists
     existing_names = [c.name for c in chroma_client.list_collections()]
@@ -1117,6 +1118,7 @@ def generate_workflow(
     if prompt_only:
         return out
 
+    # Generate the workflow using the LLM
     out.raw = _openai_generate(
         model=model, prompt=prompt, max_tokens=max_tokens, temperature=temperature
     ).strip()
@@ -1143,3 +1145,55 @@ def generate_workflow(
         return out
 
     return out
+
+def handle_ai_send(widget):
+    """Delegate AI handling from the GUI to this module."""
+    # Clear the AI output window
+    widget.ai_output.clear_output()
+    if widget.node_collection is None:
+        import chromadb
+
+        client = chromadb.Client()
+        widget.node_collection = get_node_catalog_collection(
+            "pyiron_node_catalog.json", chroma_client=client
+        )
+
+    prompt = widget.ai_input.value
+
+    # Display prompt and indicate processing (content persists across sends)
+    with widget.ai_output:
+        print("\n---")
+        print(f"User prompt: {prompt}")
+        print("Generating answer...")
+
+    # Record start time and generate workflow
+    start_time = time.time()
+    with widget.ai_output:
+        out = generate_workflow(collection=widget.node_collection, task=prompt, max_tokens=30000, debug=True)
+    elapsed = time.time() - start_time
+
+    # Show answer with runtime (does not clear previous messages)
+    with widget.ai_output:
+        print(f"AI answer (took {elapsed:.2f}s): {getattr(out, 'raw', out)}")
+
+    # If AI generated a workflow, load it into the current tab
+    if hasattr(out, "wf") and out.wf is not None:
+        # Replace current graph with the generated workflow
+        if isinstance(out.wf, Workflow):
+            widget.graph = out.wf._graph.copy()
+        elif isinstance(out.wf, Graph):
+            widget.graph = out.wf.copy()
+        else:
+            widget.graph = out.wf
+        # Update tab title to reflect the new workflow label (if available)
+        new_label = getattr(out.wf, "label", getattr(widget.graph, "label", None))
+        if new_label is not None:
+            widget.main_widget.tab_widget.set_title(
+                widget.main_widget.tab_widget.selected_index, new_label
+            )
+        # Refresh the GUI to reflect the new workflow
+        widget.update_gui(export_data=True, sleep_time=0.5)
+
+    with widget.ai_output:
+        if out.error is not None:
+            print("Invalid code - workflow creation failed:", out.error)
