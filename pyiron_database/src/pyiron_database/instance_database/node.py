@@ -19,7 +19,19 @@ from core import Graph, Edge
 from .InstanceDatabase import InstanceDatabase
 
 
-DATA_STORAGE = "."  # replace by a path to the data storage location
+try:
+    # Use configuration from src.core.gui if available.
+    from core.gui import paths as _gui_paths
+    PYIRON_CORE_ROOT = _gui_paths.PYIRON_CORE_ROOT
+    DATA_STORAGE = _gui_paths.DATA_STORAGE
+except Exception:
+    # Fallback to local defaults.
+    PYIRON_CORE_ROOT = pathlib.Path.home() / "pyiron_data"
+    DATA_STORAGE = PYIRON_CORE_ROOT / ".storage"
+
+# Ensure that the storage directories exist (both when using the config and when falling back).
+pathlib.Path(PYIRON_CORE_ROOT).mkdir(parents=True, exist_ok=True)
+pathlib.Path(DATA_STORAGE).mkdir(parents=True, exist_ok=True)
 
 
 def store_node_outputs(
@@ -156,12 +168,23 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
 def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
     # TODO: check for input labels that should not be hashed such as “store", "_db", etc.
     def resolve_connections(value: Any) -> Any:
-        if value.connected:
-            return (
-                get_hash(value.connections[0].owner) + "@" + value.connections[0].label
-            )
-        else:
+        # Return the raw value if the port is not connected.
+        if not value.connected:
             return value.value
+        # Standard connection: the port has a `connections` list populated by Graph.add_edge.
+        if hasattr(value, "connections") and value.connections:
+            conn = value.connections[0]
+            return get_hash(conn.owner) + "@" + conn.label
+        # Fallback for ports that were connected via a regular edge but
+        # lost the `connections` attribute (e.g., after deserialization).
+        # In this case `value._value` holds the source Port. Use its owner node
+        # and its label to build the hash reference.
+        if hasattr(value._value, "node") and hasattr(value._value, "label"):
+            src_port = value._value
+            return get_hash(src_port.node) + "@" + src_port.label
+        # Self‑connection (sourceHandle == "self"): the port's internal `_value`
+        # holds the source node itself. Treat the label as "self".
+        return get_hash(value._value) + "@self"
 
     output = {k: resolve_connections(v) for k, v in node.inputs.items()}
 
