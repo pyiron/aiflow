@@ -11,6 +11,8 @@ This document explains how to write a **pyiron** workflow for a given task using
 
 *(Replace the placeholders with the actual task description and node parameters.)*  
 
+use the node metadata to construct 
+
 ---  
 
 ## 2. Basic Workflow Template  
