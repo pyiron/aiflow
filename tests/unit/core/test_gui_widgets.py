@@ -7,7 +7,7 @@ import ipywidgets as widgets
 
 from core.graph import Graph, Node, GroupNode
 from core.edge import Edge
-from core.gui import PyironFlowWidget
+from pyironflow.gui import PyironFlowWidget
 from pyironflow.treeview import TreeView
  
 

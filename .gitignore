@@ -15,3 +15,6 @@ input_file.yaml
 metadata.yaml
 report.yaml
 data.json
+pyironflow/node_modules
+pyironflow/src/pyironflow/static
+package-lock.json

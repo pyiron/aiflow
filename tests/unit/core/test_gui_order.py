@@ -8,7 +8,7 @@ def test_group_node_order_and_edge_preservation():
     """
     # Import the core modules through the re-exported package
     from core.graph import Graph, Node, Edge
-    from core.gui import _nodes_to_gui, _edges_to_gui
+    from pyironflow.gui import _nodes_to_gui, _edges_to_gui
 
     # Create a simple graph with two nodes and two edges connecting them
     graph = Graph()

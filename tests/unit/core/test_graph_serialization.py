@@ -2,7 +2,7 @@ import pytest
 
 from core.graph import Graph
 from core.node import Node, GroupNode
-from core.gui import validate_gui_consistency
+from pyironflow.gui import validate_gui_consistency
 
 
 def test_serialization_nested_groups():

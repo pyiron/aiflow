@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
-from .edge import Edge
-from .node import GroupNode, Node, Port, get_node_from_path
-from .graph import Graph
-from .workflow import Workflow
+from core import Edge
+from core import GroupNode, Node, Port, get_node_from_path
+from core import Graph
+from core import Workflow
 import pandas as pd
 
 import numpy as np
@@ -15,29 +15,15 @@ import threading
 import sys
 from IPython.display import display
 
-try:
-    from pyironflow.reactflow import ReactFlowWidget
-    from pyironflow.treeview import TreeView
-except ImportError:
-    # Minimal stubs for environments where pyironflow is unavailable (e.g., unit tests)
-    print("Import of pyironflow failed")
-    class ReactFlowWidget:
-        def __init__(self, *args, **kwargs):
-            self.mydata = None
+from pyironflow.reactflow import ReactFlowWidget
+from pyironflow.treeview import TreeView
 
-    class TreeView:
-        def __init__(self, *args, **kwargs):
-            self.gui = None
-            self.flow_widget = None
 
 import inspect
-import json
 import os
 import pathlib
-import threading
-import time
 import typing
-from typing import Any, Union, get_origin, get_args, Optional, Union, List
+from typing import Any, Union, get_origin, get_args, Optional, List
 import pygments
 import warnings
 
@@ -46,78 +32,9 @@ import ipywidgets as widgets
 NotData = "NotData"
 
 
-@dataclass
-class GUILayout:
-    flow_widget_width: int = 1200
-    flow_widget_height: int = 800
-    output_widget_width: int = 400
-
-
-@dataclass
-class paths:
-    PYIRON_CORE_ROOT: str = pathlib.Path.home() / "pyiron_core_data"
-    WORKFLOW_STORAGE: str = PYIRON_CORE_ROOT / "workflows"
-    DATA_STORAGE: str = PYIRON_CORE_ROOT / ".storage"
-    AI_STORAGE: str = pathlib.Path.home() / "pyiron_core_data" / "ai_storage"
-
-
-# Configuration handling for paths
-_CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
-
-
-def _save_default_paths():
-    """Write the current default paths and GUI layout to the config file."""
-    defaults = {
-        "PYIRON_CORE_ROOT": str(paths.PYIRON_CORE_ROOT),
-        "WORKFLOW_STORAGE": str(paths.WORKFLOW_STORAGE),
-        "DATA_STORAGE": str(paths.DATA_STORAGE),
-        "AI_STORAGE": str(paths.AI_STORAGE),
-        "GUI_LAYOUT": {
-            "flow_widget_width": GUILayout.flow_widget_width,
-            "flow_widget_height": GUILayout.flow_widget_height,
-            "output_widget_width": GUILayout.output_widget_width,
-        },
-    }
-    try:
-        with open(_CONFIG_PATH, "w") as f:
-            json.dump(defaults, f, indent=2)
-    except Exception as e:
-        warnings.warn(f"Failed to write default paths config: {e}")
-
-
-def _load_paths():
-    """Load path values and GUI layout from the config file, creating it with defaults if missing."""
-    if not _CONFIG_PATH.is_file():
-        _save_default_paths()
-        return
-    try:
-        with open(_CONFIG_PATH) as f:
-            data = json.load(f)
-        if "PYIRON_CORE_ROOT" in data:
-            paths.PYIRON_CORE_ROOT = pathlib.Path(data["PYIRON_CORE_ROOT"])
-        if "WORKFLOW_STORAGE" in data:
-            paths.WORKFLOW_STORAGE = pathlib.Path(data["WORKFLOW_STORAGE"])
-        if "DATA_STORAGE" in data:
-            paths.DATA_STORAGE = pathlib.Path(data["DATA_STORAGE"])
-        if "AI_STORAGE" in data:
-            paths.AI_STORAGE = pathlib.Path(data["AI_STORAGE"])
-        # Load GUI layout defaults if present
-        if "GUI_LAYOUT" in data:
-            layout_cfg = data["GUI_LAYOUT"]
-            GUILayout.flow_widget_width = layout_cfg.get("flow_widget_width", GUILayout.flow_widget_width)
-            GUILayout.flow_widget_height = layout_cfg.get("flow_widget_height", GUILayout.flow_widget_height)
-            GUILayout.output_widget_width = layout_cfg.get("output_widget_width", GUILayout.output_widget_width)
-    except Exception as e:
-        warnings.warn(f"Failed to load paths config: {e}")
-
-
-# Initialize paths from configuration on module import
-_load_paths()
-
-# Ensure that the storage directories exist.
-# This creates the root, workflow, and data storage directories if they are missing.
-for _p in (paths.PYIRON_CORE_ROOT, paths.WORKFLOW_STORAGE, paths.DATA_STORAGE, paths.AI_STORAGE):
-    pathlib.Path(_p).mkdir(parents=True, exist_ok=True)
+# Import configuration definitions from the dedicated modules.
+from core.config import paths
+from pyironflow.gui_config import GUILayout
 
 
 @dataclass
@@ -196,6 +113,7 @@ def _simple_name(tp: Any) -> str:
         return tp.__name__
     return str(tp)
 
+
 def type_to_str(tp: Any) -> str:
     """Return a human‑readable representation for any annotation."""
     origin = get_origin(tp)
@@ -224,8 +142,13 @@ def type_to_str(tp: Any) -> str:
         return f"Literal[{literals}]"
 
     # Simple containers (list, dict, tuple, set, frozenset)
-    simple = {list: "list", dict: "dict", tuple: "tuple",
-              set: "set", frozenset: "frozenset"}
+    simple = {
+        list: "list",
+        dict: "dict",
+        tuple: "tuple",
+        set: "set",
+        frozenset: "frozenset",
+    }
     if origin in simple:
         name = simple[origin]
         args = get_args(tp)
@@ -243,7 +166,7 @@ def type_to_str(tp: Any) -> str:
 
     # Fallback – concrete type or unknown object
     return _simple_name(tp)
-    
+
 
 def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     """Create GuiData for a node, correctly flagging groups."""
@@ -252,7 +175,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         return GuiData(label=label)
 
     port_types = [type_to_str(p.type) for p in node.inputs.values()]
-    
+
     port_values = [p.value for p in node.inputs.values()]
     is_connected = [v.connected for v in node.inputs.ports.values()]
     target_values = [
@@ -288,6 +211,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         is_group=is_group,
     )
 
+
 def _nodes_to_gui(graph: Graph, remove_none=True):
     """
     Return GUI node dicts based on the compact state from Graph.__getstate__.
@@ -304,7 +228,7 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
     # Re‑order nodes so that any parent GroupNode appears before its children.
     # This is required for GUI consistency: the parent must be listed first.
     try:
-        from .node import GroupNode
+        from core import GroupNode
     except Exception:
         GroupNode = None
 
@@ -352,7 +276,9 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
                 expanded_children.extend(grp.subgraph.nodes.values())
         # Deduplicate: keep only children whose label is not already in sorted_nodes.
         existing_labels = {node.label for node in sorted_nodes}
-        unique_expanded = [n for n in expanded_children if n.label not in existing_labels]
+        unique_expanded = [
+            n for n in expanded_children if n.label not in existing_labels
+        ]
         # Preserve ordering: children after their parent.
         sorted_nodes = list(sorted_nodes) + unique_expanded
 
@@ -368,9 +294,7 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
         if isinstance(grp, GroupNode) and not getattr(grp, "expanded", False):
             collapsed_child_labels.update(grp.subgraph.nodes.keys())
 
-    filtered_nodes = [
-        n for n in sorted_nodes if n.label not in collapsed_child_labels
-    ]
+    filtered_nodes = [n for n in sorted_nodes if n.label not in collapsed_child_labels]
     sorted_nodes = filtered_nodes
 
     max_x = max(
@@ -379,7 +303,9 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
     )
     for i, node in enumerate(sorted_nodes):
         # Exclude child nodes of collapsed groups.
-        if isinstance(node.parent, GroupNode) and not getattr(node.parent, "expanded", False):
+        if isinstance(node.parent, GroupNode) and not getattr(
+            node.parent, "expanded", False
+        ):
             continue
         k = node.label
         v = node
@@ -395,19 +321,23 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             sourcePosition="right",
         )
         if v.parent is not None:
-            parent_label = v.parent if isinstance(v.parent, str) else getattr(v.parent, "label", None)
+            parent_label = (
+                v.parent
+                if isinstance(v.parent, str)
+                else getattr(v.parent, "label", None)
+            )
             if parent_label in graph.nodes:
                 gui_node.parentId = parent_label
                 gui_node.extent = "parent"
         if hasattr(v, "subgraph"):
             gui_node.style.backgroundColor = "rgba(255, 165, 0, 0.3)"
-        elif hasattr(v, "node_type"):    
+        elif hasattr(v, "node_type"):
             if v.node_type == "out_dataclass_node":
                 # light purple
                 gui_node.style.backgroundColor = "rgba(200, 200, 255, 0.3)"
             elif v.node_type == "inp_dataclass_node":
                 # light blue
-                gui_node.style.backgroundColor = "rgba(100, 100, 255, 0.3)"            
+                gui_node.style.backgroundColor = "rgba(100, 100, 255, 0.3)"
         rows.append(asdict(gui_node))
     return _NodesGUIResult(rows)
 
@@ -430,14 +360,16 @@ def _edges_to_gui(graph, remove_none=True):
     # Determine nodes that are hidden inside collapsed (and possibly nested) groups so that edges involving them are ignored.
     collapsed_child_labels = set()
     try:
-        from .node import GroupNode
+        from core import GroupNode
     except Exception:
         GroupNode = None
 
     def _collect_hidden(node, parent_collapsed=False):
         """Collect labels of nodes that are hidden because they belong to a collapsed group."""
         hidden = set()
-        is_collapsed = parent_collapsed or (isinstance(node, GroupNode) and not getattr(node, "expanded", False))
+        is_collapsed = parent_collapsed or (
+            isinstance(node, GroupNode) and not getattr(node, "expanded", False)
+        )
         if isinstance(node, GroupNode):
             if is_collapsed:
                 hidden.update(node.subgraph.nodes.keys())
@@ -452,7 +384,10 @@ def _edges_to_gui(graph, remove_none=True):
     # Process visible edges, skipping any that involve collapsed children.
     active_edges = graph.edges
     for i, edge in enumerate(active_edges):
-        if edge.source in collapsed_child_labels or edge.target in collapsed_child_labels:
+        if (
+            edge.source in collapsed_child_labels
+            or edge.target in collapsed_child_labels
+        ):
             continue
         edge_dict = edge.asdict()
         edge_dict["id"] = i
@@ -466,7 +401,11 @@ def _edges_to_gui(graph, remove_none=True):
     if GroupNode is not None:
         for node in graph.nodes.values():
             # Include internal edges of an expanded group only if the group itself is not hidden inside a collapsed ancestor.
-            if isinstance(node, GroupNode) and getattr(node, "expanded", False) and node.label not in collapsed_child_labels:
+            if (
+                isinstance(node, GroupNode)
+                and getattr(node, "expanded", False)
+                and node.label not in collapsed_child_labels
+            ):
                 # Add edges from the group's subgraph.
                 for sub_edge in node.subgraph.edges:
                     # Skip edges that involve nodes already filtered out (should not happen for expanded groups).
@@ -476,6 +415,7 @@ def _edges_to_gui(graph, remove_none=True):
                     edges.append(edge_dict)
 
     return edges
+
 
 def validate_gui_consistency(graph: Graph) -> List[str]:
     """
@@ -492,7 +432,7 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
     # Determine nodes that are hidden inside collapsed (and possibly nested) groups so that edges involving them are ignored.
     collapsed_child_labels = set()
     try:
-        from .node import GroupNode
+        from core import GroupNode
     except Exception:
         GroupNode = None
 
@@ -501,7 +441,9 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
         hidden = set()
         # If this node is a GroupNode and either it is collapsed or its parent is collapsed,
         # all of its children are hidden.
-        is_collapsed = parent_collapsed or (isinstance(node, GroupNode) and not getattr(node, "expanded", False))
+        is_collapsed = parent_collapsed or (
+            isinstance(node, GroupNode) and not getattr(node, "expanded", False)
+        )
         if isinstance(node, GroupNode):
             # Add all descendant nodes when this group is (effectively) collapsed.
             if is_collapsed:
@@ -523,7 +465,9 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
         # Only enforce parent ordering if the parent node is present in the GUI node list.
         if parent_id and parent_id in index_map:
             if index_map[parent_id] >= index_map[nid]:
-                errors.append(f"Parent node '{parent_id}' appears after child node '{nid}' in GUI order.")
+                errors.append(
+                    f"Parent node '{parent_id}' appears after child node '{nid}' in GUI order."
+                )
     for edge in edges:
         src = edge.get("source")
         tgt = edge.get("target")
@@ -663,7 +607,9 @@ class PyironFlowWidget:
         self.clear_log_button.on_click(lambda _: self.log_widget.clear_output())
 
         # Container combining button and log output
-        self.log_container = widgets.VBox([self.clear_log_button, self.log_widget], layout=layout_accordion_widgets)
+        self.log_container = widgets.VBox(
+            [self.clear_log_button, self.log_widget], layout=layout_accordion_widgets
+        )
 
         # Ensure the Output tab is scrollable both horizontally and vertically.
         self.out_widget = widgets.Output(layout=layout_accordion_widgets)
@@ -701,19 +647,23 @@ class PyironFlowWidget:
         # AI chat widget – placeholder implementation
         # ----------------------------------------------------------------------
         self.ai_input = widgets.Textarea(
-            placeholder='Type your prompt here...',
-            layout=widgets.Layout(width='100%', height='80px')
+            placeholder="Type your prompt here...",
+            layout=widgets.Layout(width="100%", height="80px"),
         )
-        self.ai_send = widgets.Button(description='Send', icon='paper-plane')
-        self.ai_clear = widgets.Button(description='Clear', icon='trash')
-        self.ai_output = widgets.Output(layout=widgets.Layout(width='100%', height='200px'))
+        self.ai_send = widgets.Button(description="Send", icon="paper-plane")
+        self.ai_clear = widgets.Button(description="Clear", icon="trash")
+        self.ai_output = widgets.Output(
+            layout=widgets.Layout(width="100%", height="200px")
+        )
 
         # Connect buttons to handlers
         self.ai_send.on_click(self._handle_ai_send)
         self.ai_clear.on_click(lambda _: self.ai_output.clear_output())
 
         # Include the clear button in the AI container
-        self.ai_container = widgets.VBox([self.ai_input, widgets.HBox([self.ai_send, self.ai_clear]), self.ai_output])
+        self.ai_container = widgets.VBox(
+            [self.ai_input, widgets.HBox([self.ai_send, self.ai_clear]), self.ai_output]
+        )
 
         # Containers for accordion tabs – each contains its toolbar and the corresponding Output widget
         self.workflow_container = widgets.VBox(
@@ -806,16 +756,20 @@ class PyironFlowWidget:
                     self.update_gui()
                 elif command == "saveFlow":
                     # Save the current workflow to a JSON file in the workflow directory.
-                    save_path = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    save_path = (
+                        pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    )
                     try:
                         self.graph.save(str(save_path))
                         print(f"Workflow saved to {save_path}")
                     except Exception as e:
                         print(f"Error saving workflow: {e}")
-                    self.workflow_tree_widget._build_tree()       
+                    self.workflow_tree_widget._build_tree()
                 elif command == "restoreFlow":
                     # Load a saved workflow from a JSON file in the workflow directory.
-                    load_path = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    load_path = (
+                        pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+                    )
                     if load_path.is_file():
                         try:
                             self.graph = Graph.load(str(load_path))
@@ -825,20 +779,23 @@ class PyironFlowWidget:
                     else:
                         print(f"No saved workflow found at {load_path}")
                     # Refresh the workflow library tree view so it reflects any changes (e.g., new files)
-                    self.update_gui()                    
+                    self.update_gui()
                 elif command == "loadWorkflowFile":
                     # `node_name` contains the filename (with or without extension) as reported by the TreeView.
                     # Construct the absolute path to the JSON workflow file.
                     load_path = pathlib.Path(self.workflow_path) / node_name
                     if not load_path.is_file():
                         # Attempt to add .json extension if missing.
-                        load_path = pathlib.Path(self.workflow_path) / f"{node_name}.json"
+                        load_path = (
+                            pathlib.Path(self.workflow_path) / f"{node_name}.json"
+                        )
                     if load_path.is_file():
                         try:
                             self.graph = Graph.load(str(load_path))
                             # Update the tab title to reflect the loaded workflow's label.
                             self.main_widget.tab_widget.set_title(
-                                self.main_widget.tab_widget.selected_index, self.graph.label
+                                self.main_widget.tab_widget.selected_index,
+                                self.graph.label,
                             )
                             print(f"Workflow loaded from {load_path}")
                         except Exception as e:
@@ -945,15 +902,17 @@ class PyironFlowWidget:
 
             module_path = Path(paths.AI_STORAGE) / "node_store.py"
             if module_path.is_file():
-                spec = importlib.util.spec_from_file_location("node_store_ai", module_path)
+                spec = importlib.util.spec_from_file_location(
+                    "node_store_ai", module_path
+                )
                 mod = importlib.util.module_from_spec(spec)
                 sys.modules["node_store_ai"] = mod
                 spec.loader.exec_module(mod)  # type: ignore[assignment]
                 handle = getattr(mod, "handle_ai_send")
             else:
-                from src.pyiron_ai.node_store import handle_ai_send as handle
+                from pyiron_ai.node_store import handle_ai_send as handle
         except Exception:
-            from src.pyiron_ai.node_store import handle_ai_send as handle
+            from pyiron_ai.node_store import handle_ai_send as handle
         handle(self)
 
     def update_gui(self, export_data=True, sleep_time=0.2):
@@ -1009,6 +968,7 @@ class PyironFlowWidget:
         if node is None:
             try:
                 import importlib
+
                 # Import the module specified by node_path (e.g., "my_pkg.my_node_module")
                 module = importlib.import_module(node_path)
                 # Attempt to get the attribute matching the label (class or function name)
@@ -1017,7 +977,9 @@ class PyironFlowWidget:
                     # As a fallback, try a capitalized version of the label
                     candidate = getattr(module, label.capitalize(), None)
                 if candidate is None:
-                    raise ImportError(f"Attribute '{label}' not found in module '{node_path}'.")
+                    raise ImportError(
+                        f"Attribute '{label}' not found in module '{node_path}'."
+                    )
                 # Instantiate if it is a class; otherwise assume it is already a node instance.
                 node = candidate() if isinstance(candidate, type) else candidate
             except Exception as e:
@@ -1096,7 +1058,7 @@ class PyironFlow:
             if nodes_path_abs not in sys.path:
                 sys.path = [nodes_path_abs] + sys.path
 
-        self.wf_widgets: List[PyironFlowWidget] = [] # list of PyironFlowWidget objects
+        self.wf_widgets: List[PyironFlowWidget] = []  # list of PyironFlowWidget objects
         for wf in wf_list:
             # if isinstance(wf, str):
             #     wf = graph_json._load_graph(pathlib.Path(workflow_path) / wf)
@@ -1172,13 +1134,13 @@ class PyironFlow:
         new_width = f'{change["new"]}px'
         # Adjust accordion visibility: hide completely when width is zero
         if change["new"] == 0:
-            self.accordion_widget.layout.display = 'none'
+            self.accordion_widget.layout.display = "none"
             # Collapse flex space when hidden
-            self.accordion_widget.layout.flex = '0 0 0px'
+            self.accordion_widget.layout.flex = "0 0 0px"
         else:
-            self.accordion_widget.layout.display = ''
+            self.accordion_widget.layout.display = ""
             # Restore flex to allow accordion to occupy its width
-            self.accordion_widget.layout.flex = '0 0 auto'
+            self.accordion_widget.layout.flex = "0 0 auto"
         self.accordion_widget.layout.width = new_width
         flow_width = (
             self.gui_layout.flow_widget_width
@@ -1187,7 +1149,7 @@ class PyironFlow:
         )
         self.tab_widget.layout.width = f"{flow_width}px"
         # Ensure the tab widget expands to fill remaining space
-        self.tab_widget.layout.flex = '1 1 auto'
+        self.tab_widget.layout.flex = "1 1 auto"
 
     def _make_tab_content(self, wf_widget, index):
         """Return the flow widget for the tab without extra buttons."""
@@ -1195,7 +1157,9 @@ class PyironFlow:
 
     def _rebuild_tab_children(self):
         """Re‑build the Tab widget children with per‑tab close buttons."""
-        children = [self._make_tab_content(wf, i) for i, wf in enumerate(self.wf_widgets)]
+        children = [
+            self._make_tab_content(wf, i) for i, wf in enumerate(self.wf_widgets)
+        ]
         children.append(widgets.Output())  # placeholder for '+'
         self.tab_widget.children = tuple(children)
         # Update titles

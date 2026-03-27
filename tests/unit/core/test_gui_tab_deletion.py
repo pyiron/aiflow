@@ -1,7 +1,7 @@
 import pytest
 import ipywidgets as widgets
 
-from core.gui import PyironFlow, PyironFlowWidget, Graph
+from pyironflow.gui import PyironFlow, PyironFlowWidget, Graph
 
 def _create_flow():
     """Create a PyironFlow instance with default settings for testing."""

@@ -19,15 +19,31 @@ from core import Graph, Edge
 from .InstanceDatabase import InstanceDatabase
 
 
-try:
-    # Use configuration from src.core.gui if available.
-    from core.gui import paths as _gui_paths
-    PYIRON_CORE_ROOT = _gui_paths.PYIRON_CORE_ROOT
-    DATA_STORAGE = _gui_paths.DATA_STORAGE
-except Exception:
-    # Fallback to local defaults.
-    PYIRON_CORE_ROOT = pathlib.Path.home() / "pyiron_data"
-    DATA_STORAGE = PYIRON_CORE_ROOT / ".storage"
+# The storage locations are defined in ``core.config`` via the ``paths``
+# dataclass.  Importing ``core.gui`` introduces many heavy GUI‑related
+# dependencies (IPython, ipywidgets, etc.) which may not be available in the
+# test environment.  Previously we attempted to import ``core.gui`` and fell
+# back to a hard‑coded default when the import failed.  This caused the
+# ``PYIRON_CORE_ROOT`` constant to be set to ``~/pyiron_data`` during the
+# fallback, ignoring the configuration that the test deliberately patches via
+# ``Path.home``.  As a result the test ``test_storage_directories_created``
+# observed a mismatch between the expected temporary directory and the actual
+# value from ``node_mod.PYIRON_CORE_ROOT``.
+
+# To make the behaviour deterministic and respect the configuration file we
+# import ``core.config`` directly – it is lightweight and always available.
+# ``core.config`` already ensures that the paths are initialised on import and
+# that the corresponding directories exist.  By using the ``paths`` object we
+# guarantee that the same values are used throughout the library, regardless of
+# whether the optional GUI layer is present.
+
+from core.config import paths as _cfg_paths
+
+# ``PYIRON_CORE_ROOT`` and ``DATA_STORAGE`` are ``pathlib.Path`` objects in the
+# ``paths`` dataclass, but the code later expects them to be ``pathlib.Path``
+# instances, so we keep the type unchanged.
+PYIRON_CORE_ROOT = _cfg_paths.PYIRON_CORE_ROOT
+DATA_STORAGE = _cfg_paths.DATA_STORAGE
 
 # Ensure that the storage directories exist (both when using the config and when falling back).
 pathlib.Path(PYIRON_CORE_ROOT).mkdir(parents=True, exist_ok=True)

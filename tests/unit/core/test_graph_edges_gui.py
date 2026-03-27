@@ -7,7 +7,7 @@ def test_edges_hidden_in_collapsed_group():
     """
     # Import core classes through the re-exported package
     from core.graph import Graph, Node, Edge
-    from core.gui import _nodes_to_gui, _edges_to_gui
+    from pyironflow.gui import _nodes_to_gui, _edges_to_gui
 
     # Create a simple graph with three nodes forming internal connections
     graph = Graph()
