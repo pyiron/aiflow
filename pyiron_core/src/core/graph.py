@@ -1,5 +1,5 @@
 """
-Graph container and grouping logic for the graph system. 
+Graph container and grouping logic for the graph system.
 """
 
 from .node import Node, GroupNode, Port, get_node_from_path, NotData
@@ -239,7 +239,10 @@ class Graph:
                     tgt_port._value = src_port
                     tgt_port.ready = True
                     tgt_port._connected = True
-                    tgt_port.connections = [SimpleNamespace(owner=src_node, label=edge.sourceHandle)]
+                    tgt_port.connections = [
+                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                    ]
+
     def group_nodes(self, node_names: list, group_name: str = None) -> GroupNode:
         """Group selected nodes into a new GroupNode, filtering out child nodes of
         any groups that are also provided. This handles GUI input where an expanded
@@ -624,7 +627,7 @@ class Graph:
         if len(ordered) != len(self.nodes):
             raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
-    
+
     def pull(self):
         # perform topological sort and pull the last node
         last_node = self.topological_sort()[-1]
@@ -651,10 +654,13 @@ class Graph:
                         if isinstance(expected_type, str):
                             try:
                                 from .node import _resolve_type
+
                                 expected_type = _resolve_type(expected_type)
                             except Exception:
                                 expected_type = None
-                        if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                        if isinstance(expected_type, type) and issubclass(
+                            expected_type, Node
+                        ):
                             tgt_port.value = src_node
                             tgt_port.ready = True
                         continue
@@ -677,6 +683,7 @@ class Graph:
                 if isinstance(expected_type, str):
                     try:
                         from .node import _resolve_type
+
                         expected_type = _resolve_type(expected_type)
                     except Exception:
                         expected_type = None
@@ -686,7 +693,7 @@ class Graph:
                 raise ValueError(
                     f"Node '{node.label}' has unready input port '{port.label}'"
                 )
-            node.run()
+            out = node.run()
 
             # --------------------------------------------------------------
             # Post‑execution propagation: copy outputs to downstream inputs.
@@ -702,15 +709,19 @@ class Graph:
                         if isinstance(expected_type, str):
                             try:
                                 from .node import _resolve_type
+
                                 expected_type = _resolve_type(expected_type)
                             except Exception:
                                 expected_type = None
-                        if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                        if isinstance(expected_type, type) and issubclass(
+                            expected_type, Node
+                        ):
                             target_port.value = node
                             target_port.ready = True
                         continue
                     source_port = node.outputs.ports[edge.sourceHandle]
                     target_port.set_value(source_port.value)
+        return out  # return output of last node
 
     def validate(self):
         """Validate the graph structure."""
@@ -763,7 +774,9 @@ class Graph:
                     added_edges.add(key)
         sub.run()
         target = sub.nodes[node_name]
-        return {p.label: p.value for p in target.outputs.ports.values() if p.label != "self"}
+        return {
+            p.label: p.value for p in target.outputs.ports.values() if p.label != "self"
+        }
 
     def _get_dependency_subgraph(self, node_name: str) -> set:
         """Return the set of all ancestor nodes needed for a given node,
@@ -798,7 +811,8 @@ class Graph:
                 "inputs": {
                     name: {"value": port.value}
                     for name, port in node.inputs.ports.items()
-                    if not port.connected and isinstance(port.value, (str, int, float, bool, type(None)))
+                    if not port.connected
+                    and isinstance(port.value, (str, int, float, bool, type(None)))
                 },
                 "expanded": getattr(node, "expanded", None),
             }
@@ -913,7 +927,11 @@ class Graph:
             if isinstance(src_node, GroupNode) and "__" in src_handle:
                 real_src_label, real_src_handle = src_handle.split("__", 1)
                 real_src_node = self.nodes.get(real_src_label)
-                if real_src_node is not None and real_src_handle not in real_src_node.outputs.ports and real_src_handle != "self":
+                if (
+                    real_src_node is not None
+                    and real_src_handle not in real_src_node.outputs.ports
+                    and real_src_handle != "self"
+                ):
                     real_src_node.outputs.add(real_src_handle)
             if src_node is not None and src_handle != "self":
                 # Ensure the source port exists; create it if missing.
@@ -924,7 +942,10 @@ class Graph:
             if isinstance(tgt_node, GroupNode) and "__" in tgt_handle:
                 real_tgt_label, real_tgt_handle = tgt_handle.split("__", 1)
                 real_tgt_node = self.nodes.get(real_tgt_label)
-                if real_tgt_node is not None and real_tgt_handle not in real_tgt_node.inputs.ports:
+                if (
+                    real_tgt_node is not None
+                    and real_tgt_handle not in real_tgt_node.inputs.ports
+                ):
                     real_tgt_node.inputs.add(real_tgt_handle)
             if tgt_node is not None:
                 # Ensure the target port exists; create it if missing.
@@ -987,6 +1008,7 @@ class Graph:
             if isinstance(node, GroupNode):
                 for child_label, child_node in node.subgraph.nodes.items():
                     self.nodes[child_label] = child_node
+
     def save(self, path: str) -> None:
         """Save the graph to a JSON file.
 
@@ -995,6 +1017,7 @@ class Graph:
         path: str
             File path where the JSON representation of the graph will be stored.
         """
+
         def _json_converter(obj):
             # Convert numpy arrays and other non‑serialisable objects to JSON‑friendly types.
             if isinstance(obj, np.ndarray):

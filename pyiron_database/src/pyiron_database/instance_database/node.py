@@ -64,7 +64,7 @@ def store_node_outputs(
         str: The file path where the node's outputs are stored.
 
     Raises:
-        ValueError: If any output of the node is NOT_DATA.
+        ValueError: If any output of the node is NotData.
     """
     node_hash = get_hash(node)
     if isinstance(storage_path, str):
