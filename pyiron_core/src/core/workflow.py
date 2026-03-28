@@ -1,5 +1,7 @@
 from .graph import Graph, Node, Edge
 from .node import Port
+from pathlib import Path
+from typing import Optional, Union
 # from . import wf_graph_tools
 import collections
 import logging
@@ -107,8 +109,71 @@ class Workflow:
                 return False
         raise ValueError(f"Input label '{input_label}' not found for node '{node.label}'")
     
-    def run(self):
-        """Execute the workflow."""
+    def run(
+        self,
+        db=None,
+        executor=None,
+        store_path: Optional[Union[str, Path]] = None,
+        global_store: Optional[bool] = None,
+        verbose: bool = False
+    ):
+        """
+        Execute the workflow with optional executor features.
+        
+        This method provides basic workflow execution. For enhanced features
+        like hash-based storage, parallel execution, and progress tracking,
+        the method accepts executor parameters that delegate to GraphExecutor.
+        
+        Parameters
+        ----------
+        db : optional
+            Database connection for node storage (passed through to executor)
+        executor : concurrent.futures.Executor, optional
+            Executor for parallel execution (ThreadPoolExecutor, ProcessPoolExecutor, etc.)
+            If provided, uses GraphExecutor for enhanced execution features.
+        store_path : pathlib.Path or str, optional
+            Path to stored outputs (defaults to pyiron_database.DATA_STORAGE)
+            Only used when executor is provided.
+        global_store : bool, optional
+            Global store flag that overrides individual node settings if provided
+            Only used when executor is provided.
+        verbose : bool
+            Print execution progress and statistics
+        
+        Returns
+        -------
+        dict or output value
+            If executor is provided: Dictionary mapping node labels to output values
+            Otherwise: Output value from the last node (backward compatible)
+        
+        Examples
+        --------
+        >>> # Basic execution (backward compatible)
+        >>> wf = Workflow("my_workflow")
+        >>> # ... add nodes ...
+        >>> result = wf.run()
+        
+        >>> # Execution with hash-based storage
+        >>> result = wf.run(global_store=True, verbose=True)
+        
+        >>> # Parallel execution
+        >>> from concurrent.futures import ThreadPoolExecutor
+        >>> with ThreadPoolExecutor(max_workers=4) as executor:
+        ...     result = wf.run(executor=executor, verbose=True)
+        """
+        # If executor features are requested, use GraphExecutor
+        if executor is not None or store_path is not None or global_store is not None or verbose:
+            from .executor import GraphExecutor
+            executor_obj = GraphExecutor(self._graph)
+            return executor_obj.run(
+                db=db,
+                executor=executor,
+                store_path=store_path,
+                global_store=global_store,
+                verbose=verbose
+            )
+        
+        # Basic execution (backward compatible)
         return self._graph.run()
     
     def pull(self):

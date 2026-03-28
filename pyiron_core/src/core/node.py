@@ -862,7 +862,13 @@ class FunctionNode(Node):
                     val = copy.copy(port.value)
                 # print("node copy: ", id(val), id(port.value))
             else:
-                val = port.value    
+                val = port.value
+            
+            # Unwrap input dataclass nodes for function execution
+            if is_node_type and hasattr(port.type, '_is_inp_dataclass_node') and port.type._is_inp_dataclass_node:
+                if hasattr(val, 'get_value_as_dataclass'):
+                    val = val.get_value_as_dataclass()
+            
             inputs[name] = val if port.ready else port.default
 
         result = self.func(**inputs)
@@ -1020,9 +1026,23 @@ def as_inp_dataclass_node(cls):
             instance = cls(**inputs)
             self.outputs['output'].set_value(instance)
 
+        def get_value_as_dataclass(self):
+            """Extract the underlying dataclass value from an input dataclass node.
+            
+            This method is used by the executor when wiring node-to-node connections
+            to provide the actual dataclass instance instead of the Node wrapper.
+            """
+            inputs = {}
+            for field in fields(cls):
+                port = self.inputs[field.name]
+                inputs[field.name] = port.value if port.ready else port.default
+            return cls(**inputs)
+
     DataclassNode.__name__ = cls.__name__
     DataclassNode.__doc__ = cls.__doc__
     DataclassNode.node_type = "inp_dataclass_node"
+    DataclassNode._is_inp_dataclass_node = True  # Marker for executor
+    DataclassNode._original_dataclass = cls  # Store original dataclass type
     return DataclassNode
 
 

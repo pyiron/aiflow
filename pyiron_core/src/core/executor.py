@@ -15,6 +15,7 @@ import logging
 import time
 
 from .graph import Graph, Edge
+from .node import Node
 
 
 class execution_stats:
