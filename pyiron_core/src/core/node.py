@@ -233,7 +233,7 @@ class Port:
 
         # --- Handling for stored dicts with import path (e.g., dataclasses) ---
         if isinstance(v, dict):
-            print(f"type_hint: {v.keys()}")
+            # print(f"type_hint: {v.keys()}")
             # Case 1: dict with '__import_path__' and '__getstate__' (used by pyiron_database)
             if "__import_path__" in v and "__getstate__" in v:
                 import_path = v["__import_path__"]
@@ -241,12 +241,12 @@ class Port:
                 qualname = import_path.get("qualname")
                 full_name = f"{module}.{qualname}"
                 Cls = locate(full_name)
-                print("Cls: ", Cls)
-                print("Full name: ", full_name)
+                # print("Cls: ", Cls)
+                # print("Full name: ", full_name)
                 if Cls is not None:
                     try:
                         new_object = Cls.__new__(Cls)
-                        print("try: ", type(new_object))
+                        # print("try: ", type(new_object))
                         if isinstance(new_object, Node) and hasattr(new_object, "node_type") and new_object.node_type == "out_dataclass_node":
                             return new_object.dataclass_type(**v["__getstate__"])
                         new_object.__setstate__(v["__getstate__"])

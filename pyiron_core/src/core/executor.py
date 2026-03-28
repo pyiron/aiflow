@@ -49,7 +49,7 @@ class GraphExecutor:
     - Progress tracking and statistics
     """
     
-    def __init__(self, graph: Graph):
+    def __init__(self, graph: Graph, exclude_nodes: Optional[list] = None):
         """
         Initialize executor for a specific graph.
         
@@ -57,8 +57,11 @@ class GraphExecutor:
         ----------
         graph : Graph
             The graph object to execute
+        exclude_nodes : list, optional
+            List of nodes to exclude from execution (e.g., already-executed executor nodes)
         """
         self.graph = graph
+        self.exclude_nodes = exclude_nodes or []
         self.stats = execution_stats()
         self.logger = logging.getLogger(__name__)
     
@@ -192,10 +195,16 @@ class GraphExecutor:
         levels = self._get_execution_levels()
         
         execution_plan = []
-        self.stats.nodes_total = len(ordered_nodes)
+        # Filter nodes: exclude nodes in exclude_nodes list
+        filtered_nodes = [n for n in ordered_nodes if n not in self.exclude_nodes]
+        self.stats.nodes_total = len(filtered_nodes)
         
         for level_idx, level_nodes in enumerate(levels):
             for node in level_nodes:
+                # Skip excluded nodes
+                if node in self.exclude_nodes:
+                    continue
+                
                 # Determine if this node should be stored/restored
                 should_store = global_store
                 if should_store is None:

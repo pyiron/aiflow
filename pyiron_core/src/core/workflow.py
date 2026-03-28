@@ -156,15 +156,53 @@ class Workflow:
         >>> # Execution with hash-based storage
         >>> result = wf.run(global_store=True, verbose=True)
         
-        >>> # Parallel execution
+        >>> # Parallel execution (manual)
         >>> from concurrent.futures import ThreadPoolExecutor
         >>> with ThreadPoolExecutor(max_workers=4) as executor:
         ...     result = wf.run(executor=executor, verbose=True)
+        
+        >>> # Parallel execution (using executor node - auto-detected)
+        >>> wf.executor = ThreadPoolExecutorNode(max_workers=4)
+        >>> result = wf.run(verbose=True)  # Automatically uses executor node
         """
+        # Track executor node to exclude it from graph execution
+        executor_node = None
+        
+        # Auto-detect executor node if no executor provided manually
+        if executor is None and hasattr(self, 'executor'):
+            executor_node = getattr(self, 'executor')
+            if isinstance(executor_node, Node) and len(executor_node.outputs) > 0:
+                # Execute the executor node first to get the actual executor instance
+                if verbose:
+                    print(f"Using executor node: {executor_node.label}")
+                    print(f"Executor configuration: ", end="")
+                try:
+                    # Execute the executor node directly (it has no dependencies)
+                    # This ensures the executor is created before graph execution
+                    
+                    # Wire executor node inputs
+                    for _, port in executor_node.inputs.ports.items():
+                        if not port.ready and port.default is not None:
+                            port._value = port.default
+                            port.ready = True
+                    
+                    # Execute executor node
+                    executor_node.run(db=db)
+                    
+                    # Extract executor instance from output
+                    executor = list(executor_node.outputs.values())[0].value
+                    if verbose:
+                        print(f"✓ Ready")
+                except Exception as e:
+                    if verbose:
+                        print(f"✗ Failed: {e}")
+                    executor = None
+        
         # If executor features are requested, use GraphExecutor
         if executor is not None or store_path is not None or global_store is not None or verbose:
             from .executor import GraphExecutor
-            executor_obj = GraphExecutor(self._graph)
+            # Pass executor_node to exclude it from parallel execution
+            executor_obj = GraphExecutor(self._graph, exclude_nodes=[executor_node] if executor_node else [])
             return executor_obj.run(
                 db=db,
                 executor=executor,
@@ -174,6 +212,13 @@ class Workflow:
             )
         
         # Basic execution (backward compatible)
+        # Also remove executor node from graph for basic execution if present
+        if executor_node is not None:
+            temp_graph = self._graph.copy()
+            if executor_node.label in temp_graph.nodes:
+                del temp_graph.nodes[executor_node.label]
+            return temp_graph.run()
+        
         return self._graph.run()
     
     def pull(self):
