@@ -87,6 +87,15 @@ class _NodesGUIResult(list):
         return pd.DataFrame(self).to_html()
 
 
+def _is_non_primitive_value(value):
+    """Check if a value is non-primitive (not JSON-serializable simple type)."""
+    if value is NotData:
+        return False
+    if isinstance(value, (str, int, float, bool, type(None))):
+        return False
+    return True
+
+
 def _to_jsonifyable(obj):
     if np is not None and isinstance(obj, np.ndarray):
         return obj.tolist()
@@ -179,14 +188,25 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     port_values = [p.value for p in node.inputs.values()]
     is_connected = [v.connected for v in node.inputs.ports.values()]
     target_values = [
-        NotData if connected else _to_jsonifyable(v)
+        NotData if connected else (
+            "" if v is NotData else _to_jsonifyable(v)
+        )
         for v, connected in zip(port_values, is_connected)
     ]
     # is_connected = [isinstance(v, (Port, Node)) for v in port_values]
     # print("is_connected: ", label, is_connected, port_values)
+    
+    # Check which ports have non-primitive values
+    is_non_primitive_value = [
+        _is_non_primitive_value(v) and not connected
+        for v, connected in zip(port_values, is_connected)
+    ]
+    
     target_types = [
-        "None" if (t == "builtins.NoneType") or connected else t
-        for t, connected in zip(port_types, is_connected)
+        "NonPrimitive" if is_np else (
+            "None" if (t == "builtins.NoneType") or connected else t
+        )
+        for t, is_np, connected in zip(port_types, is_non_primitive_value, is_connected)
     ]
     status = getattr(node, "last_run_status", "NotRun")
 
