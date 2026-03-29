@@ -1029,7 +1029,13 @@ class PyironFlow:
         if workflow_path is None:
             workflow_path = paths.WORKFLOW_STORAGE
         if nodes_path is None:
-            nodes_path = paths.WORKFLOW_STORAGE
+            # Try to use pyiron_nodes path if available
+            try:
+                import pyiron_nodes
+                nodes_path = pyiron_nodes.__path__[0]
+            except ImportError:
+                # Fall back to workflow storage if pyiron_nodes is not available
+                nodes_path = paths.WORKFLOW_STORAGE
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
         # create empty workflow directory if it does not exist
