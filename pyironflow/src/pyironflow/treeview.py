@@ -207,7 +207,9 @@ class TreeView:
                     )
             else:
                 # Regular Python module – expand to show functions / classes
-                self.add_module_nodes(selected_node, selected_node.path)
+                # Only expand if not in filtered mode (filtered mode already shows matching children)
+                if not self._filter:
+                    self.add_module_nodes(selected_node, selected_node.path)
         elif isinstance(selected_node.path, ErrorNode):
             if self.log:
                 self.log.append_stdout(
@@ -430,11 +432,14 @@ class TreeView:
                 if self.extensions is None and child.suffix == ".py":
                     module_children = self.list_pyiron_nodes(child)
                     name_match = query in child.stem.lower()
-                    child_match = any(
-                        query in n.name.lower()
-                        for n in module_children
+                    # Find matching children (functions/dataclasses)
+                    matching_children = [
+                        n for n in module_children
                         if isinstance(n, (FunctionNode, DataClassNode))
-                    )
+                        and query in n.name.lower()
+                    ]
+                    child_match = len(matching_children) > 0
+                    
                     if name_match or child_match:
                         node = Node(child.stem)
                         if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
@@ -446,6 +451,23 @@ class TreeView:
                             node.icon = "archive"
                             node.icon_style = "success"
                             node.path = child
+                        
+                        # Add matching children immediately to the module node
+                        if child_match and not name_match:
+                            # Only show matching children when we didn't match the module name
+                            for child_node in matching_children:
+                                fn = Node(child_node.name)
+                                if isinstance(child_node, FunctionNode):
+                                    fn.icon = "codepen"
+                                    fn.icon_style = "danger"
+                                elif isinstance(child_node, DataClassNode):
+                                    fn.icon = "table"
+                                    fn.icon_style = "success"
+                                fn.path = child_node
+                                node.add_node(fn)
+                                fn.on_click = self.on_click
+                                fn.observe(self.handle_click, "selected")
+                        
                         tree.add_node(node)
                         node.on_click = self.on_click
                         node.observe(self.handle_click, "selected")
