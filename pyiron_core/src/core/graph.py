@@ -115,10 +115,16 @@ class NodesDict(dict):
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
 
-    def __init__(self, label=""):
+    def __init__(self, label="", force_module_reload=None):
         self.label = label
         self.nodes = NodesDict()  # name -> Node
         self.edges = EdgeCollection()  # list of Edge objects
+        
+        # Module reload configuration:
+        # - None: Use environment variable (for backward compatibility)
+        # - True: Always reload modules when loading nodes
+        # - False: Never reload modules (use cached imports)
+        self.force_module_reload = force_module_reload
 
     @property
     def edges_df(self):
@@ -853,6 +859,7 @@ class Graph:
 
         return {
             "label": self.label,
+            "force_module_reload": self.force_module_reload,
             "nodes": nodes_state,
             "edges": edges_state,
         }
@@ -861,6 +868,7 @@ class Graph:
         """Re‑create a Graph from the dictionary produced by ``__getstate__``."""
         # Reset the graph
         self.label = state.get("label", "")
+        self.force_module_reload = state.get("force_module_reload")
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
@@ -875,7 +883,7 @@ class Graph:
                 # Attempt to load the node type. If the import fails (e.g., the node was defined
                 # in a test module that is not importable), fall back to a generic Node instance.
                 try:
-                    node = get_node_from_path(nstate["type"])
+                    node = get_node_from_path(nstate["type"], graph=self)
                     if node is None:
                         raise ImportError
                 except Exception:

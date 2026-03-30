@@ -971,16 +971,22 @@ class PyironFlowWidget:
         Load a node from the library and add it to the current graph.
         Provides detailed feedback via the widget's log area.
         """
+        import os
+        import sys
+        
         # -----------------------------------------------------------------
         # Primary attempt: use the existing helper which supports .py files
-        # and dotted import paths.
+        # and dotted import paths. Pass the graph instance for configuration.
         # -----------------------------------------------------------------
         try:
-            node = get_node_from_path(node_path)
+            # Get debug setting from main widget (if available)
+            debug = self.main_widget.debug if self.main_widget else False
+            node = get_node_from_path(node_path, log=self.log_widget, graph=self.graph, debug=debug)
+            if debug:
+                self.log_widget.append_stdout(f"  -> get_node_from_path returned: {node}\n")
+                self.log_widget.append_stdout(f"  -> Node id: {id(node)}\n")
         except Exception:
             node = None
-
-        print("add node: ", node, node_path, label)
         # -----------------------------------------------------------------
         # Fallback: try importing the module directly and retrieve the node
         # class/function using the provided label.
@@ -989,8 +995,18 @@ class PyironFlowWidget:
             try:
                 import importlib
 
+                # Determine if we should reload modules based on graph configuration
+                force_reload = self.graph.force_module_reload
+                if force_reload is None:
+                    # Fall back to environment variable
+                    force_reload = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
+
                 # Import the module specified by node_path (e.g., "my_pkg.my_node_module")
-                module = importlib.import_module(node_path)
+                if force_reload and node_path in sys.modules:
+                    module = importlib.reload(sys.modules[node_path])
+                else:
+                    module = importlib.import_module(node_path)
+                
                 # Attempt to get the attribute matching the label (class or function name)
                 candidate = getattr(module, label, None)
                 if candidate is None:
@@ -1001,6 +1017,16 @@ class PyironFlowWidget:
                         f"Attribute '{label}' not found in module '{node_path}'."
                     )
                 # Instantiate if it is a class; otherwise assume it is already a node instance.
+                # If reloading is enabled and the candidate is a class, ensure we get the latest version
+                if force_reload and isinstance(candidate, type) and hasattr(candidate, '__module__'):
+                    # Reload the module that defines this class
+                    candidate_module = candidate.__module__
+                    if candidate_module in sys.modules:
+                        importlib.reload(sys.modules[candidate_module])
+                        # Re-import the module and get the class again
+                        module = importlib.import_module(node_path)
+                        candidate = getattr(module, label, None) or getattr(module, label.capitalize(), None)
+
                 node = candidate() if isinstance(candidate, type) else candidate
             except Exception as e:
                 msg = f"⚠ Failed to load node '{node_path}': {e}"
@@ -1044,6 +1070,8 @@ class PyironFlow:
         db=None,
         workflow_path: str | pathlib.Path = None,
         nodes_path: Optional[str | pathlib.Path] = None,
+        force_module_reload: bool | None = None,
+        debug: bool = False,
     ):
         # Resolve default paths from configuration if not provided.
         if workflow_path is None:
@@ -1076,6 +1104,11 @@ class PyironFlow:
 
         self.gui_layout = gui_layout
         self.nodes_path = nodes_path
+        
+        # Store settings for all graphs
+        self.force_module_reload = force_module_reload
+        self.debug = debug
+        
         # Ensure the nodes_path is in sys.path for dynamic imports
         if self.nodes_path is not None:
             # Convert to an absolute path to avoid relative path issues
@@ -1088,16 +1121,18 @@ class PyironFlow:
         for wf in wf_list:
             # if isinstance(wf, str):
             #     wf = graph_json._load_graph(pathlib.Path(workflow_path) / wf)
-            self.wf_widgets.append(
-                PyironFlowWidget(
-                    wf=wf,
-                    gui_layout=gui_layout,
-                    main_widget=self,
-                    db=self.db,
-                    workflow_path=workflow_path,
-                    nodes_path=self.nodes_path,
-                )
+            widget = PyironFlowWidget(
+                wf=wf,
+                gui_layout=gui_layout,
+                main_widget=self,
+                db=self.db,
+                workflow_path=workflow_path,
+                nodes_path=self.nodes_path,
             )
+            # Apply force_module_reload setting to the widget's graph (after widget creation)
+            # PyironFlowWidget creates a copy of the graph, so we need to set it on the copy
+            widget.graph.force_module_reload = force_module_reload
+            self.wf_widgets.append(widget)
 
         self.set_tab_widget()
         # Observe the selected_index attribute of the tab widget
@@ -1237,7 +1272,7 @@ class PyironFlow:
 
         # If no workflow tabs remain, create a default one
         if not self.wf_widgets:
-            default_wf = Graph(label="Workflow")
+            default_wf = Graph(label="Workflow", force_module_reload=self.force_module_reload)
             self.wf_widgets.append(
                 PyironFlowWidget(
                     wf=default_wf,
@@ -1268,7 +1303,7 @@ class PyironFlow:
         if change["name"] == "selected_index":
             # If the user clicked the '+' placeholder tab, create a new workflow tab
             if self.tab_widget.titles[new_index] == "+":
-                new_wf = Graph(label=f"Workflow_{len(self.wf_widgets)}")
+                new_wf = Graph(label=f"Workflow_{len(self.wf_widgets)}", force_module_reload=self.force_module_reload)
                 self.wf_widgets.append(
                     PyironFlowWidget(
                         wf=new_wf,

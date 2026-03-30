@@ -123,7 +123,7 @@ def _type_check(value, typ):
         # print(f"_type_check: fallback instanceof raised {e}")
         return False
 
-def get_node_from_path(import_path, log=None):
+def get_node_from_path(import_path, log=None, graph=None, debug=False):
     """
     Retrieve a Python object (e.g., a class or function) from an import path.
 
@@ -139,6 +139,12 @@ def get_node_from_path(import_path, log=None):
         or a filesystem path to a .py file.
     log : optional
         Logger object with an ``append_stderr`` method; if ``None`` the error is printed.
+    graph : Graph or None, optional
+        Graph instance to use for configuration. If provided, uses the graph's
+        force_module_reload setting. If None, falls back to environment variable
+        PYIRONFLOW_RELOAD_MODULES.
+    debug : bool, optional
+        If True, print debug information. Default is False.
 
     Returns
     -------
@@ -146,7 +152,22 @@ def get_node_from_path(import_path, log=None):
         The object may be a node instance, a module, or ``None`` if import fails.
     """
     import os
+    import sys
     import importlib.util
+    
+    # DEBUG: Initialize debug message
+    debug_msg = f"[get_node_from_path] DEBUG:\n"
+    
+    # Determine if we should reload modules
+    debug_env_check = ""
+    if graph is not None and graph.force_module_reload is not None:
+        force_module_reload = graph.force_module_reload
+        debug_env_check = "Using graph.force_module_reload"
+    else:
+        # Fall back to environment variable
+        env_value = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false")
+        force_module_reload = env_value.lower() == "true"
+        debug_env_check = f"Using env var: {env_value}"
 
     # Case 1: filesystem path to a .py file
     if os.path.isfile(import_path) and import_path.endswith(".py"):
@@ -174,13 +195,56 @@ def get_node_from_path(import_path, log=None):
 
     # Case 2: dotted path (module.object) or plain module name
     module_path, _, attr_name = import_path.rpartition(".")
+    
+    # DEBUG: Print information about what we're loading (only if debug=True)
+    if debug:
+        debug_msg += f"  import_path: {import_path}\n"
+        debug_msg += f"  module_path: {module_path}\n"
+        debug_msg += f"  attr_name: {attr_name}\n"
+        debug_msg += f"  force_module_reload: {force_module_reload}\n"
+        debug_msg += f"  module in sys.modules: {module_path in sys.modules}\n"
+        debug_msg += f"  graph is None: {graph is None}\n"
+        debug_msg += f"  graph.force_module_reload: {graph.force_module_reload if graph else 'N/A'}\n"
+        debug_msg += f"  {debug_env_check}\n"
+        debug_msg += f"  final force_module_reload: {force_module_reload}\n"
+        if log:
+            log.append_stdout(debug_msg)
+        else:
+            print(debug_msg)
+    
     try:
         if module_path:  # dotted path, import module then get attribute
-            module = importlib.import_module(module_path)
-            node = getattr(module, attr_name)()
+            # Reload module if force_module_reload is enabled and module is already imported
+            if force_module_reload and module_path in sys.modules:
+                if debug:
+                    print(f"  -> RELOADING module: {module_path}")
+                    print(f"  -> Module reloaded from: {module.__file__}")
+                module = importlib.reload(sys.modules[module_path])
+            else:
+                if debug:
+                    print(f"  -> IMPORTING module: {module_path}")
+                    print(f"  -> Module imported from: {module.__file__}")
+                module = importlib.import_module(module_path)
+            
+            # Get the node class from the module
+            node_class = getattr(module, attr_name)
+            if debug:
+                print(f"  -> Got node_class: {node_class}")
+                print(f"  -> Node class type: {type(node_class)}")
+                print(f"  -> Node class module: {node_class.__module__}")
+            
+            # Instantiate the node
+            node = node_class()
+            if debug:
+                print(f"  -> Node instance created: {node}")
+                print(f"  -> Node instance id: {id(node)}")
             return node  # return node instance
         else:  # simple module name, return the module itself
-            return importlib.import_module(attr_name)
+            # Reload module if force_module_reload is enabled and module is already imported
+            if force_module_reload and attr_name in sys.modules:
+                return importlib.reload(sys.modules[attr_name])
+            else:
+                return importlib.import_module(attr_name)
     except Exception as e:
         if log is None:
             print(f"Error importing '{import_path}': {e}")
