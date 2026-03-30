@@ -1002,32 +1002,34 @@ class PyironFlowWidget:
                     force_reload = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
 
                 # Import the module specified by node_path (e.g., "my_pkg.my_node_module")
+                module = None
                 if force_reload and node_path in sys.modules:
                     module = importlib.reload(sys.modules[node_path])
                 else:
                     module = importlib.import_module(node_path)
                 
                 # Attempt to get the attribute matching the label (class or function name)
-                candidate = getattr(module, label, None)
-                if candidate is None:
-                    # As a fallback, try a capitalized version of the label
-                    candidate = getattr(module, label.capitalize(), None)
-                if candidate is None:
-                    raise ImportError(
-                        f"Attribute '{label}' not found in module '{node_path}'."
-                    )
-                # Instantiate if it is a class; otherwise assume it is already a node instance.
-                # If reloading is enabled and the candidate is a class, ensure we get the latest version
-                if force_reload and isinstance(candidate, type) and hasattr(candidate, '__module__'):
-                    # Reload the module that defines this class
-                    candidate_module = candidate.__module__
-                    if candidate_module in sys.modules:
-                        importlib.reload(sys.modules[candidate_module])
-                        # Re-import the module and get the class again
-                        module = importlib.import_module(node_path)
-                        candidate = getattr(module, label, None) or getattr(module, label.capitalize(), None)
+                if module is not None:
+                    candidate = getattr(module, label, None)
+                    if candidate is None:
+                        # As a fallback, try a capitalized version of the label
+                        candidate = getattr(module, label.capitalize(), None)
+                    if candidate is None:
+                        raise ImportError(
+                            f"Attribute '{label}' not found in module '{node_path}'."
+                        )
+                    # Instantiate if it is a class; otherwise assume it is already a node instance.
+                    # If reloading is enabled and the candidate is a class, ensure we get the latest version
+                    if force_reload and isinstance(candidate, type) and hasattr(candidate, '__module__'):
+                        # Reload the module that defines this class
+                        candidate_module = candidate.__module__
+                        if candidate_module in sys.modules:
+                            importlib.reload(sys.modules[candidate_module])
+                            # Re-import the module and get the class again
+                            module = importlib.import_module(node_path)
+                            candidate = getattr(module, label, None) or getattr(module, label.capitalize(), None)
 
-                node = candidate() if isinstance(candidate, type) else candidate
+                    node = candidate() if isinstance(candidate, type) else candidate
             except Exception as e:
                 msg = f"⚠ Failed to load node '{node_path}': {e}"
                 if hasattr(self, "log_widget"):
