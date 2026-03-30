@@ -160,14 +160,14 @@ def get_node_from_path(import_path, log=None, graph=None, debug=False):
     
     # Determine if we should reload modules
     debug_env_check = ""
-    if graph is not None and graph.force_module_reload is not None:
+    if graph is not None and hasattr(graph, 'force_module_reload') and graph.force_module_reload is not None:
         force_module_reload = graph.force_module_reload
-        debug_env_check = "Using graph.force_module_reload"
+        debug_env_check = f"Using graph.force_module_reload: {force_module_reload}"
     else:
         # Fall back to environment variable
         env_value = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false")
         force_module_reload = env_value.lower() == "true"
-        debug_env_check = f"Using env var: {env_value}"
+        debug_env_check = f"Using env var: {env_value} (graph is None or no setting: {graph is None or not hasattr(graph, 'force_module_reload') or graph.force_module_reload is None})"
 
     # Case 1: filesystem path to a .py file
     if os.path.isfile(import_path) and import_path.endswith(".py"):

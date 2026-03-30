@@ -1041,16 +1041,19 @@ class Graph:
             json.dump(self.__getstate__(), f, indent=2, default=_json_converter)
 
     @classmethod
-    def load(cls, path: str) -> "Graph":
+    def load(cls, path: str, force_module_reload: bool | None = None) -> "Graph":
         """Load a graph from a JSON file.
 
         Parameters
         ----------
         path: str
             File path to a JSON file previously created with ``Graph.save``.
+        force_module_reload: bool | None, optional
+            Force reload modules when loading nodes. If None, uses the graph's
+            default behavior. Default is None.
         """
         with open(path, "r", encoding="utf-8") as f:
             state = json.load(f)
-        graph = cls()
+        graph = cls(force_module_reload=force_module_reload)
         graph.__setstate__(state)
         return graph
