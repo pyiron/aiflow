@@ -559,7 +559,7 @@ class Graph:
                     pass
 
     def copy(self):
-        new_graph = Graph()
+        new_graph = Graph(force_module_reload=self.force_module_reload)
         new_graph.label = self.label
         new_graph.edges = self.edges.copy()
         new_graph.nodes = self.nodes.copy()

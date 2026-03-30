@@ -327,3 +327,61 @@ Potential future improvements:
 - Per-node override settings
 - selective reloading (only specified modules)
 - automatic change detection and smart reloading
+
+## Testing
+
+### Unit Tests
+
+Comprehensive unit tests for module reloading are located in `tests/unit/core/test_module_reloading.py`. These tests verify:
+
+- **Graph parameter tests**:
+  - Default value of `force_module_reload` is `None`
+  - Setting `force_module_reload` to `True`/`False`
+  - Serialization preservation of the setting
+
+- **Module reloading tests**:
+  - No reload when `force_module_reload=False`
+  - Reload behavior when `force_module_reload=True`
+  - Fallback to environment variable when graph is `None`
+
+- **Debug parameter tests**:
+  - `debug=False` produces no output
+  - `debug=True` produces detailed debug information
+
+- **Integration tests**:
+  - Graph.copy() preserves `force_module_reload`
+  - Multiple graphs have independent settings
+
+- **Edge cases**:
+  - Behavior when both graph and `force_module_reload` are `None`
+  - Handling of modules not yet imported
+
+Run the unit tests:
+
+```bash
+pytest tests/unit/core/test_module_reloading.py -v
+```
+
+Run all core unit tests:
+
+```bash
+pytest tests/unit/core/ -v
+```
+
+### Manual Testing
+
+For manual verification in a notebook:
+
+```python
+from pyironflow import PyironFlow
+
+# Create widget with module reloading enabled and debug output
+pf = PyironFlow(force_module_reload=True, debug=True)
+```
+
+Then:
+1. Click on a node in the Node Library
+2. Edit the node's source file (e.g., add a `print` statement)
+3. Click on the same node again
+4. Check the Logging Info tab for "RELOADING module" message
+5. Verify the edited code is executed
