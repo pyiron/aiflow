@@ -793,6 +793,9 @@ class PyironFlowWidget:
                     if load_path.is_file():
                         try:
                             self.graph = Graph.load(str(load_path))
+                            # Preserve the force_module_reload setting from the widget's main widget
+                            if hasattr(self, 'main_widget') and self.main_widget is not None:
+                                self.graph.force_module_reload = self.main_widget.force_module_reload
                             print(f"Workflow loaded from {load_path}")
                         except Exception as e:
                             print(f"Error loading workflow: {e}")
@@ -812,6 +815,9 @@ class PyironFlowWidget:
                     if load_path.is_file():
                         try:
                             self.graph = Graph.load(str(load_path))
+                            # Preserve the force_module_reload setting from the widget's main widget
+                            if hasattr(self, 'main_widget') and self.main_widget is not None:
+                                self.graph.force_module_reload = self.main_widget.force_module_reload
                             # Update the tab title to reflect the loaded workflow's label.
                             self.main_widget.tab_widget.set_title(
                                 self.main_widget.tab_widget.selected_index,
