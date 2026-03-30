@@ -215,16 +215,19 @@ def get_node_from_path(import_path, log=None, graph=None, debug=False):
     try:
         if module_path:  # dotted path, import module then get attribute
             # Reload module if force_module_reload is enabled and module is already imported
+            module = None
             if force_module_reload and module_path in sys.modules:
                 if debug:
                     print(f"  -> RELOADING module: {module_path}")
-                    print(f"  -> Module reloaded from: {module.__file__}")
                 module = importlib.reload(sys.modules[module_path])
+                if debug:
+                    print(f"  -> Module reloaded from: {module.__file__}")
             else:
                 if debug:
                     print(f"  -> IMPORTING module: {module_path}")
-                    print(f"  -> Module imported from: {module.__file__}")
                 module = importlib.import_module(module_path)
+                if debug:
+                    print(f"  -> Module imported from: {module.__file__}")
             
             # Get the node class from the module
             node_class = getattr(module, attr_name)
