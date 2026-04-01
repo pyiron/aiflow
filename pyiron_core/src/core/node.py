@@ -261,7 +261,7 @@ class Port:
 
     NODE_CLASS_NAME_POSTFIX = "_Node"
 
-    def __init__(self, label: str, node, port_type: type = None, default=None, value=None):
+    def __init__(self, label: str, node, port_type: type = None, default=None, value=None, has_explicit_default=False):
         self.label = label
         self.node = node
         self.type = port_type
@@ -269,6 +269,7 @@ class Port:
         self._value = value if value is not None else default
         self.ready = False
         self._connected = False
+        self._has_explicit_default = has_explicit_default  # Track if port has an explicit default (including None)
 
     def type_hint(self, v):
         """Resolve a stored value according to the port's type hint.
@@ -414,8 +415,13 @@ class Port:
         self.ready = True
 
     def reset(self):
-        """Reset the port to its default state."""
-        self.value = self.default
+        """Reset the port to its default state.
+        
+        Sets the value to the default and clears the ready flag.
+        The ready flag indicates whether the port contains a value from an edge
+        or execution, not whether it has a default value.
+        """
+        self._value = self.default
         self.ready = False
         return self
 
@@ -451,11 +457,11 @@ class PortCollection:
         self.node = node
         self.ports = {}
 
-    def add(self, name: str, port_type: type = None, default=None, value=None):
+    def add(self, name: str, port_type: type = None, default=None, value=None, has_explicit_default=False):
         """Add a new port to the collection with optional type, default, and value."""
         if name == "self":
             raise ValueError("Invalid port name!")
-        self.ports[name] = Port(name, self.node, port_type, default, value)
+        self.ports[name] = Port(name, self.node, port_type, default, value, has_explicit_default)
 
     def __getattr__(self, name: str) -> Port:
         """Access port via dot notation (node.inputs.port_name)."""
@@ -530,19 +536,19 @@ class Node:
         self.inputs = PortCollection(self)
         self.outputs = PortCollection(self)
 
-    def add_input(self, name: str, port_type: type = None, default=None, value=None):
+    def add_input(self, name: str, port_type: type = None, default=None, value=None, has_explicit_default=False):
         """Add an input port to the node with optional type, default, and value."""
         if name in self.inputs.ports:
             raise ValueError(f"Input port '{name}' already exists in node '{self.label}'")
         # Keep the original port_type (may be a string). Type resolution is performed lazily during type checks.
-        self.inputs.add(name, port_type, default, value)
+        self.inputs.add(name, port_type, default, value, has_explicit_default)
 
-    def add_output(self, name: str, port_type: type = None, default=None, value=None):
+    def add_output(self, name: str, port_type: type = None, default=None, value=None, has_explicit_default=False):
         """Add an output port to the node with optional type, default, and value."""
         if name in self.outputs.ports:
             raise ValueError(f"Output port '{name}' already exists in node '{self.label}'")
         # Keep the original port_type (may be a string). Type resolution is performed lazily during type checks.
-        self.outputs.add(name, port_type, default, value)
+        self.outputs.add(name, port_type, default, value, has_explicit_default)
 
     def execute(self):
         """Execute the node's logic. Must be implemented by concrete node subclasses."""
@@ -771,7 +777,8 @@ class Node:
                 name,
                 port.type,
                 port.default,
-                port.value  # shallow copy sufficient for immutable data
+                port.value,  # shallow copy sufficient for immutable data
+                has_explicit_default=port._has_explicit_default
             )
             new_node.inputs[name].ready = port.ready
 
@@ -782,9 +789,10 @@ class Node:
                 name,
                 port.type,
                 port.default,
-                port.default  # shallow copy sufficient for immutable data
+                port.default,  # shallow copy sufficient for immutable data
+                has_explicit_default=port._has_explicit_default
             )
-            new_node.outputs[name].ready = False # port.ready
+            new_node.outputs[name].ready = False  # port.ready
 
         # print("copy: ", self.label, self._graph, id(self), id(new_node))
         new_node._graph = self._graph.copy()  # TODO: for closures we need only subgraph
@@ -871,12 +879,12 @@ class FunctionNode(Node):
             has_default = param.default != inspect.Parameter.empty
             if has_default:
                 default = param.default
-                self.add_input(name, port_type=port_type, default=default)
+                self.add_input(name, port_type=port_type, default=default, has_explicit_default=True)
                 port = self.inputs[name]
                 port._value = default
                 port.ready = True
             else:
-                self.add_input(name, port_type=port_type)
+                self.add_input(name, port_type=port_type, has_explicit_default=False)
                 port = self.inputs[name]
                 port._value = NotData
                 port.ready = False

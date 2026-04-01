@@ -104,11 +104,75 @@ def test_delete_edge_resets_target_port():
         targetHandle="a"
     )
 
-    # After deletion the target port should be reset to its default (NotData)
-    # and the ready flag cleared.
+    # After deletion the target port should be reset to its default value
+    # and the ready flag cleared. For nodes without explicit defaults, this is None.
     target_port = tgt_node.inputs["a"]
     assert not target_port.ready
-    assert target_port.value is NotData
+    assert target_port.value is None  # Default value for this port
+
+def test_delete_edge_resets_to_explicit_default():
+    """Test that deleting an edge resets the port to its explicit default value.
+    
+    When a port has an explicit default value (like `a=10`), resetting it should:
+    1. Set the value to the default (10)
+    2. Set ready=True (because the default is a valid, non-None value)
+    3. Set connected=False (because it's no longer connected to an edge)
+    """
+    from core.node import as_node_function
+    
+    # Create a node with an input that has an explicit default value
+    @as_node_function(output_label=["sum"])
+    def add_with_default(a=10, b=20):
+        """Add two numbers with defaults."""
+        return a + b
+
+    tgt_node = add_with_default()
+    graph = Graph()
+    graph.add_node(tgt_node)
+    
+    # Verify initial state - should have default values
+    assert tgt_node.inputs["a"].value == 10
+    assert tgt_node.inputs["b"].value == 20
+    assert tgt_node.inputs["a"].ready  # Ready because it has a default
+    assert tgt_node.inputs["b"].ready  # Ready because it has a default
+    
+    # Create a source node and connect it to the target
+    @as_node_function(output_label=["value"])
+    def source():
+        return 5
+    
+    src_node = source()
+    graph.add_node(src_node)
+    graph.add_edge(
+        Edge(
+            source=src_node.label,
+            sourceHandle="value",
+            target=tgt_node.label,
+            targetHandle="a"
+        )
+    )
+    
+    # After adding the edge, the target port should reference the source port
+    assert tgt_node.inputs["a"].ready
+    assert isinstance(tgt_node.inputs["a"].value, Port)
+    assert tgt_node.inputs["a"].connected  # Should be connected
+    
+    # Delete the edge
+    graph.delete_edge(
+        source=src_node.label,
+        sourceHandle="value",
+        target=tgt_node.label,
+        targetHandle="a"
+    )
+    
+    # After deletion, the port should be reset to its explicit default value
+    # The port should be ready because it has a valid, non-None default value
+    assert tgt_node.inputs["a"].ready  # Ready because default=10 is valid and not None
+    assert tgt_node.inputs["a"].value == 10  # Reset to default
+    assert not tgt_node.inputs["a"].connected  # No longer connected
+    # Port b should remain unchanged
+    assert tgt_node.inputs["b"].value == 20
+    assert tgt_node.inputs["b"].ready
 
 def test_deserialization_restores_port_links():
     graph = Graph()

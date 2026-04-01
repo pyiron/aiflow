@@ -55,9 +55,8 @@ def test_port_connected_flag_on_edge_deletion():
 
     # After deletion, the input port should be reset and marked as not connected
     assert inp_port.connected is False, "Port should be marked as not connected after edge deletion"
-    # The value should be reset to NotData sentinel (imported in node module)
-    from core.node import NotData
-    assert inp_port.value == NotData
+    # The value should be reset to the port's default value (None for ports without explicit defaults)
+    assert inp_port.value is None
 
 
 def test_gui_data_uses_port_connected_flag():

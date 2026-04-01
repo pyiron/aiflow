@@ -427,13 +427,16 @@ class Graph:
                         if removed.targetHandle in group.inputs.ports:
                             del group.inputs.ports[removed.targetHandle]
 
-                # Reset the target input port to its default state after the edge is removed.
+                # Reset the target input port to its default value after the edge is removed.
                 tgt_node = self.nodes.get(removed.target)
                 if tgt_node and removed.targetHandle in tgt_node.inputs.ports:
                     tgt_port = tgt_node.inputs.ports[removed.targetHandle]
-                    # Use the NotData sentinel to represent an unconnected input.
-                    tgt_port._value = NotData
-                    tgt_port.ready = False
+                    # Reset to the port's default value (NotData if no default was specified)
+                    tgt_port.reset()
+                    # If the port has an explicit default value (including None), mark it as ready.
+                    # The _has_explicit_default flag is set when the port is created with a default value.
+                    if tgt_port._has_explicit_default:
+                        tgt_port.ready = True
                     tgt_port._connected = False
 
                 return
