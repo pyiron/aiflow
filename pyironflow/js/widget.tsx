@@ -32,6 +32,7 @@ import {
   DownloadIcon,
   Cross1Icon,
   GroupIcon,
+  CodeIcon,
 } from "@radix-ui/react-icons";
 
 // import TextUpdaterNode from "./TextUpdaterNode.jsx";
@@ -60,6 +61,7 @@ const COMMAND_PREFIXES = {
   RENAME_WORKFLOW: "renameWorkflow",
   SAVE_WORKFLOW_NAME: "saveWorkflowName",
   RENAME_NODE: "renameNode",
+  CONVERT_TO_CODE: "convert_to_code",
 };
 
 const rfStyle = { backgroundColor: "#dce1ea" };
@@ -289,6 +291,7 @@ const render = createRender(() => {
         sendCommand(COMMAND_PREFIXES.SAVE_WORKFLOW_NAME, name.trim());
       }
     },
+    convertToCode: () => sendCommand(COMMAND_PREFIXES.CONVERT_TO_CODE),
   };
 
   return (
@@ -332,6 +335,9 @@ const render = createRender(() => {
             </ControlButton>
             <ControlButton onClick={workflowCommands.groupNodes} title="Group Nodes">
               <GroupIcon />
+            </ControlButton>
+            <ControlButton onClick={workflowCommands.convertToCode} title="Convert to Code">
+              <CodeIcon />
             </ControlButton>
           </Controls>
           <Panel position="top-right">

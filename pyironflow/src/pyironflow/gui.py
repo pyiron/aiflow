@@ -877,6 +877,27 @@ class PyironFlowWidget:
                         input_port_label=var_dict["handle"],
                         value=var_dict["value"],
                     )
+                elif command == "convert_to_code":
+                    # Switch to the Output tab
+                    self.accordion_widget.selected_index = 3
+                    self.out_widget.clear_output()
+                    with self.out_widget:
+                        # Import the graph_to_workflow_code function
+                        from core.graph_to_workflow import graph_to_workflow_code
+                        
+                        # Generate the Python code from the graph
+                        code = graph_to_workflow_code(
+                            self.graph, 
+                            workflow_name=self.graph.label
+                        )
+                        
+                        # Display with syntax highlighting
+                        highlighted_code = pygments.highlight(
+                            code,
+                            pygments.lexers.PythonLexer(),
+                            pygments.formatters.TerminalFormatter(),
+                        )
+                        print(highlighted_code)
                 elif node_name in self.graph.nodes:
                     node = self.graph.nodes[node_name]
                     if command == "source":
