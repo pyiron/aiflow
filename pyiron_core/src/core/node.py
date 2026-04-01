@@ -958,6 +958,33 @@ class FunctionNode(Node):
                 port.set_value(value)
 
 
+def _reconstruct_function_node(module_name, func_name, output_labels, label, args, kwargs):
+    """
+    Helper function to reconstruct a FunctionNodeClass instance during pickle unpickling.
+    """
+    # Build import path: module.function_name
+    import_path = f"{module_name}.{func_name}"
+    
+    # Use get_node_from_path to get the node class and instantiate it
+    node = get_node_from_path(import_path)
+    
+    # Override the label if a custom one was stored
+    if label is not None:
+        node.label = label
+    
+    # Set input values from kwargs
+    for key, val in kwargs.items():
+        if key in node.inputs:
+            port = node.inputs[key]
+            if isinstance(val, (Port, Node)):
+                port._value = val
+                port.ready = True
+            else:
+                port.value = val
+    
+    return node
+
+
 def as_node_function(output_label=None):
     """Decorator that converts a function into a node definition."""
 
@@ -1029,6 +1056,33 @@ def as_node_function(output_label=None):
         FunctionNodeClass.__name__ = func.__name__
         FunctionNodeClass.__doc__ = func.__doc__
         FunctionNodeClass.node_type = "function_node"
+        
+        # Store the original function for pickle support
+        FunctionNodeClass._original_func = func
+        
+        def __reduce__(self):
+            """
+            Enable pickle serialization of FunctionNodeClass instances.
+            
+            Returns a tuple: (callable, args) where callable reconstructs the node.
+            """
+            # Get all non-default input values
+            args = []
+            kwargs = {}
+            
+            for name, port in self.inputs.ports.items():
+                # Only include non-default values
+                if port._value != port.default:
+                    if isinstance(port._value, (Port, Node)):
+                        kwargs[name] = port._value
+                    else:
+                        kwargs[name] = port._value
+            
+            # Return a tuple that asks pickle to call _reconstruct_node helper
+            return (_reconstruct_function_node, (func.__module__, func.__name__, final_output, self.label, args, kwargs))
+        
+        FunctionNodeClass.__reduce__ = __reduce__
+        
         return FunctionNodeClass
 
     if callable(output_label):
@@ -1214,3 +1268,49 @@ def as_out_dataclass_node(cls):
 def as_macro_node(x):
     """Placeholder macro node decorator. Returns the argument unchanged."""
     return x
+
+
+def run_closure_with_input(node, **kwargs):
+    """
+    Execute a node with specified input values.
+    
+    The node object acts as a closure: it is already partially initialized with
+    some inputs (from the workflow or graph structure), and this function
+    provides the remaining variable inputs needed to complete its execution.
+    This is particularly useful for parallel execution where the same node
+    needs to be run multiple times with different input values.
+    
+    Parameters
+    ----------
+    node : Node
+        A partially-initialized node object. The node already has some inputs
+        set (e.g., from the workflow graph), and this function adds the
+        variable inputs specified in kwargs before execution.
+    **kwargs : dict
+        Variable input values to set on the node before execution.
+        Keys are input labels and values are the input values.
+        
+    Returns
+    -------
+    Any
+        The result of node.run()
+        
+    Raises
+    ------
+    Exception
+        Propagates any exceptions that occur during node execution
+        
+    Examples
+    --------
+    >>> # Node already has some inputs set in the workflow
+    >>> result = run_closure_with_input(my_node, x=5)  # Complete with variable x
+    """
+    try:
+        # Set all variable input values
+        for input_label, value in kwargs.items():
+            node.inputs.__setattr__(input_label, value)
+        # Execute the node
+        return node.run()
+    except Exception as e:
+        print(f"Node execution error: {e}")
+        raise
