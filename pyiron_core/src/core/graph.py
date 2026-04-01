@@ -862,7 +862,7 @@ class Graph:
 
         return {
             "label": self.label,
-            # Don't save force_module_reload - it should use current application setting
+            "force_module_reload": self.force_module_reload,
             "nodes": nodes_state,
             "edges": edges_state,
         }
@@ -871,9 +871,8 @@ class Graph:
         """Re‑create a Graph from the dictionary produced by ``__getstate__``."""
         # Reset the graph
         self.label = state.get("label", "")
-        # Don't restore force_module_reload from state - it should use current application setting
-        # This ensures that the PyironFlow widget's setting is respected when loading workflows
-        # self.force_module_reload = state.get("force_module_reload")
+        # Restore force_module_reload from state if present
+        self.force_module_reload = state.get("force_module_reload")
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
