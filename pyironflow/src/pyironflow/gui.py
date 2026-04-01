@@ -125,6 +125,11 @@ def _simple_name(tp: Any) -> str:
 
 def type_to_str(tp: Any) -> str:
     """Return a human‑readable representation for any annotation."""
+    # Special case: the 'type' class itself should be NonPrimitive
+    # This handles type hints like Executor: type = None
+    if tp is type:
+        return "NonPrimitive"
+    
     origin = get_origin(tp)
 
     # Union / Optional
