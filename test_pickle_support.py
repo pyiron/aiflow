@@ -6,15 +6,17 @@ from core.workflow import Workflow
 # Define a simple function node
 from core.node import as_node_function
 
-@as_node_function
+@as_node_function(output_label="result")
 def square(x: float) -> float:
     """Square a number."""
-    return x ** 2
+    result = x ** 2
+    return result
 
-@as_node_function
+@as_node_function(output_label="result")
 def add(a: float, b: float) -> float:
     """Add two numbers."""
-    return a + b
+    result = a + b
+    return result
 
 # Create a workflow
 wf = Workflow("test_workflow")
