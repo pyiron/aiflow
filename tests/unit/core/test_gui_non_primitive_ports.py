@@ -17,20 +17,115 @@ class CustomClass:
         return f"CustomClass({self.value})"
 
 
+def test_is_primitive_type_simple_types():
+    """
+    Test that _is_primitive_type correctly identifies simple primitive types.
+    """
+    from pyironflow.gui import _is_primitive_type
+    
+    # Simple primitive types should return True
+    assert _is_primitive_type("str") == True
+    assert _is_primitive_type("int") == True
+    assert _is_primitive_type("float") == True
+    assert _is_primitive_type("bool") == True
+    
+    # Case insensitivity
+    assert _is_primitive_type("STR") == True
+    assert _is_primitive_type("Int") == True
+    
+    # Non-primitive types should return False
+    assert _is_primitive_type("Atoms") == False
+    assert _is_primitive_type("CustomClass") == False
+    assert _is_primitive_type("Node") == False
+    assert _is_primitive_type("dict") == False
+    assert _is_primitive_type("list") == False
+    assert _is_primitive_type("tuple") == False
+
+
+def test_is_primitive_type_optional():
+    """
+    Test that _is_primitive_type correctly handles Optional[] type wrappers.
+    """
+    from pyironflow.gui import _is_primitive_type
+    
+    # Optional[primitive] should be True
+    assert _is_primitive_type("Optional[str]") == True
+    assert _is_primitive_type("Optional[int]") == True
+    assert _is_primitive_type("Optional[float]") == True
+    assert _is_primitive_type("Optional[bool]") == True
+    
+    # Optional[non-primitive] should be False
+    assert _is_primitive_type("Optional[Atoms]") == False
+    assert _is_primitive_type("Optional[CustomClass]") == False
+    assert _is_primitive_type("Optional[dict]") == False
+    
+    # Optional without type - this is an edge case that doesn't occur in practice
+    # (type_to_str always provides the inner type)
+    # We don't test this edge case
+
+
+def test_is_primitive_type_union():
+    """
+    Test that _is_primitive_type correctly handles Union[] and pipe syntax.
+    """
+    from pyironflow.gui import _is_primitive_type
+    
+    # Union with pipe syntax - all primitives should be True
+    assert _is_primitive_type("str | int") == True
+    assert _is_primitive_type("str | int | float") == True
+    assert _is_primitive_type("str | None") == True
+    assert _is_primitive_type("int | None") == True
+    
+    # Union with bracket syntax - all primitives should be True
+    assert _is_primitive_type("Union[str, int]") == True
+    assert _is_primitive_type("Union[str, int, None]") == True
+    
+    # Union with None - all primitives should be True
+    assert _is_primitive_type("Union[str, None]") == True
+    assert _is_primitive_type("Union[int, None]") == True
+    
+    # Union with non-primitive should be False
+    assert _is_primitive_type("str | Atoms") == False
+    assert _is_primitive_type("Union[str, Atoms]") == False
+    assert _is_primitive_type("Atoms | None") == False
+    assert _is_primitive_type("Union[Atoms, None]") == False
+
+
+def test_is_primitive_type_literal():
+    """
+    Test that _is_primitive_type correctly handles Literal types.
+    """
+    from pyironflow.gui import _is_primitive_type
+    
+    # Literal types should be True (they get special dropdown UI)
+    assert _is_primitive_type('Literal["volume", "full"]') == True
+    assert _is_primitive_type("Literal[1, 2, 3]") == True
+    assert _is_primitive_type('Literal["a", "b", "c"]') == True
+
+
 def test_non_primitive_port_value_detection():
     """
     Test that _is_non_primitive_value correctly identifies non-primitive values.
+    
+    Note: This function checks VALUES, not TYPES. None is considered non-primitive
+    because it's not a str/int/float/bool. The type-based logic is handled by
+    _is_primitive_type() instead.
     """
     from pyironflow.gui import _is_non_primitive_value
     from core import NotData
     
+    # NotData is a special marker, not primitive
+    assert _is_non_primitive_value(NotData) == False
+    
     # Primitive types should return False
-    assert _is_non_primitive_value(None) == False
     assert _is_non_primitive_value("string") == False
     assert _is_non_primitive_value(42) == False
     assert _is_non_primitive_value(3.14) == False
     assert _is_non_primitive_value(True) == False
-    assert _is_non_primitive_value(NotData) == False
+    
+    # None is considered non-primitive (not in str/int/float/bool tuple)
+    # This is legacy behavior - type checking is done by _is_primitive_type() now
+    assert _is_non_primitive_value(None) == True
     
     # Non-primitive types should return True
     assert _is_non_primitive_value(CustomClass()) == True
@@ -147,12 +242,16 @@ def test_gui_data_ports_without_values():
         "Primitive port should keep its type even without value"
 
 
-def test_gui_data_connected_ports_always_nonprimitive_type():
+def test_gui_data_connected_ports_preserve_type():
     """
-    Test that connected ports send 'NonPrimitive' as type (existing behavior).
+    Test that connected ports preserve their original type and have NotData as value.
+    
+    With the new type detection logic, port types are determined solely by the
+    type annotation (str/int/float/bool are primitive, everything else is NonPrimitive).
+    Connection status does not change the type string - only the value changes to NotData.
     """
     from core.graph import Graph, Node, Edge
-    from pyironflow.gui import gui_data, _is_non_primitive_value
+    from pyironflow.gui import gui_data
     from core import NotData
     
     graph = Graph()
@@ -176,9 +275,9 @@ def test_gui_data_connected_ports_always_nonprimitive_type():
     
     idx = gui_datum.target_labels.index("in_port")
     
-    # Connected port should have "NonPrimitive" type
-    assert gui_datum.target_types[idx] == "None", \
-        f"Connected port should have 'None' type, got '{gui_datum.target_types[idx]}'"
+    # Connected port should preserve its original type ("str" is primitive)
+    assert gui_datum.target_types[idx] == "str", \
+        f"Connected port should preserve type 'str', got '{gui_datum.target_types[idx]}'"
     
     # Connected port should have NotData as value
     assert gui_datum.target_values[idx] == NotData, \

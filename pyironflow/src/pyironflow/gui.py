@@ -91,9 +91,64 @@ def _is_non_primitive_value(value):
     """Check if a value is non-primitive (not JSON-serializable simple type)."""
     if value is NotData:
         return False
-    if isinstance(value, (str, int, float, bool, type(None))):
+    if isinstance(value, (str, int, float, bool)):
         return False
     return True
+
+
+def _is_primitive_type(type_str: str) -> bool:
+    """Return True if the type string represents a primitive type (str, int, float, bool).
+    
+    Handles Optional[] and Union[] wrappers correctly by checking if ALL
+    non-None parts are primitive types.
+    
+    Parameters
+    ----------
+    type_str : str
+        The type string to check (e.g., "str", "Optional[int]", "str | None")
+    
+    Returns
+    -------
+    bool
+        True if the type is primitive, False otherwise
+    """
+    import re
+    
+    primitive_types = {"str", "int", "float", "bool"}
+    
+    # Handle simple primitive types
+    if type_str.lower() in primitive_types:
+        return True
+    
+    # Handle Optional[T] or Union[T] patterns
+    # Extract the content inside [] from Optional[...] or Union[...]
+    bracket_match = re.search(r'(?:Optional|Union)\[([^\]]+)\]', type_str, re.IGNORECASE)
+    # Handle Union with | syntax: "T1 | T2 | T3"
+    pipe_match = re.split(r'\s*\|\s*', type_str)
+    
+    types_to_check = []
+    
+    if bracket_match:
+        types_to_check = [t.strip() for t in bracket_match.group(1).split(',')]
+    elif len(pipe_match) > 1:
+        types_to_check = pipe_match
+    
+    if types_to_check:
+        # Filter out None types
+        non_none_types = [t for t in types_to_check 
+                         if t.lower() not in {'none', 'builtins.nonetype'}]
+        # If all non-None types are primitive, this is a primitive type
+        if non_none_types:
+            return all(_is_primitive_type(t.split('[')[0]) for t in non_none_types)
+        # If only None, it's primitive (e.g., Optional without inner type or Union[None])
+        return True
+    
+    # Handle Literal types - they can have string/number values and get special handling
+    if 'Literal[' in type_str or 'literal[' in type_str:
+        return True
+    
+    # Default: not primitive
+    return False
 
 
 def _to_jsonifyable(obj):
@@ -207,11 +262,12 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         for v, connected in zip(port_values, is_connected)
     ]
     
+    # Determine target types based on primitive type detection
+    # A type is NonPrimitive if it's not a primitive type (str, int, float, bool)
+    # Optional[] or Union[] types are primitive only if ALL their non-None parts are primitive
     target_types = [
-        "NonPrimitive" if is_np else (
-            "None" if (t == "builtins.NoneType") or connected else t
-        )
-        for t, is_np, connected in zip(port_types, is_non_primitive_value, is_connected)
+        "NonPrimitive" if (not _is_primitive_type(t)) else t
+        for t in port_types
     ]
     status = getattr(node, "last_run_status", "NotRun")
 
