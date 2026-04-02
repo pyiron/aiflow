@@ -574,14 +574,11 @@ class Node:
         import getpass
         from datetime import datetime
 
-        # Attempt to import the database API. Fall back gracefully if unavailable.
+        # Attempt to import the database. Fall back gracefully if unavailable.
         try:
-            import pyiron_database as pyiron_database
+            import pyiron_database
         except ImportError:
-            try:
-                import pyiron_core.pyiron_database.api as pyiron_database
-            except ImportError:
-                pyiron_database = None  # Database functionality will be disabled.
+            pyiron_database = None  # Database functionality will be disabled.
 
         # ------------------------------------------------------------------
         # Attempt to restore stored outputs when a ``store`` input is present.
@@ -848,15 +845,142 @@ class Node:
         
 
 class GroupNode(Node):
-
     """Special node representing a grouped subgraph with parent propagation."""
 
     def __init__(self, label: str, subgraph: 'Graph', parent=None):
         super().__init__(label, parent)
         self.subgraph = subgraph
         for node in subgraph.nodes.values():
-            # Store a direct reference to the parent GroupNode for proper hierarchy handling.
-            node.parent = self  # Propagate parent reference to children
+            node.parent = self
+
+    def execute(self):
+        """
+        Execute the GroupNode by running its internal subgraph.
+
+        Execution proceeds in three phases:
+
+        1. **Input forwarding** — values on the GroupNode's input ports
+           are pushed into the corresponding child node input ports.
+           Two kinds of input ports are handled:
+
+           * *Edge-wired boundary ports* — described by
+             ``_input_boundaries``.  The group port value is forwarded
+             to the child port identified by the BoundaryPort metadata.
+           * *Exposed unconnected ports* — described by
+             ``_exposed_input_map``.  These were not wired by an edge
+             during grouping but were surfaced on the group because the
+             child port needed a user-supplied value.
+
+        2. **Subgraph execution** — ``self.subgraph.run()`` is called,
+           which runs every child node in topological order.
+
+        3. **Output collection** — values from child output ports are
+           copied back to the GroupNode's output ports so that
+           downstream nodes in the parent graph can read them.
+           Two kinds of output ports are handled:
+
+           * *Edge-wired boundary ports* — described by
+             ``_output_boundaries``.
+           * *Exposed output ports* — described by
+             ``_exposed_output_map`` (always the outputs of the
+             topologically last child node).
+
+        Raises
+        ------
+        ValueError
+            Propagates any ``ValueError`` raised by the subgraph during
+            execution (e.g. unready input ports, cycles).
+        """
+        # ----------------------------------------------------------
+        # 1. Forward GroupNode input port values into the subgraph
+        # ----------------------------------------------------------
+
+        # 1a. Edge-wired boundary inputs
+        for gport_name, bp in getattr(
+            self, "_input_boundaries", {}
+        ).items():
+            # Skip ports that are part of the exposed-input map —
+            # those are handled separately in 1b to avoid double-writing.
+            exposed = getattr(self, "_exposed_input_map", {})
+            if gport_name in exposed:
+                continue
+
+            group_port = self.inputs.ports.get(gport_name)
+            if group_port is None:
+                continue
+            child_node = self.subgraph.nodes.get(bp.internal_node_label)
+            if child_node is None:
+                continue
+            child_port = child_node.inputs.ports.get(bp.internal_port_name)
+            if child_port is None:
+                continue
+            if group_port.ready or group_port._has_explicit_default:
+                child_port._value = group_port._value
+                child_port.ready = group_port.ready
+
+        # 1b. Exposed unconnected inputs
+        for gport_name, (child_label, child_port_name) in getattr(
+            self, "_exposed_input_map", {}
+        ).items():
+            group_port = self.inputs.ports.get(gport_name)
+            if group_port is None:
+                continue
+            child_node = self.subgraph.nodes.get(child_label)
+            if child_node is None:
+                continue
+            child_port = child_node.inputs.ports.get(child_port_name)
+            if child_port is None:
+                continue
+            if group_port.ready or group_port._has_explicit_default:
+                child_port._value = group_port._value
+                child_port.ready = group_port.ready
+
+        # ----------------------------------------------------------
+        # 2. Run the subgraph
+        # ----------------------------------------------------------
+        self.subgraph.run()
+
+        # ----------------------------------------------------------
+        # 3. Collect child output values back onto GroupNode ports
+        # ----------------------------------------------------------
+
+        # 3a. Edge-wired boundary outputs
+        for gport_name, bp in getattr(
+            self, "_output_boundaries", {}
+        ).items():
+            # Skip ports that are part of the exposed-output map —
+            # handled in 3b.
+            exposed_out = getattr(self, "_exposed_output_map", {})
+            if gport_name in exposed_out:
+                continue
+
+            group_port = self.outputs.ports.get(gport_name)
+            if group_port is None:
+                continue
+            child_node = self.subgraph.nodes.get(bp.internal_node_label)
+            if child_node is None:
+                continue
+            child_port = child_node.outputs.ports.get(bp.internal_port_name)
+            if child_port is None:
+                continue
+            group_port._value = child_port._value
+            group_port.ready = child_port.ready
+
+        # 3b. Exposed output ports (last child node outputs)
+        for gport_name, (child_label, child_port_name) in getattr(
+            self, "_exposed_output_map", {}
+        ).items():
+            group_port = self.outputs.ports.get(gport_name)
+            if group_port is None:
+                continue
+            child_node = self.subgraph.nodes.get(child_label)
+            if child_node is None:
+                continue
+            child_port = child_node.outputs.ports.get(child_port_name)
+            if child_port is None:
+                continue
+            group_port._value = child_port._value
+            group_port.ready = child_port.ready
 
 
 import inspect
