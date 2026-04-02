@@ -1,16 +1,12 @@
-"""
-Unit tests for the workflow module.
-
-These tests verify the declarative workflow construction capabilities,
-including automatic edge creation, multi-output node handling, and error cases.
-"""
-
 import unittest
-from core import Workflow, Node, Edge, Graph
-from core.node import as_node_function
+from core import Node, GroupNode, as_node_function, FunctionNode
+from core import Graph
 
 
-# Function-based node for squaring
+# ---------------------------------------------------------------------------
+# Function-based nodes used across tests
+# ---------------------------------------------------------------------------
+
 @as_node_function
 def Square(x):
     result = x * x
@@ -22,167 +18,232 @@ def Constant(x):
     return x
 
 
-# Multi-output function
-@as_node_function
-def Calculate(a: int, b: int):
-    """Calculates sum and product"""
-    sum_val = a + b
-    prod = a * b
-    return sum_val, prod  # Creates outputs 'sum_val' and 'prod'
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
 
+class TestFunctionNode(unittest.TestCase):
 
-class TestWorkflowBasic(unittest.TestCase):
+    def test_single_output_inference(self):
+        """Test automatic output port naming from simple return statement."""
+        @as_node_function
+        def square(x: float) -> float:
+            result = x * x
+            return result
 
-    def setUp(self):
-        """Create a simple workflow for testing."""
-        self.wf = Workflow("test_workflow")
-        self.wf.input = Constant(x=4)
-        self.square = Square
+        node = square()
+        self.assertIn("x", node.inputs)
+        self.assertEqual(node.inputs["x"].type, float)
+        self.assertIn("result", node.outputs)
+        self.assertEqual(node.outputs["result"].type, float)
 
-    def test_node_creation(self):
-        """Verify basic node creation in workflow."""
-        self.wf.squared = self.square(x=self.wf.input)
+        node.inputs["x"].set_value(4.0)
+        node.execute()
+        self.assertEqual(node.outputs["result"].value, 16.0)
 
-        # Verify node was added to workflow
-        self.assertIn("squared", self.wf._graph.nodes)
-        self.assertEqual(self.wf.squared.label, "squared")
+    def test_multi_output_inference(self):
+        """Test automatic output port naming from tuple return."""
+        @as_node_function
+        def calculate(a: int, b: int):
+            sum_val = a + b
+            prod = a * b
+            return sum_val, prod
 
-        # Verify edge was created
-        self.assertEqual(len(self.wf._graph.edges), 1)
-        edge = self.wf._graph.edges[0]
-        self.assertEqual(edge.source, "input")
-        self.assertEqual(edge.sourceHandle, "x")
-        self.assertEqual(edge.target, "squared")
-        self.assertEqual(edge.targetHandle, "x")
+        node = calculate()
+        self.assertIn("sum_val", node.outputs)
+        self.assertIn("prod", node.outputs)
 
-    def test_chained_workflow(self):
-        """Test multiple connected nodes in a workflow."""
-        self.wf = Workflow("test_workflow")
-        self.wf.input = Constant(x=4)
-        self.wf.squared = self.square(x=self.wf.input)
-        self.wf.result = self.square(x=self.wf.squared)
+        node.inputs["a"].set_value(3)
+        node.inputs["b"].set_value(4)
+        node.execute()
+        self.assertEqual(node.outputs["sum_val"].value, 7)
+        self.assertEqual(node.outputs["prod"].value, 12)
 
-        # Verify two edges were created
-        self.assertEqual(len(self.wf._graph.edges), 2)
+    def test_explicit_output_labels(self):
+        """Test explicit output labeling for complex return statements."""
+        @as_node_function(output_label=["sum", "product"])
+        def calc(a, b):
+            return a + b, a * b
 
-        # Verify first edge
-        edge1 = self.wf._graph.edges[0]
-        self.assertEqual(edge1.source, "input")
-        self.assertEqual(edge1.target, "squared")
+        node = calc()
+        self.assertIn("sum", node.outputs)
+        self.assertIn("product", node.outputs)
 
-        # Verify second edge
-        edge2 = self.wf._graph.edges[1]
-        self.assertEqual(edge2.source, "squared")
-        self.assertEqual(edge2.target, "result")
+        node.inputs["a"].set_value(2)
+        node.inputs["b"].set_value(3)
+        node.execute()
+        self.assertEqual(node.outputs["sum"].value, 5)
+        self.assertEqual(node.outputs["product"].value, 6)
 
-        # Execute and verify result
-        self.wf._graph.run()
-        self.assertEqual(self.wf.result.outputs.result.value, 256.0)  # 4^2^2
+    def test_dynamic_function(self):
+        """Test decorator with dynamically created functions."""
+        func_str = """
+def dynamic(x):
+    return x ** 2, x ** 3
+"""
+        namespace = {}
+        exec(func_str, namespace)
+        DynamicFunc = namespace["dynamic"]
 
-    def test_workflow_with_literal_values(self):
-        """Test workflow with direct value assignments."""
-        self.wf = Workflow("test_workflow")
-        self.wf.constant = Constant(x=10)
-        self.wf.result = self.square(x=self.wf.constant)
+        DynamicNode = as_node_function(output_label=["square", "cube"])(DynamicFunc)
+        node = DynamicNode()
 
-        # Execute and verify
-        self.wf.run()
-        self.assertEqual(self.wf.result.outputs.result.value, 100.0)
+        self.assertIn("x", node.inputs)
+        self.assertIn("square", node.outputs)
+        self.assertIn("cube", node.outputs)
 
+        node.inputs["x"].set_value(2)
+        node.execute()
+        self.assertEqual(node.outputs["square"].value, 4)
+        self.assertEqual(node.outputs["cube"].value, 8)
 
-class TestWorkflowMultiOutput(unittest.TestCase):
+    def test_inference_failure(self):
+        """Test proper error when output labels cannot be inferred."""
+        with self.assertRaises(ValueError):
+            @as_node_function
+            def invalid(a, b):
+                return a + b
 
-    def setUp(self):
-        """Create a workflow with multi-output nodes."""
-        self.wf = Workflow("multi_output")
+    def test_graph_integration(self):
+        """Test FunctionNode within a graph execution."""
+        @as_node_function
+        def square(x):
+            squared = x * x
+            return squared
 
-        # Input nodes
-        self.wf.a = Constant(x=3)
-        self.wf.b = Constant(x=4)
+        graph = Graph()
+        square_node = square(name="square")
+        graph.add_node(square_node)
 
-        self.calculate = Calculate
+        @as_node_function
+        def input_node():
+            value = 3
+            return value
 
-    def test_multi_output_connection(self):
-        """Test explicit port references for multi-output nodes."""
-        self.wf.calc = self.calculate(a=self.wf.a, b=self.wf.b)
-        self.wf.sum_result = Square(x=self.wf.calc.outputs.sum_val)
-        self.wf.prod_result = Square(x=self.wf.calc.outputs.prod)
+        input_node_inst = input_node(name="input")
+        graph.add_node(input_node_inst)
 
-        # Verify edges
-        self.assertEqual(
-            len(self.wf._graph.edges), 4
-        )  # 2 from inputs to calc, 2 from calc outputs
+        from core import Edge
+        graph.add_edge(Edge("input", "value", "square", "x"))
 
-        # Execute and verify
-        self.wf.run()
-        self.assertEqual(self.wf.sum_result.outputs.result.value, 49.0)  # (3+4)^2
-        self.assertEqual(self.wf.prod_result.outputs.result.value, 144.0)  # (3*4)^2
+        graph.run()
+        self.assertEqual(square_node.outputs["squared"].value, 9)
 
-    def test_ambiguous_multi_output_reference(self):
-        """Test error when referencing multi-output node without port specification."""
-        self.wf.calc = Calculate(a=self.wf.a, b=self.wf.b)
+    def test_default_values(self):
+        """Test input ports with default values and proper error handling."""
+        with self.assertRaises(ValueError):
+            @as_node_function
+            def add(a: int, b: int = 5) -> int:
+                return a + b
 
-        with self.assertRaises(ValueError) as context:
-            self.wf.error = Square(x=self.wf.calc)
+        @as_node_function(output_label="sum")
+        def add_with_label(a: int, b: int = 5) -> int:
+            return a + b
 
-        self.assertIn("has 2 outputs", str(context.exception))
-        self.assertIn(
-            "Specify port using: calc.outputs.<port_name>", str(context.exception)
+        node = add_with_label()
+        self.assertEqual(node.inputs["b"].default, 5)
+        node.inputs["a"].set_value(3)
+        node.execute()
+        self.assertEqual(node.outputs["sum"].value, 8)
+
+    def test_node_parent_defaults(self):
+        """Verify default parent state for all node types."""
+        node = Node("test")
+        self.assertIsNone(node.parent)
+
+        @as_node_function(output_label="out")
+        def func():
+            return 42
+
+        func_node = func()
+        self.assertIsNone(func_node.parent)
+
+    def test_ungroup_parent_restoration(self):
+        """
+        Test node placement after ungrouping a nested GroupNode.
+
+        Setup
+        -----
+        main
+        └── group1  (GroupNode, subgraph = group1_graph)
+            └── group2  (GroupNode, subgraph = inner)
+                └── child  (Node)
+
+        After ``group1.subgraph.ungroup_node(group2_label)``:
+        * ``group2`` is dissolved inside ``group1.subgraph``.
+        * ``child`` is promoted to a top-level node *within*
+          ``group1.subgraph`` — it appears in ``group1.subgraph.nodes``.
+        * ``child.parent`` is ``None`` because it has no GroupNode
+          parent within ``group1.subgraph``.
+        * ``group2`` itself is removed from ``group1.subgraph.nodes``.
+        """
+        main = Graph()
+        inner = Graph()
+        inner.add_node(Node("child"))
+
+        group2 = GroupNode("group2", inner)
+        group1_graph = Graph()
+        group1_graph.add_node(group2)
+        group2_label = group2.label
+
+        group1 = GroupNode("group1", group1_graph)
+        main.add_node(group1)
+
+        group1.subgraph.ungroup_node(group2_label)
+
+        # group2 must be gone from group1's subgraph.
+        self.assertNotIn(
+            group2_label,
+            group1.subgraph.nodes,
+            "group2 should have been removed from group1.subgraph after ungroup",
         )
 
-    def test_nonexistent_port_reference(self):
-        """Test error when referencing non-existent port."""
-        self.wf.calc = self.calculate(a=self.wf.a, b=self.wf.b)
-
-        with self.assertRaises(AttributeError) as context:
-            self.wf.error = Square(x=self.wf.calc.outputs.invalid)
-
+        # "child" must now be a top-level node within group1.subgraph.
         self.assertIn(
-            "Port 'invalid' not found in PortCollection", str(context.exception)
+            "child",
+            group1.subgraph.nodes,
+            f"'child' should be in group1.subgraph.nodes after ungrouping "
+            f"group2; found: {list(group1.subgraph.nodes.keys())}",
         )
 
+        child = group1.subgraph.nodes["child"]
 
-class TestWorkflowIntegration(unittest.TestCase):
+        # child has no GroupNode parent within group1.subgraph — it is a
+        # top-level node there.  Its parent attribute must be None.
+        self.assertIsNone(
+            child.parent,
+            f"child.parent should be None (top-level within group1.subgraph) "
+            f"after ungrouping group2; got '{child.parent}'",
+        )
 
-    def setUp(self):
-        """Create a workflow for integration testing."""
-        self.wf = Workflow("integration")
-        self.wf.a = Node("A")
-        self.wf.a.add_output("out")
-        self.wf.b = Node("B")
-        self.wf.b.add_input("in1")
-        self.wf.b.add_input("in2")
-        self.wf.b.add_output("out")
-        self.wf.c = Node("C")
-        self.wf.c.add_input("in3")
+        # group1 itself is still registered in main.
+        self.assertIn(
+            group1.label,
+            main.nodes,
+            "group1 should still be in main.nodes",
+        )
 
-        # Connect nodes
-        self.wf.b.inputs.in1 = self.wf.a
-        self.wf.c.inputs.in3 = self.wf.b.outputs.out
+    def test_string_type_handling(self):
+        """Test that string type specifications are resolved to actual Python types."""
+        node = Node("test")
+        node.add_input("name", port_type="str")
+        self.assertEqual(node.inputs.name.type, "str")
+        node.inputs.name.value = "Al"
+        self.assertEqual(node.inputs.name.value, "Al")
 
-    def test_graph_grouping(self):
-        """Test workflow integration with graph grouping operations."""
-        # Group nodes A and B
-        group = self.wf._graph.group_nodes(["a", "b"])
+    def test_optional_literal_type_handling(self):
+        """Test handling of Optional[Literal] type annotations."""
+        @as_node_function
+        def dummy(
+            crystalstructure: "Optional[Literal['fcc', 'bcc', 'hcp', 'diamond', 'rocksalt']]",
+        ):
+            return crystalstructure
 
-        # Verify group was created
-        self.assertIn("group_a_b", self.wf._graph.nodes)
-        # Children remain in the top‑level graph after grouping
-        self.assertIn("a", self.wf._graph.nodes)
-        self.assertIn("b", self.wf._graph.nodes)
+        node = dummy()
+        self.assertIsNotNone(node.inputs.crystalstructure.type)
 
-        # TODO:
-        # Verify external connection
-        # self.assertEqual(len(self.wf._graph.edges), 1)
-        # edge = self.wf._graph.edges[0]
-        # self.assertEqual(edge.source, "group_a_b")
-        # self.assertEqual(edge.target, "c")
-
-        # Ungroup and verify restoration
-        self.wf._graph.ungroup_node(group.label)
-        self.assertIn("a", self.wf._graph.nodes)
-        self.assertIn("b", self.wf._graph.nodes)
-        # self.assertEqual(len(self.wf._graph.edges), 2)  # A->B and B->C
+        node.inputs.crystalstructure.value = "fcc"
+        self.assertEqual(node.inputs.crystalstructure.value, "fcc")
 
 
 if __name__ == "__main__":
