@@ -5,7 +5,7 @@ def test_validate_gui_consistency_success():
     A simple graph with matching node labels and ports should pass validation.
     """
     from core.graph import Graph, Node, Edge
-    from pyironflow.gui import validate_gui_consistency
+    from pyironflow.gui_utilities import validate_gui_consistency
 
     # Build a minimal graph
     graph = Graph()
@@ -29,7 +29,7 @@ def test_validate_gui_consistency_missing_node():
     An edge that references a non‑existent node should be reported.
     """
     from core.graph import Graph, Node, Edge
-    from pyironflow.gui import validate_gui_consistency
+    from pyironflow.gui_utilities import validate_gui_consistency
 
     graph = Graph()
     node_a = Node("A")
@@ -47,7 +47,7 @@ def test_validate_gui_consistency_invalid_handles():
     Edges with source or target handles that are not defined on the respective nodes should be reported.
     """
     from core.graph import Graph, Node, Edge
-    from pyironflow.gui import validate_gui_consistency
+    from pyironflow.gui_utilities import validate_gui_consistency
 
     graph = Graph()
     node_a = Node("A")

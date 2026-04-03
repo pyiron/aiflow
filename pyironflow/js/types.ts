@@ -1,40 +1,29 @@
-// TypeScript type definitions for PyironFlow JavaScript UI
-// These interfaces mirror the data structures used in the Python backend
-
 /**
- * Represents a node or edge in the workflow graph
+ * types.ts
+ * --------
+ * Single source of truth for all TypeScript interfaces in PyironFlow.
+ *
+ * Mirrors the Python dataclasses/dicts that the backend serialises into
+ * the traitlets:
+ *
+ *   mydata      → { nodes: GuiNode[], edges: GuiEdge[] }
+ *   tree_data   → TreeNode[]
+ *   log_data    → LogEntry[]
+ *   ai_data     → ChatMessage[]
+ *   app_state   → AppState
+ *
+ * Keep this file as the authoritative reference — if the Python backend
+ * changes a field name, update it here first and let TypeScript errors
+ * guide the rest.
  */
-export interface GraphNode {
-  id: string;
-  data: NodeData;
-  position: { x: number; y: number };
-  style?: NodeStyle;
-  targetPosition?: string;
-  sourcePosition?: string;
-  type?: string;
-  parentId?: string;
-  extent?: string;
-}
+
+// ---------------------------------------------------------------------------
+// Graph — nodes
+// ---------------------------------------------------------------------------
 
 /**
- * Data associated with a graph node
- */
-export interface NodeData {
-  label: string;
-  source_labels: string[];
-  target_labels: string[];
-  import_path?: string;
-  target_values: (string | number | boolean | "NonPrimitive")[];
-  target_types: string[];
-  source_values: (string | number | boolean | "NotData")[];
-  source_types: string[];
-  expanded: boolean;
-  is_group: boolean;
-  target_connected: boolean[];
-}
-
-/**
- * Styling information for a node
+ * Styling applied to a GuiNode.
+ * Mirrors Python's GuiStyle dataclass.
  */
 export interface NodeStyle {
   backgroundColor?: string;
@@ -46,99 +35,325 @@ export interface NodeStyle {
 }
 
 /**
- * Represents an edge connecting two nodes
+ * The data payload inside a GuiNode.
+ * Mirrors Python's GuiData dataclass.
+ *
+ * The index signature `[key: string]: unknown` is required so that
+ * NodeData is assignable to ReactFlow's generic `Node<Record<string, unknown>>`
+ * constraint.
+ */
+export interface NodeData {
+  label: string;
+
+  /** Output port names (right-hand side handles), including the implicit "self" */
+  source_labels: string[];
+
+  /** Input port names (left-hand side handles) */
+  target_labels: string[];
+
+  import_path?: string;
+
+  /**
+   * Current values of input ports.
+   * "NotData" means no value assigned yet.
+   * "NonPrimitive" means the value cannot be serialised to JSON
+   * (e.g. numpy arrays, node references).
+   */
+  target_values: (
+    | string
+    | number
+    | boolean
+    | null
+    | "NotData"
+    | "NonPrimitive"
+  )[];
+
+  /**
+   * Type strings for input ports.
+   * "NonPrimitive" means the type is not editable via a text input.
+   */
+  target_types: string[];
+
+  /** Current values of output ports */
+  source_values: (
+    | string
+    | number
+    | boolean
+    | null
+    | "NotData"
+    | "NonPrimitive"
+  )[];
+
+  /** Type strings for output ports */
+  source_types: string[];
+
+  /** Whether this GroupNode is expanded to show its children */
+  expanded: boolean;
+
+  /** True when this node is a GroupNode (has a subgraph) */
+  is_group: boolean;
+
+  /** Parallel array to target_labels — true when a port has an incoming edge */
+  target_connected: boolean[];
+
+  // Required by ReactFlow's generic Node<T> constraint
+  [key: string]: unknown;
+}
+
+/**
+ * A single node in the ReactFlow canvas.
+ * Mirrors Python's GuiNode dataclass.
+ */
+export interface GraphNode {
+  id: string;
+  data: NodeData;
+  position: { x: number; y: number };
+  style?: NodeStyle;
+  /** "left" for all standard nodes */
+  targetPosition?: string;
+  /** "right" for all standard nodes */
+  sourcePosition?: string;
+  /** Always "customNode" unless overridden */
+  type?: string;
+  /** Set when this node is a child of a GroupNode */
+  parentId?: string;
+  /** "parent" when parentId is set, so the child is clipped to the group */
+  extent?: "parent" | string;
+}
+
+// ---------------------------------------------------------------------------
+// Graph — edges
+// ---------------------------------------------------------------------------
+
+/**
+ * A directed edge between two node handles.
+ * Mirrors Python's Edge / GuiEdge dict.
+ *
+ * Note: Python sends integer IDs; ReactFlow requires string IDs.
+ * The JS layer coerces: edge.id = String(raw.id)
  */
 export interface GraphEdge {
-  id: number | string;
+  /** String form of the integer index assigned by Python */
+  id: string;
   source: string;
   target: string;
   sourceHandle: string;
   targetHandle: string;
-  style?: { strokeWidth: number; stroke: string };
+  style?: {
+    strokeWidth: number;
+    stroke: string;
+  };
 }
 
+// ---------------------------------------------------------------------------
+// Tree view
+// ---------------------------------------------------------------------------
+
 /**
- * Represents a file or directory in the tree view
+ * A file or directory entry in the sidebar tree.
+ * Mirrors the dict produced by backend_api.get_file_tree().
  */
 export interface TreeNode {
   name: string;
+  /** Absolute filesystem path */
   path: string;
-  type: "file" | "directory";
+  type: "file" | "directory" | "function";
+  /** Present when type === "directory" */
   children?: TreeNode[];
+  /** File extension (e.g., ".py", ".json") */
   extension?: string;
-}
-
-/**
- * A log entry with timestamp and level
- */
-export interface LogEntry {
-  timestamp: string;
-  level: "info" | "warning" | "error" | "debug";
-  message: string;
-}
-
-/**
- * A message in the AI chat interface
- */
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  timestamp: string;
-}
-
-/**
- * Command sent from JavaScript to Python backend
- */
-export interface Command {
-  type: string;
-  payload: string;
-  timestamp: number;
-}
-
-/**
- * Response from Python backend
- */
-export interface CommandResponse {
-  success: boolean;
-  data?: any;
+  /** Present when type === "file" and .py extension */
+  functions?: FunctionNode[];
+  /** Whether this file/directory is expanded */
+  expanded?: boolean;
+  /** Subtype for special handling */
+  nodeType?: "file" | "directory" | "function" | "class" | "error";
+  /** Import path for function nodes */
+  importPath?: string;
+  /** Decorator name for function nodes */
+  decorator?: string;
+  /** Error state flag */
+  hasError?: boolean;
+  /** Error message for display */
+  errorMessage?: string;
+  /** Error details from backend */
   error?: string;
 }
 
-/**
- * Configuration for the GUI layout
- */
-export interface GuiLayoutConfig {
-  flow_widget_width: number;
-  flow_widget_height: number;
-  output_widget_width: number;
+export interface FunctionNode {
+  name: string;
+  path: string;
+  type: "function";
+  nodeType: "function" | "class" | "error";
+  importPath?: string;
+  decorator?: string;
+  error?: string;
 }
 
+// ---------------------------------------------------------------------------
+// Log panel
+// ---------------------------------------------------------------------------
+
 /**
- * Complete workflow data
+ * A single structured log entry.
+ * Mirrors the dicts written by PyironFlowWidget._add_log_entry().
+ *
+ * Python sends: "info" | "warning" | "error"
+ * "debug" is included here for forward compatibility but is not yet
+ * emitted by the backend.
  */
-export interface WorkflowData {
+export type LogLevel = "info" | "warning" | "error" | "debug";
+
+export interface LogEntry {
+  /** ISO-8601 timestamp string */
+  timestamp: string;
+  level: LogLevel;
+  message: string;
+}
+
+// ---------------------------------------------------------------------------
+// AI chat panel
+// ---------------------------------------------------------------------------
+
+/**
+ * A single message in the AI chat history.
+ * Mirrors the dicts written to the ai_data traitlet.
+ */
+export interface ChatMessage {
+  /** Unique string ID (typically String(Date.now())) */
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  /** ISO-8601 timestamp string */
+  timestamp: string;
+}
+
+// ---------------------------------------------------------------------------
+// Tab bar
+// ---------------------------------------------------------------------------
+
+/**
+ * Lightweight tab descriptor pushed by Python via the app_state traitlet.
+ *
+ * Intentionally does NOT contain nodes/edges — graph data arrives
+ * separately via the mydata traitlet.  Keeping tabs lightweight means
+ * switching tabs is instant (no re-serialisation of the full graph).
+ */
+export interface WorkflowTab {
+  /** String form of the tab's integer index, e.g. "0", "1" */
+  id: string;
+  /** The Graph.label value, e.g. "Workflow" or "Workflow_1" */
   label: string;
-  nodes: GraphNode[];
-  edges: GraphEdge[];
 }
 
+// ---------------------------------------------------------------------------
+// App state
+// ---------------------------------------------------------------------------
+
 /**
- * File tree request parameters
+ * The top-level application state pushed by Python via app_state.
+ * Also used as the React state shape for the App component.
  */
-export interface FileTreeParams {
-  rootPath: string;
-  extensions?: string[];
-  maxDepth?: number;
+export interface AppState {
+  /** Ordered list of open workflow tabs */
+  tabs: WorkflowTab[];
+
+  /** Zero-based index of the currently displayed tab */
+  activeTabIndex: number;
+
+  /** Sidebar width in pixels (default 280) */
+  sidebarWidth: number;
+
+  /** Which panel is visible in the lower sidebar */
+  selectedPanel: "output" | "log" | "ai";
+
+  /** Whether the sidebar is currently shown */
+  sidebarVisible: boolean;
 }
 
+// ---------------------------------------------------------------------------
+// Widget model
+// ---------------------------------------------------------------------------
+
 /**
- * Node library item
+ * Typed interface for the anywidget model object passed to App.tsx.
+ *
+ * Each overload of get() / set() corresponds to one traitlet defined
+ * in pyironflow/reactflow.py :: ReactFlowWidget.
+ *
+ * Using overloaded signatures gives precise return types at call sites
+ * instead of a generic `string`.
+ */
+export interface WidgetModel {
+  // ── Python → JS (read) ────────────────────────────────────────────
+  /** Serialised {nodes: GuiNode[], edges: GuiEdge[], date: string} */
+  get(key: "mydata"): string;
+  /** Serialised TreeNode[] */
+  get(key: "tree_data"): string;
+  /** Plain-text output */
+  get(key: "output_data"): string;
+  /** Serialised LogEntry[] */
+  get(key: "log_data"): string;
+  /** Serialised ChatMessage[] */
+  get(key: "ai_data"): string;
+  /** Serialised {tabs: WorkflowTab[], activeTabIndex: number} */
+  get(key: "app_state"): string;
+  /** Serialised NodeLibraryItem[] */
+  get(key: "available_nodes"): string;
+
+  // ── JS → Python (write) ──────────────────────────────────────────
+  /** "command: payload - timestamp" */
+  set(key: "commands", value: string): void;
+  /** Serialised ReactFlow Node[] — mirror kept for Python inspection */
+  set(key: "nodes", value: string): void;
+  /** Serialised ReactFlow Edge[] — mirror kept for Python inspection */
+  set(key: "edges", value: string): void;
+
+  save_changes(): void;
+
+  // ── Event subscription ────────────────────────────────────────────
+  on(event: `change:${string}`, callback: () => void): void;
+  off(event: `change:${string}`, callback: () => void): void;
+}
+
+// ---------------------------------------------------------------------------
+// Utility / helper types
+// ---------------------------------------------------------------------------
+
+/**
+ * Panel identifier union — exported so panel-switching logic is type-safe
+ * across App.tsx, OutputPanel.tsx, LogPanel.tsx, AIChat.tsx.
+ */
+export type PanelId = AppState["selectedPanel"];
+
+/**
+ * The function signature exposed via UpdateDataContext.
+ * Called by CustomNode when the user edits an input port value.
+ */
+export type UpdateDataFn = (
+  /** The node's id / label */
+  nodeLabel: string,
+  /** Zero-based index into target_values / target_labels */
+  handleIndex: number,
+  /** The new value entered by the user */
+  newValue: unknown,
+) => void;
+
+/**
+ * Available node descriptor — populated from available_nodes traitlet.
+ * Used for future autocomplete / node-picker UI.
  */
 export interface NodeLibraryItem {
   name: string;
+  /** Dotted Python module path, e.g. "my_pkg.my_node" */
   path: string;
   description?: string;
   inputs?: { name: string; type: string }[];
   outputs?: { name: string; type: string }[];
 }
+
+/**
+ * The function signature for sending commands to Python.
+ * Provided via SendCommandContext so CustomNode does not need useModel().
+ */
+export type SendCommandFn = (command: string, payload?: string) => void;

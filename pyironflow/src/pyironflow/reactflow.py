@@ -1,59 +1,48 @@
-__author__ = "Joerg Neugebauer"
-__copyright__ = (
-    "Copyright 2024, Max-Planck-Institut for Sustainable Materials GmbH - "
-    "Computational Materials Design (CM) Department"
-)
-__version__ = "0.2"
-__maintainer__ = ""
-__email__ = ""
-__status__ = "development"
-__date__ = "Aug 1, 2024"
+# pyironflow/reactflow.py
 
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-
+import anywidget
+import traitlets
 import pathlib
 
-try:
-    import anywidget
-except ImportError:  # pragma: no cover
-    class _DummyAnyWidget:
-        """Fallback AnyWidget stub used when the anywidget package is unavailable."""
-        pass
-
-    anywidget = type("anywidget", (), {"AnyWidget": _DummyAnyWidget})
-import traitlets
+_BUNDLE = pathlib.Path(__file__).parent / "static" / "widget.js"
+_CSS    = pathlib.Path(__file__).parent / "static" / "widget.css"
 
 
 class ReactFlowWidget(anywidget.AnyWidget):
-    path = pathlib.Path(__file__).parent / "static"
-    _esm = path / "widget.js"
-    _css = path / "widget.css"
-    nodes = traitlets.Unicode("[]").tag(sync=True)
-    edges = traitlets.Unicode("[]").tag(sync=True)
-    graph = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # graph for automated layout using ELK
-    mydata = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # dictionary containing nodes, edges, and graph
-    commands = traitlets.Unicode("[]").tag(sync=True)
-    
-    # New traitlets for JavaScript UI components (Phase 0: placeholders, gradually populated)
-    tree_data = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # JSON tree structure for file browser
-    output_data = traitlets.Unicode("").tag(
-        sync=True
-    )  # Text output from node execution
-    log_data = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # JSON array of log entries
-    ai_data = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # JSON array of AI chat messages
-    available_nodes = traitlets.Unicode("[]").tag(
-        sync=True
-    )  # JSON array of available node library items
+
+    _esm = traitlets.Unicode("").tag(sync=True)
+    _css = traitlets.Unicode("").tag(sync=True)
+
+    def __init__(self, **kwargs):
+        if _BUNDLE.exists():
+            self._esm = _BUNDLE.read_text(encoding="utf-8")
+        if _CSS.exists():
+            self._css = _CSS.read_text(encoding="utf-8")
+        super().__init__(**kwargs)
+
+    # Graph data
+    mydata          = traitlets.Unicode("{}").tag(sync=True)
+
+    # Sidebar
+    tree_data       = traitlets.Unicode("[]").tag(sync=True)
+
+    # Plain-text output (legacy fallback)
+    output_data     = traitlets.Unicode("").tag(sync=True)
+
+    # ✅ MIME output bundle — MUST be present for rich output to work
+    # Shape: JSON array of {mime_type, data, metadata} objects
+    output_mime     = traitlets.Unicode("[]").tag(sync=True)
+
+    # Log / AI / app state
+    log_data        = traitlets.Unicode("[]").tag(sync=True)
+    ai_data         = traitlets.Unicode("[]").tag(sync=True)
+    app_state       = traitlets.Unicode("{}").tag(sync=True)
+
+    # ReactFlow mirrors
+    nodes           = traitlets.Unicode("[]").tag(sync=True)
+    edges           = traitlets.Unicode("[]").tag(sync=True)
+
+    # Command channel JS → Python
+    commands        = traitlets.Unicode("").tag(sync=True)
+
+    available_nodes = traitlets.Unicode("[]").tag(sync=True)

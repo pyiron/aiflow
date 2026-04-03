@@ -100,8 +100,14 @@ export default function TreeView({
 
   // Render tree node
   const renderNode = (node: TreeNode, depth: number = 0): React.ReactNode => {
-    const isExpanded = expandedDirs.has(node.path);
+    const isExpanded = node.expanded || expandedDirs.has(node.path);
     const paddingLeft = `${depth * 16}px`;
+
+    // Determine if this is a Python file that can be expanded
+    const isPythonFile = node.type === "file" && node.path.endsWith(".py");
+    const isWorkflowFile = node.type === "file" && node.path.endsWith(".json");
+    const hasFunctions = node.functions && node.functions.length > 0;
+    const hasError = node.hasError;
 
     return (
       <div key={node.path}>
@@ -109,13 +115,32 @@ export default function TreeView({
           className="tree-node"
           style={{
             paddingLeft,
-            cursor: node.type === "directory" ? "pointer" : "default",
+            cursor: node.type === "directory" || isPythonFile || isWorkflowFile ? "pointer" : "default",
           }}
           onClick={() => {
             if (node.type === "directory") {
               toggleDir(node.path);
               onDirectoryClick?.(node);
-            } else {
+            } else if (isPythonFile) {
+              // Handle .py file click - expand/collapse to show functions
+              if (node.expanded) {
+                // Collapse
+                node.expanded = false;
+                if (node.type === "file") {
+                  const nextExpanded = new Set(expandedDirs);
+                  nextExpanded.delete(node.path);
+                  setExpandedDirs(nextExpanded);
+                }
+              } else {
+                // Expand - will trigger onFileClick to request functions
+                node.expanded = true;
+                onFileClick?.(node);
+              }
+            } else if (isWorkflowFile) {
+              // Handle workflow JSON file click - load workflow
+              onFileClick?.(node);
+            } else if (node.type === "function") {
+              // Handle function click - add node to graph
               onFileClick?.(node);
             }
           }}
@@ -125,16 +150,58 @@ export default function TreeView({
               {isExpanded ? "▼" : "▶"}
             </span>
           )}
+          {isPythonFile && (
+            <span className="tree-expand-icon">
+              {isExpanded ? "▼" : "▶"}
+            </span>
+          )}
           <span 
             className={`tree-icon ${node.type === "directory" ? "folder" : "file"}`}
           >
-            {node.type === "directory" ? "📁" : "📄"}
+            {hasError ? "⚠️" : 
+             node.type === "directory" ? "📁" : 
+             isPythonFile ? "🐍" :
+             "📄"}
           </span>
-          <span className="tree-label">{node.name}</span>
+          <span className="tree-label" title={hasError ? node.errorMessage : undefined}>
+            {node.name}
+          </span>
         </div>
+        
+        {/* Render children for directories (sorted alphabetically) */}
         {node.type === "directory" && isExpanded && node.children && (
           <div className="tree-children">
-            {node.children.map((child) => renderNode(child, depth + 1))}
+            {[...node.children].sort((a, b) => 
+              a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+            ).map((child) => renderNode(child, depth + 1))}
+          </div>
+        )}
+        
+        {/* Render functions for expanded Python files (sorted alphabetically) */}
+        {isPythonFile && isExpanded && hasFunctions && node.functions && (
+          <div className="tree-children">
+            {[...node.functions].sort((a: any, b: any) => 
+              a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+            ).map((func: any, index: number) => (
+              <div key={`${node.path}-func-${index}`} style={{paddingLeft: `${(depth + 1) * 16}px`}}>
+                <div
+                  className="tree-node"
+                  style={{cursor: "pointer"}}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onFileClick?.(func);
+                  }}
+                >
+                  <span className="tree-expand-icon" style={{visibility: "hidden"}}>
+                    ▶
+                  </span>
+                  <span className="tree-icon">
+                    {func.nodeType === "class" ? "📦" : "🔧"}
+                  </span>
+                  <span className="tree-label">{func.name}</span>
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </div>

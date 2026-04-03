@@ -82,8 +82,8 @@ def get_file_tree(
         if include_files:
             for file_path in sorted(path.iterdir()):
                 if file_path.is_file():
-                    # Skip hidden files
-                    if file_path.name.startswith('.'):
+                    # Skip hidden files and files starting with "_"
+                    if file_path.name.startswith('.') or file_path.stem.startswith('_'):
                         continue
                     
                     # Filter by extension if provided
@@ -92,7 +92,7 @@ def get_file_tree(
                             continue
                     
                     item = {
-                        "name": file_path.name,
+                        "name": file_path.stem,
                         "path": str(file_path),
                         "type": "file",
                         "extension": file_path.suffix
@@ -530,3 +530,123 @@ def ungroup_node(graph: Graph, node_label: str) -> None:
         Label of the group node to ungroup
     """
     graph.ungroup_node(node_label)
+
+
+def list_module_functions(
+    file_path: str | pathlib.Path,
+    nodes_path: str | pathlib.Path | None = None
+) -> List[Dict[str, Any]]:
+    """
+    Parse a Python file and return decorated function/class info for node library.
+    
+    Uses AST to find functions and classes decorated with node decorators.
+    
+    Parameters
+    ----------
+    file_path : str or pathlib.Path
+        Path to the Python file to parse
+    nodes_path : str or pathlib.Path, optional
+        Base path for the nodes library (e.g., pyiron_nodes directory).
+        Used to build the relative import path.
+        
+    Returns
+    -------
+    list of dict
+        List of function/class metadata with keys:
+        - name: function/class name
+        - type: "function" or "class"
+        - decorator: decorator name found
+        - import_path: full import path (module.function_name)
+        - error: error message if parsing failed
+    """
+    import ast
+    
+    file_path = pathlib.Path(file_path)
+    decorators = (
+        "as_function_node",
+        "as_macro_node",
+        "as_inp_dataclass_node",
+        "as_out_dataclass_node",
+    )
+    
+    # Try to parse the file
+    try:
+        with open(file_path, 'r', encoding='utf-8') as f:
+            source = f.read()
+        tree = ast.parse(source)
+    except SyntaxError as e:
+        return [{
+            "name": file_path.stem,
+            "type": "error",
+            "decorator": None,
+            "import_path": None,
+            "error": f"Syntax error: {e}"
+        }]
+    except Exception as e:
+        return [{
+            "name": file_path.stem,
+            "type": "error",
+            "decorator": None,
+            "import_path": None,
+            "error": str(e)
+        }]
+    
+    result = []
+    
+    # Helper: get relative path from last occurrence of a directory name
+    def get_rel_path_for_last_occurrence(path: pathlib.Path, relpath_start: str) -> pathlib.Path:
+        """Return the relative path from the last occurrence of relpath_start in path."""
+        if relpath_start in path.parts:
+            reversed_parts = path.parts[::-1]
+            last_occurrence = len(path.parts) - 1 - reversed_parts.index(relpath_start)
+            rel_path = pathlib.Path(*path.parts[last_occurrence:])
+            return rel_path.with_suffix("")
+        return path.parent / path.stem  # Fallback: return parent/stem
+    
+    # Build the base import path
+    # Try to find pyiron_nodes or core in the path to build the relative import
+    import_base = None
+    if nodes_path:
+        nodes_path = pathlib.Path(nodes_path)
+        if nodes_path.name in file_path.parts:
+            # Use the nodes_path name (e.g., "pyiron_nodes" or "src")
+            import_base = nodes_path.name
+    else:
+        # Try common base names
+        for base_name in ["pyiron_nodes", "core", "src"]:
+            if base_name in file_path.parts:
+                import_base = base_name
+                break
+    
+    # Walk the AST to find decorated functions/classes
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            # Check decorators
+            for deco in node.decorator_list:
+                decorator_name = None
+                
+                # Handle @decorator and @decorator() forms
+                if isinstance(deco, ast.Call) and hasattr(deco.func, 'id'):
+                    decorator_name = deco.func.id
+                elif hasattr(deco, 'id'):
+                    decorator_name = deco.id
+                
+                if decorator_name in decorators:
+                    # Build import path
+                    if import_base:
+                        rel = get_rel_path_for_last_occurrence(file_path, import_base) / node.name
+                        import_path = str(rel).replace("/", ".")
+                    else:
+                        # Fallback: use just module name
+                        import_path = f"{file_path.stem}.{node.name}"
+                    
+                    result.append({
+                        "name": node.name,
+                        "type": "class" if isinstance(node, ast.ClassDef) else "function",
+                        "decorator": decorator_name,
+                        "import_path": import_path,
+                        "error": None
+                    })
+                    break  # Only count the first matching decorator
+    
+    return result

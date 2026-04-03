@@ -1,363 +1,404 @@
-import React, {
-  useCallback,
-  useState,
-  createContext,
-  useEffect,
-  useRef
-} from "react";
-import { createRender, useModel } from "@anywidget/react";
-import { getLayoutedNodes } from "./useElkLayout";
-import {
-  ReactFlow,
-  Controls,
-  ControlButton,
-  MiniMap,
-  Background,
-  applyEdgeChanges,
-  applyNodeChanges,
-  addEdge,
-  Panel,
-  Node,
-  Edge,
-  OnNodesChange,
-  OnEdgesChange,
-  OnConnect,
-  Connection,
-} from "@xyflow/react";
-
 import "@xyflow/react/dist/style.css";
-import {
-  SymbolIcon,
-  UploadIcon,
-  DownloadIcon,
-  Cross1Icon,
-  GroupIcon,
-  CodeIcon,
-} from "@radix-ui/react-icons";
 
-// import TextUpdaterNode from "./TextUpdaterNode.jsx";
-import CustomNode from "./CustomNode.tsx";
+import React          from "react";
+import { createRoot } from "react-dom/client";
+import type { AnyModel } from "@anywidget/types";
 
-import "./text-updater-node.css";
+import App             from "./App";
+import { WidgetModel } from "./types";
 
-export type UpdateDataFn = (
-  nodeLabel: string,
-  handleIndex: number,
-  newValue: unknown
-) => void;
-export const UpdateDataContext = createContext<UpdateDataFn | null>(null);
+// ---------------------------------------------------------------------------
+// PersistentDebugLog
+// Plain DOM element — lives outside React so it survives error boundary
+// crashes. Height is controlled externally by the drag logic in render().
+// ---------------------------------------------------------------------------
+export class PersistentDebugLog {
+  readonly el:      HTMLDivElement;
+  readonly showBtn: HTMLButtonElement;
+  private listEl:   HTMLDivElement;
+  private model:    WidgetModel;
+  private entries:  { ts: string; level: string; msg: string }[] = [];
+  private _visible  = true;
 
-const COMMAND_PREFIXES = {
-  CHANGE_NODE_VALUE: "change_node_value",
-  SELECTED_NODES: "selected_nodes",
-  ADD_EDGE: "add_edge",
-  DELETE_NODE: "delete_node",
-  DELETE_EDGE: "delete_edge",
-  REFRESH_GRAPH_VIEW: "refreshGraphView",
-  SAVE_FLOW: "saveFlow",
-  RESTORE_FLOW: "restoreFlow",
-  CLEAR_FLOW: "clearFlow",
-  GROUP_NODES: "groupSelectedNodes",
-  RENAME_WORKFLOW: "renameWorkflow",
-  SAVE_WORKFLOW_NAME: "saveWorkflowName",
-  RENAME_NODE: "renameNode",
-  CONVERT_TO_CODE: "convert_to_code",
-};
+  constructor(model: WidgetModel) {
+    this.model = model;
 
-const rfStyle = { backgroundColor: "#dce1ea" };
-
-const render = createRender(() => {
-  const model = useModel();
-
-  const [nodes, setNodes] = useState<Node[]>([]);
-  const [edges, setEdges] = useState<Edge[]>([]);
-  const [selectedNodes, setSelectedNodes] = useState<Node[]>([]);
-
-  const flowWrapperRef = useRef<HTMLDivElement>(null);
-
-  const nodeTypes = { customNode: CustomNode };
-
-  const sendCommand = useCallback(
-    (command: string, payload: string = "__global__") => {
-      const timestamp = Date.now();
-      console.log(`[SEND COMMAND] ${command}: ${payload} - ${timestamp}`);
-      model.set("commands", `${command}: ${payload} - ${timestamp}`);
-      model.save_changes();
-    },
-    [model]
-  );
-
-  const updateData: UpdateDataFn = useCallback(
-    (nodeLabel, handleIndex, newValue) => {
-      const var_data = { label: nodeLabel, handle: handleIndex, value: newValue };
-      sendCommand(COMMAND_PREFIXES.CHANGE_NODE_VALUE, JSON.stringify(var_data));
-      setNodes((prevNodes) =>
-        prevNodes.map((node) => {
-          if (node.id !== nodeLabel) return node;
-          const updatedTargetValues = [...(node.data.target_values as unknown[])];
-          updatedTargetValues[handleIndex] = newValue;
-          return { ...node, data: { ...node.data, target_values: updatedTargetValues } };
-        })
-      );
-    },
-    [sendCommand]
-  );
-
-  useEffect(() => {
-    const onNodesChangeFromModel = () => {
-      try {
-        setNodes(JSON.parse(model.get("nodes")) as Node[]);
-      } catch {
-        console.error("Failed to parse nodes from model.");
-      }
-    };
-
-    const onEdgesChangeFromModel = () => {
-      try {
-        setEdges(JSON.parse(model.get("edges")) as Edge[]);
-      } catch {
-        console.error("Failed to parse edges from model.");
-      }
-    };
-
-    const onMyDataChange = () => {
-      try {
-        const data = JSON.parse(model.get("mydata")) as {
-          nodes: Node[];
-          edges: Edge[];
-          graph: any;
-        };
-        getLayoutedNodes(data.nodes, data.edges, data.graph).then((layoutedNodes) => {
-          setNodes(layoutedNodes);
-          setEdges(data.edges);
-        });
-      } catch {
-        console.error("Failed to parse mydata from model.");
-      }
-    };
-
-    model.on("change:nodes", onNodesChangeFromModel);
-    model.on("change:edges", onEdgesChangeFromModel);
-    model.on("change:mydata", onMyDataChange);
-
-    return () => {
-      model.off("change:nodes", onNodesChangeFromModel);
-      model.off("change:edges", onEdgesChangeFromModel);
-      model.off("change:mydata", onMyDataChange);
-    };
-  }, [model]);
-
-  const onNodesChangeHandler: OnNodesChange = useCallback(
-    (changes) => {
-      console.log("[onNodesChange] changes:", changes);
-      setNodes((nds) => {
-        const updatedNodes = applyNodeChanges(changes, nds);
-        const currentlySelectedNodes = updatedNodes.filter((node) => node.selected);
-        setSelectedNodes(currentlySelectedNodes);
-        sendCommand(
-          COMMAND_PREFIXES.SELECTED_NODES,
-          currentlySelectedNodes.map((node) => node.id).join(",")
-        );
-        model.set("nodes", JSON.stringify(updatedNodes));
-        model.save_changes();
-        return updatedNodes;
-      });
-    },
-    [model, sendCommand]
-  );
-
-  const onEdgesChangeHandler: OnEdgesChange = useCallback(
-    (changes) => {
-      console.log("[onEdgesChange] changes:", changes);
-      setEdges((eds) => {
-        const updatedEdges = applyEdgeChanges(changes, eds);
-        model.set("edges", JSON.stringify(updatedEdges));
-        model.save_changes();
-        return updatedEdges;
-      });
-    },
-    [model]
-  );
-
-  const onConnectHandler: OnConnect = useCallback(
-    (params: Connection) => {
-      console.log("[onConnect] params:", params);
-      setEdges((eds) => {
-        const newEdges = addEdge(params, eds);
-        model.set("edges", JSON.stringify(newEdges));
-        sendCommand(
-          COMMAND_PREFIXES.ADD_EDGE,
-          `${params.source}/${params.sourceHandle} > ${params.target}/${params.targetHandle}`
-        );
-        return newEdges;
-      });
-    },
-    [model, sendCommand]
-  );
-
-  /**
-   * NOTE: Custom node deletion handling
-   *
-   * We intercept DELETE/BACKSPACE at the keyboard level instead of relying on
-   * React Flow's built‑in node deletion events. This is because in React Flow's 
-   * default deletion sequence, when a node is deleted it first triggers
-   * `onEdgesDelete` for all connected edges, and only afterwards calls
-   * `onNodesDelete`. This means that in a controlled ReactFlow setup,
-   * the backend would always receive `delete_edge` commands before (or even 
-   * without) the intended `delete_node` command.
-   *
-   * In our application, the backend automatically deletes connected edges when 
-   * a node is removed, so sending `delete_edge` for these cases is redundant 
-   * and can cause unwanted side effects.
-   *
-   * By overriding the default deletion flow:
-   *  - We detect and handle DELETE/BACKSPACE presses ourselves.
-   *  - We send **only** the `delete_node` command to the backend.
-   *  - We manually remove the node and any connected edges from local state
-   *    without triggering `onEdgesDelete`.
-   *  - `onEdgesDelete` remains available only for manual, user‑initiated edge deletions.
-   *
-   * This ensures consistent backend commands, avoids duplicate deletions,
-   * and prevents race‑conditions from React Flow's internal event order.
-   */
-
-  // Intercept Delete/Backspace for node deletion
-  const handleKeyDown = useCallback((event: KeyboardEvent) => {
-    // Ignore key events from input fields, textareas, or other editable elements
-    const target = event.target as HTMLElement;
-    const isEditable =
-      target.tagName === 'INPUT' ||
-      target.tagName === 'TEXTAREA' ||
-      target.isContentEditable;
-
-    if (isEditable) {
-      return; // let the browser handle deletion normally
-    }
-
-    // Continue only for Delete/Backspace keys when nodes are selected
-    if (!(event.key === "Delete" || event.key === "Backspace")) return;
-    if (selectedNodes.length === 0) return;
-
-    event.preventDefault();
-    console.log("[handleKeyDown] Deleting selected nodes:", selectedNodes);
-
-    selectedNodes.forEach((node) => {
-      sendCommand(COMMAND_PREFIXES.DELETE_NODE, node.id);
+    // ── Always-visible toggle button ──────────────────────────────
+    this.showBtn = document.createElement("button");
+    Object.assign(this.showBtn.style, {
+      width:      "100%",
+      padding:    "3px 10px",
+      background: "rgba(15,17,23,0.95)",
+      border:     "none",
+      borderTop:  "1px solid rgba(99,102,241,0.3)",
+      color:      "#818cf8",
+      fontFamily: "monospace",
+      fontSize:   "11px",
+      cursor:     "pointer",
+      textAlign:  "left",
+      flexShrink: "0",
+      boxSizing:  "border-box",
+    });
+    this._updateBtnLabel();
+    this.showBtn.addEventListener("click", () => {
+      if (this._visible) this.hide();
+      else               this.show();
     });
 
-    // Remove from local state
-    setNodes((nds) => nds.filter((n) => !selectedNodes.some((sel) => sel.id === n.id)));
-    // Remove connected edges locally
-    setEdges((eds) =>
-      eds.filter((e) => !selectedNodes.some((sel) => sel.id === e.source || sel.id === e.target))
-    );
-  }, [selectedNodes, sendCommand]);
+    // ── Panel container ───────────────────────────────────────────
+    this.el = document.createElement("div");
+    Object.assign(this.el.style, {
+      width:         "100%",
+      background:    "rgba(10,12,20,0.97)",
+      fontFamily:    "monospace",
+      fontSize:      "11px",
+      display:       "flex",
+      flexDirection: "column",
+      flexShrink:    "0",
+      boxSizing:     "border-box",
+      overflow:      "hidden",
+    });
 
-  useEffect(() => {
-    const wrapper = flowWrapperRef.current;
-    if (wrapper) {
-      wrapper.addEventListener("keydown", handleKeyDown);
-    }
-    return () => {
-      if (wrapper) {
-        wrapper.removeEventListener("keydown", handleKeyDown);
+    // ── Header ────────────────────────────────────────────────────
+    const header = document.createElement("div");
+    Object.assign(header.style, {
+      display:        "flex",
+      justifyContent: "space-between",
+      alignItems:     "center",
+      padding:        "3px 10px",
+      background:     "rgba(99,102,241,0.15)",
+      borderBottom:   "1px solid rgba(99,102,241,0.3)",
+      flexShrink:     "0",
+    });
+    const title = document.createElement("span");
+    title.style.color      = "#818cf8";
+    title.style.fontWeight = "600";
+    title.textContent      = "🔍 PyironFlow debug log";
+    header.appendChild(title);
+
+    const btnRow = document.createElement("div");
+    btnRow.style.display = "flex";
+    btnRow.style.gap     = "6px";
+    btnRow.append(
+      this._makeBtn("Clear", () => {
+        this.entries = [];
+        this.listEl.innerHTML = "";
+      }),
+      this._makeBtn("Copy", () => {
+        const text = this.entries
+          .map((e) => `[${e.ts}] ${e.level} ${e.msg}`)
+          .join("\n");
+        navigator.clipboard.writeText(text).catch(() => {});
+      }),
+      this._makeBtn("Hide", () => this.hide()),
+    );
+    header.appendChild(btnRow);
+
+    // ── Log list ──────────────────────────────────────────────────
+    this.listEl = document.createElement("div");
+    Object.assign(this.listEl.style, {
+      overflowY: "auto",
+      flex:      "1",
+      padding:   "4px 0",
+      minHeight: "0",
+    });
+
+    this.el.append(header, this.listEl);
+  }
+
+  private _makeBtn(label: string, onClick: () => void): HTMLButtonElement {
+    const b = document.createElement("button");
+    b.textContent = label;
+    Object.assign(b.style, {
+      padding:      "2px 8px",
+      background:   "rgba(99,102,241,0.2)",
+      border:       "1px solid rgba(99,102,241,0.4)",
+      borderRadius: "4px",
+      color:        "#818cf8",
+      cursor:       "pointer",
+      fontSize:     "10px",
+    });
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  private _updateBtnLabel() {
+    this.showBtn.textContent =
+      this._visible ? "🔍 Debug log  ▼" : "🔍 Debug log  ▶";
+  }
+
+  log(level: "info" | "warn" | "error", msg: string) {
+    const ts = new Date().toISOString().split("T")[1].slice(0, 12);
+    this.entries.push({ ts, level, msg });
+
+    const row = document.createElement("div");
+    row.style.padding = "1px 10px";
+    row.innerHTML =
+      `<span style="color:#4b5268;margin-right:6px">${ts}</span>` +
+      `<span style="color:${
+        level === "error" ? "#f87171" :
+        level === "warn"  ? "#fbbf24" : "#6366f1"
+      };margin-right:4px">[${level.toUpperCase()}]</span>` +
+      `<span style="color:${
+        level === "error" ? "#f87171" :
+        level === "warn"  ? "#fbbf24" : "#a3e635"
+      }">${this._esc(msg)}</span>`;
+    this.listEl.appendChild(row);
+    this.listEl.scrollTop = this.listEl.scrollHeight;
+
+    this._pushToModel(level, msg);
+
+    if      (level === "error") console.error("[PyironFlow]", msg);
+    else if (level === "warn")  console.warn("[PyironFlow]",  msg);
+    else                        console.log("[PyironFlow]",   msg);
+  }
+
+  show() {
+    this._visible         = true;
+    this.el.style.display = "flex";
+    this._updateBtnLabel();
+  }
+
+  hide() {
+    this._visible         = false;
+    this.el.style.display = "none";
+    this._updateBtnLabel();
+  }
+
+  setHeight(px: number) {
+    this.el.style.height = `${px}px`;
+  }
+
+  private _pushToModel(level: string, msg: string) {
+    try {
+      const existing = JSON.parse(
+        this.model.get("log_data") || "[]"
+      ) as unknown[];
+      existing.push({
+        timestamp: new Date().toISOString(),
+        level:     level === "warn" ? "warning" : level,
+        message:   msg,
+      });
+      this.model.set("log_data", JSON.stringify(existing));
+      this.model.save_changes();
+    } catch { /* ignore */ }
+  }
+
+  private _esc(s: string): string {
+    return s
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Error boundary
+// ---------------------------------------------------------------------------
+interface EBState { hasError: boolean; error: string; }
+
+class ErrorBoundary extends React.Component<
+  React.PropsWithChildren<{ dbg: PersistentDebugLog }>,
+  EBState
+> {
+  constructor(props: React.PropsWithChildren<{ dbg: PersistentDebugLog }>) {
+    super(props);
+    this.state = { hasError: false, error: "" };
+  }
+  static getDerivedStateFromError(err: unknown): EBState {
+    return { hasError: true, error: err instanceof Error ? err.message : String(err) };
+  }
+  componentDidCatch(err: unknown, info: React.ErrorInfo) {
+    const msg   = err instanceof Error ? err.message : String(err);
+    const stack = err instanceof Error ? (err.stack ?? "") : "";
+    const comp  = info.componentStack ?? "";
+    this.props.dbg.log("error", `Render error: ${msg}`);
+    this.props.dbg.log("error",
+      `JS stack: ${stack.split("\n").slice(0, 6).join(" | ")}`);
+    this.props.dbg.log("error",
+      `Component: ${comp.trim().split("\n").slice(0, 5).join(" | ")}`);
+    this.props.dbg.show();
+  }
+  render() {
+    if (!this.state.hasError) return this.props.children;
+    return (
+      <div style={{
+        padding: "16px", background: "#1a1d27", color: "#f87171",
+        fontFamily: "monospace", fontSize: "12px",
+        borderRadius: "6px", margin: "8px",
+        border: "1px solid rgba(248,113,113,0.3)",
+      }}>
+        <strong style={{ fontSize: "13px" }}>⚠ PyironFlow render error</strong>
+        <div style={{ color: "#fca5a5", margin: "8px 0" }}>{this.state.error}</div>
+        <div style={{
+          color: "#8b92a5", fontSize: "11px",
+          fontFamily: "sans-serif", marginBottom: "10px",
+        }}>
+          See the debug log panel below for the full stack trace.
+        </div>
+        <button
+          onClick={() => this.setState({ hasError: false, error: "" })}
+          style={{
+            padding: "5px 14px", background: "rgba(99,102,241,0.2)",
+            border: "1px solid rgba(99,102,241,0.4)", borderRadius: "6px",
+            color: "#818cf8", cursor: "pointer", fontSize: "12px",
+          }}
+        >Retry</button>
+      </div>
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// render() — anywidget entry point
+// ---------------------------------------------------------------------------
+export function render({
+  model,
+  el,
+}: {
+  model: AnyModel;
+  el:    HTMLElement;
+}) {
+  const typedModel = model as unknown as WidgetModel;
+  const dbg        = new PersistentDebugLog(typedModel);
+
+  // ── Layout constants ───────────────────────────────────────────────
+  const APP_HEIGHT_MIN   = 200;
+  const APP_HEIGHT_INIT  = 600;
+  const DEBUG_HEIGHT_MIN = 60;
+  const DEBUG_HEIGHT_INIT = 200;
+  const TOGGLE_BTN_H     = 22;  // height of the show/hide toggle button
+  const DRAG_HANDLE_H    = 5;   // height of the drag strip
+
+  // ── Heights (mutable, shared between DOM elements) ─────────────────
+  let appHeight   = APP_HEIGHT_INIT;
+  let debugHeight = DEBUG_HEIGHT_INIT;
+
+  // ── Host element — flex column ─────────────────────────────────────
+  Object.assign(el.style, {
+    display:       "flex",
+    flexDirection: "column",
+    width:         "100%",
+    boxSizing:     "border-box",
+  });
+
+  // ── App container ──────────────────────────────────────────────────
+  const appContainer = document.createElement("div");
+  Object.assign(appContainer.style, {
+    width:      "100%",
+    height:     `${appHeight}px`,
+    overflow:   "hidden",
+    display:    "block",
+    boxSizing:  "border-box",
+    flexShrink: "0",
+  });
+
+  // ── Drag handle between app and debug log ──────────────────────────
+  const dragHandle = document.createElement("div");
+  Object.assign(dragHandle.style, {
+    width:      "100%",
+    height:     `${DRAG_HANDLE_H}px`,
+    background: "rgba(99,102,241,0.35)",
+    cursor:     "ns-resize",
+    flexShrink: "0",
+    transition: "background 0.15s",
+  });
+  dragHandle.title = "Drag to resize app / debug split";
+
+  dragHandle.addEventListener("mouseenter", () => {
+    dragHandle.style.background = "rgba(99,102,241,0.65)";
+  });
+  dragHandle.addEventListener("mouseleave", () => {
+    dragHandle.style.background = "rgba(99,102,241,0.35)";
+  });
+
+  // ── Drag logic ─────────────────────────────────────────────────────
+  dragHandle.addEventListener("mousedown", (e: MouseEvent) => {
+    e.preventDefault();
+    const startY          = e.clientY;
+    const startAppHeight  = appHeight;
+    const startDbgHeight  = debugHeight;
+    document.body.style.userSelect = "none";
+    document.body.style.cursor     = "ns-resize";
+
+    const onMove = (ev: MouseEvent) => {
+      const delta    = ev.clientY - startY;
+      // Moving handle DOWN: app gets taller, debug gets shorter
+      // Moving handle UP:   app gets shorter, debug gets taller
+      const newApp   = Math.max(APP_HEIGHT_MIN,   startAppHeight  + delta);
+      const newDebug = Math.max(DEBUG_HEIGHT_MIN, startDbgHeight  - delta);
+      appHeight      = newApp;
+      debugHeight    = newDebug;
+      appContainer.style.height = `${newApp}px`;
+      // Only update debug height if visible
+      if (dbg["_visible"]) {
+        dbg.setHeight(newDebug);
       }
     };
-  }, [handleKeyDown]);
 
-  const onEdgesDelete = useCallback(
-    (deleted: Edge[]) => {
-      // These are only manual edge deletions now
-      console.log("[onEdgesDelete] manual edge deletion:", deleted);
-      deleted.forEach((edge) => {
-        sendCommand(
-          COMMAND_PREFIXES.DELETE_EDGE,
-          `${edge.source}/${edge.sourceHandle} > ${edge.target}/${edge.targetHandle}`
-        );
-      });
-    },
-    [sendCommand]
-  );
+    const onUp = () => {
+      document.body.style.userSelect = "";
+      document.body.style.cursor     = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup",   onUp);
+    };
 
-  const workflowCommands = {
-    refreshGraphView: () => sendCommand(COMMAND_PREFIXES.REFRESH_GRAPH_VIEW),
-    saveFlow: () => sendCommand(COMMAND_PREFIXES.SAVE_FLOW),
-    restoreFlow: () => sendCommand(COMMAND_PREFIXES.RESTORE_FLOW),
-    clearFlow: () => sendCommand(COMMAND_PREFIXES.CLEAR_FLOW),
-    groupNodes: () => sendCommand(COMMAND_PREFIXES.GROUP_NODES),
-    renameWorkflow: () => sendCommand(COMMAND_PREFIXES.RENAME_WORKFLOW),
-    saveWorkflowName: (name: string) => {
-      if (name.trim()) {
-        sendCommand(COMMAND_PREFIXES.SAVE_WORKFLOW_NAME, name.trim());
-      }
-    },
-    convertToCode: () => sendCommand(COMMAND_PREFIXES.CONVERT_TO_CODE),
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup",   onUp);
+  });
+
+  // Initialise debug log height
+  dbg.setHeight(DEBUG_HEIGHT_INIT);
+
+  // Stack: app → drag handle → toggle button → debug panel
+  el.appendChild(appContainer);
+  el.appendChild(dragHandle);
+  el.appendChild(dbg.showBtn);
+  el.appendChild(dbg.el);
+
+  // Initialise button state
+  dbg.show();
+
+  // ── Global error handlers ──────────────────────────────────────────
+  const onError = (e: ErrorEvent) => {
+    dbg.log("error", `window.onerror: ${e.message} @ ${e.filename}:${e.lineno}`);
+    dbg.show();
   };
+  const onUnhandled = (e: PromiseRejectionEvent) => {
+    const msg = e.reason instanceof Error ? e.reason.message : String(e.reason);
+    dbg.log("error", `Unhandled rejection: ${msg}`);
+    dbg.show();
+  };
+  window.addEventListener("error",              onError);
+  window.addEventListener("unhandledrejection", onUnhandled);
 
-  return (
-    <div
-      ref={flowWrapperRef}
-      tabIndex={0} // Ensure div can receive key events
-      style={{ position: "relative", height: "800px", width: "100%" }}
-    >
-      <UpdateDataContext.Provider value={updateData}>
-        <ReactFlow
-          nodes={nodes}
-          edges={edges.map((edge) => ({
-            ...edge,
-            style: { stroke: "black", strokeWidth: 1 },
-          }))}
-          onNodesChange={onNodesChangeHandler}
-          onEdgesChange={onEdgesChangeHandler}
-          onConnect={onConnectHandler}
-          onEdgesDelete={onEdgesDelete} // only manual edges now
-          nodeTypes={nodeTypes}
-          fitView
-          style={rfStyle}
-        >
-          <Background variant="dots" gap={12} size={1} />
-          <MiniMap />
-          <Controls orientation="horizontal" position="top-left">
-            <ControlButton
-              onClick={workflowCommands.refreshGraphView}
-              title="Refresh Graph View"
-            >
-              <SymbolIcon />
-            </ControlButton>
-            <ControlButton onClick={workflowCommands.saveFlow} title="Save Flow">
-              <UploadIcon />
-            </ControlButton>
-            <ControlButton onClick={workflowCommands.restoreFlow} title="Restore Flow">
-              <DownloadIcon />
-            </ControlButton>
-            <ControlButton onClick={workflowCommands.clearFlow} title="Delete Workflow">
-              <Cross1Icon />
-            </ControlButton>
-            <ControlButton onClick={workflowCommands.groupNodes} title="Group Nodes">
-              <GroupIcon />
-            </ControlButton>
-            <ControlButton onClick={workflowCommands.convertToCode} title="Convert to Code">
-              <CodeIcon />
-            </ControlButton>
-          </Controls>
-          <Panel position="top-right">
-            <input
-              type="text"
-              placeholder="Enter workflow name"
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  workflowCommands.saveWorkflowName(
-                    (e.target as HTMLInputElement).value
-                  );
-                  (e.target as HTMLInputElement).value = "";
-                }
-              }}
-            />
-          </Panel>
-        </ReactFlow>
-      </UpdateDataContext.Provider>
-    </div>
-  );
-});
+  dbg.log("info", "widget.tsx render() called");
+  dbg.log("info", `host el: ${el.tagName} ${el.className || "(no class)"}`);
 
-export default {render};
+  // ── Mount React ────────────────────────────────────────────────────
+  const root = createRoot(appContainer);
+  dbg.log("info", "Creating React root…");
+  try {
+    root.render(
+      <React.StrictMode>
+        <ErrorBoundary dbg={dbg}>
+          <App model={typedModel} dbg={dbg} />
+        </ErrorBoundary>
+      </React.StrictMode>
+    );
+    dbg.log("info", "root.render() called successfully");
+  } catch (e) {
+    dbg.log("error", `root.render() threw: ${e}`);
+    dbg.show();
+  }
+
+  // ── Cleanup ────────────────────────────────────────────────────────
+  return () => {
+    window.removeEventListener("error",              onError);
+    window.removeEventListener("unhandledrejection", onUnhandled);
+    root.unmount();
+    dbg.el.remove();
+    dbg.showBtn.remove();
+    dragHandle.remove();
+  };
+}
