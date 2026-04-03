@@ -40,3 +40,20 @@ class ReactFlowWidget(anywidget.AnyWidget):
         sync=True
     )  # dictionary containing nodes, edges, and graph
     commands = traitlets.Unicode("[]").tag(sync=True)
+    
+    # New traitlets for JavaScript UI components (Phase 0: placeholders, gradually populated)
+    tree_data = traitlets.Unicode("[]").tag(
+        sync=True
+    )  # JSON tree structure for file browser
+    output_data = traitlets.Unicode("").tag(
+        sync=True
+    )  # Text output from node execution
+    log_data = traitlets.Unicode("[]").tag(
+        sync=True
+    )  # JSON array of log entries
+    ai_data = traitlets.Unicode("[]").tag(
+        sync=True
+    )  # JSON array of AI chat messages
+    available_nodes = traitlets.Unicode("[]").tag(
+        sync=True
+    )  # JSON array of available node library items

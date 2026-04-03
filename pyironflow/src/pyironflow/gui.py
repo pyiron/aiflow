@@ -17,6 +17,7 @@ from IPython.display import display
 
 from pyironflow.reactflow import ReactFlowWidget
 from pyironflow.treeview import TreeView
+from pyironflow import backend_api
 
 
 import inspect
