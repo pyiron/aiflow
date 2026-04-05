@@ -314,24 +314,45 @@ const GLOBAL_CSS = `
 // Normalisation
 // ---------------------------------------------------------------------------
 function normaliseNodes(nodes: Node[]): Node[] {
+  // First pass: build a set of group ids so we can identify them
+  const groupIds = new Set(
+    (nodes ?? [])
+      .filter((n) => n.parentId)
+      .map((n) => n.parentId as string)
+  );
+
   return (nodes ?? []).map((n) => {
+    const isGroup = groupIds.has(n.id);
+
     const sw = (n.style as Record<string, unknown>)?.width;
     const sh = (n.style as Record<string, unknown>)?.height;
+
+    const width =
+      typeof n.width === "number" ? n.width
+      : typeof sw === "number" ? sw
+      : 280;
+
+    // ✅ For group nodes, do NOT trust the Python-provided height (it is
+    //    always 50 — a placeholder). Set it to 0 so computeGroupSize in
+    //    the ELK helper takes over and computes the real value from children.
+    const height = isGroup
+      ? 0
+      : typeof n.height === "number" ? n.height
+        : typeof sh === "number" ? sh
+        : 100;
+
     return {
       ...n,
       position: n.position ?? { x: 0, y: 0 },
-      width:
-        typeof n.width === "number"
-          ? n.width
-          : typeof sw === "number"
-            ? sw
-            : 280,
-      height:
-        typeof n.height === "number"
-          ? n.height
-          : typeof sh === "number"
-            ? sh
-            : 100,
+      width,
+      height,
+      style: {
+        ...n.style,
+        width,
+        // ✅ Same: do not write the wrong Python height into style for groups.
+        //    React Flow will receive the correct height from ELK output.
+        height: isGroup ? undefined : height,
+      },
     };
   });
 }
@@ -604,16 +625,20 @@ export default function App({ model, dbg }: AppProps) {
       const safeNodes = normaliseNodes(rawNodes);
       const safeEdges = normaliseEdges(rawEdges);
       dbg.log("info", "Calling ELK…");
-      getLayoutedNodes(safeNodes, safeEdges)
+      getLayoutedNodes(safeNodes, safeEdges, dbg)
         .then((layouted) => {
           if (!mountedRef.current) return;
-          dbg.log(
-            "info",
-            `ELK done: ${layouted.length} nodes` +
-              (layouted[0]
-                ? ` — first pos=${JSON.stringify(layouted[0].position)}`
-                : ""),
-          );
+          dbg.log("info", `ELK done: ${layouted.length} nodes`);
+          layouted.forEach((node, i) => {
+            const name = node.data?.label ?? node.id ?? "(unnamed)";
+            const pos = node.position ?? { x: 0, y: 0 };
+            const width = node.width ?? 0;
+            const height = node.height ?? 0;
+            dbg.log(
+              "info",
+              `  Node[${i}]: name="${name}" pos=(${pos.x}, ${pos.y}) size=${width}x${height}`,
+            );
+          });
           setNodes(layouted);
           setEdges(safeEdges);
         })
@@ -930,7 +955,7 @@ export default function App({ model, dbg }: AppProps) {
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
       dbg.log("info", `Tree click: ${node.type} | ${node.name}`);
-      
+
       if (node.type === "function") {
         // Function node clicked - add to graph using importPath
         // Use the node name (function name) as the label

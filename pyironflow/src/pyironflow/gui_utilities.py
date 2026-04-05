@@ -84,7 +84,9 @@ def _is_primitive_type(type_str: str) -> bool:
     primitive_types = {"str", "int", "float", "bool"}
     if type_str.lower() in primitive_types:
         return True
-    bracket_match = re.search(r"(?:Optional|Union)\[([^\]]+)\]", type_str, re.IGNORECASE)
+    bracket_match = re.search(
+        r"(?:Optional|Union)\[([^\]]+)\]", type_str, re.IGNORECASE
+    )
     pipe_match = re.split(r"\s*\|\s*", type_str)
     types_to_check = []
     if bracket_match:
@@ -205,14 +207,13 @@ def _get_node_height(node: Node) -> int:
 
 
 def _nodes_to_gui(graph: Graph, remove_none=True):
-    node_width = 280
-    rows = []
-    sorted_nodes = graph.topological_sort()
-
     try:
         from core import GroupNode as _GN
-    except Exception:
+    except ImportError:
         _GN = None
+
+    node_width = 280
+    sorted_nodes = graph.topological_sort()
 
     if _GN is not None:
         ordered, visited = [], set()
@@ -230,28 +231,19 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             _add(n)
         sorted_nodes = ordered
 
-    if _GN is not None:
         existing = {n.label for n in sorted_nodes}
-        extras = []
         for grp in graph.nodes.values():
             if isinstance(grp, _GN) and getattr(grp, "expanded", False):
-                extras.extend(
-                    n for n in grp.subgraph.nodes.values() if n.label not in existing
-                )
-        sorted_nodes = list(sorted_nodes) + extras
+                for node in grp.subgraph.nodes.values():
+                    if node.label not in existing:
+                        sorted_nodes.append(node)
 
-    collapsed = set()
-    if _GN is not None:
-        for grp in graph.nodes.values():
-            if isinstance(grp, _GN) and not getattr(grp, "expanded", False):
-                collapsed.update(grp.subgraph.nodes.keys())
-
-    sorted_nodes = [n for n in sorted_nodes if n.label not in collapsed]
     max_x = max(
         (getattr(v, "position", {}).get("x", 0) for v in sorted_nodes),
         default=0,
     )
 
+    rows = []
     for i, node in enumerate(sorted_nodes):
         if (
             _GN
@@ -259,13 +251,13 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             and not getattr(node.parent, "expanded", False)
         ):
             continue
+
         k = node.label
         pos_x = i * (node_width + 20)
         if hasattr(graph, "_new_nodes") and k in graph._new_nodes:
             pos_x = max_x + node_width + 100
 
         style = GuiStyle(width=node_width, height=_get_node_height(node))
-
         if hasattr(node, "subgraph"):
             style.backgroundColor = "rgba(251,191,36,0.12)"
             style.border = "1px solid rgba(251,191,36,0.5)"
@@ -285,17 +277,35 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             position={"x": pos_x, "y": 0},
             style=style,
         )
-        if node.parent is not None:
+
+        parent_label = None
+        raw_parent = getattr(node, "parent", None)
+        if raw_parent is not None:
             parent_label = (
-                node.parent
-                if isinstance(node.parent, str)
-                else getattr(node.parent, "label", None)
+                raw_parent if isinstance(raw_parent, str)
+                else getattr(raw_parent, "label", None)
             )
-            if parent_label in graph.nodes:
-                gui_node.parentId = parent_label
-                gui_node.extent = "parent"
+        elif _GN is not None:
+            for grp in graph.nodes.values():
+                if not (isinstance(grp, _GN) and getattr(grp, "expanded", False)):
+                    continue
+                boundary_nodes = {
+                    bp.internal_node_label
+                    for bp in getattr(grp, "_input_boundaries", {}).values()
+                } | {
+                    bp.internal_node_label
+                    for bp in getattr(grp, "_output_boundaries", {}).values()
+                }
+                if k in boundary_nodes:
+                    parent_label = grp.label
+                    break
+
+        if graph.nodes.get(parent_label) is not None:
+            gui_node.parentId = parent_label
+            gui_node.extent = "parent"
 
         rows.append(asdict(gui_node))
+
     return _NodesGUIResult(rows)
 
 
@@ -406,11 +416,12 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
 
 def _is_ipywidget(obj) -> bool:
     """
-    Return True if obj is a Jupyter widget.
+       Return True if obj is a Jupyter widget.
+    ++++++++ REPLACE
 
-    Two-stage check:
-    1. isinstance(obj, ipywidgets.Widget)
-    2. Duck-type fallback — has both _ipython_display_ and comm.
+       Two-stage check:
+       1. isinstance(obj, ipywidgets.Widget)
+       2. Duck-type fallback — has both _ipython_display_ and comm.
     """
     try:
         if isinstance(obj, ipyw.Widget):
