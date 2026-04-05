@@ -1221,7 +1221,7 @@ export default function App({ model, dbg }: AppProps) {
                   maskColor={COLOR.minimapMask}
                   style={{ width: 160, height: 100 }}
                 />
-                <Controls position="top-left" orientation="horizontal">
+                <Controls position="top-right" orientation="horizontal">
                   <ControlButton onClick={toolbar.refresh}     title="Refresh graph layout">
                     <SymbolIcon />
                   </ControlButton>
