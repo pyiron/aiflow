@@ -5,62 +5,39 @@ import {
   NodeToolbar,
   Position,
 } from "@xyflow/react";
-import {
-  UpdateDataContext,
-  SendCommandContext,
-} from "./contexts";                      // ✅ no longer imports from App.tsx
+import { UpdateDataContext, SendCommandContext } from "./contexts";
 import {
   OptionalLiteralSelect,
   STYLE_VARS as OLS_STYLE_VARS,
 } from "./OptionalLiteralSelect";
 import { parseLiteralType } from "./utils";
-import { Checkbox }          from "./Checkbox";
+import { Checkbox } from "./Checkbox";
+import {
+  COLOR,
+  FIELD,
+  FONT,
+  HANDLE,
+  NODE_LAYOUT,
+  NODE_STATE_COLOR,
+  ERROR_CARD_STYLE,
+} from "./theme";
 
 import "./CustomNode.css";
-
-// ---------------------------------------------------------------------------
-// Style constants
-// ---------------------------------------------------------------------------
-export const STYLE_VARS = {
-  inputHeight:        OLS_STYLE_VARS.inputHeight,
-  inputFontSize:      OLS_STYLE_VARS.inputFontSize,
-  inputWidth:         OLS_STYLE_VARS.inputWidth,
-  labelFontSize:      10,
-  labelNodeFontSize:  "bold" as const,
-  labelMarginBottom:  "0.3em",
-  labelTextAlign:     "center" as const,
-  inputMarginLeft:    5,
-  verticalRowSpacing: 20,
-  customHandleTop:    30,
-  highlightColor:     OLS_STYLE_VARS.highlightColor,
-};
-
-export const SELF_OFFSET = { top: 9, right: 9 };
-
-// ---------------------------------------------------------------------------
-// Node state colours
-// ---------------------------------------------------------------------------
-const STATE_COLORS: Record<string, string> = {
-  NotRun:          "lightgray",
-  Success:         "green",
-  Failed:          "red",
-  LoadedFromCache: "yellow",
-};
 
 // ---------------------------------------------------------------------------
 // NodeData — mirrors Python GuiData dataclass
 // ---------------------------------------------------------------------------
 interface NodeData {
-  label:              string;
-  source_labels:      string[];
-  target_labels:      string[];
-  target_values:      (string | number | boolean | null)[];
-  target_types:       string[];
-  source_values:      (string | number | boolean | null)[];
-  source_types:       string[];
-  expanded:           boolean;
-  is_group:           boolean;
-  target_connected:   boolean[];
+  label:               string;
+  source_labels:       string[];
+  target_labels:       string[];
+  target_values:       (string | number | boolean | null)[];
+  target_types:        string[];
+  source_values:       (string | number | boolean | null)[];
+  source_types:        string[];
+  expanded:            boolean;
+  is_group:            boolean;
+  target_connected:    boolean[];
   forceToolbarVisible?: boolean;
   toolbarPosition?:    Position;
   [key: string]: unknown;
@@ -100,11 +77,10 @@ const CustomHandle = ({
       className={isNodeType ? "node-type-handle" : undefined}
       {...(isNodeType ? { "data-nodetype": "true" } : {})}
       style={{
-        top:
-          index >= 0
-            ? STYLE_VARS.customHandleTop + STYLE_VARS.verticalRowSpacing * index
-            : undefined,
-        backgroundColor: highlighted ? STYLE_VARS.highlightColor : undefined,
+        top: index >= 0
+          ? NODE_LAYOUT.handleTop + NODE_LAYOUT.verticalRowSpacing * index
+          : undefined,
+        backgroundColor: highlighted ? HANDLE.highlightColor : undefined,
         ...offsetStyle,
         ...customStyle,
       }}
@@ -134,9 +110,9 @@ const NodeLabel = ({ text, onRename }: NodeLabelProps) => {
   return (
     <div
       style={{
-        fontWeight:   STYLE_VARS.labelNodeFontSize,
-        marginBottom: STYLE_VARS.labelMarginBottom,
-        textAlign:    STYLE_VARS.labelTextAlign,
+        fontWeight:   FONT.labelWeight,
+        marginBottom: FONT.labelMarginBottom,
+        textAlign:    FONT.labelAlign,
         cursor:       "pointer",
       }}
       onDoubleClick={() => setEditing(true)}
@@ -151,7 +127,7 @@ const NodeLabel = ({ text, onRename }: NodeLabelProps) => {
           onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
           style={{
             width:     "100%",
-            fontSize:  STYLE_VARS.inputFontSize,
+            fontSize:  FONT.inputSize,
             boxSizing: "border-box",
           }}
         />
@@ -202,37 +178,50 @@ const InputHandle = ({
     context(data.label, index, conv.error ? raw : conv.value);
   };
 
+  // Derive input border/color/background from field state
+  const fieldBorder = isMandatory ? FIELD.mandatoryBorder : FIELD.normalBorder;
+  const fieldColor  = isMandatory ? FIELD.mandatoryColor  : FIELD.normalColor;
+  const fieldBg     = isMandatory ? FIELD.mandatoryBackground : FIELD.normalBackground;
+
   return (
     <div
       style={{
-        height:         STYLE_VARS.inputHeight,
-        fontSize:       STYLE_VARS.inputFontSize,
+        height:         NODE_LAYOUT.inputHeight,
+        fontSize:       FONT.inputSize,
         display:        "flex",
         alignItems:     "center",
         flexDirection:  "row-reverse",
         justifyContent: "flex-end",
-        marginBottom:   STYLE_VARS.verticalRowSpacing - STYLE_VARS.inputHeight,
+        marginBottom:   NODE_LAYOUT.verticalRowSpacing - NODE_LAYOUT.inputHeight,
       }}
       onMouseEnter={() => onHoverChange(index, true,  "left")}
       onMouseLeave={() => onHoverChange(index, false, "left")}
     >
+      {/* Port label */}
       <span
         style={{
-          marginLeft: STYLE_VARS.inputMarginLeft,
-          opacity:    isConnected || isNonPrimitive ? 0.6 : 1,
-          fontStyle:  isConnected || isNonPrimitive ? "italic" : "normal",
-          color:      isNonPrimitive ? "gray" : "inherit",
+          marginLeft: NODE_LAYOUT.inputMarginLeft,
+          opacity:    isConnected || isNonPrimitive ? FIELD.connectedOpacity : 1,
+          fontStyle:  isConnected || isNonPrimitive ? FIELD.connectedFontStyle : "normal",
+          color:      isNonPrimitive ? FIELD.nonPrimitiveColor : "inherit",
           cursor:     isNonPrimitive ? "not-allowed" : "default",
         }}
-        title={isNonPrimitive
-          ? "Not editable — connect to a node with a matching output type."
-          : ""}
+        title={
+          isNonPrimitive
+            ? "Not editable — connect to a node with a matching output type."
+            : ""
+        }
       >
         {label}
-        {isMandatory  && <span style={{ color: "red",   marginLeft: 2 }}> *</span>}
-        {isConnected  && <span style={{ color: "green" }}> (connected)</span>}
+        {isMandatory && (
+          <span style={{ color: COLOR.error, marginLeft: 2 }}> *</span>
+        )}
+        {isConnected && (
+          <span style={{ color: COLOR.successLight }}> (connected)</span>
+        )}
       </span>
 
+      {/* Handle dot */}
       <CustomHandle
         position={Position.Left}
         type="target"
@@ -242,6 +231,7 @@ const InputHandle = ({
         isNodeType={isNodeType}
       />
 
+      {/* Input widget — only shown when not connected and not non-primitive */}
       {!isConnected && !isNonPrimitive && (
         optional || isLiteral ? (
           <OptionalLiteralSelect
@@ -258,11 +248,11 @@ const InputHandle = ({
               baseType === "int" || baseType === "float" ? "number" : "text"
             }
             style={{
-              width:           STYLE_VARS.inputWidth,
+              width:           NODE_LAYOUT.inputWidth,
               boxSizing:       "border-box",
-              border:          isMandatory ? "1px solid red"  : "1px solid #ccc",
-              color:           isMandatory ? "gray"           : "black",
-              backgroundColor: isMandatory ? "#fff8c4"        : "white",
+              border:          fieldBorder,
+              color:           fieldColor,
+              backgroundColor: fieldBg,
             }}
             placeholder={isMandatory ? "required" : ""}
           />
@@ -271,28 +261,25 @@ const InputHandle = ({
             className="nodrag"
             draggable={false}
             style={{
-              width:           STYLE_VARS.inputWidth,
-              height:          STYLE_VARS.inputHeight,
+              width:           NODE_LAYOUT.inputWidth,
+              height:          NODE_LAYOUT.inputHeight,
               display:         "flex",
               alignItems:      "center",
               justifyContent:  "space-between",
-              border:          isMandatory ? "1px solid red"  : "1px solid #ccc",
-              backgroundColor: isMandatory ? "#fffacd"        : "white",
+              border:          fieldBorder,
+              backgroundColor: fieldBg,
               cursor:          "pointer",
               paddingLeft:     "4px",
               boxSizing:       "border-box",
             }}
             onClick={() => pushValue(!value)}
           >
-            <span style={{
-              color:    isMandatory ? "gray" : "#888",
-              fontSize: STYLE_VARS.inputFontSize,
-            }}>
+            <span style={{ color: isMandatory ? FIELD.mandatoryColor : COLOR.gray500, fontSize: FONT.inputSize }}>
               {isMandatory ? "mandatory" : value ? "True" : "False"}
             </span>
             <Checkbox
               checked={!!value}
-              inputHeight={STYLE_VARS.inputHeight}
+              inputHeight={NODE_LAYOUT.inputHeight}
               onToggle={() => pushValue(!value)}
             />
           </div>
@@ -305,14 +292,14 @@ const InputHandle = ({
             onChange={(e) => context(data.label, index, e.target.value)}
             onBlur={(e)   => pushValue(e.target.value.trim())}
             style={{
-              width:           STYLE_VARS.inputWidth,
-              height:          STYLE_VARS.inputHeight,
-              fontSize:        STYLE_VARS.inputFontSize,
-              border:          isMandatory ? "1px solid red"  : "1px solid #ccc",
+              width:           NODE_LAYOUT.inputWidth,
+              height:          NODE_LAYOUT.inputHeight,
+              fontSize:        FONT.inputSize,
+              border:          fieldBorder,
               boxSizing:       "border-box",
               padding:         "0 4px",
-              color:           isMandatory ? "gray"           : "black",
-              backgroundColor: isMandatory ? "#fffacd"        : "white",
+              color:           fieldColor,
+              backgroundColor: fieldBg,
             }}
           />
         )
@@ -341,10 +328,10 @@ const OutputHandle = ({
 }: OutputHandleProps) => (
   <div
     style={{
-      height:       STYLE_VARS.inputHeight,
-      fontSize:     STYLE_VARS.inputFontSize,
+      height:       NODE_LAYOUT.inputHeight,
+      fontSize:     FONT.inputSize,
       textAlign:    "right",
-      marginBottom: STYLE_VARS.verticalRowSpacing - STYLE_VARS.inputHeight,
+      marginBottom: NODE_LAYOUT.verticalRowSpacing - NODE_LAYOUT.inputHeight,
     }}
     onMouseEnter={() => onHoverChange(index, true,  "right")}
     onMouseLeave={() => onHoverChange(index, false, "right")}
@@ -363,14 +350,6 @@ const OutputHandle = ({
 
 // ---------------------------------------------------------------------------
 // NodeComponent
-//
-// CRITICAL: useModel() from @anywidget/react has been removed.
-// It called useContext(AnyWidgetContext) which is not available inside
-// ReactFlow's node renderer, causing "RenderContext not found".
-//
-// sendCommand is now read from SendCommandContext (provided by App.tsx).
-// updateData is read from UpdateDataContext (also provided by App.tsx).
-// Both contexts are defined in contexts.ts to avoid circular imports.
 // ---------------------------------------------------------------------------
 const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
   const updateNodeInternals = useUpdateNodeInternals();
@@ -392,12 +371,11 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
     }
   }, [numHandles, updateNodeInternals]);
 
-  // Guard: contexts must be provided
   if (!sendCommand) {
     return (
-      <div style={errorCardStyle}>
+      <div style={ERROR_CARD_STYLE}>
         <strong>⚠ SendCommandContext missing</strong>
-        <div style={{ color: "#8b92a5", fontSize: "10px" }}>
+        <div style={{ color: COLOR.darkTextSub, fontSize: `${FONT.inputSize}px` }}>
           Wrap &lt;ReactFlow&gt; in &lt;SendCommandContext.Provider&gt;
         </div>
       </div>
@@ -405,17 +383,16 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
   }
   if (!context) {
     return (
-      <div style={errorCardStyle}>
+      <div style={ERROR_CARD_STYLE}>
         <strong>⚠ UpdateDataContext missing</strong>
-        <div style={{ color: "#8b92a5", fontSize: "10px" }}>
+        <div style={{ color: COLOR.darkTextSub, fontSize: `${FONT.inputSize}px` }}>
           Wrap &lt;ReactFlow&gt; in &lt;UpdateDataContext.Provider&gt;
         </div>
       </div>
     );
   }
 
-  const sendNodeCommand = (cmd: string) => sendCommand(cmd, data.label);
-
+  const sendNodeCommand  = (cmd: string) => sendCommand(cmd, data.label);
   const sendRenameCommand = (newName: string) =>
     sendCommand(
       "renameNode",
@@ -425,10 +402,12 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
   const selfIndex = data.source_labels.findIndex((l) => l === "self");
 
   return (
-    <div style={{
-      height:   STYLE_VARS.customHandleTop + numHandles * STYLE_VARS.verticalRowSpacing,
-      position: "relative",
-    }}>
+    <div
+      style={{
+        height:   NODE_LAYOUT.handleTop + numHandles * NODE_LAYOUT.verticalRowSpacing,
+        position: "relative",
+      }}
+    >
       <NodeLabel text={data.label} onRename={sendRenameCommand} />
 
       {/* Self / run-status handle */}
@@ -439,25 +418,27 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
           id="self"
           style={{
             position:        "absolute",
-            top:             SELF_OFFSET.top,
-            right:           SELF_OFFSET.right,
+            top:             NODE_LAYOUT.selfHandleOffset.top,
+            right:           NODE_LAYOUT.selfHandleOffset.right,
             width:           16,
             height:          16,
             borderRadius:    "50%",
-            border:          "2px solid black",
-            backgroundColor: "white",
+            border:          `2px solid ${COLOR.gray900}`,
+            backgroundColor: COLOR.white,
             display:         "flex",
             alignItems:      "center",
             justifyContent:  "center",
           }}
         >
-          <div style={{
-            width:           8,
-            height:          8,
-            borderRadius:    "50%",
-            backgroundColor:
-              STATE_COLORS[String(data.source_values[selfIndex])] ?? "white",
-          }} />
+          <div
+            style={{
+              width:           8,
+              height:          8,
+              borderRadius:    "50%",
+              backgroundColor:
+                NODE_STATE_COLOR[String(data.source_values[selfIndex])] ?? COLOR.white,
+            }}
+          />
         </Handle>
       )}
 
@@ -483,7 +464,9 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
                 onHoverChange={handleHoverChange}
                 highlighted={hoverState[`left-${index}`] ?? false}
               />
-            ) : <div />}
+            ) : (
+              <div />
+            )}
 
             {index < data.source_labels.length &&
              data.source_labels[index] !== "self" ? (
@@ -494,7 +477,9 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
                 highlighted={hoverState[`right-${index}`] ?? false}
                 type={data.source_types[index]}
               />
-            ) : <div />}
+            ) : (
+              <div />
+            )}
           </div>
         ))}
       </div>
@@ -508,9 +493,11 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
         <button onClick={() => sendNodeCommand("source")}>Source</button>
         {data.is_group && (
           <>
-            <button onClick={() =>
-              sendNodeCommand(data.expanded ? "collapse" : "expand")
-            }>
+            <button
+              onClick={() =>
+                sendNodeCommand(data.expanded ? "collapse" : "expand")
+              }
+            >
               {data.expanded ? "Collapse" : "Expand"}
             </button>
             <button onClick={() => sendNodeCommand("ungroup")}>Ungroup</button>
@@ -522,27 +509,11 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
 });
 
 NodeComponent.displayName = "CustomNode";
-
 export default NodeComponent;
-
-// ---------------------------------------------------------------------------
-// Shared error card style
-// ---------------------------------------------------------------------------
-const errorCardStyle: React.CSSProperties = {
-  padding:      "8px 10px",
-  background:   "rgba(248,113,113,0.12)",
-  border:       "1px solid rgba(248,113,113,0.35)",
-  borderRadius: "6px",
-  color:        "#f87171",
-  fontFamily:   "monospace",
-  fontSize:     "11px",
-  minWidth:     "160px",
-};
 
 // ---------------------------------------------------------------------------
 // Utility exports
 // ---------------------------------------------------------------------------
-
 export function unwrapOptionalType(typeStr: string): string {
   let cleaned = typeStr.replace(/['"]/g, "").trim();
   if (cleaned.toLowerCase().startsWith("optional[")) {
