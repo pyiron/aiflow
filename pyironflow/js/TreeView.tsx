@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from "react";
 import { TreeNode } from "./types";
-import { Cross2Icon } from "@radix-ui/react-icons";
+import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
 
 interface TreeViewProps {
   treeData: TreeNode[];
   onFileClick?: (node: TreeNode) => void;
   onDirectoryClick?: (node: TreeNode) => void;
+  onRefresh?: () => void;
   searchQuery?: string;
   extensions?: string[];
   title?: string;
@@ -21,6 +22,7 @@ export default function TreeView({
   treeData,
   onFileClick,
   onDirectoryClick,
+  onRefresh,
   searchQuery = "",
   extensions,
   title = "File Browser",
@@ -336,8 +338,43 @@ export default function TreeView({
         background: "#e0e0e0",
         borderBottom: "1px solid #ddd",
         fontWeight: "600",
-        fontSize: "14px"
-      }}>{title}</div>}
+        fontSize: "14px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center"
+      }}>
+        <span>{title}</span>
+        {onRefresh && (
+          <button
+            onClick={onRefresh}
+            title="Refresh library"
+            style={{
+              padding: "4px 8px",
+              border: "1px solid #ccc",
+              borderRadius: "4px",
+              background: "#ffffff",
+              cursor: "pointer",
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+              fontSize: "12px",
+              transition: "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              const b = e.currentTarget;
+              b.style.background = "#f0f0f0";
+              b.style.borderColor = "#999";
+            }}
+            onMouseLeave={(e) => {
+              const b = e.currentTarget;
+              b.style.background = "#ffffff";
+              b.style.borderColor = "#ccc";
+            }}
+          >
+            <ReloadIcon width={14} height={14} />
+          </button>
+        )}
+      </div>}
       
       {/* Search input and case sensitivity toggle */}
       <div style={{

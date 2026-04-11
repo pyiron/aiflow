@@ -127,6 +127,7 @@ export const SURFACE = Object.freeze({
   canvas:       COLOR.canvas,
   toggle:       COLOR.gray100,
   dragHandle:   "rgba(99,102,241,0.18)",
+  logCollapsed: COLOR.gray100,
 });
 
 // ─── Borders ──────────────────────────────────────────────────────────────

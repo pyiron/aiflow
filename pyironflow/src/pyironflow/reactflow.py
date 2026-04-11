@@ -33,10 +33,11 @@ class ReactFlowWidget(anywidget.AnyWidget):
     # Shape: JSON array of {mime_type, data, metadata} objects
     output_mime     = traitlets.Unicode("[]").tag(sync=True)
 
-    # Log / AI / app state
+    # Log / AI / app state / settings
     log_data        = traitlets.Unicode("[]").tag(sync=True)
     ai_data         = traitlets.Unicode("[]").tag(sync=True)
     app_state       = traitlets.Unicode("{}").tag(sync=True)
+    settings_data   = traitlets.Unicode("{}").tag(sync=True)
 
     # ReactFlow mirrors
     nodes           = traitlets.Unicode("[]").tag(sync=True)

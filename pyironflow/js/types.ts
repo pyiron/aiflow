@@ -265,7 +265,7 @@ export interface AppState {
   sidebarWidth: number;
 
   /** Which panel is visible in the lower sidebar */
-  selectedPanel: "output" | "log" | "ai";
+  selectedPanel: "output" | "log" | "ai" | "settings";
 
   /** Whether the sidebar is currently shown */
   sidebarVisible: boolean;
@@ -298,6 +298,8 @@ export interface WidgetModel {
   get(key: "ai_data"): string;
   /** Serialised {tabs: WorkflowTab[], activeTabIndex: number} */
   get(key: "app_state"): string;
+  /** Serialised ControlSettings */
+  get(key: "settings_data"): string;
   /** Serialised NodeLibraryItem[] */
   get(key: "available_nodes"): string;
 

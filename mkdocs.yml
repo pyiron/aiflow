@@ -21,6 +21,7 @@ nav:
     - Workflows: concepts/workflows.md
     - Grouping: concepts/grouping.md
   - User Guide:
+    - Settings: user-guide/settings.md
     - Building Graphs: user-guide/building-graphs.md
     - Execution Strategies: user-guide/execution-strategies.md
     - Storage Management: user-guide/storage-management.md

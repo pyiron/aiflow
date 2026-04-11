@@ -2,187 +2,220 @@
 
 This guide will help you get up and running with PyIron AI Flow in just a few minutes.
 
-## Your First Workflow
+  ## Your First Workflow
 
 Let's create a simple workflow that calculates the result of a mathematical expression.
 
 ```python
-from pyiron_core import Graph, Node, Edge
+from pyiron_core import Workflow
+from pyiron_nodes.math import Add, Multiply
 
-# Create a workflow graph
-graph = Graph("simple_math")
+# Create a workflow
+wf = Workflow("simple_math")
 
-# Create nodes
-add = Node("Add", a=5, b=3)
-multiply = Node("Multiply", factor=2)
-
-# Add nodes to graph
-graph.add_node(add)
-graph.add_node(multiply)
-
-# Connect: Add.result -> Multiply.a
-graph.add_edge(Edge("Add", "result", "Multiply", "a"))
+# Add operations (nodes)
+# Nodes are created by calling the class/function with parameters
+# Pass node references directly to connect them
+wf.add = Add(x=5, y=3) 
+wf.multiply = Multiply(x=2, y=wf.add)
 
 # Execute
-results = graph.run()
+results = wf.run()
 
 # Results: (5 + 3) * 2 = 16
-print(f"Final result: {results['Multiply']['result']}")
+print(f"Final result: {wf.multiply.outputs.result.value}")
 ```
 
 ## Understanding the Basics
 
-### Creating a Graph
+### Creating a Workflow
 
-A `Graph` is a container for your workflow:
-
-```python
-graph = Graph("my_workflow_name")
-```
-
-### Adding Nodes
-
-Nodes perform computations. You can create nodes in two ways:
-
-**Using the generic Node class:**
-```python
-node = Node("node_name")
-node.add_input("param1", value=10)
-node.add_output("result")
-```
-
-**Or by subclassing:**
-```python
-class MyNode(Node):
-    def execute(self):
-        self.outputs.result.value = self.inputs.param1.value * 2
-
-node = MyNode("my_node", param1=10)
-```
-
-### Connecting Nodes
-
-Edges define data flow between nodes:
+A `Workflow` is a container for your computational tasks:
 
 ```python
-edge = Edge("source_node", "source_port", "target_node", "target_port")
-graph.add_edge(edge)
+workflow = Workflow("my_workflow_name")
 ```
+
+The workflow automatically manages:
+- **Nodes** - Your computational operations
+- **Connections** - Data flow between operations
+- **Execution** - Running computations in the right order
+
+  ### Adding Operations
+
+Add operations to your workflow by assigning nodes as attributes:
+
+```python
+# Using pre-built nodes
+from pyiron_nodes.math import Add
+workflow.addition = Add(x=10, y=5)
+
+# Using custom node classes with @as_node_function
+from pyiron_core import as_node_function
+
+# Option 1: Explicitly specify output label
+@as_node_function("result")
+def my_calculation(a, b):
+    return a * b + a / b
+
+workflow.compute = my_calculation(a=10, b=2)
+
+# Option 2: Return a named variable (output label inferred)
+@as_node_function
+def my_calculation2(a, b):
+    result = a * b + a / b
+    return result
+
+workflow.compute2 = my_calculation2(a=10, b=2)
+```
+
+!!! warning
+    When using `@as_node_function` without an explicit output label, the return statement must return a named variable (not an expression). Expressions like `return a * b` cannot be automatically converted to a valid Python identifier for the output port name.
+
+When you assign a node to a workflow attribute, it:
+1. Adds the node to the workflow
+2. Gives it a label (from the assignment)
+3. Automatically creates connections based on inputs
+
+  ### Connecting Operations
+
+Connect operations by passing node references directly when creating nodes:
+
+```python
+# Connection is made by passing a node reference as a parameter
+workflow.multiplies = Multiply(x=workflow.add, y=2)
+
+# For nodes that accept multiple inputs (like lists of nodes)
+from pyiron_nodes.math import Add, Sum
+
+workflow.add1 = Add(x=5, y=3)
+workflow.add2 = Add(x=2, y=4)
+workflow.total = Sum(x=[workflow.add1, workflow.add2])
+
+# The workflow automatically detects connections and creates edges
+```
+
+!!! tip
+    Connections are made when you pass a node reference as an input parameter. The workflow automatically connects the output of the referenced node to the input of the new node.
 
 ### Executing a Workflow
 
-Run your workflow and get results:
+Run your workflow and access results:
 
 ```python
-results = graph.run()
-# results is a dict: {node_name: {port_name: value}}
+# Execute the workflow
+workflow.run()
+
+# Access results from node outputs
+result = workflow.my_node.outputs.result.value
 ```
 
-## Example: Data Processing Workflow
+All outputs are available through the `outputs` attribute of each node.
+
+  ## Example: Data Processing Workflow
 
 Let's create a workflow that processes a list of numbers:
 
 ```python
-from pyiron_core import Graph, Node, Edge
+from pyiron_core import Workflow, as_node_function
 import numpy as np
 
-# Create graph
-graph = Graph("data_processing")
+# Define operations with explicit output labels
+@as_node_function("data")
+def generate_data(n):
+    return np.random.randn(n)
 
-# Node 1: Generate data
-class GenerateData(Node):
-    def execute(self):
-        n = self.inputs.n.value
-        self.outputs.data.value = np.random.randn(n)
-        self.outputs.count.value = n
+@as_node_function("mean")
+def calculate_mean(data):
+    return float(np.mean(data))
 
-# Node 2: Calculate statistics
-class CalculateStats(Node):
-    def execute(self):
-        data = self.inputs.data.value
-        self.outputs.mean.value = float(np.mean(data))
-        self.outputs.std.value = float(np.std(data))
+@as_node_function("std")
+def calculate_std(data):
+    return float(np.std(data))
 
-# Node 3: Normalize data
-class NormalizeData(Node):
-    def execute(self):
-        data = self.inputs.data.value
-        mean = self.inputs.mean.value
-        std = self.inputs.std.value
-        self.outputs.normalized.value = (data - mean) / std
+@as_node_function("normalized")
+def normalize_data(data, mean, std):
+    return (data - mean) / std
 
-# Create nodes
-gen = GenerateData("generate", n=100)
-stats = CalculateStats("calculate_stats")
-norm = NormalizeData("normalize")
+# Create workflow
+workflow = Workflow("data_processing")
 
-# Add to graph
-graph.add_node(gen)
-graph.add_node(stats)
-graph.add_node(norm)
-
-# Connect: generate -> calculate_stats -> normalize
-graph.add_edge(Edge("generate", "data", "calculate_stats", "data"))
-graph.add_edge(Edge("calculate_stats", "mean", "normalize", "mean"))
-graph.add_edge(Edge("calculate_stats", "std", "normalize", "std"))
-graph.add_edge(Edge("generate", "data", "normalize", "data"))
+# Add operations with connections
+workflow.generate = generate_data(n=100)
+workflow.mean = calculate_mean(data=workflow.generate)
+workflow.std = calculate_std(data=workflow.generate)
+workflow.normalize = normalize_data(
+    data=workflow.generate,
+    mean=workflow.mean,
+    std=workflow.std
+)
 
 # Execute
-results = graph.run()
+workflow.run()
 
 # Display results
-print(f"Data count: {results['generate']['count']}")
-print(f"Mean: {results['calculate_stats']['mean']:.4f}")
-print(f"Std: {results['calculate_stats']['std']:.4f}")
-print(f"Normalized mean: {np.mean(results['normalize']['normalized']):.4f}")
+print(f"Data count: {len(workflow.generate.outputs.data.value)}")
+print(f"Mean: {workflow.mean.outputs.mean.value:.4f}")
+print(f"Std: {workflow.std.outputs.std.value:.4f}")
+print(f"Normalized mean: {np.mean(workflow.normalize.outputs.normalized.value):.4f}")
 ```
 
-## Parallel Execution
+  ## Parallel Execution
 
-Execute independent nodes in parallel:
+Execute independent operations in parallel:
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
+from pyiron_core import Workflow, as_node_function
+
+@as_node_function("result")
+def process_task(task_id, delay=1):
+    import time
+    time.sleep(delay)
+    return f"Task {task_id} completed"
+
 # Create workflow with independent branches
-graph = Graph("parallel_workflow")
+workflow = Workflow("parallel_workflow")
 
-# Add nodes that don't depend on each other
-node_a = Node("TaskA", delay=1)
-node_b = Node("TaskB", delay=1)
-node_c = Node("TaskC", delay=1)
-
-graph.add_node(node_a, node_b, node_c)
+# Add independent operations (no dependencies)
+workflow.task_a = process_task(task_id="TaskA", delay=1)
+workflow.task_b = process_task(task_id="TaskB", delay=1)
+workflow.task_c = process_task(task_id="TaskC", delay=1)
 
 # Execute in parallel
 with ThreadPoolExecutor(max_workers=3) as executor:
-    results = graph.run(executor=executor, verbose=True)
+    results = workflow.run(executor=executor, verbose=True)
 ```
+
+Operations with no dependencies execute in parallel automatically.
 
 ## Using Pre-built Nodes
 
 PyIron AI Flow includes many pre-built nodes:
 
 ```python
+from pyiron_core import Workflow
 from pyiron_nodes.math import Add, Multiply, Sum
 
-# Use pre-built nodes
-graph = Graph("using_builtin_nodes")
+# Create workflow
+workflow = Workflow("using_builtin_nodes")
 
-add1 = Add("add1", a=5, b=3)
-add2 = Add("add2", a=2, b=4)
-mult = Multiply("multiply", factor=2)
-total = Sum("total")
+# Add operations with connections
+workflow.add1 = Add(x=5, y=3)
+workflow.add2 = Add(x=2, y=4)
 
-graph.add_nodes(add1, add2, mult, total)
+# Connect add1 result to multiply, multiply by 2
+workflow.multiply = Multiply(x=workflow.add1, y=2)
 
-# Connect: (5+3) * 2 + (2+4) = 8 * 2 + 6 = 22
-graph.add_edge(Edge("add1", "result", "multiply", "a"))
-graph.add_edge(Edge("multiply", "result", "total", "values"))
-graph.add_edge(Edge("add2", "result", "total", "values"))
+# Sum both multiply and add2 results
+workflow.total = Sum(x=[workflow.multiply, workflow.add2])
 
-results = graph.run()
-print(f"Total: {results['total']['result'][0]}")  # 22
+# Execute
+workflow.run()
+
+# Result: (5+3) * 2 + (2+4) = 8 * 2 + 6 = 22
+print(f"Total: {workflow.total.outputs.result.value}")  # 22
 ```
 
 ## Visualizing Your Workflow
@@ -190,27 +223,48 @@ print(f"Total: {results['total']['result'][0]}")  # 22
 Use the built-in GUI to visualize and interact with your workflow:
 
 ```python
-from pyironflow import show_graph
+from pyironflow import PyironFlow
 
-# Display workflow in browser
-show_graph(graph)
+# Create GUI with your workflow
+flow = PyironFlow()
+flow.workflow_name = "my_workflow"
+
+# The GUI displays your workflow graphically
+# You can add nodes, connect them, and execute interactively
 ```
+
+## Customizing Configuration
+
+You can customize workflow behavior through settings:
+
+```python
+from pyironflow import PyironFlow
+
+# Create GUI with custom settings
+flow = PyironFlow(
+    debug=True,                      # Enable detailed logging
+    force_module_reload=True,        # Always reload modules
+    hash_nodes=False                 # Disable caching for development
+)
+```
+
+Settings can also be:
+- **Modified via the GUI** - Click the Settings tab in the sidebar
+- **Persisted to a config file** - `~/.pyiron_aiflow_config.json`
+- **Changed programmatically** - Using `flow.update_settings()`
+
+For complete details on all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.
 
 ## Storage and Caching
 
 Enable automatic caching for resumable workflows:
 
 ```python
-from pyiron_core.executor import run_graph
-
-# Enable storage for expensive computations
-expensive_node.inputs.store.value = True
+# Run with global storage enabled
+results = workflow.run(global_store=True, verbose=True)
 
 # First run - executes and caches
-results1 = run_graph(graph, verbose=True)
-
 # Second run - restores from cache (much faster)
-results2 = run_graph(graph, verbose=True)
 ```
 
 ## Best Practices
@@ -219,25 +273,26 @@ results2 = run_graph(graph, verbose=True)
 
 ```python
 # Good
-node = Add("calculate_total_force", a=10, b=5)
+workflow.calculate_total_force = ForceCalc("calc_force", ...)
 
 # Avoid
-node = Add("node1", a=10, b=5)
+workflow.task1 = ForceCalc("task1", ...)
 ```
 
-### 2. Group Related Nodes
+### 2. Reuse Pre-built Nodes
 
 ```python
-# Group preprocessing steps
-graph.group_nodes(["load_data", "clean_data", "transform_data"], 
-                 group_name="preprocessing")
+# Prefer pre-built nodes when available
+from pyiron_nodes.math import Add, Multiply
+
+# Only create custom nodes for unique functionality
 ```
 
 ### 3. Enable Storage for Expensive Operations
 
 ```python
-# Store results from slow computations
-slow_node.inputs.store.value = True
+# Cache expensive computations
+workflow.run(global_store=True, verbose=True)
 ```
 
 ### 4. Use Parallel Execution for Independent Tasks
@@ -245,59 +300,69 @@ slow_node.inputs.store.value = True
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
-# Nodes at the same execution level run in parallel
+# Independent operations run in parallel automatically
 with ThreadPoolExecutor(max_workers=4) as executor:
-    results = graph.run(executor=executor)
+    results = workflow.run(executor=executor)
 ```
 
 ## Next Steps
 
 You've learned the basics! Now explore:
 
-- **[Building Graphs](user-guide/building-graphs.md)** - Advanced graph construction
+- **[Building Graphs](user-guide/building-graphs.md)** - Advanced workflow construction
 - **[Execution Strategies](user-guide/execution-strategies.md)** - Different execution modes
-- **[Storage Management](user-guide/storage-management.md)** - Caching and resumability
-- **[Remote Execution](execution/remote-execution.md)** - HPC and cluster computing
-- **[Tutorials](tutorials/basic-workflow.md)** - Step-by-step tutorials
+- **[Creating Custom Nodes](concepts/nodes.md)** - Developing your own operations
+- **[Examples](examples/overview.md)** - Practical examples and tutorials
 
-## Common Patterns
+  ## Common Patterns
 
-### Conditional Execution
+### Conditional Operations
 
 ```python
-class ConditionalNode(Node):
-    def execute(self):
-        if self.inputs.condition.value:
-            self.outputs.result.value = self.inputs.if_true.value
-        else:
-            self.outputs.result.value = self.inputs.if_false.value
+from pyiron_core import as_node_function
+
+@as_node_function("output")
+def conditional_output(condition, if_true, if_false):
+    if condition:
+        return if_true
+    else:
+        return if_false
+
+workflow.condition_check = conditional_output(
+    condition=True,
+    if_true=workflow.path_a,
+    if_false=workflow.path_b
+)
 ```
 
-### Looping
+### Processing Lists
 
 ```python
-class LoopNode(Node):
-    def execute(self):
-        results = []
-        for i in range(self.inputs.iterations.value):
-            # Process each iteration
-            processed = self.process_item(self.inputs.data.value[i])
-            results.append(processed)
-        self.outputs.results.value = results
+@as_node_function("results")
+def process_all_items(items):
+    results = []
+    for item in items:
+        processed = process_item(item)
+        results.append(processed)
+    return results
+
+workflow.batch_process = process_all_items(
+    items=workflow.input_data
+)
 ```
 
 ### Error Handling
 
 ```python
-class SafeCompute(Node):
-    def execute(self):
-        try:
-            result = self.computation(self.inputs.data.value)
-            self.outputs.result.value = result
-            self.outputs.error.value = None
-        except Exception as e:
-            self.outputs.error.value = str(e)
-            self.outputs.result.value = None
+@as_node_function("result_error")  # Returns tuple (result, error)
+def safe_compute(data):
+    try:
+        result = computation(data)
+        return result, None  
+    except Exception as e:
+        return None, str(e)
+
+workflow.safe_task = safe_compute(data=workflow.input)
 ```
 
 ## Getting Help

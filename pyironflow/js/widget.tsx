@@ -9,8 +9,6 @@ import { WidgetModel } from "./types";
 
 // ---------------------------------------------------------------------------
 // PersistentDebugLog
-// Plain DOM element — lives outside React so it survives error boundary
-// crashes. Height is controlled externally by the drag logic in render().
 // ---------------------------------------------------------------------------
 export class PersistentDebugLog {
   readonly el:      HTMLDivElement;
@@ -18,7 +16,7 @@ export class PersistentDebugLog {
   private listEl:   HTMLDivElement;
   private model:    WidgetModel;
   private entries:  { ts: string; level: string; msg: string }[] = [];
-  private _visible  = true;
+  private _visible  = false;
 
   constructor(model: WidgetModel) {
     this.model = model;
@@ -165,6 +163,10 @@ export class PersistentDebugLog {
     this._updateBtnLabel();
   }
 
+  isVisible(): boolean {
+    return this._visible;
+  }
+
   setHeight(px: number) {
     this.el.style.height = `${px}px`;
   }
@@ -263,24 +265,37 @@ export function render({
   const dbg        = new PersistentDebugLog(typedModel);
 
   // ── Layout constants ───────────────────────────────────────────────
-  const APP_HEIGHT_MIN   = 200;
-  const APP_HEIGHT_INIT  = 600;
-  const DEBUG_HEIGHT_MIN = 60;
-  const DEBUG_HEIGHT_INIT = 200;
-  const TOGGLE_BTN_H     = 22;  // height of the show/hide toggle button
-  const DRAG_HANDLE_H    = 5;   // height of the drag strip
+  const APP_HEIGHT_MIN    = 200;
+  const APP_HEIGHT_INIT   = 600;
+  const DEBUG_HEIGHT_MIN  = 60;
+  const DEBUG_HEIGHT_INIT = 100;
+  const TOGGLE_BTN_H      = 22;   // height of the show/hide toggle button
+  const DRAG_HANDLE_H     = 5;    // height of the drag strip
 
-  // ── Heights (mutable, shared between DOM elements) ─────────────────
+  // ── Heights (mutable) ─────────────────────────────────────────────
   let appHeight   = APP_HEIGHT_INIT;
   let debugHeight = DEBUG_HEIGHT_INIT;
 
-  // ── Host element — flex column ─────────────────────────────────────
+  // ── Host element — flex column, hugs children exactly ─────────────
   Object.assign(el.style, {
     display:       "flex",
     flexDirection: "column",
     width:         "100%",
     boxSizing:     "border-box",
+    overflow:      "hidden",
+    padding:       "0",
+    margin:        "0",
   });
+
+  // ── Sync el height to sum of visible children ──────────────────────
+  const syncElHeight = () => {
+    const total =
+      appHeight +
+      DRAG_HANDLE_H +
+      TOGGLE_BTN_H +
+      (dbg.isVisible() ? debugHeight : 0);
+    el.style.height = `${total}px`;
+  };
 
   // ── App container ──────────────────────────────────────────────────
   const appContainer = document.createElement("div");
@@ -315,25 +330,23 @@ export function render({
   // ── Drag logic ─────────────────────────────────────────────────────
   dragHandle.addEventListener("mousedown", (e: MouseEvent) => {
     e.preventDefault();
-    const startY          = e.clientY;
-    const startAppHeight  = appHeight;
-    const startDbgHeight  = debugHeight;
+    const startY         = e.clientY;
+    const startAppHeight = appHeight;
+    const startDbgHeight = debugHeight;
     document.body.style.userSelect = "none";
     document.body.style.cursor     = "ns-resize";
 
     const onMove = (ev: MouseEvent) => {
       const delta    = ev.clientY - startY;
-      // Moving handle DOWN: app gets taller, debug gets shorter
-      // Moving handle UP:   app gets shorter, debug gets taller
-      const newApp   = Math.max(APP_HEIGHT_MIN,   startAppHeight  + delta);
-      const newDebug = Math.max(DEBUG_HEIGHT_MIN, startDbgHeight  - delta);
+      const newApp   = Math.max(APP_HEIGHT_MIN,   startAppHeight + delta);
+      const newDebug = Math.max(DEBUG_HEIGHT_MIN, startDbgHeight - delta);
       appHeight      = newApp;
       debugHeight    = newDebug;
       appContainer.style.height = `${newApp}px`;
-      // Only update debug height if visible
-      if (dbg["_visible"]) {
+      if (dbg.isVisible()) {
         dbg.setHeight(newDebug);
       }
+      syncElHeight();
     };
 
     const onUp = () => {
@@ -347,17 +360,32 @@ export function render({
     window.addEventListener("mouseup",   onUp);
   });
 
-  // Initialise debug log height
+  // ── Patch show/hide to keep el height in sync ──────────────────────
+  const origShow = dbg.show.bind(dbg);
+  const origHide = dbg.hide.bind(dbg);
+
+  dbg.show = () => {
+    origShow();
+    dbg.setHeight(debugHeight);
+    syncElHeight();
+  };
+
+  dbg.hide = () => {
+    origHide();
+    syncElHeight();
+  };
+
+  // ── Initialise debug log height ────────────────────────────────────
   dbg.setHeight(DEBUG_HEIGHT_INIT);
 
-  // Stack: app → drag handle → toggle button → debug panel
+  // ── Stack: app → drag handle → toggle button → debug panel ────────
   el.appendChild(appContainer);
   el.appendChild(dragHandle);
   el.appendChild(dbg.showBtn);
   el.appendChild(dbg.el);
 
-  // Initialise button state
-  dbg.show();
+  // ── Initialise collapsed, then sync el height ──────────────────────
+  dbg.hide();   // calls patched hide() → syncElHeight() included
 
   // ── Global error handlers ──────────────────────────────────────────
   const onError = (e: ErrorEvent) => {

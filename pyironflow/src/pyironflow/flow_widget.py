@@ -119,6 +119,7 @@ class PyironFlowWidget:
         self.flow_widget.output_data = ""
         self.flow_widget.output_mime = "[]"
         self.flow_widget.log_data = json.dumps([])
+        self.flow_widget.settings_data = json.dumps({})
         self.flow_widget.ai_data = json.dumps(
             [
                 {
@@ -595,9 +596,14 @@ class PyironFlowWidget:
             elif command == "ai_send":
                 self._cmd_ai_send(payload)
 
+            elif command == "getSettings":
+                self._cmd_get_settings()
+
+            elif command == "updateSettings":
+                self._cmd_update_settings(payload)
+
             elif payload in self.graph.nodes:
                 self._dispatch_node_command(command, payload)
-
             else:
                 self._add_log_entry(
                     "warning", f"Unhandled: '{command}' / '{payload[:60]}'"
@@ -605,7 +611,55 @@ class PyironFlowWidget:
 
         except Exception as e:
             self._add_log_entry("error", f"Command '{command}' failed: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])                
+
+    def _force_reload(self) -> bool | None:
+        return getattr(self.main_widget, "force_module_reload", None)
+    # -----------------------------------------------------------------------
+    # Settings commands
+    # -----------------------------------------------------------------------
+
+    def _cmd_get_settings(self):
+        """Send current settings to frontend."""
+        if self.main_widget is None:
+            self._add_log_entry("warning", "No main widget available for settings")
+            return
+        
+        try:
+            settings = self.main_widget.get_settings()
+            settings_dict = settings.to_dict()
+            self.flow_widget.settings_data = json.dumps(settings_dict)
+            self._add_log_entry(
+                "info",
+                f"Settings retrieved: debug={settings.debug}, "
+                f"force_module_reload={settings.force_module_reload}"
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"Failed to get settings: {e}")
+
+    def _cmd_update_settings(self, payload: str):
+        """Update settings from frontend."""
+        if self.main_widget is None:
+            self._add_log_entry("warning", "No main widget available for settings")
+            return
+        
+        try:
+            from .settings_manager import ControlSettings
+            settings_dict = json.loads(payload)
+            settings = ControlSettings.from_dict(settings_dict)
+            self.main_widget.update_settings(settings)
+            self._add_log_entry("info", "Settings updated successfully")
+        except Exception as e:
+            self._add_log_entry("error", f"Failed to update settings: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
+
+    # -----------------------------------------------------------------------
+    # Helpers
+    # -----------------------------------------------------------------------
+
+    def _force_reload(self) -> bool | None:
+        return getattr(self.main_widget, "force_module_reload", None)
+
 
     # -----------------------------------------------------------------------
     # Per-node commands

@@ -325,15 +325,15 @@ scancel <jobid>
 
 **Best for**: Running long simulations, batch processing
 
-```bash
-# 1. Create your workflow script
-cat > my_simulation.py <<'EOF'
-from pyiron_core import Graph, Node
-# Your workflow code here
-EOF
+  ```bash
+  # 1. Create your workflow script
+  cat > my_simulation.py <<'EOF'
+  from pyiron_core import Workflow, as_node_function
+  # Your workflow code here
+  EOF
 
-# 2. Submit to SLURM
-sbatch --export=PYTHON_SCRIPT=my_simulation.py slurm/workflow.sbatch
+  # 2. Submit to SLURM
+  sbatch --export=PYTHON_SCRIPT=my_simulation.py slurm/workflow.sbatch
 
 # 3. Monitor progress
 watch -n 10 'squeue -u $USER'

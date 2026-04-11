@@ -1686,25 +1686,24 @@ class Graph:
                         tgt_port.set_value(src_port.value)
 
             # Readiness check.
-            for port in node.inputs.ports.values():
+            for port_label, port in node.inputs.ports.items():
+
+                # Ready: has a value from assignment, edge propagation, or __call__
                 if port.ready:
                     continue
-                expected_type = port.type
-                if expected_type is Node:
+
+                # Node-typed ports carry a node reference, not a data value
+                expected_type = getattr(port, "type", None)
+                if isinstance(expected_type, type) and issubclass(expected_type, Node):
                     continue
-                if isinstance(expected_type, str):
-                    try:
-                        from .node import _resolve_type
-                        expected_type = _resolve_type(expected_type)
-                    except Exception:
-                        expected_type = None
-                if isinstance(expected_type, type) and issubclass(
-                    expected_type, Node
-                ):
+
+                # Port has an explicitly declared default (including None)
+                if port._has_explicit_default:
                     continue
+
+                # All other unready ports are genuinely missing → error
                 raise ValueError(
-                    f"Node '{node.label}' has unready input port "
-                    f"'{port.label}'"
+                    f"Node '{node.label}' has unready input port '{port_label}'"
                 )
 
             out = node.run()

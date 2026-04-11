@@ -58,27 +58,28 @@ pip install -e ./pyironflow
 # pip install -e ./pyiron_core[dev]
 ```
 
-## Verification
+  ## Verification
 
-Verify your installation by running a simple test:
+  Verify your installation by running a simple test:
 
-```python
-from pyiron_core import Graph, Node, Edge
+  ```python
+  from pyiron_core import Workflow, as_node_function
 
-# Create a simple workflow
-graph = Graph("test_workflow")
+  # Create a simple workflow
+  @as_node_function("output")
+  def simple_calculation(x):
+      return x * 2
 
-# Add a simple node
-node = Node("Test")
-node.add_output("result", value=42)
-graph.add_node(node)
+  workflow = Workflow("test_workflow")
+  workflow.compute = simple_calculation(x=21)
 
-# Execute
-results = graph.run()
-print(f"Success! Node output: {results['Test']['result']}")
-```
+  # Execute
+  workflow.run()
+  result = workflow.compute.outputs.output.value
+  print(f"Success! Node output: {result}")
+  ```
 
-If you see `Success! Node output: 42`, your installation is working correctly.
+  If you see `Success! Node output: 42`, your installation is working correctly.
 
 ## Optional Dependencies
 
@@ -142,47 +143,73 @@ aiflow/
     └── ...
 ```
 
-## Quick Start Example
+  ## Configuration
+
+  After installation, you can configure PyIron AI Flow to suit your workflow needs. Configuration options include:
+
+  - **Debug mode** - Enable detailed logging for troubleshooting
+  - **Module reloading** - Control when Python modules are reloaded
+  - **Node caching** - Optimize execution through node hashing
+  - **Path configurations** - Set custom workflow and node storage paths
+  - **Database settings** - Configure storage backends (coming soon)
+
+  Settings can be configured:
+  - **Via constructor parameters** when creating a workflow
+  - **Through the GUI Settings panel** in the sidebar
+  - **Using a config file** `~/.pyiron_aiflow_config.json`
+
+  For detailed information about all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.
+
+  ### Quick Configuration Example
+
+  ```python
+  from pyironflow import PyironFlow
+
+  # Create workflow with custom settings
+  flow = PyironFlow(
+      debug=True,                      # Enable detailed logging
+      force_module_reload=True,       # Always reload modules
+      hash_nodes=False,                # Disable caching for development
+      workflow_path="/my/workflows",   # Custom workflow storage
+      nodes_path="/my/nodes"          # Custom node modules location
+  )
+
+  print("Workflow initialized with custom settings!")
+  ```
+
+  ## Quick Start Example
 
 Let's create a simple workflow to get familiar with the system:
 
 ```python
-from pyiron_core import Graph, Node, Edge
+from pyiron_core import Workflow, as_node_function
 
-# 1. Create a workflow graph
-graph = Graph("my_first_workflow")
+# 1. Define simple operations as nodes with explicit output labels
+@as_node_function("result")
+def add_numbers(a, b):
+    return a + b
 
-# 2. Define a simple addition node
-class AddNode(Node):
-    def execute(self):
-        a = self.inputs.a.value
-        b = self.inputs.b.value
-        self.outputs.result.value = a + b
+@as_node_function("result")
+def multiply_result(a, factor):
+    return a * factor
 
-# 3. Define a multiplication node
-class MultiplyNode(Node):
-    def execute(self):
-        a = self.inputs.a.value
-        factor = self.inputs.factor.value
-        self.outputs.result.value = a * factor
+# 2. Create a workflow
+workflow = Workflow("my_first_workflow")
 
-# 4. Create node instances
-add_node = AddNode("add_numbers", a=5, b=3)
-mult_node = MultiplyNode("multiply_result", factor=2)
+# 3. Add operations to workflow
+# Connect by passing node reference as parameter
+workflow.add = add_numbers(a=5, b=3)
+workflow.multiply = multiply_result(a=workflow.add, factor=2)
 
-# 5. Add nodes to graph
-graph.add_node(add_node)
-graph.add_node(mult_node)
+# 4. Execute workflow
+workflow.run()
 
-# 6. Connect nodes
-graph.add_edge(Edge("add_numbers", "result", "multiply_result", "a"))
+# 5. Access results
+add_result = workflow.add.outputs.result.value
+mult_result = workflow.multiply.outputs.result.value
 
-# 7. Execute workflow
-results = graph.run()
-
-# 8. Print results
-print(f"Addition result: {results['add_numbers']['result']}")
-print(f"Multiplication result: {results['multiply_result']['result']}")
+print(f"Addition result: {add_result}")
+print(f"Multiplication result: {mult_result}")
 ```
 
 Expected output:
@@ -190,6 +217,9 @@ Expected output:
 Addition result: 8
 Multiplication result: 16
 ```
+
+!!! tip
+    The Workflow interface automatically manages the underlying graph structure. You work with operations and connections, not with Graph, Node, and Edge objects directly. Connections are made by passing node references as parameters when creating new nodes.
 
 ## Next Steps
 

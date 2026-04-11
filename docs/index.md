@@ -17,30 +17,36 @@
 - **Extensible**: Easy to create custom nodes and executors
 - **Python-Native**: Pure Python implementation with excellent compatibility
 
-## 🚀 Quick Start
+  ## 🚀 Quick Start
 
-```python
-from pyiron_core import Graph, Node, Edge
+  ```python
+  from pyiron_core import Workflow, as_node_function
 
-# Create a simple workflow
-graph = Graph("my_workflow")
+  # Define simple operations
+  @as_node_function
+  def add(a, b):
+      return a + b
 
-# Add nodes
-node_a = Node("Add", a=5, b=3)
-node_b = Node("Multiply", factor=2)
+  @as_node_function
+  def multiply(value, factor):
+      return value * factor
 
-graph.add_node(node_a)
-graph.add_node(node_b)
+  # Create a workflow
+  workflow = Workflow("my_workflow")
 
-# Connect nodes
-graph.add_edge(Edge("Add", "result", "Multiply", "value"))
+  # Add operations
+  workflow.add = add("add", a=5, b=3)
+  workflow.multiply = multiply("multiply", factor=2)
 
-# Execute workflow
-results = graph.run()
-print(results["Multiply"]["result"])  # Output: 16
-```
+  # Connect operations automatically
+  workflow.multiply.value = workflow.add
 
-For a complete introduction, see the [Getting Started](getting-started.md) guide.
+  # Execute workflow
+  workflow.run()
+  print(workflow.multiply.outputs.result.value)  # Output: 16
+  ```
+
+  For a complete introduction, see the [Getting Started](getting-started.md) guide.
 
 ## 🏢 Use Cases
 

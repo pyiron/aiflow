@@ -32,6 +32,7 @@ import {
   CodeIcon,
   PlusIcon,
   Cross2Icon,
+  ReloadIcon,
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
@@ -51,6 +52,7 @@ import TreeView from "./TreeView";
 import OutputPanel from "./OutputPanel";
 import LogPanel from "./LogPanel";
 import AIChat from "./AIChat";
+import SettingsPanelInline, { ControlSettings } from "./SettingsPanelInline";
 
 import {
   COLOR,
@@ -201,6 +203,7 @@ const CMD = {
   CLEAR_LOG:          "clearLog",
   CLEAR_AI:           "clearAI",
   AI_SEND:            "ai_send",
+  UPDATE_SETTINGS:    "updateSettings",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -352,6 +355,7 @@ export default function App({ model, dbg }: AppProps) {
     selectedPanel:   "output",
     sidebarVisible:  true,
   });
+  const [logPanelCollapsed, setLogPanelCollapsed] = useState(true);
 
   // ── Panel data ───────────────────────────────────────────────────
   const [treeData,     setTreeData]     = useState<TreeNode[]>([]);
@@ -361,6 +365,16 @@ export default function App({ model, dbg }: AppProps) {
   const [aiData,       setAIData]       = useState<ChatMessage[]>([]);
   const [workflowName, setWorkflowName] = useState("");
 
+  // ── Settings state ───────────────────────────────────────────────
+  const [isEditingSettings, setIsEditingSettings] = useState(false);
+  const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
+    debug: false,
+    force_module_reload: false,
+    hash_nodes: false,
+    workflow_path: "",
+    nodes_path: "",
+    database: null,
+  });
   // ── Container dimensions ─────────────────────────────────────────
   const [containerHeight, setContainerHeight] = useState(600);
   const [containerWidth,  setContainerWidth]  = useState(1200);
@@ -614,6 +628,25 @@ export default function App({ model, dbg }: AppProps) {
       } catch (e) { dbg.log("error", `onAppState: ${e}`); }
     };
 
+    const onSettingsData = () => {
+      try {
+        const raw = model.get("settings_data");
+        if (!raw || raw === "{}" || raw === "") return;
+        const rawData = JSON.parse(raw);
+        // Convert None (null) from backend to false for boolean fields
+        const settings: ControlSettings = {
+          debug: rawData.debug ?? false,
+          force_module_reload: rawData.force_module_reload ?? false,
+          hash_nodes: rawData.hash_nodes ?? false,
+          workflow_path: rawData.workflow_path ?? "",
+          nodes_path: rawData.nodes_path ?? "",
+          database: rawData.database ?? null,
+        };
+        setCurrentSettings(settings);
+        dbg.log("info", `Settings loaded: debug=${settings.debug}, force_module_reload=${settings.force_module_reload}`);
+      } catch (e) { dbg.log("error", `onSettingsData: ${e}`); }
+    };
+
     model.on("change:mydata",      onMyData);
     model.on("change:tree_data",   onTreeData);
     model.on("change:output_data", onOutputData);
@@ -621,10 +654,11 @@ export default function App({ model, dbg }: AppProps) {
     model.on("change:log_data",    onLogData);
     model.on("change:ai_data",     onAIData);
     model.on("change:app_state",   onAppState);
+    model.on("change:settings_data", onSettingsData);
 
     dbg.log("info", "Reading initial traitlet values…");
     onMyData(); onTreeData(); onOutputData();
-    onOutputMime(); onLogData(); onAIData(); onAppState();
+    onOutputMime(); onLogData(); onAIData(); onAppState(); onSettingsData();
     dbg.log("info", "Initial read complete");
 
     return () => {
@@ -635,6 +669,7 @@ export default function App({ model, dbg }: AppProps) {
       model.off("change:log_data",    onLogData);
       model.off("change:ai_data",     onAIData);
       model.off("change:app_state",   onAppState);
+      model.off("change:settings_data", onSettingsData);
     };
   }, [model, applyGraphData, dbg]);
 
@@ -736,6 +771,11 @@ export default function App({ model, dbg }: AppProps) {
     [sendCommand, dbg],
   );
 
+  const handleRefreshTree = useCallback(() => {
+    dbg.log("info", "Refresh tree");
+    sendCommand("refreshTree", "");
+  }, [sendCommand, dbg]);
+
   const handleAddTab = useCallback(() => {
     dbg.log("info", "Add tab");
     sendCommand(CMD.ADD_TAB, "");
@@ -801,6 +841,18 @@ export default function App({ model, dbg }: AppProps) {
     },
     [workflowName, sendCommand],
   );
+
+  const handleSaveSettings = useCallback(
+    (settings: ControlSettings) => {
+      sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+    },
+    [sendCommand],
+  );
+
+  const handleOpenSettings = useCallback(() => {
+    sendCommand("getSettings", "");
+    setAppState((prev) => ({ ...prev, selectedPanel: "settings" }));
+  }, [sendCommand]);
 
   const toolbar = useMemo(
     () => ({
@@ -877,6 +929,74 @@ export default function App({ model, dbg }: AppProps) {
               transition: "border-color 0.15s",
             }}
           />
+
+          {/* Save/Load buttons */}
+          <button
+            onClick={toolbar.save}
+            title="Save workflow"
+            style={{
+              padding:      "5px 10px",
+              border:       `1px solid ${BORDER.dark}`,
+              borderRadius: "6px",
+              background:   "transparent",
+              color:        TEXT.darkSecond,
+              cursor:       "pointer",
+              display:      "flex",
+              alignItems:   "center",
+              gap:          "4px",
+              fontSize:     `${FONT.smallUI}px`,
+              flexShrink:   0,
+              transition:   "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              const b = e.currentTarget;
+              b.style.background   = "rgba(99,102,241,0.22)";
+              b.style.borderColor  = COLOR.accent;
+              b.style.color        = COLOR.accentLight;
+            }}
+            onMouseLeave={(e) => {
+              const b = e.currentTarget;
+              b.style.background   = "transparent";
+              b.style.borderColor  = BORDER.dark;
+              b.style.color        = TEXT.darkSecond;
+            }}
+          >
+            <UploadIcon />
+            <span>Save</span>
+          </button>
+          <button
+            onClick={toolbar.restore}
+            title="Load workflow"
+            style={{
+              padding:      "5px 10px",
+              border:       `1px solid ${BORDER.dark}`,
+              borderRadius: "6px",
+              background:   "transparent",
+              color:        TEXT.darkSecond,
+              cursor:       "pointer",
+              display:      "flex",
+              alignItems:   "center",
+              gap:          "4px",
+              fontSize:     `${FONT.smallUI}px`,
+              flexShrink:   0,
+              transition:   "all 0.15s",
+            }}
+            onMouseEnter={(e) => {
+              const b = e.currentTarget;
+              b.style.background   = "rgba(99,102,241,0.22)";
+              b.style.borderColor  = COLOR.accent;
+              b.style.color        = COLOR.accentLight;
+            }}
+            onMouseLeave={(e) => {
+              const b = e.currentTarget;
+              b.style.background   = "transparent";
+              b.style.borderColor  = BORDER.dark;
+              b.style.color        = TEXT.darkSecond;
+            }}
+          >
+            <DownloadIcon />
+            <span>Load</span>
+          </button>
 
           <div style={{ width: "1px", height: "18px", background: BORDER.dark, flexShrink: 0 }} />
 
@@ -1020,6 +1140,7 @@ export default function App({ model, dbg }: AppProps) {
                   <TreeView
                     treeData={treeData}
                     onFileClick={handleTreeNodeClick}
+                    onRefresh={handleRefreshTree}
                     title="Workflow & Node Library"
                   />
                 </div>
@@ -1052,7 +1173,7 @@ export default function App({ model, dbg }: AppProps) {
                     gap:          "2px",
                   }}
                 >
-                  {(["output", "log", "ai"] as const).map((panel) => {
+                  {(["output", "log", "ai", "settings"] as const).map((panel) => {
                     const active = appState.selectedPanel === panel;
                     return (
                       <button
@@ -1098,35 +1219,126 @@ export default function App({ model, dbg }: AppProps) {
                   style={{
                     height:     `${panelHeight}px`,
                     flexShrink: 0,
-                    overflow:   "auto",
+                    overflow:   "hidden",
                     background: SURFACE.panelContent,
+                    display:    "flex",
+                    flexDirection: "column",
                   }}
                 >
                   {appState.selectedPanel === "output" && (
-                    <OutputPanel
-                      outputData={outputData}
-                      outputMime={outputMime}
-                      onClear={handleClearOutput}
-                      title="Output"
-                      maxHeight={`${panelHeight}px`}
-                    />
+                    <div style={{ height: "100%", overflow: "auto" }}>
+                      <OutputPanel
+                        outputData={outputData}
+                        outputMime={outputMime}
+                        onClear={handleClearOutput}
+                        title="Output"
+                        maxHeight={`${panelHeight}px`}
+                      />
+                    </div>
                   )}
                   {appState.selectedPanel === "log" && (
-                    <LogPanel
-                      logData={logData}
-                      onClear={handleClearLog}
-                      title="Log"
-                      maxHeight={`${panelHeight}px`}
-                    />
+                    <div style={{ height: "100%", overflow: "auto" }}>
+                      <LogPanel
+                        logData={logData}
+                        onClear={handleClearLog}
+                        title="Log"
+                        maxHeight={`${panelHeight}px`}
+                      />
+                    </div>
                   )}
                   {appState.selectedPanel === "ai" && (
-                    <AIChat
-                      aiData={aiData}
-                      onSendMessage={handleSendAIMessage}
-                      onClear={handleClearAI}
-                      title="AI Assistant"
-                      maxHeight={`${panelHeight}px`}
-                    />
+                    <div style={{ height: "100%", overflow: "auto" }}>
+                      <AIChat
+                        aiData={aiData}
+                        onSendMessage={handleSendAIMessage}
+                        onClear={handleClearAI}
+                        title="AI Assistant"
+                        maxHeight={`${panelHeight}px`}
+                      />
+                    </div>
+                  )}
+                  {appState.selectedPanel === "settings" && (
+                    <div style={{ height: "100%", overflow: "auto" }}>
+                      <SettingsPanelInline
+                        currentSettings={currentSettings}
+                        onSave={handleSaveSettings}
+                        isEditing={isEditingSettings}
+                        onEdit={() => setIsEditingSettings(true)}
+                        onCancel={() => setIsEditingSettings(false)}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* Log panel (collapsible) */}
+                <div style={{ flexShrink: 0, borderTop: `1px solid ${BORDER.light}` }}>
+                  {/* collapsed state */}
+                  {logPanelCollapsed ? (
+                    <div
+                      onClick={() => setLogPanelCollapsed(false)}
+                      style={{
+                        height: "28px",
+                        background: SURFACE.logCollapsed,
+                        cursor: "pointer",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "0 10px",
+                        borderBottom: `1px solid ${BORDER.light}`,
+                      }}
+                      title="Click to show debug log"
+                    >
+                      <span style={{
+                        fontSize: `${FONT.smallUI}px`,
+                        color: TEXT.muted,
+                        fontWeight: 600,
+                      }}>
+                        Debug Log
+                      </span>
+                      <PlusIcon style={{ transform: "rotate(90deg)" }} />
+                    </div>
+                  ) : (
+                    /* expanded state */
+                    <div style={{
+                      height: "150px",
+                      display: "flex",
+                      flexDirection: "column",
+                    }}>
+                      {/* header */}
+                      <div
+                        onClick={() => setLogPanelCollapsed(true)}
+                        style={{
+                          height: "28px",
+                          background: SURFACE.logCollapsed,
+                          cursor: "pointer",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          padding: "0 10px",
+                          borderBottom: `1px solid ${BORDER.light}`,
+                        }}
+                        title="Click to hide debug log"
+                      >
+                        <span style={{
+                          fontSize: `${FONT.smallUI}px`,
+                          color: TEXT.muted,
+                          fontWeight: 600,
+                        }}>
+                          Debug Log
+                        </span>
+                        <Cross2Icon />
+                      </div>
+                      {/* content */}
+                      <div style={{ height: "calc(100% - 28px)", overflow: "auto" }}>
+                        <LogPanel
+                          logData={logData}
+                          onClear={handleClearLog}
+                          title=""
+                          maxHeight="100%"
+                          autoScroll={true}
+                        />
+                      </div>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1225,12 +1437,6 @@ export default function App({ model, dbg }: AppProps) {
                   <ControlButton onClick={toolbar.refresh}     title="Refresh graph layout">
                     <SymbolIcon />
                   </ControlButton>
-                  <ControlButton onClick={toolbar.save}        title="Save workflow">
-                    <UploadIcon />
-                  </ControlButton>
-                  <ControlButton onClick={toolbar.restore}     title="Restore workflow">
-                    <DownloadIcon />
-                  </ControlButton>
                   <ControlButton onClick={toolbar.clear}       title="Clear workflow">
                     <Cross1Icon />
                   </ControlButton>
@@ -1246,6 +1452,7 @@ export default function App({ model, dbg }: AppProps) {
           </div>
         </div>
       </div>
+
     </UpdateDataContext.Provider>
   );
 }

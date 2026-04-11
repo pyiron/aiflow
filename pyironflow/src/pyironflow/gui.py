@@ -19,6 +19,7 @@ from pyironflow.gui_config import GUILayout
 
 from .gui_utilities import _run_on_main_thread
 from .flow_widget import PyironFlowWidget
+from .settings_manager import load_settings, save_settings, ControlSettings
 
 
 class PyironFlow:
@@ -40,15 +41,21 @@ class PyironFlow:
         force_module_reload: bool | None = None,
         debug: bool = False,
     ):
+        # Load settings from config file
+        self._settings = load_settings()
+        
+        # Use provided parameters if given, otherwise use loaded settings
         if workflow_path is None:
-            workflow_path = paths.WORKFLOW_STORAGE
+            workflow_path = self._settings.workflow_path or paths.WORKFLOW_STORAGE
         if nodes_path is None:
-            try:
-                import pyiron_nodes
+            nodes_path = self._settings.nodes_path
+            if not nodes_path:
+                try:
+                    import pyiron_nodes
 
-                nodes_path = pyiron_nodes.__path__[0]
-            except ImportError:
-                nodes_path = paths.WORKFLOW_STORAGE
+                    nodes_path = pyiron_nodes.__path__[0]
+                except ImportError:
+                    nodes_path = paths.WORKFLOW_STORAGE
 
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
@@ -57,11 +64,11 @@ class PyironFlow:
 
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
-        self.hash_nodes = hash_nodes
+        self.hash_nodes = hash_nodes if hash_nodes is not False else self._settings.hash_nodes
         self.db = db
         self.gui_layout = gui_layout
-        self.force_module_reload = force_module_reload
-        self.debug = debug
+        self.force_module_reload = force_module_reload if force_module_reload is not None else self._settings.force_module_reload
+        self.debug = debug if debug is not False else self._settings.debug
         self.active_tab_index = 0
 
         if self.nodes_path is not None:
@@ -92,7 +99,7 @@ class PyironFlow:
                 nodes_path=self.nodes_path,
                 flow_widget=self._shared_flow_widget,
             )
-            w.graph.force_module_reload = force_module_reload
+            w.graph.force_module_reload = self.force_module_reload
             self.wf_widgets.append(w)
 
         # Single observer on the shared widget
@@ -121,6 +128,11 @@ class PyironFlow:
 
         # Initialise active tab
         self.wf_widgets[self.active_tab_index].initialize()
+        
+        # Push initial settings to frontend
+        settings = self.get_settings()
+        self._shared_flow_widget.settings_data = json.dumps(settings.to_dict())
+        
         self.wf_widgets[self.active_tab_index].update_gui(
             export_data=True, sleep_time=0
         )
@@ -153,6 +165,20 @@ class PyironFlow:
                 return
             if command == "switchTab":
                 self._switch_tab_by_id(payload)
+                return
+            if command == "getSettings":
+                # Send current settings to frontend
+                settings = self.get_settings()
+                self._active_widget.flow_widget.settings_data = json.dumps(settings.to_dict())
+                return
+            if command == "updateSettings":
+                # Update settings from frontend
+                try:
+                    settings_dict = json.loads(payload)
+                    settings = ControlSettings.from_dict(settings_dict)
+                    self.update_settings(settings)
+                except Exception as e:
+                    self._active_widget._add_log_entry("error", f"updateSettings: {e}")
                 return
 
             # ------------------------------------------------------------------
@@ -280,6 +306,58 @@ class PyironFlow:
 
     def _broadcast_app_state(self):
         self._active_widget._push_app_state()
+
+    # -----------------------------------------------------------------------
+    # Settings management
+    # -----------------------------------------------------------------------
+
+    def get_settings(self) -> ControlSettings:
+        """Return current control settings as a ControlSettings object."""
+        return ControlSettings(
+            debug=self.debug,
+            force_module_reload=self.force_module_reload,
+            hash_nodes=self.hash_nodes,
+            workflow_path=str(self.workflow_path),
+            nodes_path=str(self.nodes_path),
+            database=None  # TODO: Add database configuration support if needed
+        )
+
+    def update_settings(self, settings: ControlSettings):
+        """Update control parameters from a ControlSettings object.
+        
+        This updates all instance variables and propagates changes to all
+        workflow tabs. Settings are also saved to the configuration file.
+        """
+        self.debug = settings.debug
+        self.force_module_reload = settings.force_module_reload
+        self.hash_nodes = settings.hash_nodes
+        self.workflow_path = settings.workflow_path
+        self.nodes_path = settings.nodes_path
+        # database = settings.database  # TODO: Add database configuration support if needed
+        
+        # Ensure workflow path exists
+        if self.workflow_path and not os.path.exists(self.workflow_path):
+            try:
+                os.makedirs(self.workflow_path)
+            except Exception as e:
+                logging.warning(f"Failed to create workflow_path {self.workflow_path}: {e}")
+        
+        # Update nodes_path in sys.path if needed
+        if self.nodes_path:
+            abs_parent = str(pathlib.Path(os.path.abspath(str(self.nodes_path))).parent)
+            if abs_parent not in sys.path:
+                sys.path = [abs_parent] + sys.path
+        
+        # Propagate to all workflow tabs
+        for widget in self.wf_widgets:
+            widget.workflow_path = self.workflow_path
+            widget.nodes_path = self.nodes_path
+            widget.graph.force_module_reload = self.force_module_reload
+        
+        # Save to config file
+        save_settings(self.get_settings())
+        
+        logging.info(f"Settings updated: debug={self.debug}, force_module_reload={self.force_module_reload}")
 
     # -----------------------------------------------------------------------
     # Display
