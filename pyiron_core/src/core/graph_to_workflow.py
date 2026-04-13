@@ -9,6 +9,41 @@ and emits code that constructs a ``Workflow`` instance.  Input arguments that
 match a port's default value and are not connected are omitted, producing a
 cleaner script.
 
+GroupNode support
+-----------------
+GroupNodes can be represented in two styles, controlled by the
+``group_style`` parameter:
+
+``"list"``
+    Uses the list-assignment notation::
+
+        wf.prep = [wf.load, wf.clean, wf.encode]
+        wf.prep.inputs.file_path   = wf.load.inputs.path
+        wf.prep.outputs.mean_value = wf.mean.outputs.mean
+
+``"decorator"``
+    Emits a ``@group_node`` factory function::
+
+        @group_node("mean_value")
+        def prep(file_path="data.csv"):
+            inner_wf = Workflow("prep")
+            inner_wf.load = LoadNode(path=file_path)
+            ...
+            return inner_wf.mean
+
+        wf.prep = prep()
+
+Local node support
+------------------
+Nodes whose ``_module_path`` points to ``__main__`` or another non-importable
+module can be inlined as ``@as_node_function`` definitions when
+``inline_local_nodes=True``::
+
+    @as_node_function
+    def add(a: float, b: float):
+        result = a + b
+        return result
+
 Typical usage
 -------------
 ```python
@@ -16,56 +51,190 @@ from pyiron_aiflow.core.graph import Graph
 from pyiron_aiflow.core.graph_to_workflow import graph_to_workflow_code
 
 graph = Graph.load("some_graph.json")
-code = graph_to_workflow_code(graph, workflow_name="my_wf")
-print(code)               # view generated script
-# exec(code)              # recreate the workflow (requires the node imports)
+
+# List notation (default)
+print(graph_to_workflow_code(graph, workflow_name="my_wf"))
+
+# Decorator notation
+print(graph_to_workflow_code(graph, workflow_name="my_wf",
+                              group_style="decorator"))
+
+# Inline local node definitions
+print(graph_to_workflow_code(graph, workflow_name="my_wf",
+                              inline_local_nodes=True))
 ```
 """
 
 from __future__ import annotations
 
-from typing import Dict, List, Set, Tuple
+import inspect
+import textwrap
+from typing import Dict, List, Literal, Optional, Set, Tuple
 
-from .graph import Graph
-from .node import NotData
+from .graph import Graph, GroupNode, BoundaryPort
+from .node import Node, NotData
 from core import Workflow
 
 
-def _collect_imports(graph: Graph) -> Set[Tuple[str, str]]:
-    """
-    Return a set of ``(module, class_name)`` tuples required to instantiate all
-    nodes in *graph*.
+# =========================================================================== #
+#  Node classification                                                          #
+# =========================================================================== #
 
-    The information is taken from the node's ``_module_path`` attribute when
-    present (this matches the ``type`` field stored in a saved JSON file); if it
-    is absent the class's own module and name are used.
+def _is_local_node(node: Node) -> bool:
+    """
+    Return True when *node* was defined in a non-importable context
+    (e.g. ``__main__``, a Jupyter notebook cell, or has no module path).
+
+    Such nodes cannot be reconstructed via ``from module import Name``
+    and must be inlined as ``@as_node_function`` source code.
+    """
+    module_path = getattr(node, "_module_path", None)
+    if not module_path:
+        return True
+    module = module_path.rpartition(".")[0]
+    if not module:
+        return True
+    if module == "__main__":
+        return True
+    # Jupyter kernels use names like "ipykernel_<pid>.xxx" or "__session__"
+    if module.startswith("ipykernel") or module.startswith("__session__"):
+        return True
+    return False
+
+
+def _get_node_source(node: Node) -> Optional[str]:
+    """
+    Return the source code of the function wrapped by *node*, or None.
+
+    Works for nodes created with ``@as_node_function`` which store the
+    original function in ``_original_func`` and its source in ``_source``.
+    """
+    # Prefer the pre-captured source (handles notebooks correctly)
+    src = getattr(node, "_source", None)
+    if src:
+        return textwrap.dedent(src)
+
+    # Fall back to inspect on the original function
+    func = getattr(node, "_original_func", None)
+    if func is not None:
+        try:
+            return textwrap.dedent(inspect.getsource(func))
+        except (OSError, TypeError):
+            pass
+
+    # Last resort: try inspect on the class itself
+    try:
+        return textwrap.dedent(inspect.getsource(node.__class__))
+    except (OSError, TypeError):
+        return None
+
+
+# =========================================================================== #
+#  Import collection                                                            #
+# =========================================================================== #
+
+def _iter_all_nodes(graph: Graph):
+    """
+    Yield every Node in *graph*, recursing into GroupNode subgraphs.
+    GroupNode objects themselves are NOT yielded — only leaf nodes.
+    """
+    for node in graph.nodes.values():
+        if isinstance(node, GroupNode):
+            yield from _iter_all_nodes(node.subgraph)
+        else:
+            yield node
+
+
+def _collect_imports(
+    graph: Graph,
+    inline_local: bool = False,
+) -> Set[Tuple[str, str]]:
+    """
+    Return ``(module, class_name)`` pairs for every importable node in *graph*.
+
+    Recurses into GroupNode subgraphs.
+    Local nodes (``__main__`` etc.) are excluded when ``inline_local=True``
+    because they will be inlined instead.
+
+    Parameters
+    ----------
+    graph:
+        Top-level graph to inspect.
+    inline_local:
+        When True, skip nodes that will be inlined as source code.
     """
     imports: Set[Tuple[str, str]] = set()
-    for node in graph.nodes.values():
+
+    for node in _iter_all_nodes(graph):
+        if inline_local and _is_local_node(node):
+            continue
         full_type = getattr(
             node,
             "_module_path",
             f"{node.__class__.__module__}.{node.__class__.__name__}",
         )
         module = full_type.rpartition(".")[0]
-        name = full_type.rpartition(".")[2]
-        imports.add((module, name))
+        name   = full_type.rpartition(".")[2]
+        if module and module != "__main__":
+            imports.add((module, name))
+
     return imports
 
+
+# =========================================================================== #
+#  Local node source collection                                                 #
+# =========================================================================== #
+
+def _collect_local_node_sources(
+    graph: Graph,
+) -> Dict[str, str]:
+    """
+    Return a mapping of ``class_name → source_code`` for every local node
+    in *graph* (including inside GroupNode subgraphs).
+
+    Deduplicates by class name so each function is only emitted once even
+    if multiple instances of the same node type appear in the graph.
+
+    Returns
+    -------
+    dict mapping function/class name → ``@as_node_function`` source string.
+    Keys are ordered by first appearance in topological order.
+    """
+    seen: Dict[str, str] = {}   # class_name → source
+
+    for node in _iter_all_nodes(graph):
+        if not _is_local_node(node):
+            continue
+        class_name = node.__class__.__name__
+        if class_name in seen:
+            continue
+        src = _get_node_source(node)
+        if src is None:
+            # Cannot recover source — emit a placeholder comment
+            seen[class_name] = (
+                f"# WARNING: could not recover source for '{class_name}'\n"
+                f"# Re-define it manually with @as_node_function"
+            )
+        else:
+            # Ensure the @as_node_function decorator is present
+            stripped = src.strip()
+            if not stripped.startswith("@as_node_function"):
+                src = "@as_node_function\n" + stripped
+            seen[class_name] = src
+
+    return seen
+
+
+# =========================================================================== #
+#  Edge lookup                                                                  #
+# =========================================================================== #
 
 def _build_edge_lookup(
     graph: Graph,
 ) -> Dict[Tuple[str, str], Tuple[str, str]]:
-    """
-    Build a mapping from a target node's input port to the source node label and
-    the specific output port (source handle) that provides the data.
-
-    The key is ``(target_node_label, target_port_label)`` and the value is a
-    tuple ``(source_node_label, source_port_label)``.
-    """
+    """Map ``(target_label, target_handle)`` → ``(source_label, source_handle)``."""
     lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
     for edge in graph.edges:
-        # ``sourceHandle`` may be ``self`` when the whole node is passed.
         lookup[(edge.target, edge.targetHandle)] = (
             edge.source,
             edge.sourceHandle,
@@ -73,20 +242,305 @@ def _build_edge_lookup(
     return lookup
 
 
-def _format_literal(value) -> str:
-    """
-    Convert a literal value to a source‑code representation.
+def _build_subgraph_edge_lookup(
+    group_node: GroupNode,
+) -> Dict[Tuple[str, str], Tuple[str, str]]:
+    """Edge lookup for the internal subgraph of a GroupNode."""
+    lookup: Dict[Tuple[str, str], Tuple[str, str]] = {}
+    for edge in group_node.subgraph.edges:
+        lookup[(edge.target, edge.targetHandle)] = (
+            edge.source,
+            edge.sourceHandle,
+        )
+    return lookup
 
-    ``repr`` handles built‑in types (str, int, float, bool, None, list, dict,
-    etc.).  Objects that are not JSON‑serialisable are unlikely to appear in a
-    saved graph because the serialization logic strips them.
-    """
+
+# =========================================================================== #
+#  Literal formatting                                                           #
+# =========================================================================== #
+
+def _format_literal(value) -> str:
+    """Convert a literal value to a Python source-code representation."""
     return repr(value)
 
+
+# =========================================================================== #
+#  Node argument string                                                         #
+# =========================================================================== #
+
+def _node_args(
+    node: Node,
+    edge_lookup: Dict[Tuple[str, str], Tuple[str, str]],
+    wf_prefix: str = "wf",
+    boundary_inputs: Optional[Dict[str, str]] = None,
+) -> str:
+    """
+    Build the argument string for constructing *node*.
+
+    Parameters
+    ----------
+    node:
+        The node being constructed.
+    edge_lookup:
+        Maps ``(target_label, target_handle)`` → ``(source_label, source_handle)``.
+    wf_prefix:
+        Prefix for referencing other nodes (e.g. ``"wf"`` or ``"inner_wf"``).
+    boundary_inputs:
+        Maps ``"{node_label}/{port_label}"`` → parameter name.
+        Used inside ``@group_node`` function bodies to replace literal
+        port values with function-parameter references.
+    """
+    arg_parts: List[str] = []
+
+    for port_name, port in node.inputs.ports.items():
+        # Wired via an edge
+        source_info = edge_lookup.get((node.label, port_name))
+        if source_info:
+            source_label, source_handle = source_info
+            if source_handle == "self":
+                arg_parts.append(f"{port_name}={wf_prefix}.{source_label}")
+            else:
+                arg_parts.append(
+                    f"{port_name}={wf_prefix}.{source_label}"
+                    f".outputs.{source_handle}"
+                )
+            continue
+
+        # Maps to a @group_node function parameter
+        if boundary_inputs:
+            param_name = boundary_inputs.get(f"{node.label}/{port_name}")
+            if param_name is not None:
+                arg_parts.append(f"{port_name}={param_name}")
+                continue
+
+        # Literal value — omit when equal to the declared default
+        value = port.value
+        if value is None or value is NotData:
+            continue
+        if port.default is not None and value == port.default:
+            continue
+
+        arg_parts.append(f"{port_name}={_format_literal(value)}")
+
+    return ", ".join(arg_parts)
+
+
+# =========================================================================== #
+#  List-style group code                                                        #
+# =========================================================================== #
+
+def _group_node_list_code(
+    group_node: GroupNode,
+    group_label: str,
+    wf_var: str = "wf",
+) -> List[str]:
+    """
+    Generate list-assignment notation for a GroupNode.
+
+    Emits:
+    1. Child node construction (topological order).
+    2. List assignment: ``wf.prep = [wf.load, wf.clean, ...]``
+    3. Input alias declarations.
+    4. Output alias declarations.
+    """
+    lines: List[str] = []
+    sub_edge_lookup = _build_subgraph_edge_lookup(group_node)
+
+    # Child node construction
+    try:
+        child_order = group_node.subgraph.topological_sort()
+    except ValueError:
+        child_order = list(group_node.subgraph.nodes.values())
+
+    for child in child_order:
+        args = _node_args(child, sub_edge_lookup, wf_prefix=wf_var)
+        lines.append(
+            f"{wf_var}.{child.label} = "
+            f"{child.__class__.__name__}({args})"
+        )
+
+    lines.append("")  # visual separator
+
+    # List group assignment
+    member_list = ", ".join(
+        f"{wf_var}.{lbl}"
+        for lbl in group_node.subgraph.nodes.keys()
+    )
+    lines.append(f"{wf_var}.{group_label} = [{member_list}]")
+
+    # Input alias declarations
+    emitted_in: Set[str] = set()
+    for gport, bp in getattr(group_node, "_input_boundaries", {}).items():
+        lines.append(
+            f"{wf_var}.{group_label}.inputs.{gport} = "
+            f"{wf_var}.{bp.internal_node_label}.inputs.{bp.internal_port_name}"
+        )
+        emitted_in.add(gport)
+    for gport, (nl, pl) in getattr(
+        group_node, "_exposed_input_map", {}
+    ).items():
+        if gport not in emitted_in:
+            lines.append(
+                f"{wf_var}.{group_label}.inputs.{gport} = "
+                f"{wf_var}.{nl}.inputs.{pl}"
+            )
+
+    # Output alias declarations
+    emitted_out: Set[str] = set()
+    for gport, bp in getattr(group_node, "_output_boundaries", {}).items():
+        lines.append(
+            f"{wf_var}.{group_label}.outputs.{gport} = "
+            f"{wf_var}.{bp.internal_node_label}"
+            f".outputs.{bp.internal_port_name}"
+        )
+        emitted_out.add(gport)
+    for gport, (nl, pl) in getattr(
+        group_node, "_exposed_output_map", {}
+    ).items():
+        if gport not in emitted_out:
+            lines.append(
+                f"{wf_var}.{group_label}.outputs.{gport} = "
+                f"{wf_var}.{nl}.outputs.{pl}"
+            )
+
+    return lines
+
+
+# =========================================================================== #
+#  Decorator-style group code                                                   #
+# =========================================================================== #
+
+def _group_node_decorator_code(
+    group_node: GroupNode,
+    group_label: str,
+    wf_var: str = "wf",
+) -> List[str]:
+    """
+    Generate ``@group_node`` decorator notation for a GroupNode.
+
+    Emits:
+    1. The ``@group_node(...)`` decorated function definition.
+    2. The instantiation line: ``wf.prep = prep()``.
+    """
+    lines: List[str] = []
+    inner_wf = "inner_wf"
+
+    # ── Collect output aliases in declaration order ────────────────────
+    output_aliases: List[Tuple[str, str, str]] = []
+    seen_out: Set[str] = set()
+
+    for gport, bp in getattr(group_node, "_output_boundaries", {}).items():
+        output_aliases.append(
+            (gport, bp.internal_node_label, bp.internal_port_name)
+        )
+        seen_out.add(gport)
+    for gport, (nl, pl) in getattr(
+        group_node, "_exposed_output_map", {}
+    ).items():
+        if gport not in seen_out:
+            output_aliases.append((gport, nl, pl))
+
+    # ── Collect input aliases → function parameters ────────────────────
+    boundary_inputs: Dict[str, str] = {}   # "{node}/{port}" → param_name
+    params: List[str] = []
+
+    emitted_params: Set[str] = set()
+
+    def _add_param(gport: str, node_lbl: str, port_lbl: str) -> None:
+        if gport in emitted_params:
+            return
+        emitted_params.add(gport)
+        param = gport
+        key   = f"{node_lbl}/{port_lbl}"
+        boundary_inputs[key] = param
+        gport_obj = group_node.inputs.ports.get(gport)
+        if gport_obj is not None and gport_obj._has_explicit_default:
+            params.append(f"{param}={_format_literal(gport_obj.default)}")
+        else:
+            params.append(param)
+
+    for gport, bp in getattr(group_node, "_input_boundaries", {}).items():
+        _add_param(gport, bp.internal_node_label, bp.internal_port_name)
+    for gport, (nl, pl) in getattr(
+        group_node, "_exposed_input_map", {}
+    ).items():
+        _add_param(gport, nl, pl)
+
+    # ── @group_node decorator ──────────────────────────────────────────
+    alias_names = ", ".join(f'"{a}"' for a, _, _ in output_aliases)
+    lines.append(f"@group_node({alias_names})")
+
+    # ── Function signature ─────────────────────────────────────────────
+    param_str = ", ".join(params)
+    lines.append(f"def {group_label}({param_str}):")
+
+    # ── Function body ──────────────────────────────────────────────────
+    body: List[str] = []
+    body.append(f'{inner_wf} = Workflow("{group_label}")')
+
+    sub_edge_lookup = _build_subgraph_edge_lookup(group_node)
+
+    try:
+        child_order = group_node.subgraph.topological_sort()
+    except ValueError:
+        child_order = list(group_node.subgraph.nodes.values())
+
+    for child in child_order:
+        args = _node_args(
+            child,
+            sub_edge_lookup,
+            wf_prefix=inner_wf,
+            boundary_inputs=boundary_inputs,
+        )
+        body.append(
+            f"{inner_wf}.{child.label} = "
+            f"{child.__class__.__name__}({args})"
+        )
+
+    # Return statement
+    if len(output_aliases) == 1:
+        _, ret_node, _ = output_aliases[0]
+        body.append(f"return {inner_wf}.{ret_node}")
+    elif len(output_aliases) > 1:
+        ret_parts = ", ".join(
+            f"{inner_wf}.{ret_node}" for _, ret_node, _ in output_aliases
+        )
+        body.append(f"return {ret_parts}")
+
+    for bline in body:
+        lines.append("    " + bline)
+
+    lines.append("")  # blank line after function
+
+    # ── Instantiation call ─────────────────────────────────────────────
+    call_args: List[str] = []
+    for gport in emitted_params:
+        gport_obj = group_node.inputs.ports.get(gport)
+        if gport_obj is not None:
+            val = gport_obj._value
+            if (
+                val is not None
+                and val is not NotData
+                and val != gport_obj.default
+            ):
+                call_args.append(f"{gport}={_format_literal(val)}")
+
+    call_str = ", ".join(call_args)
+    lines.append(f"{wf_var}.{group_label} = {group_label}({call_str})")
+
+    return lines
+
+
+# =========================================================================== #
+#  Main entry point                                                             #
+# =========================================================================== #
 
 def graph_to_workflow_code(
     graph: Graph,
     workflow_name: str = "example",
+    group_style: Literal["list", "decorator"] = "decorator",
+    inline_local_nodes: bool = True,
+    wf_var: str = "wf",
 ) -> str:
     """
     Generate Python source code that recreates *graph* as a ``Workflow``.
@@ -96,67 +550,107 @@ def graph_to_workflow_code(
     graph:
         The :class:`~pyiron_aiflow.core.graph.Graph` instance to translate.
     workflow_name:
-        Name used when instantiating the :class:`Workflow`.  Defaults to
-        ``"example"``.
+        Name used when instantiating the :class:`Workflow`.
+    group_style:
+        How to represent ``GroupNode`` instances:
+        ``"list"`` (default) or ``"decorator"``.
+    inline_local_nodes:
+        When True (default), nodes defined in ``__main__`` or a Jupyter
+        notebook are inlined as ``@as_node_function`` definitions instead
+        of emitting an import statement.
+    wf_var:
+        Name of the workflow variable (default ``"wf"``).
 
     Returns
     -------
-    A string containing valid Python code.  The code imports the required node
-    classes (grouped per module), creates a ``Workflow`` instance, adds each
-    node in topological order and leaves the workflow object bound to the name
-    ``wf``.
+    str
+        Valid Python source code.
     """
-    # 1️⃣ Gather imports and group them by module
-    imports = _collect_imports(graph)
+    # ── 1. Gather importable node classes ─────────────────────────────
+    imports = _collect_imports(graph, inline_local=inline_local_nodes)
     module_to_names: Dict[str, Set[str]] = {}
     for module, name in imports:
         module_to_names.setdefault(module, set()).add(name)
 
-    # 2️⃣ Build a lookup for edges (includes source handle)
+    # ── 2. Gather local node source code ──────────────────────────────
+    local_sources: Dict[str, str] = {}
+    if inline_local_nodes:
+        local_sources = _collect_local_node_sources(graph)
+
+    # ── 3. Build top-level edge lookup ─────────────────────────────────
     edge_lookup = _build_edge_lookup(graph)
 
-    # 3️⃣ Assemble the code lines
+    # ── 4. Assemble code ───────────────────────────────────────────────
     lines: List[str] = []
 
-    # Import statements for node classes (combined per module)
+    # ── 4a. Import statements ──────────────────────────────────────────
     for module in sorted(module_to_names):
         names = sorted(module_to_names[module])
         lines.append(f"from {module} import {', '.join(names)}")
 
-    # Import the Workflow class using the correct package import
     lines.append("from core import Workflow")
-    lines.append("")  # blank line for readability
 
-    # Initialise the workflow
-    lines.append(f'wf = Workflow("{workflow_name}")')
-    lines.append("")  # blank line
+    if group_style == "decorator":
+        lines.append("from core.nodes.groups import group_node")
 
-    # Generate node creation statements in topological order.
-    for node in graph.topological_sort():
-        arg_parts: List[str] = []
-        for port_name, port in node.inputs.ports.items():
-            source_info = edge_lookup.get((node.label, port_name))
-            if source_info:
-                source_label, source_handle = source_info
-                if source_handle == "self":
-                    arg_parts.append(f"{port_name}=wf.{source_label}")
-                else:
-                    arg_parts.append(
-                        f"{port_name}=wf.{source_label}.outputs.{source_handle}"
-                    )
-                continue
+    if local_sources:
+        lines.append("from core import as_node_function")
 
-            # Literal value (skip sentinel)
-            if port.value is not None and port.value != NotData:
-                # Omit the argument when it equals the default value
-                if port.default is not None and port.value == port.default:
-                    continue
-                arg_parts.append(f"{port_name}={_format_literal(port.value)}")
+    lines.append("")
 
-        arg_str = ", ".join(arg_parts)
-        lines.append(
-            f"wf.{node.label} = {node.__class__.__name__}({arg_str})"
+    # ── 4b. Inline local node definitions ─────────────────────────────
+    if local_sources:
+        lines.append("# ── Local node definitions ──────────────────────")
+        for class_name, src in local_sources.items():
+            lines.append("")
+            lines.append(src)
+        lines.append("")
+
+    # ── 4c. @group_node function definitions (decorator style only) ────
+    # Emitted before the workflow body so functions exist before being called.
+    if group_style == "decorator":
+        has_groups = any(
+            isinstance(n, GroupNode) for n in graph.nodes.values()
         )
+        if has_groups:
+            lines.append(
+                "# ── Group node factories ─────────────────────────────"
+            )
+            lines.append("")
+        for node in graph.topological_sort():
+            if isinstance(node, GroupNode):
+                fn_lines = _group_node_decorator_code(
+                    node, node.label, wf_var=wf_var
+                )
+                lines.extend(fn_lines)
+                lines.append("")
 
-    # The caller may invoke ``wf.run()`` themselves; we leave it out.
+    # ── 4d. Workflow initialisation ────────────────────────────────────
+    lines.append(f'{wf_var} = Workflow("{workflow_name}")')
+    lines.append("")
+
+    # ── 4e. Node creation in topological order ─────────────────────────
+    for node in graph.topological_sort():
+
+        if isinstance(node, GroupNode):
+            if group_style == "list":
+                group_lines = _group_node_list_code(
+                    node, node.label, wf_var=wf_var
+                )
+                lines.extend(group_lines)
+                lines.append("")
+            else:
+                # decorator: instantiation already emitted in 4c
+                # Nothing extra needed here — downstream nodes reference
+                # wf.<group_label>.outputs.<port> which is correct.
+                pass
+
+        else:
+            args = _node_args(node, edge_lookup, wf_prefix=wf_var)
+            lines.append(
+                f"{wf_var}.{node.label} = "
+                f"{node.__class__.__name__}({args})"
+            )
+            lines.append("")
+
     return "\n".join(lines)

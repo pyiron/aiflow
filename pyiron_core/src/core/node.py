@@ -320,10 +320,7 @@ class Node:
                 try:
                     import pyiron_database as _pdb
                 except ImportError:
-                    try:
-                        import pyiron_core.pyiron_database.api as _pdb
-                    except ImportError:
-                        _pdb = None
+                    _pdb = None
                 val._hash_parent = _pdb.get_hash(val) if _pdb else None
             except Exception as exc:
                 logging.warning("Error hashing node %s: %s", getattr(val, "label", None), exc)
