@@ -6,13 +6,14 @@ edge management.
 
 Public API
 ----------
-    Workflow        DAG-based workflow container with automatic edge inference,
-                    group support, and multiple execution backends.
+    Workflow        DAG-based workflow container with automatic edge
+                    inference, group support, and multiple execution
+                    backends.
 
 Node assignment
 ---------------
     wf.my_node  = SomeNode(...)         registers node, infers edges
-    wf.my_group = [node_a, node_b]      registers a NodeGroup (metadata only)
+    wf.my_group = [node_a, node_b]      registers a NodeGroup (metadata)
     wf.my_group = wf.other.grp.copy()  embeds a WorkflowGroup
 
 Group interface
@@ -36,8 +37,13 @@ from pathlib import Path
 from typing import Optional, Union
 
 from .graph import Graph, Edge
-from .node  import Node, Port
-from .groups import NodeGroup, WorkflowGroup
+from .node import Node, Port
+from .groups import (
+    NodeGroup,
+    WorkflowGroup,
+    _is_sentinel,
+)
+from .ports import NotData
 
 
 class Workflow:
@@ -63,41 +69,26 @@ class Workflow:
         Human-readable workflow identifier.
     """
 
-    # Names that are never treated as node / group assignments.
-    # Checked BEFORE _graph or _groups exist, so must be a class-level
-    # frozenset — never an instance attribute lookup.
-    _PROTECTED: frozenset[str] = frozenset([
-        "name",
-        "run",
-        "pull",
-        "copy",
-        "groups",
-        "get_node_groups",
-        "add_node",
-        "remove_node",
-    ])
+    _PROTECTED: frozenset[str] = frozenset(
+        [
+            "name",
+            "run",
+            "pull",
+            "copy",
+            "groups",
+            "get_node_groups",
+            "add_node",
+            "remove_node",
+        ]
+    )
 
     def __init__(self, name: str):
-        # ----------------------------------------------------------------
-        # CRITICAL ORDER: bootstrap all attributes that __setattr__ reads
-        # BEFORE any normal assignment (including self.name = name).
-        #
-        # Every line here must use super().__setattr__ directly so that
-        # our overridden __setattr__ is never invoked during bootstrap.
-        # ----------------------------------------------------------------
-
-        # 1. Internal graph — must exist before _add_node is ever called
+        # ── Bootstrap: all attributes __setattr__ reads must exist
+        #    before any normal assignment runs, including self.name = name
         super().__setattr__("_graph", Graph(label=name))
-
-        # 2. Group registry — must exist before _add_group is ever called
         super().__setattr__("_groups", {})
-
-        # 3. Per-instance protected-name set (allows subclass extension)
-        #    Seeded from the class-level frozenset.
         super().__setattr__("_protected_names", set(self._PROTECTED))
 
-        # 4. Now safe to use normal assignment — __setattr__ can read
-        #    _protected_names and will route 'name' through super().
         self.name = name
 
     # ================================================================== #
@@ -106,8 +97,6 @@ class Workflow:
 
     def __setattr__(self, label: str, value: object) -> None:
         """
-        Intercept attribute assignment and dispatch to the correct handler.
-
         Dispatch rules (checked in order)
         ----------------------------------
         1. Private names (start with ``_``)  → super().__setattr__
@@ -116,49 +105,33 @@ class Workflow:
         4. list whose items are all Node     → _add_group()
         5. Node instance                     → _add_node()
         6. Everything else                   → super().__setattr__
-
-        Notes
-        -----
-        ``_protected_names`` is read here on every call, so it must be
-        initialised via ``super().__setattr__`` in ``__init__`` before
-        any normal assignment runs.
         """
-        # Rules 1 & 2 — bypass dispatch for private / protected names
         if label.startswith("_") or label in self._protected_names:
             super().__setattr__(label, value)
             return
 
-        # Rule 3 — embed a copied WorkflowGroup
         if isinstance(value, WorkflowGroup):
             self._embed_workflow_group(label, value)
             return
 
-        # Rule 4 — list of nodes → NodeGroup
         if isinstance(value, list):
-            self._validate_and_add_group(label, value)
+            # Validate then delegate; store the returned NodeGroup
+            node_group = self._validate_and_add_group(label, value)
+            super().__setattr__(label, node_group)
             return
 
-        # Rule 5 — single Node → register in graph
         if isinstance(value, Node):
             if label in self._graph.nodes:
                 raise ValueError(
-                    f"Node '{label}' already exists in workflow "
-                    f"'{self.name}'. Use a different attribute name or "
-                    f"remove the existing node first."
+                    f"Node '{label}' already exists in workflow '{self.name}'."
                 )
             self._add_node(label, value)
             return
 
-        # Rule 6 — everything else (str, int, custom objects, …)
         super().__setattr__(label, value)
 
     def __delattr__(self, label: str) -> None:
-        """
-        ``del wf.grp`` removes the group annotation without touching
-        the underlying nodes or edges.
-
-        Standard ``AttributeError`` is raised for non-group attributes.
-        """
+        """``del wf.grp`` removes group annotation; nodes/edges untouched."""
         if label in self._groups:
             self._remove_group(label)
         else:
@@ -172,27 +145,10 @@ class Workflow:
         """
         Register *node* in the workflow graph and create edges from its
         input port values.
-
-        Duplicate label handling
-        ------------------------
-        If *label* already exists a numeric suffix is appended:
-        ``"compute"`` → ``"compute_1"`` → ``"compute_2"`` …
-
-        Edge inference
-        --------------
-        For each input port whose value is a ``Port`` or ``Node`` object
-        a directed ``Edge`` is created automatically:
-
-        * ``Port`` value  → edge from that specific output port.
-        * ``Node`` value  → edge from the node's sole output port
-          (raises if the source has more than one output and no port
-          was specified explicitly).
-        * ``str``  value on a ``"Node"``-typed port → resolved to a
-          ``Node`` by label lookup in the current graph.
         """
         label = self._unique_label(label)
 
-        node.label     = label
+        node.label = label
         node._workflow = self
         self._graph.add_node(node)
         super().__setattr__(label, node)
@@ -200,10 +156,9 @@ class Workflow:
         for port_label, port in node.inputs.ports.items():
             value = port.value
 
-            # Resolve string reference → Node for Node-typed ports
             if port.type == "Node" and isinstance(value, str):
                 if value in self._graph.nodes:
-                    value      = self._graph.get_node(value)
+                    value = self._graph.get_node(value)
                     port.value = value
                 else:
                     raise ValueError(
@@ -218,24 +173,17 @@ class Workflow:
                 self._add_node_edge(value, node, port_label)
 
     def _unique_label(self, label: str) -> str:
-        """
-        Return *label* unchanged when free; append a counter otherwise.
-
-        ``"x"`` → ``"x_1"`` → ``"x_2"`` …
-        ``"x_1"`` (if taken) → ``"x_2"`` …
-        """
+        """Return a collision-free label, appending a counter if needed."""
         if label not in self._graph.nodes:
             return label
-
         parts = label.rsplit("_", 1)
         if len(parts) == 2 and parts[1].isdigit():
             base, counter = parts[0], int(parts[1])
         else:
             base, counter = label, 1
-
         candidate = f"{base}_{counter}"
         while candidate in self._graph.nodes:
-            counter  += 1
+            counter += 1
             candidate = f"{base}_{counter}"
         return candidate
 
@@ -245,7 +193,6 @@ class Workflow:
         target_label: str,
         target_handle: str,
     ) -> None:
-        """Create a graph edge from *source_port* to *target_label*/*target_handle*."""
         edge = Edge(
             source=source_port.node.label,
             sourceHandle=source_port.label,
@@ -255,8 +202,10 @@ class Workflow:
         self._graph.add_edge(edge)
         logging.info(
             "%s/%s → %s/%s",
-            source_port.node.label, source_port.label,
-            target_label, target_handle,
+            source_port.node.label,
+            source_port.label,
+            target_label,
+            target_handle,
         )
 
     def _add_node_edge(
@@ -265,13 +214,6 @@ class Workflow:
         target_node: Node,
         target_handle: str,
     ) -> None:
-        """
-        Create an edge from *source_node* to *target_node*.*target_handle*.
-
-        Uses the special ``"self"`` source handle when the target port is
-        typed as ``Node``; otherwise requires the source to have exactly
-        one output port.
-        """
         if self._is_node_typed_port(target_node, target_handle):
             source_handle = "self"
         elif len(source_node.outputs) == 1:
@@ -281,39 +223,29 @@ class Workflow:
             raise ValueError(
                 f"Node '{source_node.label}' has "
                 f"{len(source_node.outputs)} output ports ({available}). "
-                f"Specify the port explicitly:  "
+                f"Specify the port explicitly: "
                 f"{source_node.label}.outputs.<port_name>"
             )
-
-        self._graph.add_edge(Edge(
-            source=source_node.label,
-            sourceHandle=source_handle,
-            target=target_node.label,
-            targetHandle=target_handle,
-        ))
+        self._graph.add_edge(
+            Edge(
+                source=source_node.label,
+                sourceHandle=source_handle,
+                target=target_node.label,
+                targetHandle=target_handle,
+            )
+        )
         logging.info(
             "%s/%s → %s/%s",
-            source_node.label, source_handle,
-            target_node.label, target_handle,
+            source_node.label,
+            source_handle,
+            target_node.label,
+            target_handle,
         )
 
     def _is_node_typed_port(self, node: Node, input_label: str) -> bool:
-        """
-        Return ``True`` when *input_label* on *node* expects a Node object.
-
-        Accepts the string annotation ``"Node"`` and actual ``Node``
-        subclasses.
-
-        Raises
-        ------
-        ValueError
-            If *input_label* does not exist on *node*.
-        """
         port = node.inputs.ports.get(input_label)
         if port is None:
-            raise ValueError(
-                f"Input port '{input_label}' not found on node '{node.label}'."
-            )
+            raise ValueError(f"Input port '{input_label}' not found on '{node.label}'.")
         if isinstance(port.type, str):
             return port.type == "Node"
         if isinstance(port.type, type) and issubclass(port.type, Node):
@@ -324,12 +256,17 @@ class Workflow:
     #  Group management                                                    #
     # ================================================================== #
 
-    def _validate_and_add_group(self, label: str, items: list) -> None:
-        """Validate *items* then delegate to :meth:`_add_group`."""
+    def _validate_and_add_group(self, label: str, items: list) -> "NodeGroup":
+        """
+        Validate *items*, call Graph.group_nodes(), wrap result in NodeGroup.
+
+        Returns
+        -------
+        NodeGroup
+            Workflow-level proxy over the created GroupNode.
+        """
         if not items:
-            raise ValueError(
-                f"Cannot create group '{label}' from an empty list."
-            )
+            raise ValueError(f"Cannot create group '{label}' from an empty list.")
         non_nodes = [
             (i, type(v).__name__)
             for i, v in enumerate(items)
@@ -341,173 +278,460 @@ class Workflow:
                 f"All group members must be Node instances. "
                 f"Non-node items — {detail}"
             )
-        self._add_group(label, items)
+
+        # Delegate all structural work to Graph.group_nodes()
+        gn = self._graph.group_nodes(
+            node_names=[item.label for item in items],
+            group_name=label,
+        )
+
+        # Wrap in NodeGroup for the workflow-level API
+        node_group = NodeGroup(label=label, group_node=gn, graph=self._graph)
+        self._groups[label] = node_group
+
+        logging.info(
+            "Group '%s' created via Graph.group_nodes(): members=%s",
+            label,
+            [item.label for item in items],
+        )
+        return node_group
 
     def _add_group(self, label: str, nodes: list) -> None:
-        """
-        Create a :class:`~nodes.groups.NodeGroup` and register it.
-
-        Parameters
-        ----------
-        label : str
-            Attribute name, e.g. ``'preprocessing'``.
-        nodes : list[Node]
-            Node instances already registered in this workflow.
-
-        Raises
-        ------
-        ValueError
-            If any node is not yet registered in the workflow graph.
-        """
+        """Create a NodeGroup annotation and register it."""
         group = NodeGroup(label=label, nodes=nodes, graph=self._graph)
         self._groups[label] = group
         super().__setattr__(label, group)
         logging.info(
             "Group '%s' created: members=%s",
-            label, [n.label for n in nodes],
+            label,
+            [n.label for n in nodes],
         )
 
     def _remove_group(self, label: str) -> None:
         """
-        Remove the group annotation identified by *label*.
+        Remove group annotation.
 
-        Nodes and edges are never affected.
-
-        Raises
-        ------
-        KeyError
-            If no group named *label* exists.
+        Calls Graph.ungroup_node() to restore children to the top level,
+        then removes the NodeGroup from the registry.
         """
         if label not in self._groups:
-            raise KeyError(
-                f"No group '{label}' in workflow '{self.name}'."
-            )
+            raise KeyError(f"No group '{label}' in workflow '{self.name}'.")
+
+        # Ungroup in the graph — restores nodes/edges to top level
+        restored = self._graph.ungroup_node(label)
+
+        # Restore child nodes as workflow attributes
+        for child_label in restored:
+            node = self._graph.nodes.get(child_label)
+            if node is not None:
+                super().__setattr__(child_label, node)
+
         del self._groups[label]
         try:
             super().__delattr__(label)
         except AttributeError:
             pass
+
         logging.info(
-            "Group '%s' removed from '%s' (nodes/edges preserved).",
-            label, self.name,
+            "Group '%s' removed from '%s': restored nodes=%s",
+            label,
+            self.name,
+            restored,
         )
 
     def _embed_workflow_group(self, label: str, wg: WorkflowGroup) -> None:
         """
-        Merge a WorkflowGroup into this workflow.
+        Embed a WorkflowGroup into this workflow via Graph.group_nodes().
 
-        All internal node labels are namespaced as ``{label}__{node}``
-        to avoid collisions.  Internal edges are recreated with namespaced
-        labels.  The WorkflowGroup's port alias targets are updated to point
-        at the namespaced copies so ``wf.prep.outputs.features`` continues
-        to resolve correctly after embedding.
-
-        Parameters
-        ----------
-        label : str
-            Attribute name, e.g. ``'prep'``.
-        wg : WorkflowGroup
-            Produced by NodeGroup.copy() or WorkflowGroupFactory.
+        Steps
+        -----
+        1. Register WorkflowGroup nodes with namespaced labels.
+        2. Register internal edges.
+        3. Call Graph.group_nodes() — handles parent refs, BoundaryPort
+        metadata, subgraph placement, cross-group edge rewiring,
+        and auto-exposed port creation.
+        4. Ensure GroupNode has ALL WorkflowGroup output aliases as boundary
+        ports, in alias-declaration order.
+        5. Ensure GroupNode has ALL WorkflowGroup input aliases as boundary
+        ports, in alias-declaration order.
+        6. Bind WorkflowGroup aliases → GroupNode boundary ports.
+        7. Propagate any pre-set alias values into GroupNode boundary ports.
+        8. Rewire stale Port references in downstream nodes.
         """
-        # ── 1. Build namespace map ─────────────────────────────────────────
-        #       internal_label  →  namespaced_label
-        node_remap: dict[str, str] = {
-            internal: f"{label}__{internal}"
-            for internal in wg._graph.nodes
-        }
+        from .graph import BoundaryPort
 
-        logging.debug(
-            "_embed_workflow_group '%s': node_remap=%s", label, node_remap
-        )
+        # ── 1. Register nodes with namespaced labels ───────────────────────
+        original_to_graph_label: dict[str, str] = {}
 
-        # ── 2. Register nodes under namespaced labels ──────────────────────
-        for internal_label, node in wg._graph.nodes.items():
-            ns_label = node_remap[internal_label]
-            node.label     = ns_label
+        for original_label, node in wg._graph.nodes.items():
             node._workflow = self
-
-            # Fix port back-references to use the updated node label
             for port in node.inputs.ports.values():
                 port.node = node
             for port in node.outputs.ports.values():
                 port.node = node
 
+            desired    = f"{label}__{original_label}"
+            node.label = desired
             self._graph.add_node(node)
-            super().__setattr__(ns_label, node)
+            # Record the actual label assigned (add_node may suffix on collision)
+            original_to_graph_label[original_label] = node.label
 
-        # ── 3. Recreate internal edges with namespaced labels ──────────────
+        # ── 2. Register internal edges ─────────────────────────────────────
         for edge in wg._graph.edges:
-            src = getattr(edge, "source", None)
-            tgt = getattr(edge, "target", None)
-            if src not in node_remap:
+            src_ns = original_to_graph_label.get(edge.source)
+            tgt_ns = original_to_graph_label.get(edge.target)
+            if src_ns is None or tgt_ns is None:
                 logging.warning(
-                    "Edge source '%s' not in node_remap %s — skipping",
-                    src, list(node_remap),
+                    "Skipping internal edge %s→%s: not in node map",
+                    edge.source, edge.target,
                 )
                 continue
-            if tgt not in node_remap:
-                logging.warning(
-                    "Edge target '%s' not in node_remap %s — skipping",
-                    tgt, list(node_remap),
-                )
-                continue
-            self._graph.add_edge(Edge(
-                source=node_remap[src],
-                sourceHandle=edge.sourceHandle,
-                target=node_remap[tgt],
-                targetHandle=edge.targetHandle,
-            ))
+            try:
+                self._graph.add_edge(Edge(
+                    source=src_ns,
+                    sourceHandle=edge.sourceHandle,
+                    target=tgt_ns,
+                    targetHandle=edge.targetHandle,
+                ))
+            except ValueError as exc:
+                logging.warning("Could not add internal edge: %s", exc)
 
-        # ── 4. Update WorkflowGroup port aliases → namespaced ports ───────
-        #       wg.inputs/outputs still hold aliases pointing at ports whose
-        #       port.node.label is now the namespaced label (set in step 2).
-        #       We look up by the CURRENT port.node.label (already namespaced)
-        #       in self._graph.nodes.
+        # ── 3. Delegate to Graph.group_nodes() ────────────────────────────
+        node_labels_in_graph = list(original_to_graph_label.values())
+
+        self._graph.group_nodes(
+            node_names=node_labels_in_graph,
+            group_name=label,
+        )
+
+        # Always retrieve the GroupNode from the graph after group_nodes().
+        # Never use the return value — the stored object is authoritative.
+        group_node = self._graph.nodes[label]
+
+        # Register GroupNode and namespaced children as workflow attributes
+        super().__setattr__(label, wg)
+        for ns_label in node_labels_in_graph:
+            if ns_label in group_node.subgraph.nodes:
+                super().__setattr__(
+                    ns_label, group_node.subgraph.nodes[ns_label]
+                )
+
+        # ── Shared helper: ensure + reorder boundary ports ─────────────────
+
+        def _ensure_boundary_ports(
+            aliases_iter: list,
+            group_collection,        # group_node.inputs or group_node.outputs
+            boundary_map_name: str,  # '_input_boundaries' or '_output_boundaries'
+            exposed_map_name: str,   # '_exposed_input_map'  or '_exposed_output_map'
+            is_input: bool,
+        ) -> None:
+            """
+            For each (alias, port) pair in *aliases_iter*:
+
+            1. Check whether the GroupNode already has a boundary port that
+            maps to (port.node.label, port.label).
+            2. If not, add the port to *group_collection* and register it in
+            both boundary maps so that Graph._sync_exposed_* and
+            Graph.ungroup_node() work correctly.
+            3. After processing all aliases, reorder *group_collection.ports*
+            so that alias-declared ports come first (in declaration order)
+            followed by any auto-exposed extras added by group_nodes().
+
+            Parameters
+            ----------
+            aliases_iter : list of (alias, Port)
+                Ordered alias pairs from wg.inputs or wg.outputs.
+            group_collection : PortCollection
+                group_node.inputs or group_node.outputs.
+            boundary_map_name : str
+                Name of the BoundaryPort dict attribute on group_node.
+            exposed_map_name : str
+                Name of the exposed-map dict attribute on group_node.
+            is_input : bool
+                True for input boundary ports, False for output.
+            """
+            # Build a lookup of already-present ports:
+            # (internal_node_label, internal_port_label) → gport_name
+            existing: dict[tuple[str, str], str] = {}
+            for gport, bp in getattr(
+                group_node, boundary_map_name, {}
+            ).items():
+                existing[
+                    (bp.internal_node_label, bp.internal_port_name)
+                ] = gport
+            for gport, (nl, pl) in getattr(
+                group_node, exposed_map_name, {}
+            ).items():
+                existing[(nl, pl)] = gport
+
+            # Process aliases in declaration order, recording the gport name
+            # for each so we can reorder at the end.
+            desired_order: list[str] = []
+
+            for alias, port in aliases_iter:
+                key = (port.node.label, port.label)
+
+                if key in existing:
+                    # Port already present from group_nodes() — just record it
+                    desired_order.append(existing[key])
+                    continue
+
+                # Port missing — choose a collision-free name
+                gport_name = alias
+                if gport_name in group_collection.ports:
+                    gport_name = f"{port.node.label}__{port.label}"
+                counter = 2
+                base = gport_name
+                while gport_name in group_collection.ports:
+                    gport_name = f"{base}_{counter}"
+                    counter += 1
+
+                # Locate the child node and port in the subgraph
+                child_node = group_node.subgraph.nodes.get(port.node.label)
+                if child_node is None:
+                    logging.warning(
+                        "Cannot add %s port for alias '%s': "
+                        "child node '%s' not in subgraph of '%s'",
+                        "input" if is_input else "output",
+                        alias, port.node.label, label,
+                    )
+                    continue
+
+                child_ports = (
+                    child_node.inputs if is_input else child_node.outputs
+                )
+                child_port = child_ports.ports.get(port.label)
+                if child_port is None:
+                    logging.warning(
+                        "Cannot add %s port for alias '%s': "
+                        "port '%s' not on child node '%s'",
+                        "input" if is_input else "output",
+                        alias, port.label, port.node.label,
+                    )
+                    continue
+
+                # Add port to the GroupNode with matching metadata
+                group_collection.add(
+                    gport_name,
+                    port_type=child_port.type,
+                    default=child_port.default,
+                    value=child_port._value,
+                    has_explicit_default=child_port._has_explicit_default,
+                )
+                group_collection.ports[gport_name].ready = child_port.ready
+
+                # Register in exposed map
+                if not hasattr(group_node, exposed_map_name):
+                    setattr(group_node, exposed_map_name, {})
+                getattr(group_node, exposed_map_name)[gport_name] = (
+                    port.node.label, port.label
+                )
+
+                # Register in boundary map
+                if not hasattr(group_node, boundary_map_name):
+                    setattr(group_node, boundary_map_name, {})
+                getattr(group_node, boundary_map_name)[gport_name] = BoundaryPort(
+                    group_port_name=gport_name,
+                    internal_node_label=port.node.label,
+                    internal_port_name=port.label,
+                    is_input=is_input,
+                )
+
+                existing[key] = gport_name
+                desired_order.append(gport_name)
+
+                logging.info(
+                    "Added missing %s boundary port '%s' → %s/%s on '%s'",
+                    "input" if is_input else "output",
+                    gport_name, port.node.label, port.label, label,
+                )
+
+            # Reorder: alias-declared ports first (in declaration order),
+            # then any auto-exposed extras that have no alias.
+            extras = [
+                name for name in group_collection.ports
+                if name not in desired_order
+            ]
+            final_order = desired_order + extras
+            group_collection.ports = {
+                name: group_collection.ports[name]
+                for name in final_order
+                if name in group_collection.ports
+            }
+
+        # ── 4. Ensure + reorder output boundary ports ──────────────────────
+        _ensure_boundary_ports(
+            aliases_iter=list(wg.outputs),
+            group_collection=group_node.outputs,
+            boundary_map_name="_output_boundaries",
+            exposed_map_name="_exposed_output_map",
+            is_input=False,
+        )
+
+        # ── 5. Ensure + reorder input boundary ports ───────────────────────
+        _ensure_boundary_ports(
+            aliases_iter=list(wg.inputs),
+            group_collection=group_node.inputs,
+            boundary_map_name="_input_boundaries",
+            exposed_map_name="_exposed_input_map",
+            is_input=True,
+        )
+
+        # ── 6. Bind WorkflowGroup aliases → GroupNode boundary ports ───────
+        for alias, port in list(wg.outputs):
+            gport_name = self._find_group_output_port(
+                group_node, port.node.label, port.label
+            )
+            if gport_name is not None:
+                wg.outputs._aliases[alias] = group_node.outputs.ports[gport_name]
+            else:
+                logging.warning(
+                    "No boundary port for output alias '%s' → %s/%s on '%s'",
+                    alias, port.node.label, port.label, label,
+                )
 
         for alias, port in list(wg.inputs):
-            current_node_label = port.node.label   # already namespaced from step 2
-            if current_node_label not in self._graph.nodes:
-                raise KeyError(
-                    f"While embedding group '{label}': "
-                    f"input alias '{alias}' references node "
-                    f"'{current_node_label}' which is not in the workflow graph. "
-                    f"Workflow nodes: {list(self._graph.nodes)}"
+            gport_name = self._find_group_input_port(
+                group_node, port.node.label, port.label
+            )
+            if gport_name is not None:
+                wg.inputs._aliases[alias] = group_node.inputs.ports[gport_name]
+            else:
+                logging.warning(
+                    "No boundary port for input alias '%s' → %s/%s on '%s'",
+                    alias, port.node.label, port.label, label,
                 )
-            ns_node = self._graph.nodes[current_node_label]
-            if port.label not in ns_node.inputs.ports:
-                raise KeyError(
-                    f"While embedding group '{label}': "
-                    f"input alias '{alias}' references port '{port.label}' "
-                    f"which does not exist on node '{current_node_label}'. "
-                    f"Available ports: {list(ns_node.inputs.ports)}"
-                )
-            wg.inputs._aliases[alias] = ns_node.inputs.ports[port.label]
 
-        for alias, port in list(wg.outputs):
-            current_node_label = port.node.label   # already namespaced from step 2
-            if current_node_label not in self._graph.nodes:
-                raise KeyError(
-                    f"While embedding group '{label}': "
-                    f"output alias '{alias}' references node "
-                    f"'{current_node_label}' which is not in the workflow graph. "
-                    f"Workflow nodes: {list(self._graph.nodes)}"
+        # ── 7. Propagate pre-set alias values → GroupNode boundary ports ───
+        for alias, port in list(wg.inputs):
+            if (
+                port._value is not NotData
+                and port._value is not None
+                and not _is_sentinel(port._value)
+                and port.ready
+            ):
+                gport_name = self._find_group_input_port(
+                    group_node, port.node.label, port.label
                 )
-            ns_node = self._graph.nodes[current_node_label]
-            if port.label not in ns_node.outputs.ports:
-                raise KeyError(
-                    f"While embedding group '{label}': "
-                    f"output alias '{alias}' references port '{port.label}' "
-                    f"which does not exist on node '{current_node_label}'. "
-                    f"Available ports: {list(ns_node.outputs.ports)}"
-                )
-            wg.outputs._aliases[alias] = ns_node.outputs.ports[port.label]
+                if gport_name:
+                    gport = group_node.inputs.ports.get(gport_name)
+                    if gport is not None:
+                        gport._value = port._value
+                        gport.ready  = True
 
-        # ── 5. Store WorkflowGroup as attribute ────────────────────────────
-        super().__setattr__(label, wg)
+        # ── 8. Rewire stale Port references in downstream nodes ────────────
+        self._rewire_stale_port_references(group_node)
+
         logging.info(
-            "WorkflowGroup '%s' embedded as '%s': nodes=%s",
-            wg.name, label, list(node_remap.values()),
+            "WorkflowGroup '%s' embedded via Graph.group_nodes(): children=%s",
+            label, node_labels_in_graph,
         )
+
+    @staticmethod
+    def _find_group_input_port(
+        group_node,
+        child_node_label: str,
+        child_port_label: str,
+    ) -> Optional[str]:
+        """
+        Return the GroupNode input boundary port name that maps to
+        (child_node_label, child_port_label), or None.
+
+        Searches _input_boundaries (cross-group wired ports) first,
+        then _exposed_input_map (unconnected exposed ports).
+        """
+        for gport, bp in getattr(
+            group_node, "_input_boundaries", {}
+        ).items():
+            if (
+                bp.internal_node_label == child_node_label
+                and bp.internal_port_name == child_port_label
+            ):
+                return gport
+        for gport, (nl, pl) in getattr(
+            group_node, "_exposed_input_map", {}
+        ).items():
+            if nl == child_node_label and pl == child_port_label:
+                return gport
+        return None
+
+    @staticmethod
+    def _find_group_output_port(
+        group_node,
+        child_node_label: str,
+        child_port_label: str,
+    ) -> Optional[str]:
+        """
+        Return the GroupNode output boundary port name that maps to
+        (child_node_label, child_port_label), or None.
+
+        Searches _output_boundaries (cross-group wired ports) first,
+        then _exposed_output_map (last-child auto-exposed ports).
+        """
+        for gport, bp in getattr(
+            group_node, "_output_boundaries", {}
+        ).items():
+            if (
+                bp.internal_node_label == child_node_label
+                and bp.internal_port_name == child_port_label
+            ):
+                return gport
+        for gport, (nl, pl) in getattr(
+            group_node, "_exposed_output_map", {}
+        ).items():
+            if nl == child_node_label and pl == child_port_label:
+                return gport
+        return None
+
+    def _rewire_stale_port_references(self, group_node) -> None:
+        """
+        After Graph.group_nodes() moves children into the subgraph, any
+        downstream node whose input port ._value holds a Port reference
+        to a child node must be updated to reference the GroupNode's
+        boundary output port instead.
+
+        Searches both _output_boundaries and _exposed_output_map since
+        group_nodes() places ports into one or the other depending on
+        whether the port had a cross-group edge or was auto-exposed.
+        """
+        group_label = group_node.label
+
+        # Build lookup: (child_node_label, child_port_label) → gport_name
+        child_to_boundary: dict[tuple[str, str], str] = {}
+
+        for gport, bp in getattr(
+            group_node, "_output_boundaries", {}
+        ).items():
+            child_to_boundary[
+                (bp.internal_node_label, bp.internal_port_name)
+            ] = gport
+
+        for gport, (nl, pl) in getattr(
+            group_node, "_exposed_output_map", {}
+        ).items():
+            child_to_boundary[(nl, pl)] = gport
+
+        if not child_to_boundary:
+            return
+
+        for node in self._graph.nodes.values():
+            if node is group_node:
+                continue
+            for port in node.inputs.ports.values():
+                val = port._value
+                if not isinstance(val, Port):
+                    continue
+                key = (val.node.label, val.label)
+                boundary_port_name = child_to_boundary.get(key)
+                if boundary_port_name is not None:
+                    port._value = group_node.outputs.ports[boundary_port_name]
+                    port.ready  = True
+                    logging.debug(
+                        "Rewired %s.%s: %s/%s → %s/%s",
+                        node.label, port.label,
+                        val.node.label, val.label,
+                        group_label, boundary_port_name,
+                    )
 
     # ================================================================== #
     #  Group introspection                                                 #
@@ -522,18 +746,7 @@ class Workflow:
         self,
         node: Union[str, Node],
     ) -> list[NodeGroup]:
-        """
-        Return every group containing *node*.
-
-        Parameters
-        ----------
-        node : str or Node
-
-        Returns
-        -------
-        list[NodeGroup]
-            Empty when the node belongs to no group.
-        """
+        """Return every NodeGroup containing *node*."""
         label = node if isinstance(node, str) else node.label
         return [g for g in self._groups.values() if label in g]
 
@@ -552,44 +765,14 @@ class Workflow:
         """
         Execute the workflow.
 
-        Execution backends
-        ------------------
-        Basic (default)
-            Sequential topological execution.
-            Returns the last node's output value (backward-compatible).
-
-        GraphExecutor (enhanced)
-            Activated when any of ``executor``, ``store_path``,
-            ``global_store``, or ``verbose`` are supplied.
-            Returns ``dict[node_label, output]``.
-
-        Executor node auto-detection
-            If a ``Node`` attribute named ``executor`` exists and no
-            explicit *executor* is passed, that node is run first to
-            produce the executor object and is then excluded from the
-            main graph execution.
-
-        Parameters
-        ----------
-        db : optional
-            Database connection forwarded to node storage helpers.
-        executor : concurrent.futures.Executor, optional
-            Parallel executor (e.g. ``ThreadPoolExecutor``).
-        store_path : Path or str, optional
-            Storage root for cached node outputs.
-        global_store : bool, optional
-            Override individual node store flags when ``True``.
-        verbose : bool
-            Print per-node progress and summary statistics.
-
-        Returns
-        -------
-        Any
-            Last node's output (basic) or ``dict`` (enhanced).
+        Backends
+        --------
+        Basic     Sequential topological execution (backward-compatible).
+        Enhanced  Activated by executor / store_path / global_store / verbose.
         """
         executor_node = None
 
-        # ── Auto-detect executor node ──────────────────────────────────
+        # Auto-detect executor node
         if executor is None and hasattr(self, "executor"):
             candidate = getattr(self, "executor")
             if isinstance(candidate, Node) and len(candidate.outputs) > 0:
@@ -600,7 +783,7 @@ class Workflow:
                     for _, port in executor_node.inputs.ports.items():
                         if not port.ready and port.default is not None:
                             port._value = port.default
-                            port.ready  = True
+                            port.ready = True
                     executor_node.run(db=db)
                     executor = list(executor_node.outputs.values())[0].value
                     if verbose:
@@ -610,15 +793,15 @@ class Workflow:
                         print(f"✗ ({exc})")
                     executor = None
 
-        # ── Enhanced execution ─────────────────────────────────────────
         needs_enhanced = (
-            executor   is not None
-            or store_path   is not None
+            executor is not None
+            or store_path is not None
             or global_store is not None
             or verbose
         )
         if needs_enhanced:
             from .executor import GraphExecutor
+
             exclude = [executor_node] if executor_node else []
             gx = GraphExecutor(self._graph, exclude_nodes=exclude)
             return gx.run(
@@ -629,7 +812,6 @@ class Workflow:
                 verbose=verbose,
             )
 
-        # ── Basic execution ────────────────────────────────────────────
         if executor_node is not None:
             tmp = self._graph.copy()
             tmp.nodes.pop(executor_node.label, None)
@@ -642,22 +824,12 @@ class Workflow:
     # ================================================================== #
 
     def pull(self):
-        """Trigger pull-based execution from the sink node(s)."""
+        """Pull-based execution from the sink node(s)."""
         return self._graph.pull()
 
     def copy(self) -> "Workflow":
-        """
-        Return an independent deep copy of the workflow.
-
-        Group annotations are not copied; they reference node objects
-        by label and must be re-declared against the new instances if
-        required.
-
-        Returns
-        -------
-        Workflow
-        """
-        new_wf        = Workflow(self.name)
+        """Return an independent deep copy of the workflow."""
+        new_wf = Workflow(self.name)
         new_wf._graph = self._graph.copy()
         for label, node in new_wf._graph.nodes.items():
             super(Workflow, new_wf).__setattr__(label, node)
@@ -677,14 +849,11 @@ class Workflow:
         )
 
     def __contains__(self, item: Union[str, Node]) -> bool:
-        """``'node_label' in wf``  or  ``node_instance in wf``."""
         label = item if isinstance(item, str) else getattr(item, "label", None)
         return label in self._graph.nodes
 
     def __len__(self) -> int:
-        """Number of registered nodes."""
         return len(self._graph.nodes)
 
     def __iter__(self):
-        """Iterate over registered node labels."""
         return iter(self._graph.nodes)
