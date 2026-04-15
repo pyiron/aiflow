@@ -12,11 +12,17 @@ interface MimeOutput {
 }
 
 interface OutputPanelProps {
-  outputData:  string;
-  outputMime?: string;
-  onClear:     () => void;
-  title?:      string;
-  maxHeight?:  string;
+  outputData:          string;
+  outputMime?:         string;
+  onClear:             () => void;
+  onRegenerateCode?:   (groupStyle: "list" | "decorator", inlineLocalNodes: boolean) => void;
+  title?:              string;
+  maxHeight?:          string;
+  // Code generation options (controlled from parent)
+  groupStyle?:          "list" | "decorator";
+  setGroupStyle?:      (value: "list" | "decorator") => void;
+  inlineLocalNodes?:   boolean;
+  setInlineLocalNodes?: (value: boolean) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -107,6 +113,41 @@ function parseMimeParts(raw: string | null | undefined): MimeOutput[] {
     }
   } catch { /* ignore */ }
   return [];
+}
+
+// ---------------------------------------------------------------------------
+// Helper functions for source code handling
+// ---------------------------------------------------------------------------
+function isSourceCodeOutput(mimeParts: MimeOutput[]): boolean {
+  // Detect if output is from convert_to_code command
+  // convert_to_code outputs a single HTML-formatted part with pygments highlighting
+  if (mimeParts.length !== 1) return false;
+  if (mimeParts[0].mime_type !== "text/html") return false;
+  
+  // Check if it contains pygments formatting (source code highlighting)
+  // pygments with noclasses=True uses inline styles like style="color: #447fcf;"
+  const htmlContent = mimeParts[0].data;
+  
+  // Look for characteristic pygments inline style patterns
+  // 1. Has inline color styles (most common indicator)
+  const hasInlineColors = htmlContent.includes('style="color:') || htmlContent.includes('style="background:');
+  // 2. Has the pygments pre style with font-family
+  const hasPygmentsPre = htmlContent.includes('font-family:') && htmlContent.includes('JetBrains Mono');
+  
+  return hasInlineColors && hasPygmentsPre;
+}
+
+function extractSourceCodeFromHtml(html: string): string {
+  // Extract text content from pygments-highlighted HTML
+  // The HTML typically has <pre> tags with <span> elements for syntax highlighting
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(html, 'text/html');
+  const preElement = doc.querySelector('pre');
+  
+  if (!preElement) return html;
+  
+  // Get text content which strips HTML tags
+  return preElement.textContent || html;
 }
 
 // ---------------------------------------------------------------------------
@@ -437,32 +478,159 @@ export default function OutputPanel({
   outputData,
   outputMime,
   onClear,
-  title     = "Output",
-  maxHeight = "100%",
+  onRegenerateCode,
+  title           = "Output",
+  maxHeight       = "100%",
+  // Use controlled props if provided, otherwise fall back to defaults
+  groupStyle:      controlledGroupStyle,
+  setGroupStyle:   controlledSetGroupStyle,
+  inlineLocalNodes:   controlledInlineLocalNodes,
+  setInlineLocalNodes: controlledSetInlineLocalNodes,
 }: OutputPanelProps) {
   const mimeParts = parseMimeParts(outputMime);
   const hasRich   = mimeParts.length > 0;
   const hasPlain  = typeof outputData === "string" && outputData.length > 0;
   const isEmpty   = !hasRich && !hasPlain;
+  
+  // Detect if this is source code output from convert_to_code
+  const isSourceCode = isSourceCodeOutput(mimeParts);
+  
+  // State for copy button feedback
+  const [copyFeedback, setCopyFeedback] = useState<string>("");
+  
+  // Use controlled state from parent if provided, otherwise use local state
+  const controlledAvailable = onRegenerateCode &&
+    controlledGroupStyle !== undefined &&
+    controlledSetGroupStyle !== undefined &&
+    controlledInlineLocalNodes !== undefined &&
+    controlledSetInlineLocalNodes !== undefined;
+  
+  const [localGroupStyle, setLocalGroupStyle] = useState<"list" | "decorator">("decorator");
+  const [localInlineLocalNodes, setLocalInlineLocalNodes] = useState(true);
+  
+  // Always use values from parent if available
+  const currentGroupStyle = controlledAvailable ? controlledGroupStyle : localGroupStyle;
+  const currentInlineLocalNodes = controlledAvailable ? controlledInlineLocalNodes : localInlineLocalNodes;
+  
+  // Handle copy to clipboard
+  const handleCopy = () => {
+    let textToCopy = "";
+    
+    if (hasPlain) {
+      // Copy plain text data
+      textToCopy = outputData;
+    } else if (isSourceCode && hasRich) {
+      // Extract source code from HTML
+      textToCopy = extractSourceCodeFromHtml(mimeParts[0].data);
+    }
+    
+    if (textToCopy) {
+      navigator.clipboard.writeText(textToCopy).then(() => {
+        setCopyFeedback("Copied!");
+        setTimeout(() => setCopyFeedback(""), 2000);
+      }).catch((err) => {
+        console.error("Failed to copy:", err);
+        setCopyFeedback("Failed");
+        setTimeout(() => setCopyFeedback(""), 2000);
+      });
+    }
+  };
+  
+  const handleGroupStyleChange = (value: "list" | "decorator") => {
+    if (controlledAvailable && controlledSetGroupStyle) {
+      controlledSetGroupStyle(value);
+    } else {
+      setLocalGroupStyle(value);
+    }
+    // Regenerate with current settings
+    onRegenerateCode && onRegenerateCode(currentGroupStyle, currentInlineLocalNodes);
+  };
+  
+  const handleInlineLocalNodesChange = (value: boolean) => {
+    if (controlledAvailable && controlledSetInlineLocalNodes) {
+      controlledSetInlineLocalNodes(value);
+    } else {
+      setLocalInlineLocalNodes(value);
+    }
+    // Regenerate with current settings
+    onRegenerateCode && onRegenerateCode(currentGroupStyle, currentInlineLocalNodes);
+  };
 
   return (
     <div style={{ ...S.container, maxHeight }}>
       <div style={S.header}>
         <span style={S.title}>{title}</span>
-        <button
-          style={S.clearBtn}
-          onClick={onClear}
-          onMouseEnter={(e) => {
-            (e.currentTarget as HTMLElement).style.borderColor = "#6366f1";
-            (e.currentTarget as HTMLElement).style.color       = "#6366f1";
-          }}
-          onMouseLeave={(e) => {
-            (e.currentTarget as HTMLElement).style.borderColor = "#d1d5db";
-            (e.currentTarget as HTMLElement).style.color       = "#6b7280";
-          }}
-        >
-          Clear
-        </button>
+        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          {/* Source code options - only shown when source code is detected */}
+          {isSourceCode && onRegenerateCode && (
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <label style={{ fontSize: "10px", color: "#6b7280", display: "flex", alignItems: "center", gap: "4px" }}>
+                <select
+                  value={currentGroupStyle}
+                  onChange={(e) => handleGroupStyleChange(e.target.value as "list" | "decorator")}
+                  style={{
+                    padding: "2px 4px",
+                    fontSize: "10px",
+                    background: "#ffffff",
+                    border: "1px solid #d1d5db",
+                    borderRadius: "3px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value="decorator">decorator</option>
+                  <option value="list">list</option>
+                </select>
+                <span>group style</span>
+              </label>
+              
+              <label style={{ fontSize: "10px", color: "#6b7280", display: "flex", alignItems: "center", gap: "4px" }}>
+                <input
+                  type="checkbox"
+                  checked={currentInlineLocalNodes}
+                  onChange={(e) => handleInlineLocalNodesChange(e.target.checked)}
+                  style={{
+                    cursor: "pointer",
+                    width: "12px",
+                    height: "12px",
+                  }}
+                />
+                <span>include nodes</span>
+              </label>
+              
+              <div style={{ borderLeft: "1px solid #d1d5db", height: "16px", margin: "0 4px" }} />
+            </div>
+          )}
+          
+          <button
+            style={{ ...S.clearBtn, minWidth: copyFeedback ? "65px" : "unset" }}
+            onClick={handleCopy}
+            onMouseEnter={(e) => {
+              (e.currentTarget as HTMLElement).style.borderColor = "#6366f1";
+              (e.currentTarget as HTMLElement).style.color       = "#6366f1";
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLElement).style.borderColor = "#d1d5db";
+              (e.currentTarget as HTMLElement).style.color       = "#6b7280";
+            }}
+          >
+            {copyFeedback || "Copy"}
+          </button>
+          
+          <button
+            style={S.clearBtn}
+            onClick={onClear}
+            onMouseEnter={(e) => {
+              (e.currentTarget as HTMLElement).style.borderColor = "#6366f1";
+              (e.currentTarget as HTMLElement).style.color       = "#6366f1";
+            }}
+            onMouseLeave={(e) => {
+              (e.currentTarget as HTMLElement).style.borderColor = "#d1d5db";
+              (e.currentTarget as HTMLElement).style.color       = "#6b7280";
+            }}
+          >
+            Clear
+          </button>
+        </div>
       </div>
 
       <div style={S.body}>

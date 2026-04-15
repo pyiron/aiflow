@@ -854,6 +854,20 @@ export default function App({ model, dbg }: AppProps) {
     setAppState((prev) => ({ ...prev, selectedPanel: "settings" }));
   }, [sendCommand]);
 
+  // State for code generation options (shared with OutputPanel)
+  const [groupStyle, setGroupStyle] = useState<"list" | "decorator">("decorator");
+  const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
+
+  const handleRegenerateCode = useCallback(
+    (groupStyle: "list" | "decorator", inlineLocalNodes: boolean) => {
+      sendCommand(
+        "regenerate_code_with_options",
+        JSON.stringify({ groupStyle, inlineLocalNodes })
+      );
+    },
+    [sendCommand],
+  );
+
   const toolbar = useMemo(
     () => ({
       refresh:     () => sendCommand(CMD.REFRESH_GRAPH_VIEW),
@@ -861,9 +875,12 @@ export default function App({ model, dbg }: AppProps) {
       restore:     () => sendCommand(CMD.RESTORE_FLOW),
       clear:       () => sendCommand(CMD.CLEAR_FLOW),
       group:       () => sendCommand(CMD.GROUP_NODES),
-      convertCode: () => sendCommand(CMD.CONVERT_TO_CODE),
+      convertCode: () => sendCommand(
+        "regenerate_code_with_options",
+        JSON.stringify({ groupStyle, inlineLocalNodes })
+      ),
     }),
-    [sendCommand],
+    [sendCommand, groupStyle, inlineLocalNodes],
   );
 
   const styledEdges = useMemo(
@@ -1231,8 +1248,13 @@ export default function App({ model, dbg }: AppProps) {
                         outputData={outputData}
                         outputMime={outputMime}
                         onClear={handleClearOutput}
+                        onRegenerateCode={handleRegenerateCode}
                         title="Output"
                         maxHeight={`${panelHeight}px`}
+                        groupStyle={groupStyle}
+                        setGroupStyle={setGroupStyle}
+                        inlineLocalNodes={inlineLocalNodes}
+                        setInlineLocalNodes={setInlineLocalNodes}
                       />
                     </div>
                   )}
