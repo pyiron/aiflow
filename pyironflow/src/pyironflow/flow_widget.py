@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 import uuid
-from typing import Optional, Union, List
+from typing import Any, Union, List, Optional, get_origin, get_args
 
 import ipywidgets as ipyw
 import pygments
@@ -516,7 +516,9 @@ class PyironFlowWidget:
             elif command == "loadWorkflow":
                 self._cmd_load_workflow(payload)
             elif command == "loadWorkflowFile:":
-                self._add_log_entry("info", f"[cmd] loadWorkflowFile: received: '{payload}'")
+                self._add_log_entry(
+                    "info", f"[cmd] loadWorkflowFile: received: '{payload}'"
+                )
                 self._cmd_load_workflow(payload)
             elif command == "clearFlow":
                 self._cmd_clear_flow()
@@ -540,7 +542,20 @@ class PyironFlowWidget:
                 ]
 
             elif command == "groupSelectedNodes":
-                self.graph.group_nodes(self._selected_nodes)
+                # Strip purely-visual proxy node ids (contain "::") before grouping.
+                # These represent group boundary ports in the frontend and have no
+                # corresponding Python Node object in the graph.
+                real_nodes = [n for n in self._selected_nodes if "::" not in n]
+                self._add_log_entry(
+                    "info",
+                    f"groupSelectedNodes: raw={self._selected_nodes} "
+                    f"filtered={real_nodes}",
+                )
+                if real_nodes:
+                    try:
+                        self.graph.group_nodes(real_nodes)
+                    except Exception as e:
+                        self._add_log_entry("error", f"group_nodes failed: {e}")
                 self.update_gui()
 
             elif command == "add_node":
@@ -558,8 +573,14 @@ class PyironFlowWidget:
 
             elif command == "delete_node":
                 try:
-                    self.graph.remove_node(payload)
-                    self.update_gui()
+                    # Proxy node ids (contain "::") are purely visual — ignore them.
+                    if "::" in payload:
+                        self._add_log_entry(
+                            "info", f"delete_node: ignoring proxy node id '{payload}'"
+                        )
+                    else:
+                        self.graph.remove_node(payload)
+                        self.update_gui()
                 except Exception as e:
                     self._add_log_entry("error", f"delete_node: {e}")
 
@@ -605,19 +626,26 @@ class PyironFlowWidget:
             elif command == "updateSettings":
                 self._cmd_update_settings(payload)
 
-            elif payload in self.graph.nodes:
-                self._dispatch_node_command(command, payload)
             else:
-                self._add_log_entry(
-                    "warning", f"Unhandled: '{command}' / '{payload[:60]}'"
-                )
+                # Check top-level nodes first, then search nested subgraphs
+                # (needed for commands on child nodes of expanded groups)
+                from core.graph_utils import _find_node_and_graph
+
+                found_node, _ = _find_node_and_graph(self.graph, payload)
+                if found_node is not None:
+                    self._dispatch_node_command(command, payload)
+                else:
+                    self._add_log_entry(
+                        "warning", f"Unhandled: '{command}' / '{payload[:60]}'"
+                    )
 
         except Exception as e:
             self._add_log_entry("error", f"Command '{command}' failed: {e}")
-            self._add_log_entry("error", traceback.format_exc()[:600])                
+            self._add_log_entry("error", traceback.format_exc()[:600])
 
     def _force_reload(self) -> bool | None:
         return getattr(self.main_widget, "force_module_reload", None)
+
     # -----------------------------------------------------------------------
     # Settings commands
     # -----------------------------------------------------------------------
@@ -627,7 +655,7 @@ class PyironFlowWidget:
         if self.main_widget is None:
             self._add_log_entry("warning", "No main widget available for settings")
             return
-        
+
         try:
             settings = self.main_widget.get_settings()
             settings_dict = settings.to_dict()
@@ -635,7 +663,7 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "info",
                 f"Settings retrieved: debug={settings.debug}, "
-                f"force_module_reload={settings.force_module_reload}"
+                f"force_module_reload={settings.force_module_reload}",
             )
         except Exception as e:
             self._add_log_entry("error", f"Failed to get settings: {e}")
@@ -645,9 +673,10 @@ class PyironFlowWidget:
         if self.main_widget is None:
             self._add_log_entry("warning", "No main widget available for settings")
             return
-        
+
         try:
             from .settings_manager import ControlSettings
+
             settings_dict = json.loads(payload)
             settings = ControlSettings.from_dict(settings_dict)
             self.main_widget.update_settings(settings)
@@ -663,13 +692,25 @@ class PyironFlowWidget:
     def _force_reload(self) -> bool | None:
         return getattr(self.main_widget, "force_module_reload", None)
 
-
     # -----------------------------------------------------------------------
     # Per-node commands
     # -----------------------------------------------------------------------
 
     def _dispatch_node_command(self, command: str, node_name: str):
-        node = self.graph.nodes[node_name]
+        from core.graph_utils import _find_node_and_graph
+
+        # Find the node at any nesting level (handles nested expanded groups)
+        target_node, _ = _find_node_and_graph(self.graph, node_name)
+
+        if target_node is None:
+            self._add_log_entry(
+                "error", f"_dispatch_node_command: node '{node_name}' not found"
+            )
+            return
+
+        # Use target_node for state checks, but keep node_name as the string
+        # label for commands that need it.
+        node = self.graph.nodes.get(node_name) or target_node
 
         if command == "source":
             if isinstance(node, GroupNode):
@@ -690,13 +731,7 @@ class PyironFlowWidget:
                 ),
             )
             self._set_mime_output(
-                [
-                    {
-                        "mime_type": "text/html",
-                        "data": highlighted,
-                        "metadata": {},
-                    }
-                ]
+                [{"mime_type": "text/html", "data": highlighted, "metadata": {}}]
             )
             self._hide_ipy_output()
 
@@ -712,14 +747,6 @@ class PyironFlowWidget:
                 self._add_log_entry(
                     "info", f"'{node.label}' returned: {type(out).__name__}"
                 )
-
-                # ----------------------------------------------------------
-                # Widget routing — bypass _capture_rich_output entirely.
-                #
-                # For Three.js / WebGL widgets (e.g. nglview.NGLWidget):
-                # expand the Output container BEFORE display() so the
-                # WebGL context initialises with a live, non-zero canvas.
-                # ----------------------------------------------------------
                 if _is_ipywidget(out):
                     self.flow_widget.output_mime = "[]"
                     self.flow_widget.output_data = ""
@@ -731,7 +758,6 @@ class PyironFlowWidget:
                     )
                 else:
                     self._capture_and_display(lambda: out)
-
                 self._add_log_entry("info", f"'{node.label}' completed.")
 
             except Exception as e:
@@ -752,7 +778,7 @@ class PyironFlowWidget:
                 )
 
         elif command in ("expand", "collapse"):
-            if self.graph.nodes[node_name].expanded:
+            if target_node.expanded:
                 self.graph.collapse(node_name)
             else:
                 self.graph.expand(node_name)
@@ -792,21 +818,30 @@ class PyironFlowWidget:
     def _cmd_load_workflow(self, filename: str):
         p = pathlib.Path(self.workflow_path) / filename
         self._add_log_entry("info", f"[load_workflow] Attempting to load: {p}")
-        
+
         if not p.is_file():
             p = pathlib.Path(self.workflow_path) / f"{filename}.json"
-            self._add_log_entry("info", f"[load_workflow] Trying with .json extension: {p}")
-        
+            self._add_log_entry(
+                "info", f"[load_workflow] Trying with .json extension: {p}"
+            )
+
         if p.is_file():
             try:
                 self.graph = Graph.load(
                     str(p), force_module_reload=self._force_reload()
                 )
-                self._add_log_entry("info", f"[load_workflow] Successfully loaded workflow: {p.name}")
-                self._add_log_entry("info", f"[load_workflow] Graph contains {len(self.graph.nodes)} nodes and {len(self.graph.edges)} edges")
+                self._add_log_entry(
+                    "info", f"[load_workflow] Successfully loaded workflow: {p.name}"
+                )
+                self._add_log_entry(
+                    "info",
+                    f"[load_workflow] Graph contains {len(self.graph.nodes)} nodes and {len(self.graph.edges)} edges",
+                )
                 self.main_widget._broadcast_app_state()
             except Exception as e:
-                self._add_log_entry("error", f"[load_workflow] Load failed for {p.name}: {e}")
+                self._add_log_entry(
+                    "error", f"[load_workflow] Load failed for {p.name}: {e}"
+                )
                 self._add_log_entry("error", traceback.format_exc()[:600])
         else:
             self._add_log_entry("warning", f"[load_workflow] File not found: {p}")
@@ -862,7 +897,7 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "info",
                 f"Regenerating code with group_style={group_style}, "
-                f"inline_local_nodes={inline_local_nodes}"
+                f"inline_local_nodes={inline_local_nodes}",
             )
 
             code = graph_to_workflow_code(
@@ -897,7 +932,7 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "info",
                 f"Code regenerated with group_style={group_style}, "
-                f"inline_local_nodes={inline_local_nodes}"
+                f"inline_local_nodes={inline_local_nodes}",
             )
         except Exception as e:
             self._add_log_entry("error", f"regenerate_code_with_options: {e}")
@@ -949,7 +984,7 @@ class PyironFlowWidget:
     def _cmd_get_module_functions(self, module_path: str):
         """
         Parse a Python module and return its functions/classes.
-        
+
         Parameters
         ----------
         module_path : str
@@ -957,45 +992,53 @@ class PyironFlowWidget:
         """
         try:
             functions = backend_api.list_module_functions(module_path, self.nodes_path)
-            
+
             # Check for errors
             has_error = any(f.get("error") for f in functions)
-            
+
             if has_error:
                 # Log errors
                 for func in functions:
                     if func.get("error"):
                         self._add_log_entry(
                             "error",
-                            f"Module parsing error in {module_path}: {func['error']}"
+                            f"Module parsing error in {module_path}: {func['error']}",
                         )
-            
+
             # Convert functions to TreeNode format
             function_nodes = []
             for func in functions:
                 if func.get("error"):
                     # Create an error node marker
-                    function_nodes.append({
-                        "name": func["name"],
-                        "path": module_path,
-                        "type": "function",
-                        "nodeType": "error",
-                        "error": func["error"]
-                    })
+                    function_nodes.append(
+                        {
+                            "name": func["name"],
+                            "path": module_path,
+                            "type": "function",
+                            "nodeType": "error",
+                            "error": func["error"],
+                        }
+                    )
                 else:
                     # Create a function node
-                    function_nodes.append({
-                        "name": func["name"],
-                        "path": module_path,
-                        "type": "function",
-                        "nodeType": func["type"],  # "function" or "class"
-                        "importPath": func["import_path"],
-                        "decorator": func["decorator"]
-                    })
-            
+                    function_nodes.append(
+                        {
+                            "name": func["name"],
+                            "path": module_path,
+                            "type": "function",
+                            "nodeType": func["type"],  # "function" or "class"
+                            "importPath": func["import_path"],
+                            "decorator": func["decorator"],
+                        }
+                    )
+
             # Update tree_data with the function list
-            current_tree = json.loads(self.flow_widget.tree_data) if self.flow_widget.tree_data else []
-            
+            current_tree = (
+                json.loads(self.flow_widget.tree_data)
+                if self.flow_widget.tree_data
+                else []
+            )
+
             # Find and update the module node
             def update_module_with_functions(nodes):
                 for node in nodes:
@@ -1010,23 +1053,21 @@ class PyironFlowWidget:
                         if update_module_with_functions(node["children"]):
                             return True
                 return False
-            
+
             if update_module_with_functions(current_tree):
                 self.flow_widget.tree_data = json.dumps(current_tree)
                 self._add_log_entry(
                     "info",
-                    f"Loaded {len(function_nodes)} node(s) from {pathlib.Path(module_path).name}"
+                    f"Loaded {len(function_nodes)} node(s) from {pathlib.Path(module_path).name}",
                 )
             else:
                 self._add_log_entry(
-                    "warning",
-                    f"Could not find module node {module_path} in tree"
+                    "warning", f"Could not find module node {module_path} in tree"
                 )
-                
+
         except Exception as e:
             self._add_log_entry(
-                "error",
-                f"Failed to get module functions for {module_path}: {e}"
+                "error", f"Failed to get module functions for {module_path}: {e}"
             )
             self._add_log_entry("error", traceback.format_exc()[:600])
 

@@ -522,14 +522,18 @@ class Graph:
             ``self.nodes``).
         """
         # ----------------------------------------------------------
-        # 1. Normalise and validate the node list
+        # 0. Pre-collapse any expanded GroupNodes in the selection
         # ----------------------------------------------------------
-        # Remove duplicates while preserving order.
+        for name in list(node_names):
+            node = self.nodes.get(name)
+            if isinstance(node, GroupNode) and getattr(node, "expanded", False):
+                self.collapse(name)
+
+        # ----------------------------------------------------------
+        # 1. Normalise and validate the node list  (existing code)
+        # ----------------------------------------------------------
         node_names = list(dict.fromkeys(node_names))
 
-        # When the caller passes a GroupNode label together with its
-        # children (typical GUI behaviour on an expanded group), strip
-        # the children so we do not double-include them.
         names_set = set(node_names)
         for name in list(node_names):
             node = self.nodes.get(name)
