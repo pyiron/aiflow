@@ -584,6 +584,9 @@ class PyironFlowWidget:
             elif command == "convert_to_code":
                 self._cmd_convert_to_code()
 
+            elif command == "regenerate_code_with_options":
+                self._cmd_regenerate_code_with_options(payload)
+
             elif command == "clearOutput":
                 self.flow_widget.output_data = ""
                 self.flow_widget.output_mime = "[]"
@@ -845,6 +848,60 @@ class PyironFlowWidget:
             self._add_log_entry("info", "Converted to Python code.")
         except Exception as e:
             self._add_log_entry("error", f"convert_to_code: {e}")
+
+    def _cmd_regenerate_code_with_options(self, payload: str):
+        """Regenerate code with custom group_style and inline_local_nodes options."""
+        try:
+            from core.graph_to_workflow import graph_to_workflow_code
+
+            # Parse the options from payload
+            options = json.loads(payload)
+            group_style = options.get("groupStyle", "decorator")
+            inline_local_nodes = options.get("inlineLocalNodes", True)
+
+            self._add_log_entry(
+                "info",
+                f"Regenerating code with group_style={group_style}, "
+                f"inline_local_nodes={inline_local_nodes}"
+            )
+
+            code = graph_to_workflow_code(
+                self.graph,
+                workflow_name=self.graph.label,
+                group_style=group_style,
+                inline_local_nodes=inline_local_nodes,
+            )
+            highlighted = pygments.highlight(
+                code,
+                pygments.lexers.PythonLexer(),
+                pygments.formatters.HtmlFormatter(
+                    style="friendly",
+                    noclasses=True,
+                    prestyles=(
+                        "margin:0;padding:10px;font-size:12px;"
+                        "font-family:'JetBrains Mono','Fira Code',monospace;"
+                        "border-radius:6px;overflow-x:auto;"
+                    ),
+                ),
+            )
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": highlighted,
+                        "metadata": {},
+                    }
+                ]
+            )
+            self._hide_ipy_output()
+            self._add_log_entry(
+                "info",
+                f"Code regenerated with group_style={group_style}, "
+                f"inline_local_nodes={inline_local_nodes}"
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"regenerate_code_with_options: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
 
     def _cmd_ai_send(self, message: str):
         try:

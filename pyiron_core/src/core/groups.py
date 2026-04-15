@@ -67,11 +67,20 @@ class GroupPortRegistry:
         if alias.startswith("_"):
             object.__setattr__(self, alias, port)
             return
+
         self._validate(alias, port)
+
+        # If the owning group is a NodeGroup wrapping a GroupNode,
+        # resolve the child port to the GroupNode boundary port so that
+        # downstream wiring produces correct top-level edges.
+        group = self._group
+        if hasattr(group, "_resolve_to_boundary_port"):
+            port = group._resolve_to_boundary_port(self._kind, port)
+
         self._aliases[alias] = port
         logging.info(
             "Group '%s' %s alias '%s' → %s/%s",
-            self._group.label,
+            group.label,
             self._kind,
             alias,
             port.node.label,
@@ -307,6 +316,69 @@ class NodeGroup:
     def get_output_port(self, name: str):
         """Return the GroupNode output port named *name*."""
         return self._group_node.outputs.ports.get(name)
+
+    # Add this method to resolve an alias port to the GroupNode boundary port
+    def _resolve_to_boundary_port(
+        self,
+        kind: str,  # "inputs" or "outputs"
+        port: Port,
+    ) -> Port:
+        """
+        Given a child node port, return the corresponding GroupNode
+        boundary port.
+
+        When the user writes::
+
+            wf.grp.outputs.my_alias = wf.child.outputs.port_name
+
+        the alias should ultimately point at the GroupNode's boundary
+        output port (so that downstream wiring via
+        ``wf.grp.outputs.my_alias`` produces a correct top-level edge),
+        not at the child's port directly.
+
+        If the GroupNode boundary port cannot be found (e.g. the group
+        was just created and the alias is being set for the first time
+        before group_nodes() ran), the original child port is returned
+        unchanged.
+        """
+        if self._group_node is None:
+            return port
+
+        child_node_label = port.node.label
+        child_port_label = port.label
+
+        if kind == "outputs":
+            # Search _output_boundaries
+            for gport, bp in getattr(
+                self._group_node, "_output_boundaries", {}
+            ).items():
+                if (
+                    bp.internal_node_label == child_node_label
+                    and bp.internal_port_name == child_port_label
+                ):
+                    return self._group_node.outputs.ports[gport]
+            # Search _exposed_output_map
+            for gport, (nl, pl) in getattr(
+                self._group_node, "_exposed_output_map", {}
+            ).items():
+                if nl == child_node_label and pl == child_port_label:
+                    return self._group_node.outputs.ports[gport]
+
+        else:  # inputs
+            for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
+                if (
+                    bp.internal_node_label == child_node_label
+                    and bp.internal_port_name == child_port_label
+                ):
+                    return self._group_node.inputs.ports[gport]
+            for gport, (nl, pl) in getattr(
+                self._group_node, "_exposed_input_map", {}
+            ).items():
+                if nl == child_node_label and pl == child_port_label:
+                    return self._group_node.inputs.ports[gport]
+
+        # Not found — return the child port unchanged
+        return port
 
     # ── Subgraph extraction ───────────────────────────────────────────── #
 
@@ -566,6 +638,7 @@ class WorkflowGroupFactory:
     #  __call__                                                            #
     # ================================================================== #
 
+
     def __call__(self, **input_values: Any) -> WorkflowGroup:
         """
         Instantiate a new WorkflowGroup.
@@ -573,11 +646,11 @@ class WorkflowGroupFactory:
         Sentinel lifecycle
         ------------------
         1. _SentinelPort placeholders injected for missing inputs.
-        2. fn(**effective) builds the internal workflow; sentinels flow
-           into node input ports enabling alias → port mapping.
-        3. _clear_sentinels() replaces sentinels with real defaults or
-           NotData/ready=False for genuinely required inputs.
-        4. WorkflowGroup assembled; aliases bound; group returned.
+        2. fn(**effective) builds the internal workflow.
+        3. _clear_sentinels() replaces sentinels; records alias→port map.
+        4. _record_scalar_inputs() records ports that received scalar values
+        directly (no sentinel was used).
+        5. WorkflowGroup assembled; aliases bound; group returned.
         """
         unknown = set(input_values) - set(self.input_aliases)
         if unknown:
@@ -586,7 +659,7 @@ class WorkflowGroupFactory:
                 f"'{self.group_name}'. Declared: {self.input_aliases}"
             )
 
-        # ── Step 1: sentinels for missing inputs ───────────────────────
+        # ── Step 1: sentinels for missing inputs ───────────────────────────
         effective: dict[str, Any] = {
             alias: _SentinelPort(alias)
             for alias in self.input_aliases
@@ -594,7 +667,7 @@ class WorkflowGroupFactory:
         }
         effective.update(input_values)
 
-        # ── Step 2: run the decorated function ─────────────────────────
+        # ── Step 2: run the decorated function ─────────────────────────────
         return_value = self._fn(**effective)
         if not isinstance(return_value, (list, tuple)):
             return_value = [return_value]
@@ -606,19 +679,24 @@ class WorkflowGroupFactory:
                 f"{len(return_value)} value(s)."
             )
 
-        # ── Step 3: recover internal workflow ──────────────────────────
+        # ── Step 3: recover internal workflow ──────────────────────────────
         local_wf = self._extract_workflow(return_value)
         if local_wf is None:
             raise RuntimeError(
                 f"Could not resolve internal Workflow from return value "
-                f"of '{self.group_name}'. Ensure the function returns a "
-                f"Node or Port belonging to a Workflow."
+                f"of '{self.group_name}'."
             )
 
-        # ── Step 4: clear sentinels from internal ports ─────────────────
+        # ── Step 4: clear sentinels; record alias→port mapping ─────────────
         self._clear_sentinels(local_wf)
 
-        # ── Step 5: build WorkflowGroup ────────────────────────────────
+        # ── Step 4b: record ports that received scalar values directly ──────
+        # When a caller passes a scalar (str, int, float…) instead of a
+        # sentinel, _clear_sentinels never sees those ports.
+        # Scan internal ports to find them by value identity/equality.
+        self._record_scalar_input_ports(local_wf, input_values)
+
+        # ── Step 5: build WorkflowGroup ────────────────────────────────────
         node_map = dict(local_wf._graph.nodes)
         wg = WorkflowGroup(
             name=self.group_name,
@@ -626,27 +704,133 @@ class WorkflowGroupFactory:
             node_map=node_map,
         )
 
-        # ── Step 6: bind output aliases ────────────────────────────────
+        # ── Step 6: bind output aliases ────────────────────────────────────
         for alias, retval in zip(self.output_aliases, return_value):
             wg.outputs._aliases[alias] = self._resolve_port(retval)
 
-        # ── Step 7: bind input aliases ─────────────────────────────────
+        # ── Step 7: bind input aliases ─────────────────────────────────────
         for alias in self.input_aliases:
             raw = effective[alias]
-            if _is_sentinel(raw):
-                port = self._sentinel_port_map.get(alias)
-            else:
-                port = self._find_wired_port(wg, raw)
+            port = self._resolve_input_alias(wg, alias, raw)
             if port is not None:
                 wg.inputs._aliases[alias] = port
 
         logging.info(
-            "WorkflowGroupFactory '%s' instantiated: " "inputs=%s outputs=%s",
+            "WorkflowGroupFactory '%s' instantiated: inputs=%s outputs=%s",
             self.group_name,
             list(wg.inputs._aliases),
             list(wg.outputs._aliases),
         )
         return wg
+
+
+    def _resolve_input_alias(
+        self,
+        wg: WorkflowGroup,
+        alias: str,
+        raw: Any,
+    ) -> Optional[Port]:
+        """
+        Resolve an input alias to the internal port that receives its value.
+
+        Three cases
+        -----------
+        1. raw is _SentinelPort  → port was recorded by _clear_sentinels
+        2. raw is Port or Node   → port found via edge traversal
+        3. raw is a scalar       → port found via _sentinel_port_map
+                                (recorded by _record_scalar_input_ports)
+                                or by value scan
+        """
+        if _is_sentinel(raw):
+            # Case 1: sentinel placeholder — recorded during _clear_sentinels
+            return self._sentinel_port_map.get(alias)
+
+        if isinstance(raw, Port) or isinstance(raw, Node):
+            # Case 2: Port/Node reference — find via edge traversal
+            return self._find_wired_port(wg, raw)
+
+        # Case 3: scalar value — find port that received this value
+        # First check _sentinel_port_map (populated by _record_scalar_input_ports)
+        port = self._sentinel_port_map.get(alias)
+        if port is not None:
+            return port
+
+        # Fallback: scan all internal ports for a matching value
+        return self._find_port_by_value(wg, raw)
+
+    def _record_scalar_input_ports(
+        self,
+        local_wf,
+        input_values: dict[str, Any],
+    ) -> None:
+        """
+        For input aliases that were passed as scalar values (not sentinels),
+        find the internal port that received the value and record it in
+        ``self._sentinel_port_map`` so alias binding can locate it.
+
+        Strategy: for each scalar alias value, scan all internal input ports
+        and match by value equality.  To avoid false matches when multiple
+        ports share the same default value, we prefer ports whose name
+        matches the alias name.
+        """
+        for alias, value in input_values.items():
+            # Skip Port/Node references — handled by _find_wired_port
+            if isinstance(value, Port) or isinstance(value, Node):
+                continue
+            # Skip if already recorded (e.g. was a sentinel that got a default)
+            if alias in self._sentinel_port_map:
+                continue
+
+            # Search internal ports for the one that holds this value
+            matched: Optional[Port] = None
+
+            # Priority 1: port whose label matches the alias exactly
+            for node in local_wf._graph.nodes.values():
+                port = node.inputs.ports.get(alias)
+                if port is not None and port._value == value:
+                    matched = port
+                    break
+
+            # Priority 2: any port whose value matches
+            if matched is None:
+                matched = self._find_port_by_value(
+                    # Use a minimal WorkflowGroup-like object for the scan
+                    _GraphWrapper(local_wf._graph),
+                    value,
+                )
+
+            if matched is not None:
+                self._sentinel_port_map[alias] = matched
+            else:
+                logging.warning(
+                    "Could not find internal port for scalar input alias "
+                    "'%s' = %r in group '%s'",
+                    alias,
+                    value,
+                    self.group_name,
+                )
+
+    def _find_port_by_value(
+        self,
+        wg_or_wrapper,
+        value: Any,
+    ) -> Optional[Port]:
+        """
+        Scan all internal input ports and return the first one whose
+        ``_value`` equals *value*.
+        """
+        graph = getattr(wg_or_wrapper, "_graph", None)
+        if graph is None:
+            return None
+        for node in graph.nodes.values():
+            for port in node.inputs.ports.values():
+                try:
+                    if port._value == value:
+                        return port
+                except Exception:
+                    if port._value is value:
+                        return port
+        return None
 
     # ================================================================== #
     #  Sentinel management                                                 #
@@ -758,6 +942,13 @@ class WorkflowGroupFactory:
             f"inputs={self.input_aliases}, "
             f"outputs={self.output_aliases})"
         )
+
+
+class _GraphWrapper:
+    """Minimal wrapper to give _find_port_by_value a ._graph attribute."""
+
+    def __init__(self, graph):
+        self._graph = graph
 
 
 # =========================================================================== #
