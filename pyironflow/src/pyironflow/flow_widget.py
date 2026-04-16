@@ -714,9 +714,66 @@ class PyironFlowWidget:
 
         if command == "source":
             if isinstance(node, GroupNode):
-                code = "# GroupNode — source not available"
+                # Generate equivalent Python code for the group's subgraph
+                try:
+                    from core.graph_to_workflow import graph_to_workflow_code
+
+                    code = graph_to_workflow_code(
+                        node.subgraph,
+                        workflow_name=node.label,
+                    )
+                    self._add_log_entry(
+                        "info",
+                        f"Generated source for GroupNode '{node.label}'."
+                    )
+                except Exception as e:
+                    # Fallback: describe the group structure as a comment block
+                    lines = [
+                        f"# GroupNode: {node.label}",
+                        "#",
+                        "# Input ports:",
+                    ]
+                    for port_name, bp in getattr(
+                        node, "_input_boundaries", {}
+                    ).items():
+                        lines.append(
+                            f"#   {port_name}  →  "
+                            f"{bp.internal_node_label}.{bp.internal_port_name}"
+                        )
+                    lines.append("#")
+                    lines.append("# Output ports:")
+                    for port_name, bp in getattr(
+                        node, "_output_boundaries", {}
+                    ).items():
+                        lines.append(
+                            f"#   {port_name}  ←  "
+                            f"{bp.internal_node_label}.{bp.internal_port_name}"
+                        )
+                    lines.append("#")
+                    lines.append("# Child nodes:")
+                    for child_label, child_node in node.subgraph.nodes.items():
+                        module_path = getattr(
+                            child_node, "_module_path",
+                            f"{child_node.__class__.__module__}."
+                            f"{child_node.__class__.__name__}",
+                        )
+                        lines.append(f"#   {child_label}  ({module_path})")
+                    lines.append("#")
+                    lines.append("# Internal edges:")
+                    for edge in node.subgraph.edges:
+                        lines.append(
+                            f"#   {edge.source}.{edge.sourceHandle}"
+                            f"  →  {edge.target}.{edge.targetHandle}"
+                        )
+                    code = "\n".join(lines)
+                    self._add_log_entry(
+                        "warning",
+                        f"graph_to_workflow_code failed for '{node.label}': {e}. "
+                        "Showing structural description instead."
+                    )
             else:
                 code = f"# {node._module_path}\n{node._source}"
+
             highlighted = pygments.highlight(
                 code,
                 pygments.lexers.PythonLexer(),
