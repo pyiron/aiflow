@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import typing
 from dataclasses import dataclass, field, asdict
-from typing import Any, Union, List, get_origin, get_args
+from typing import Any, Union, List, Optional, get_origin, get_args
 
 import ipywidgets as ipyw
 import numpy as np
@@ -60,12 +60,10 @@ class GuiStyle:
 class _NodesGUIResult(list):
     def __repr__(self):
         import pandas as pd
-
         return pd.DataFrame(self).__repr__()
 
     def _repr_html_(self):
         import pandas as pd
-
         return pd.DataFrame(self).to_html()
 
 
@@ -82,7 +80,7 @@ def _is_non_primitive_value(value):
 
 def _split_type_args(inner: str) -> list:
     """
-    Split a comma-separated type argument string respecting bracket nesting.
+    Split comma-separated type arguments respecting bracket nesting.
 
     Examples
     --------
@@ -90,8 +88,6 @@ def _split_type_args(inner: str) -> list:
     ['str', 'int']
     >>> _split_type_args('Dict[str, int], float')
     ['Dict[str, int]', 'float']
-    >>> _split_type_args('"volume", "full"')
-    ['"volume"', '"full"']
     """
     args = []
     depth = 0
@@ -131,54 +127,58 @@ def _is_primitive_type(type_str: str) -> bool:
     s = type_str.strip()
     primitive_types = {"str", "int", "float", "bool"}
 
-    # ── Direct primitive ──────────────────────────────────────────────────
+    # Direct primitive
     if s.lower() in primitive_types:
         return True
 
-    # ── Literal[...] — always primitive (shown as dropdown) ───────────────
-    # Match case-insensitively; content may include quoted strings.
+    # Literal[...] — always primitive (shown as dropdown)
     if s.lower().startswith("literal[") and s.endswith("]"):
         return True
 
-    # ── Optional[X] or Union[X, Y, ...] ──────────────────────────────────
-    # Use lower() for case-insensitive match without (?i) flag issues.
+    # Optional[X]
     s_lower = s.lower()
     if s_lower.startswith("optional[") and s.endswith("]"):
-        inner = s[len("optional[") : -1]
+        inner = s[len("optional["):-1]
         types_to_check = _split_type_args(inner)
         non_none = [
-            t.strip()
-            for t in types_to_check
+            t.strip() for t in types_to_check
             if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
         ]
         if not non_none:
             return True
-        return all(_is_primitive_type(t.split("[")[0].strip()) for t in non_none)
+        return all(
+            _is_primitive_type(t.split("[")[0].strip()) for t in non_none
+        )
 
+    # Union[X, Y, ...]
     if s_lower.startswith("union[") and s.endswith("]"):
-        inner = s[len("union[") : -1]
+        inner = s[len("union["):-1]
         types_to_check = _split_type_args(inner)
         non_none = [
-            t.strip()
-            for t in types_to_check
+            t.strip() for t in types_to_check
             if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
         ]
         if not non_none:
             return True
-        return all(_is_primitive_type(t.split("[")[0].strip()) for t in non_none)
+        return all(
+            _is_primitive_type(t.split("[")[0].strip()) for t in non_none
+        )
 
-    # ── Pipe syntax: str | int | None ────────────────────────────────────
+    # Pipe syntax: str | int | None
     if "|" in s:
         parts = re.split(r"\s*\|\s*", s)
         if len(parts) > 1:
             non_none = [
-                t.strip()
-                for t in parts
-                if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
+                t.strip() for t in parts
+                if t.strip().lower() not in {
+                    "none", "builtins.nonetype", "type(none)"
+                }
             ]
             if not non_none:
                 return True
-            return all(_is_primitive_type(t.split("[")[0].strip()) for t in non_none)
+            return all(
+                _is_primitive_type(t.split("[")[0].strip()) for t in non_none
+            )
 
     return False
 
@@ -218,7 +218,11 @@ def type_to_str(tp: Any) -> str:
         return " | ".join(type_to_str(a) for a in args)
     if origin is typing.Callable:
         arg_t, ret_t = get_args(tp)
-        args_str = "..." if arg_t is ... else ", ".join(type_to_str(a) for a in arg_t)
+        args_str = (
+            "..."
+            if arg_t is ...
+            else ", ".join(type_to_str(a) for a in arg_t)
+        )
         return f"Callable[[{args_str}], {type_to_str(ret_t)}]"
     if origin is typing.Literal:
         return f"Literal[{', '.join(repr(v) for v in get_args(tp))}]"
@@ -321,102 +325,73 @@ def _make_boundary_proxy_nodes(
     """
     Generate synthetic GUI node dicts representing the group boundary ports
     as visual proxy nodes inside an expanded GroupNode.
-
-    Each proxy node:
-    - Has id ``"{group_label}::input::{port_name}"`` or ``"::output::"``.
-    - Has type ``"boundaryPortNode"`` (handled by a dedicated React component).
-    - Is parented to the group node (``parentId = group_label``).
-    - Carries ``data`` describing the port label, direction, and the
-      internal node/port it connects to.
-
-    Parameters
-    ----------
-    group_node : GroupNode
-        The expanded group whose boundary ports are being visualised.
-    group_label : str
-        Label of the group node (used as the parent id).
-    node_width : int
-        Width of each proxy node widget in pixels.
-
-    Returns
-    -------
-    list[dict]
-        List of GUI node dicts ready to be appended to the nodes list.
     """
     proxies: list[dict] = []
     proxy_height = 30
 
-    # ── Input boundary proxies (receive data from outside the group) ──────
     for port_name, bp in getattr(group_node, "_input_boundaries", {}).items():
         proxy_id = f"{group_label}::input::{port_name}"
-        proxies.append(
-            {
-                "id": proxy_id,
-                "type": "boundaryPortNode",
-                "parentId": group_label,
-                "extent": "parent",
-                "data": {
-                    "label": port_name,
-                    "is_input": True,
-                    "group_label": group_label,
-                    "internal_node": bp.internal_node_label,
-                    "internal_port": bp.internal_port_name,
-                    # ELK port hint fields — mimic CustomNode data shape so
-                    # the ELK builder can register the correct port sides.
-                    "source_labels": ["out"],
-                    "target_labels": ["in"],
-                },
-                "position": {"x": 0, "y": 0},
-                "style": {
-                    "width": node_width,
-                    "height": proxy_height,
-                    "background": "rgba(99,102,241,0.08)",
-                    "border": "1px dashed #6366f1",
-                    "borderRadius": "6px",
-                    "fontSize": "11px",
-                    "padding": "0",
-                },
-                "sourcePosition": "right",
-                "targetPosition": "left",
-                "width": node_width,
-                "height": proxy_height,
-            }
-        )
+        proxies.append({
+            "id":       proxy_id,
+            "type":     "boundaryPortNode",
+            "parentId": group_label,
+            "extent":   "parent",
+            "data": {
+                "label":         port_name,
+                "is_input":      True,
+                "group_label":   group_label,
+                "internal_node": bp.internal_node_label,
+                "internal_port": bp.internal_port_name,
+                "source_labels": ["out"],
+                "target_labels": ["in"],
+            },
+            "position": {"x": 0, "y": 0},
+            "style": {
+                "width":        node_width,
+                "height":       proxy_height,
+                "background":   "rgba(99,102,241,0.08)",
+                "border":       "1px dashed #6366f1",
+                "borderRadius": "6px",
+                "fontSize":     "11px",
+                "padding":      "0",
+            },
+            "sourcePosition": "right",
+            "targetPosition": "left",
+            "width":  node_width,
+            "height": proxy_height,
+        })
 
-    # ── Output boundary proxies (emit data to outside the group) ──────────
     for port_name, bp in getattr(group_node, "_output_boundaries", {}).items():
         proxy_id = f"{group_label}::output::{port_name}"
-        proxies.append(
-            {
-                "id": proxy_id,
-                "type": "boundaryPortNode",
-                "parentId": group_label,
-                "extent": "parent",
-                "data": {
-                    "label": port_name,
-                    "is_input": False,
-                    "group_label": group_label,
-                    "internal_node": bp.internal_node_label,
-                    "internal_port": bp.internal_port_name,
-                    "source_labels": ["out"],
-                    "target_labels": ["in"],
-                },
-                "position": {"x": 0, "y": 0},
-                "style": {
-                    "width": node_width,
-                    "height": proxy_height,
-                    "background": "rgba(99,102,241,0.08)",
-                    "border": "1px dashed #6366f1",
-                    "borderRadius": "6px",
-                    "fontSize": "11px",
-                    "padding": "0",
-                },
-                "sourcePosition": "right",
-                "targetPosition": "left",
-                "width": node_width,
-                "height": proxy_height,
-            }
-        )
+        proxies.append({
+            "id":       proxy_id,
+            "type":     "boundaryPortNode",
+            "parentId": group_label,
+            "extent":   "parent",
+            "data": {
+                "label":         port_name,
+                "is_input":      False,
+                "group_label":   group_label,
+                "internal_node": bp.internal_node_label,
+                "internal_port": bp.internal_port_name,
+                "source_labels": ["out"],
+                "target_labels": ["in"],
+            },
+            "position": {"x": 0, "y": 0},
+            "style": {
+                "width":        node_width,
+                "height":       proxy_height,
+                "background":   "rgba(99,102,241,0.08)",
+                "border":       "1px dashed #6366f1",
+                "borderRadius": "6px",
+                "fontSize":     "11px",
+                "padding":      "0",
+            },
+            "sourcePosition": "right",
+            "targetPosition": "left",
+            "width":  node_width,
+            "height": proxy_height,
+        })
 
     return proxies
 
@@ -430,84 +405,171 @@ def _make_boundary_proxy_edges(
     Generate synthetic dashed edges connecting boundary proxy nodes to their
     corresponding child node ports inside an expanded GroupNode.
 
-    Input boundary wiring:
-        proxy (sourceHandle="out") ──► child (targetHandle=internal_port_name)
-
-    Output boundary wiring:
-        child (sourceHandle=internal_port_name) ──► proxy (targetHandle="in")
-
-    Parameters
-    ----------
-    group_node : GroupNode
-        The expanded group.
-    group_label : str
-        Label of the group node.
-    base_id : int
-        Starting integer id for synthetic edges (prevents id collisions
-        with real edges).
-
-    Returns
-    -------
-    list[dict]
-        List of edge dicts in the same format as ``_edges_to_gui`` output.
+    When the internal child node is itself an expanded GroupNode, the edge
+    is redirected to that child's input/output proxy node instead of
+    directly to the child node (which has no port handles when expanded).
     """
     synthetic: list[dict] = []
     eid = base_id
 
     PROXY_STYLE = {
-        "strokeWidth": 1.5,
-        "stroke": "#6366f1",
+        "strokeWidth":     1.5,
+        "stroke":          "#6366f1",
         "strokeDasharray": "5 3",
-        "opacity": 0.7,
+        "opacity":         0.7,
     }
 
-    # ── Input boundary: proxy → child ─────────────────────────────────────
+    try:
+        from core import GroupNode as _GN
+    except Exception:
+        _GN = None
+
     for port_name, bp in getattr(group_node, "_input_boundaries", {}).items():
         proxy_id = f"{group_label}::input::{port_name}"
-        synthetic.append(
-            {
-                "id": str(eid),
-                "source": proxy_id,
-                "sourceHandle": "out",  # proxy's right handle
-                "target": bp.internal_node_label,
-                "targetHandle": bp.internal_port_name,  # actual child port label
-                "style": PROXY_STYLE,
-            }
-        )
+
+        # If the internal child is an expanded GroupNode, connect to its
+        # input proxy instead of directly to the node (which has no handles).
+        child_node = group_node.subgraph.nodes.get(bp.internal_node_label)
+        if (
+            _GN is not None
+            and isinstance(child_node, _GN)
+            and getattr(child_node, "expanded", False)
+        ):
+            tgt_node   = f"{bp.internal_node_label}::input::{bp.internal_port_name}"
+            tgt_handle = "in"
+        else:
+            tgt_node   = bp.internal_node_label
+            tgt_handle = bp.internal_port_name
+
+        synthetic.append({
+            "id":           str(eid),
+            "source":       proxy_id,
+            "sourceHandle": "out",
+            "target":       tgt_node,
+            "targetHandle": tgt_handle,
+            "style":        PROXY_STYLE,
+        })
         eid += 1
 
-    # ── Output boundary: child → proxy ────────────────────────────────────
     for port_name, bp in getattr(group_node, "_output_boundaries", {}).items():
         proxy_id = f"{group_label}::output::{port_name}"
-        synthetic.append(
-            {
-                "id": str(eid),
-                "source": bp.internal_node_label,
-                "sourceHandle": bp.internal_port_name,  # actual child port label
-                "target": proxy_id,
-                "targetHandle": "in",  # proxy's left handle
-                "style": PROXY_STYLE,
-            }
-        )
+
+        # If the internal child is an expanded GroupNode, connect from its
+        # output proxy instead of directly from the node.
+        child_node = group_node.subgraph.nodes.get(bp.internal_node_label)
+        if (
+            _GN is not None
+            and isinstance(child_node, _GN)
+            and getattr(child_node, "expanded", False)
+        ):
+            src_node   = f"{bp.internal_node_label}::output::{bp.internal_port_name}"
+            src_handle = "out"
+        else:
+            src_node   = bp.internal_node_label
+            src_handle = bp.internal_port_name
+
+        synthetic.append({
+            "id":           str(eid),
+            "source":       src_node,
+            "sourceHandle": src_handle,
+            "target":       proxy_id,
+            "targetHandle": "in",
+            "style":        PROXY_STYLE,
+        })
+        eid += 1
+
+    return synthetic
+
+
+def _make_exposed_port_edges(
+    group_node: "GroupNode",
+    group_label: str,
+    base_id: int,
+) -> list[dict]:
+    """
+    Generate synthetic edges for EXPOSED boundary ports that connect via
+    ``_exposed_input_map`` / ``_exposed_output_map`` rather than real edges.
+
+    These arise when a GroupNode child has unconnected ports that were
+    exposed on the parent group surface.  When the child itself is an
+    expanded GroupNode, the parent's proxy must connect to the child's
+    proxy rather than directly to a child node port.
+
+    Input exposed:
+        parent::input::port[out] ──► child::input::port[in]
+
+    Output exposed:
+        child::output::port[out] ──► parent::output::port[in]
+    """
+    synthetic: list[dict] = []
+    eid = base_id
+
+    EXPOSED_STYLE = {
+        "strokeWidth":     1.5,
+        "stroke":          "#6366f1",
+        "strokeDasharray": "5 3",
+        "opacity":         0.7,
+    }
+
+    try:
+        from core import GroupNode as _GN
+    except Exception:
+        return synthetic
+
+    # Input exposed: parent proxy → child proxy
+    for gport_name, (child_label, child_port_name) in getattr(
+        group_node, "_exposed_input_map", {}
+    ).items():
+        child_node = group_node.subgraph.nodes.get(child_label)
+        if child_node is None:
+            continue
+        if not (isinstance(child_node, _GN) and getattr(child_node, "expanded", False)):
+            continue
+        src_proxy = f"{group_label}::input::{gport_name}"
+        tgt_proxy = f"{child_label}::input::{child_port_name}"
+        synthetic.append({
+            "id":           str(eid),
+            "source":       src_proxy,
+            "sourceHandle": "out",
+            "target":       tgt_proxy,
+            "targetHandle": "in",
+            "style":        EXPOSED_STYLE,
+        })
+        eid += 1
+
+    # Output exposed: child proxy → parent proxy
+    for gport_name, (child_label, child_port_name) in getattr(
+        group_node, "_exposed_output_map", {}
+    ).items():
+        child_node = group_node.subgraph.nodes.get(child_label)
+        if child_node is None:
+            continue
+        if not (isinstance(child_node, _GN) and getattr(child_node, "expanded", False)):
+            continue
+        src_proxy = f"{child_label}::output::{child_port_name}"
+        tgt_proxy = f"{group_label}::output::{gport_name}"
+        synthetic.append({
+            "id":           str(eid),
+            "source":       src_proxy,
+            "sourceHandle": "out",
+            "target":       tgt_proxy,
+            "targetHandle": "in",
+            "style":        EXPOSED_STYLE,
+        })
         eid += 1
 
     return synthetic
 
 
 # ---------------------------------------------------------------------------
-# _nodes_to_gui
+# _collect_expanded_subgraph_nodes
 # ---------------------------------------------------------------------------
 
 
-def _collect_expanded_subgraph_nodes(
-    group_node: "GroupNode",
-) -> list:
+def _collect_expanded_subgraph_nodes(group_node: "GroupNode") -> list:
     """
     Recursively collect all nodes that should be visible from an expanded
     GroupNode, including nodes from nested expanded GroupNodes.
-
-    Returns a flat list of Node objects in topological order within
-    each subgraph level.
     """
     result = []
     try:
@@ -517,11 +579,61 @@ def _collect_expanded_subgraph_nodes(
 
     for node in subgraph_order:
         result.append(node)
-        # Recurse into nested expanded groups
         if isinstance(node, GroupNode) and getattr(node, "expanded", False):
             result.extend(_collect_expanded_subgraph_nodes(node))
 
     return result
+
+
+def _find_node_in_subgraphs(graph: "Graph", label, _GN) -> Optional[object]:
+    """Search for a node by label inside all subgraphs recursively."""
+    if isinstance(label, str):
+        for grp in graph.nodes.values():
+            if isinstance(grp, _GN):
+                node = grp.subgraph.nodes.get(label)
+                if node is not None:
+                    return node
+                result = _find_node_in_subgraphs(grp.subgraph, label, _GN)
+                if result is not None:
+                    return result
+    return None
+
+
+def _resolve_parent_label(node, graph: "Graph", _GN) -> Optional[str]:
+    """
+    Find the label of the nearest expanded ancestor GroupNode for a given
+    node. Returns None if the node has no expanded parent.
+    """
+    if _GN is None:
+        return None
+
+    raw_parent = getattr(node, "parent", None)
+    if raw_parent is None:
+        return None
+
+    parent_node = (
+        graph.nodes.get(raw_parent)
+        if isinstance(raw_parent, str)
+        else raw_parent
+    )
+
+    if parent_node is None:
+        parent_node = _find_node_in_subgraphs(graph, raw_parent, _GN)
+
+    if parent_node is None:
+        return None
+
+    parent_label = getattr(parent_node, "label", None)
+
+    if isinstance(parent_node, _GN) and getattr(parent_node, "expanded", False):
+        return parent_label
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# _nodes_to_gui
+# ---------------------------------------------------------------------------
 
 
 def _nodes_to_gui(graph: Graph, remove_none=True):
@@ -573,8 +685,10 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
                 if isinstance(raw_parent, str)
                 else raw_parent
             )
-            if isinstance(parent_node, _GN) and not getattr(
-                parent_node, "expanded", False
+            if (
+                _GN is not None
+                and isinstance(parent_node, _GN)
+                and not getattr(parent_node, "expanded", False)
             ):
                 continue
 
@@ -615,9 +729,24 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             style=style,
         )
 
-        # Resolve parentId — walk up to find the nearest expanded ancestor
         parent_label = _resolve_parent_label(node, graph, _GN)
-        if parent_label is not None:
+        if parent_label is None and _GN is not None:
+            # Fallback: search boundary node lists of expanded groups
+            for grp in graph.nodes.values():
+                if not (isinstance(grp, _GN) and getattr(grp, "expanded", False)):
+                    continue
+                boundary_nodes = {
+                    bp.internal_node_label
+                    for bp in getattr(grp, "_input_boundaries", {}).values()
+                } | {
+                    bp.internal_node_label
+                    for bp in getattr(grp, "_output_boundaries", {}).values()
+                }
+                if k in boundary_nodes:
+                    parent_label = grp.label
+                    break
+
+        if parent_label is not None and graph.nodes.get(parent_label) is not None:
             gui_node.parentId = parent_label
             gui_node.extent = "parent"
 
@@ -631,68 +760,27 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
     return _NodesGUIResult(rows)
 
 
-def _resolve_parent_label(
-    node,
-    graph: "Graph",
-    _GN,
-) -> Optional[str]:
-    """
-    Find the label of the nearest expanded ancestor GroupNode for a given
-    node, searching both top-level graph and nested subgraphs.
-
-    Returns None if the node has no expanded parent.
-    """
-    if _GN is None:
-        return None
-
-    raw_parent = getattr(node, "parent", None)
-    if raw_parent is None:
-        return None
-
-    parent_node = (
-        graph.nodes.get(raw_parent) if isinstance(raw_parent, str) else raw_parent
-    )
-
-    if parent_node is None:
-        # Parent may be in a subgraph — search recursively
-        parent_node = _find_node_in_subgraphs(graph, raw_parent, _GN)
-
-    if parent_node is None:
-        return None
-
-    parent_label = getattr(parent_node, "label", None)
-
-    # Only set parentId if the parent is an EXPANDED GroupNode
-    # (collapsed groups don't show children in the canvas)
-    if isinstance(parent_node, _GN) and getattr(parent_node, "expanded", False):
-        return parent_label
-
-    return None
-
-
-def _find_node_in_subgraphs(graph: "Graph", label, _GN) -> Optional[object]:
-    """
-    Search for a node by label inside all expanded subgraphs recursively.
-    """
-    if isinstance(label, str):
-        for grp in graph.nodes.values():
-            if isinstance(grp, _GN):
-                node = grp.subgraph.nodes.get(label)
-                if node is not None:
-                    return node
-                # Recurse deeper
-                result = _find_node_in_subgraphs(grp.subgraph, label, _GN)
-                if result is not None:
-                    return result
-    return None
-
-
 # ---------------------------------------------------------------------------
 # _edges_to_gui
 # ---------------------------------------------------------------------------
 
 
-def _edges_to_gui(graph, remove_none=True):
+def _edges_to_gui(graph, remove_none=True, _log=None):
+    """
+    Build the list of edge dicts for the GUI.
+
+    Parameters
+    ----------
+    _log : callable | None
+        Optional logging callback ``_log(level, message)``.
+        Pass ``self._add_log_entry`` from PyironFlowWidget to route
+        debug output to the GUI log panel.
+    """
+
+    def _dbg(msg: str):
+        if _log is not None:
+            _log("info", msg)
+
     edges = []
     collapsed = set()
     try:
@@ -716,116 +804,242 @@ def _edges_to_gui(graph, remove_none=True):
         for n in graph.nodes.values():
             collapsed.update(_collect_hidden(n))
 
-    # Build set of child labels belonging to expanded groups at any level
-    expanded_child_labels: set[str] = set()
-
-    def _collect_expanded_children(g: "Graph"):
-        for node in g.nodes.values():
-            if isinstance(node, _GN) and getattr(node, "expanded", False):
-                expanded_child_labels.update(node.subgraph.nodes.keys())
-                _collect_expanded_children(node.subgraph)
+    # ── Collect all expanded groups and their parent relationships ─────────
+    all_expanded_groups: dict[str, object] = {}
+    child_of: dict[str, str | None] = {}
 
     if _GN is not None:
-        _collect_expanded_children(graph)
-
-    # Build proxy reroute maps for ALL expanded groups at any level
-    proxy_src_reroute: dict[tuple[str, str], str] = {}
-    proxy_tgt_reroute: dict[tuple[str, str], str] = {}
-
-    def _collect_proxy_reroutes(g: "Graph"):
-        for node in g.nodes.values():
+        for node in graph.nodes.values():
             if isinstance(node, _GN) and getattr(node, "expanded", False):
-                for port_name in getattr(node, "_output_boundaries", {}):
-                    proxy_src_reroute[(node.label, port_name)] = (
-                        f"{node.label}::output::{port_name}"
-                    )
-                for port_name in getattr(node, "_input_boundaries", {}):
-                    proxy_tgt_reroute[(node.label, port_name)] = (
-                        f"{node.label}::input::{port_name}"
-                    )
-                _collect_proxy_reroutes(node.subgraph)
+                raw_parent = getattr(node, "parent", None)
+                parent_label = (
+                    raw_parent if isinstance(raw_parent, str)
+                    else getattr(raw_parent, "label", None)
+                    if raw_parent is not None else None
+                )
+                all_expanded_groups[node.label] = node
+                child_of[node.label] = parent_label
 
-    if _GN is not None:
-        _collect_proxy_reroutes(graph)
+                def _recurse(g, parent_lbl):
+                    for n in g.nodes.values():
+                        if isinstance(n, _GN) and getattr(n, "expanded", False):
+                            all_expanded_groups[n.label] = n
+                            child_of[n.label] = parent_lbl
+                            _recurse(n.subgraph, n.label)
 
-    # Top-level edges
+                _recurse(node.subgraph, node.label)
+
+    _dbg(
+        f"[_edges_to_gui] all_expanded_groups: "
+        f"{list(all_expanded_groups.keys())}"
+    )
+    _dbg(f"[_edges_to_gui] child_of: {child_of}")
+
+    # ── Top-level expanded groups ─────────────────────────────────────────
+    # Only these are entry points for _emit_subgraph_edges.
+    top_level_expanded = {
+        label for label, parent in child_of.items()
+        if parent is None or parent not in all_expanded_groups
+    }
+    _dbg(f"[_edges_to_gui] top_level_expanded: {top_level_expanded}")
+
+    # ── Direct children of each expanded group ────────────────────────────
+    direct_children_of: dict[str, set] = {}
+    for grp_label, grp_node in all_expanded_groups.items():
+        direct_children_of[grp_label] = set(grp_node.subgraph.nodes.keys())
+
+    _dbg(
+        f"[_edges_to_gui] direct_children_of: "
+        + str({k: sorted(v) for k, v in direct_children_of.items()})
+    )
+
+    # ── Proxy reroute maps ────────────────────────────────────────────────
+    #
+    # proxy_src_reroute : (group_label, port_name) → proxy_node_id
+    #   When an edge's SOURCE is an expanded group's output boundary port.
+    #
+    # proxy_tgt_reroute : (group_label, port_name) → proxy_node_id
+    #   When an edge's TARGET is an expanded group's input boundary port.
+    #
+    # Input boundary ports also appear as SOURCES in boundary edges
+    # (group_label[port] → child[port]), so they need proxy_src_reroute too.
+    proxy_src_reroute: dict[tuple, str] = {}
+    proxy_tgt_reroute: dict[tuple, str] = {}
+
+    for grp_label, grp_node in all_expanded_groups.items():
+        for port_name in getattr(grp_node, "_output_boundaries", {}):
+            proxy_src_reroute[(grp_label, port_name)] = (
+                f"{grp_label}::output::{port_name}"
+            )
+        for port_name in getattr(grp_node, "_input_boundaries", {}):
+            proxy_tgt_reroute[(grp_label, port_name)] = (
+                f"{grp_label}::input::{port_name}"
+            )
+            # Input boundary edges flow FROM the group node TO a child node,
+            # so they also need a src_reroute entry.
+            proxy_src_reroute[(grp_label, port_name)] = (
+                f"{grp_label}::input::{port_name}"
+            )
+
+    _dbg(
+        f"[_edges_to_gui] proxy_src_reroute: "
+        f"{[str(k) for k in proxy_src_reroute.keys()]}"
+    )
+    _dbg(
+        f"[_edges_to_gui] proxy_tgt_reroute: "
+        f"{[str(k) for k in proxy_tgt_reroute.keys()]}"
+    )
+
+    # ── Helper: is edge internal to any single expanded group? ────────────
+    def _is_internal_to_any(src: str, tgt: str) -> bool:
+        """
+        Return True if both src and tgt are direct children of the SAME
+        expanded group — meaning this edge belongs in subgraph.edges and
+        must not be emitted from the top-level loop.
+
+        Proxy node ids (containing '::') are never treated as internal.
+        """
+        if "::" in src or "::" in tgt:
+            return False
+        for children in direct_children_of.values():
+            if src in children and tgt in children:
+                return True
+        return False
+
+    def _is_internal_to_nested(src: str, tgt: str, grp_label: str) -> bool:
+        """
+        Return True if both src and tgt are direct children of an expanded
+        group that is itself a direct child of grp_label.
+
+        Used in _emit_subgraph_edges to skip edges that will be emitted
+        by a deeper recursion level.
+        """
+        if "::" in src or "::" in tgt:
+            return False
+        nested_expanded = {
+            child_label
+            for child_label in direct_children_of.get(grp_label, set())
+            if child_label in all_expanded_groups
+        }
+        for nested_label in nested_expanded:
+            children = direct_children_of.get(nested_label, set())
+            if src in children and tgt in children:
+                return True
+        return False
+
+    def _apply_proxy_reroute(d: dict) -> dict:
+        """Redirect edge endpoints that reference expanded group ports."""
+        src_key = (d["source"], d["sourceHandle"])
+        tgt_key = (d["target"], d["targetHandle"])
+        changed = False
+        if src_key in proxy_src_reroute:
+            d["source"]       = proxy_src_reroute[src_key]
+            d["sourceHandle"] = "out"
+            changed = True
+        if tgt_key in proxy_tgt_reroute:
+            d["target"]       = proxy_tgt_reroute[tgt_key]
+            d["targetHandle"] = "in"
+            changed = True
+        if changed:
+            _dbg(
+                f"[_edges_to_gui] REROUTED → "
+                f"{d['source']}[{d['sourceHandle']}] "
+                f"→ {d['target']}[{d['targetHandle']}]"
+            )
+        return d
+
+    # ── Top-level edges ───────────────────────────────────────────────────
+    _dbg(
+        f"[_edges_to_gui] processing {len(graph.edges)} "
+        f"top-level edges"
+    )
     for i, edge in enumerate(graph.edges):
         if edge.source in collapsed or edge.target in collapsed:
+            _dbg(
+                f"[_edges_to_gui]   edge[{i}] SKIP(collapsed): "
+                f"{edge.source}→{edge.target}"
+            )
             continue
 
-        # Skip internal edges that belong to an expanded group's subgraph
-        if (
-            edge.source in expanded_child_labels
-            and edge.target in expanded_child_labels
-        ):
+        internal = _is_internal_to_any(edge.source, edge.target)
+        _dbg(
+            f"[_edges_to_gui]   edge[{i}]: "
+            f"{edge.source}[{edge.sourceHandle}]"
+            f"→{edge.target}[{edge.targetHandle}] "
+            f"internal={internal}"
+        )
+        if internal:
             continue
 
         d = edge.asdict()
-        d["id"] = i
+        d["id"]    = i
         d["style"] = {"strokeWidth": 2, "stroke": "#6366f1"}
-
-        src_key = (edge.source, edge.sourceHandle)
-        tgt_key = (edge.target, edge.targetHandle)
-
-        if src_key in proxy_src_reroute:
-            d["source"] = proxy_src_reroute[src_key]
-            d["sourceHandle"] = "out"
-
-        if tgt_key in proxy_tgt_reroute:
-            d["target"] = proxy_tgt_reroute[tgt_key]
-            d["targetHandle"] = "in"
-
+        d = _apply_proxy_reroute(d)
         edges.append(d)
 
-    # Recursively collect subgraph edges and proxy edges
-    def _collect_subgraph_edges(g: "Graph", host_collapsed: set):
-        for node in g.nodes.values():
+    # ── Recursively emit subgraph edges and proxy edges ───────────────────
+    def _emit_subgraph_edges(grp_node):
+        grp_label = grp_node.label
+        _dbg(
+            f"[_edges_to_gui] _emit_subgraph_edges({grp_label}): "
+            f"{len(grp_node.subgraph.edges)} sub-edges"
+        )
+
+        # ── Internal subgraph edges ───────────────────────────────────────────
+        for sub_edge in grp_node.subgraph.edges:
+            skip = _is_internal_to_nested(
+                sub_edge.source, sub_edge.target, grp_label
+            )
+            _dbg(
+                f"[_edges_to_gui]   sub_edge: "
+                f"{sub_edge.source}[{sub_edge.sourceHandle}]"
+                f"→{sub_edge.target}[{sub_edge.targetHandle}] "
+                f"skip_nested={skip}"
+            )
+            if skip:
+                continue
+            d = sub_edge.asdict()
+            d["id"]    = len(edges)
+            d["style"] = {"strokeWidth": 2, "stroke": "#6366f1"}
+            d = _apply_proxy_reroute(d)
+            edges.append(d)
+
+        # ── Synthetic proxy edges (child ↔ proxy, expanded-child aware) ───────
+        proxy_edges = _make_boundary_proxy_edges(
+            grp_node, grp_label, base_id=len(edges)
+        )
+        _dbg(
+            f"[_edges_to_gui]   proxy_edges({grp_label}): "
+            f"{len(proxy_edges)}"
+        )
+        edges.extend(proxy_edges)
+
+        # NOTE: _make_exposed_port_edges is NOT called here.
+        # _make_boundary_proxy_edges handles expanded child GroupNodes by
+        # redirecting to their proxy nodes, making the exposed edge redundant.
+
+        # ── Recurse into nested expanded groups ───────────────────────────────
+        for child in grp_node.subgraph.nodes.values():
+            if isinstance(child, _GN) and getattr(child, "expanded", False):
+                _emit_subgraph_edges(child)
+
+    if _GN is not None:
+        for node in graph.nodes.values():
             if (
                 isinstance(node, _GN)
                 and getattr(node, "expanded", False)
-                and node.label not in host_collapsed
+                and node.label not in collapsed
+                and node.label in top_level_expanded
             ):
-                # Internal subgraph edges
-                for sub_edge in node.subgraph.edges:
-                    # Skip edges internal to a nested expanded group
-                    nested_children: set[str] = set()
-                    for child in node.subgraph.nodes.values():
-                        if isinstance(child, _GN) and getattr(child, "expanded", False):
-                            nested_children.update(child.subgraph.nodes.keys())
+                _emit_subgraph_edges(node)
 
-                    if (
-                        sub_edge.source in nested_children
-                        and sub_edge.target in nested_children
-                    ):
-                        continue
-
-                    d = sub_edge.asdict()
-                    d["id"] = len(edges)
-                    d["style"] = {"strokeWidth": 2, "stroke": "#6366f1"}
-
-                    # Apply proxy reroutes for nested groups too
-                    src_key = (sub_edge.source, sub_edge.sourceHandle)
-                    tgt_key = (sub_edge.target, sub_edge.targetHandle)
-                    if src_key in proxy_src_reroute:
-                        d["source"] = proxy_src_reroute[src_key]
-                        d["sourceHandle"] = "out"
-                    if tgt_key in proxy_tgt_reroute:
-                        d["target"] = proxy_tgt_reroute[tgt_key]
-                        d["targetHandle"] = "in"
-
-                    edges.append(d)
-
-                # Synthetic proxy edges for this group
-                proxy_edges = _make_boundary_proxy_edges(
-                    node, node.label, base_id=len(edges)
-                )
-                edges.extend(proxy_edges)
-
-                # Recurse into nested expanded groups
-                _collect_subgraph_edges(node.subgraph, host_collapsed)
-
-    if _GN is not None:
-        _collect_subgraph_edges(graph, collapsed)
+    _dbg(f"[_edges_to_gui] final: {len(edges)} edges")
+    for i, e in enumerate(edges):
+        _dbg(
+            f"[_edges_to_gui]   out[{i}]: "
+            f"{e['source']}[{e['sourceHandle']}]"
+            f"→{e['target']}[{e['targetHandle']}]"
+        )
 
     return edges
 
@@ -837,7 +1051,7 @@ def _edges_to_gui(graph, remove_none=True):
 
 def validate_gui_consistency(graph: Graph) -> List[str]:
     nodes = _nodes_to_gui(graph) or []
-    edges = _edges_to_gui(graph) or []
+    edges = _edges_to_gui(graph, _log=None) or []
     node_dict = {n["id"]: n for n in nodes}
     errors: List[str] = []
 
@@ -866,7 +1080,7 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
 
     # ── Parent ordering check ─────────────────────────────────────────────
     node_order = [n["id"] for n in nodes]
-    index_map = {nid: i for i, nid in enumerate(node_order)}
+    index_map  = {nid: i for i, nid in enumerate(node_order)}
     for nid, node in node_dict.items():
         pid = node.get("parentId")
         if pid and pid in index_map and index_map[pid] >= index_map[nid]:
@@ -875,10 +1089,9 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
     # ── Edge endpoint validation ──────────────────────────────────────────
     for edge in edges:
         src, tgt = edge.get("source"), edge.get("target")
-        sh, th = edge.get("sourceHandle"), edge.get("targetHandle")
+        sh,  th  = edge.get("sourceHandle"), edge.get("targetHandle")
 
-        # Skip synthetic boundary proxy edges — they use "::" ids and
-        # non-standard "in"/"out" handles that are not in node_dict.
+        # Skip synthetic boundary proxy edges
         is_proxy_src = "::" in (src or "")
         is_proxy_tgt = "::" in (tgt or "")
         if is_proxy_src or is_proxy_tgt:
@@ -955,9 +1168,7 @@ def _capture_rich_output(callable_fn) -> tuple:
     """
     Execute callable_fn() and capture display output as MIME bundles.
 
-    For ipywidgets: returns ([], result) immediately — the caller routes
-    the widget to the ipywidgets.Output fallback panel.
-
+    For ipywidgets: returns ([], result) immediately.
     For non-widgets: captures output via an ipywidgets.Output context.
 
     Returns
@@ -976,7 +1187,6 @@ def _capture_rich_output(callable_fn) -> tuple:
     try:
         with out_widget:
             from IPython.display import display as ipy_display
-
             ipy_display(result)
     except Exception:
         return _try_widget_repr(result), result
@@ -986,7 +1196,7 @@ def _capture_rich_output(callable_fn) -> tuple:
         output_type = output.get("output_type", "")
 
         if output_type in ("display_data", "execute_result"):
-            data = output.get("data", {})
+            data     = output.get("data", {})
             metadata = output.get("metadata", {})
 
             if "application/vnd.jupyter.widget-view+json" in data:
@@ -1003,16 +1213,16 @@ def _capture_rich_output(callable_fn) -> tuple:
                 parts.append(
                     {
                         "mime_type": "image/png",
-                        "data": data["image/png"],
-                        "metadata": metadata,
+                        "data":      data["image/png"],
+                        "metadata":  metadata,
                     }
                 )
             elif "image/jpeg" in data:
                 parts.append(
                     {
                         "mime_type": "image/jpeg",
-                        "data": data["image/jpeg"],
-                        "metadata": metadata,
+                        "data":      data["image/jpeg"],
+                        "metadata":  metadata,
                     }
                 )
             elif "image/svg+xml" in data:
@@ -1035,18 +1245,20 @@ def _capture_rich_output(callable_fn) -> tuple:
             if isinstance(text, list):
                 text = "".join(text)
             if text.strip():
-                parts.append({"mime_type": "text/plain", "data": text, "metadata": {}})
+                parts.append(
+                    {"mime_type": "text/plain", "data": text, "metadata": {}}
+                )
 
         elif output_type == "error":
-            ename = output.get("ename", "Error")
+            ename  = output.get("ename", "Error")
             evalue = output.get("evalue", "")
-            tb = "\n".join(output.get("traceback", []))
+            tb     = "\n".join(output.get("traceback", []))
             tb_clean = _re.sub(r"\x1b$[0-9;]*m", "", tb)
             parts.append(
                 {
                     "mime_type": "text/plain",
-                    "data": f"{ename}: {evalue}\n{tb_clean}",
-                    "metadata": {"error": True},
+                    "data":      f"{ename}: {evalue}\n{tb_clean}",
+                    "metadata":  {"error": True},
                 }
             )
 
@@ -1063,10 +1275,10 @@ def _capture_rich_output(callable_fn) -> tuple:
 
 class GuiGraph:
     def __init__(self, graph: Graph, sleep=0.5, width=800, height=600):
-        self.graph = graph
-        self._width = width
+        self.graph   = graph
+        self._width  = width
         self._height = height
-        self._sleep = sleep
+        self._sleep  = sleep
 
     def _update_graph_view(self, w):
         import json
@@ -1088,7 +1300,9 @@ class GuiGraph:
             layout={"width": f"{self._width}px", "height": f"{self._height}px"}
         )
         if not hasattr(self, "_thread") or not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._update_graph_view, args=(w,))
+            self._thread = threading.Thread(
+                target=self._update_graph_view, args=(w,)
+            )
             self._thread.start()
         return display(w)
 
@@ -1101,10 +1315,6 @@ class GuiGraph:
 def _run_on_main_thread(fn) -> None:
     """
     Schedule fn() on the IPython kernel's tornado IOLoop (main thread).
-
-    nglview.NGLWidget and other ipywidgets open a ZMQ comm channel during
-    __init__. This requires the tornado IOLoop that owns the kernel socket.
-    Traitlet observers may fire on any thread, so we hand off explicitly.
     Falls back to a direct call if the IOLoop is not available.
     """
     import sys
@@ -1123,7 +1333,7 @@ def _run_on_main_thread(fn) -> None:
                 )
 
     try:
-        ip = get_ipython()  # noqa: F821
+        ip     = get_ipython()  # noqa: F821
         kernel = getattr(ip, "kernel", None)
         if kernel is not None:
             loop = getattr(kernel, "io_loop", None)
@@ -1131,7 +1341,6 @@ def _run_on_main_thread(fn) -> None:
                 loop.add_callback(_safe)
                 return
             import asyncio
-
             aloop = getattr(kernel, "_eventloop", None)
             if aloop is None:
                 try:

@@ -1085,7 +1085,10 @@ class PyironFlowWidget:
     def update_gui(self, export_data=True, sleep_time=0.2):
         data = {
             "nodes": _nodes_to_gui(self.graph),
-            "edges": _edges_to_gui(self.graph),
+            "edges": _edges_to_gui(
+                self.graph,
+                # _log=self._add_log_entry,   # ← uncomment to get debug info
+            ),
             "date": str(self._counter),
         }
         self._counter += 1
