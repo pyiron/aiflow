@@ -48,6 +48,7 @@ __all__ = [
 
 # nodes.py
 
+
 def get_node_from_path(
     import_path: str,
     log=None,
@@ -77,9 +78,7 @@ def get_node_from_path(
     if graph is not None and getattr(graph, "force_module_reload", None) is not None:
         force_reload = graph.force_module_reload
     else:
-        force_reload = (
-            os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
-        )
+        force_reload = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
 
     # ── Case 1: filesystem .py file ───────────────────────────────────────
     if os.path.isfile(import_path) and import_path.endswith(".py"):
@@ -113,8 +112,8 @@ def get_node_from_path(
             f"  in sys.modules= {module_path in sys.modules}",
         ]
         debug_msg = "\n".join(debug_lines)
-        print(debug_msg)                          # → captured.out in tests
-        logging.debug(debug_msg)                  # → log handlers if configured
+        print(debug_msg)  # → captured.out in tests
+        logging.debug(debug_msg)  # → log handlers if configured
 
     try:
         if module_path:
@@ -161,6 +160,7 @@ def _log_error(log, message: str) -> None:
 # ---------------------------------------------------------------------------
 # Node
 # ---------------------------------------------------------------------------
+
 
 class Node:
     """Base graph node with hierarchical parent reference.
@@ -260,9 +260,12 @@ class Node:
         # ── Store if requested ────────────────────────────────────────────
         if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
             if pyiron_database:
-                if db is not None and hasattr(pyiron_database, "store_node_in_database"):
+                if db is not None and hasattr(
+                    pyiron_database, "store_node_in_database"
+                ):
                     pyiron_database.store_node_in_database(
-                        db, self,
+                        db,
+                        self,
                         store_outputs=True,
                         store_input_nodes_recursively=True,
                     )
@@ -307,7 +310,11 @@ class Node:
     def _get_value(self, inp_port: Any, inp_type: Any) -> Any:
         """Resolve the actual argument value for a port during execution."""
         if isinstance(inp_port, Node):
-            val = inp_port.copy() if inp_type == "Node" else inp_port.outputs.data["value"][0]
+            val = (
+                inp_port.copy()
+                if inp_type == "Node"
+                else inp_port.outputs.data["value"][0]
+            )
         elif isinstance(inp_port, Port):
             val = inp_port.node if inp_type in ("Node", Node) else inp_port.value
         elif hasattr(inp_port, "data"):
@@ -323,7 +330,9 @@ class Node:
                     _pdb = None
                 val._hash_parent = _pdb.get_hash(val) if _pdb else None
             except Exception as exc:
-                logging.warning("Error hashing node %s: %s", getattr(val, "label", None), exc)
+                logging.warning(
+                    "Error hashing node %s: %s", getattr(val, "label", None), exc
+                )
                 val._hash_parent = None
 
         return val
@@ -347,7 +356,10 @@ class Node:
         new_node.inputs = PortCollection(new_node)
         for name, port in self.inputs.ports.items():
             new_node.inputs.add(
-                name, port.type, port.default, port.value,
+                name,
+                port.type,
+                port.default,
+                port.value,
                 has_explicit_default=port._has_explicit_default,
             )
             new_node.inputs[name].ready = port.ready
@@ -355,7 +367,10 @@ class Node:
         new_node.outputs = PortCollection(new_node)
         for name, port in self.outputs.ports.items():
             new_node.outputs.add(
-                name, port.type, port.default, port.default,
+                name,
+                port.type,
+                port.default,
+                port.default,
                 has_explicit_default=port._has_explicit_default,
             )
             new_node.outputs[name].ready = False
@@ -367,12 +382,14 @@ class Node:
     def __getstate__(self) -> dict:
         return {
             "type": getattr(
-                self, "_module_path",
+                self,
+                "_module_path",
                 f"{self.__class__.__module__}.{self.__class__.__name__}",
             ),
             "label": self.label,
             "parent": (
-                self.parent if isinstance(self.parent, str)
+                self.parent
+                if isinstance(self.parent, str)
                 else getattr(self.parent, "label", None) if self.parent else None
             ),
             "expanded": getattr(self, "expanded", None),
@@ -398,6 +415,7 @@ class Node:
 # ---------------------------------------------------------------------------
 # GroupNode
 # ---------------------------------------------------------------------------
+
 
 class GroupNode(Node):
     """Node wrapping an executable subgraph with boundary port propagation.
@@ -509,6 +527,7 @@ class GroupNode(Node):
 # FunctionNode
 # ---------------------------------------------------------------------------
 
+
 class FunctionNode(Node):
     """Node that wraps a plain Python callable.
 
@@ -539,7 +558,7 @@ class FunctionNode(Node):
     def _setup_ports(self, output_labels: list[str] | str | None) -> None:
         # Reserved port names that conflict with Node/Workflow internals
         RESERVED_PORT_NAMES = {"label", "name"}
-        
+
         sig = inspect.signature(self.func)
         for name, param in sig.parameters.items():
             # Check for reserved port names
@@ -549,7 +568,7 @@ class FunctionNode(Node):
                     f"Reserved port names are: {', '.join(sorted(RESERVED_PORT_NAMES))}. "
                     f"Please rename the parameter in your function '{self.func.__name__}'."
                 )
-            
+
             port_type = (
                 param.annotation
                 if param.annotation != inspect.Parameter.empty
@@ -557,8 +576,12 @@ class FunctionNode(Node):
             )
             has_default = param.default != inspect.Parameter.empty
             if has_default:
-                self.add_input(name, port_type=port_type, default=param.default,
-                               has_explicit_default=True)
+                self.add_input(
+                    name,
+                    port_type=port_type,
+                    default=param.default,
+                    has_explicit_default=True,
+                )
                 self.inputs[name]._value = param.default
                 self.inputs[name].ready = True
             else:
@@ -581,16 +604,26 @@ class FunctionNode(Node):
             self.add_output(label, port_type=return_type)
 
     def _infer_output_labels(self) -> list[str] | None:
-        """Infer output port names from the function's ``return`` statement via AST."""
+        """Infer output port names from the function's return statement via AST."""
         try:
             source = textwrap.dedent(inspect.getsource(self.func))
             tree = ast.parse(source)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Return):
                     if isinstance(node.value, ast.Tuple):
-                        return [n.id for n in node.value.elts if isinstance(n, ast.Name)]
+                        names = []
+                        for elt in node.value.elts:
+                            if isinstance(elt, ast.Name):
+                                names.append(elt.id)
+                            else:
+                                # Non-name element: use positional label
+                                names.append(f"output_{len(names)}")
+                        return names if names else None
                     if isinstance(node.value, ast.Name):
                         return [node.value.id]
+                    # Return of a non-name expression: use "output"
+                    if node.value is not None:
+                        return ["output"]
         except (OSError, TypeError, SyntaxError):
             pass
         return None
@@ -604,7 +637,11 @@ class FunctionNode(Node):
 
             is_node_type = isinstance(port.type, type) and issubclass(port.type, Node)
             if is_node_type:
-                val = port.value.copy() if hasattr(port.value, "copy") else copy.copy(port.value)
+                val = (
+                    port.value.copy()
+                    if hasattr(port.value, "copy")
+                    else copy.copy(port.value)
+                )
                 if (
                     hasattr(port.type, "_is_inp_dataclass_node")
                     and port.type._is_inp_dataclass_node
@@ -635,6 +672,7 @@ class FunctionNode(Node):
 # Pickle helper (module-level so pickle can find it)
 # ---------------------------------------------------------------------------
 
+
 def _reconstruct_function_node(
     module_name: str,
     func_name: str,
@@ -662,6 +700,7 @@ def _reconstruct_function_node(
 # as_node_function
 # ---------------------------------------------------------------------------
 
+
 def as_node_function(output_label=None):
     """Decorator that converts a function into a :class:`FunctionNode` class.
 
@@ -682,7 +721,6 @@ def as_node_function(output_label=None):
     """
 
     def actual_decorator(func):
-        # ── Infer output labels when not provided ─────────────────────────
         inferred: list[str] | str | None = None
         if output_label is None:
             try:
@@ -691,8 +729,9 @@ def as_node_function(output_label=None):
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Return):
                         if isinstance(node.value, ast.Tuple):
-                            inferred = [n.id for n in node.value.elts
-                                        if isinstance(n, ast.Name)]
+                            inferred = [
+                                n.id for n in node.value.elts if isinstance(n, ast.Name)
+                            ]
                         elif isinstance(node.value, ast.Name):
                             inferred = [node.value.id]
                         break
@@ -705,6 +744,11 @@ def as_node_function(output_label=None):
                 "Could not infer output labels — specify output_label explicitly."
             )
 
+            final_output: list[str] | str = (
+                inferred if inferred is not None else output_label
+            )
+
+
         class FunctionNodeClass(FunctionNode):
             def __init__(self, *pos_args, label: str | None = None, **kwargs):
                 super().__init__(func, output_labels=final_output, name=label)
@@ -715,7 +759,8 @@ def as_node_function(output_label=None):
                     self._source = None
                 self._module_path = (
                     f"{func.__module__}.{func.__name__}"
-                    if func.__module__ else func.__name__
+                    if func.__module__
+                    else func.__name__
                 )
 
                 # Handle "name" kwarg as label when 'name' is not an input port
@@ -724,8 +769,10 @@ def as_node_function(output_label=None):
 
                 # Positional args → input ports
                 param_names = [
-                    p.name for p in inspect.signature(func).parameters.values()
-                    if p.kind in (
+                    p.name
+                    for p in inspect.signature(func).parameters.values()
+                    if p.kind
+                    in (
                         inspect.Parameter.POSITIONAL_ONLY,
                         inspect.Parameter.POSITIONAL_OR_KEYWORD,
                     )
@@ -755,7 +802,14 @@ def as_node_function(output_label=None):
                         kwargs[name] = port._value
                 return (
                     _reconstruct_function_node,
-                    (func.__module__, func.__name__, final_output, self.label, [], kwargs),
+                    (
+                        func.__module__,
+                        func.__name__,
+                        final_output,
+                        self.label,
+                        [],
+                        kwargs,
+                    ),
                 )
 
         FunctionNodeClass.__name__ = func.__name__
@@ -774,6 +828,7 @@ def as_node_function(output_label=None):
 # ---------------------------------------------------------------------------
 # as_inp_dataclass_node
 # ---------------------------------------------------------------------------
+
 
 def as_inp_dataclass_node(cls):
     """Convert a dataclass into a Node with one input port per field and one
@@ -796,7 +851,7 @@ def as_inp_dataclass_node(cls):
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             # Reserved port names that conflict with Node/Workflow internals
             RESERVED_PORT_NAMES = {"label", "name"}
-            
+
             # Check for reserved port names in dataclass fields
             for field in fields(cls):
                 if field.name in RESERVED_PORT_NAMES:
@@ -805,7 +860,7 @@ def as_inp_dataclass_node(cls):
                         f"Reserved port names are: {', '.join(sorted(RESERVED_PORT_NAMES))}. "
                         f"Please rename the field in your dataclass."
                     )
-            
+
             super().__init__(label or cls.__name__)
             for field in fields(cls):
                 port_type = field.type if field.type is not MISSING else None
@@ -829,7 +884,8 @@ def as_inp_dataclass_node(cls):
                 self._source = None
             self._module_path = (
                 f"{cls.__module__}.{cls.__name__}"
-                if hasattr(cls, "__module__") else cls.__name__
+                if hasattr(cls, "__module__")
+                else cls.__name__
             )
             for arg_val, field in zip(pos_args, fields(cls)):
                 self.inputs[field.name].value = arg_val
@@ -837,13 +893,17 @@ def as_inp_dataclass_node(cls):
                 if key in self.inputs:
                     self.inputs[key].value = val
                 else:
-                    raise ValueError(f'Input port "{key}" does not exist on "{self.label}"')
+                    raise ValueError(
+                        f'Input port "{key}" does not exist on "{self.label}"'
+                    )
 
         def execute(self) -> None:
             inputs = {
-                f.name: (self.inputs[f.name].value
-                         if self.inputs[f.name].ready
-                         else self.inputs[f.name].default)
+                f.name: (
+                    self.inputs[f.name].value
+                    if self.inputs[f.name].ready
+                    else self.inputs[f.name].default
+                )
                 for f in fields(cls)
             }
             self.outputs["output"].set_value(cls(**inputs))
@@ -851,9 +911,11 @@ def as_inp_dataclass_node(cls):
         def get_value_as_dataclass(self):
             """Return the underlying dataclass instance without executing the node."""
             inputs = {
-                f.name: (self.inputs[f.name].value
-                         if self.inputs[f.name].ready
-                         else self.inputs[f.name].default)
+                f.name: (
+                    self.inputs[f.name].value
+                    if self.inputs[f.name].ready
+                    else self.inputs[f.name].default
+                )
                 for f in fields(cls)
             }
             return cls(**inputs)
@@ -869,6 +931,7 @@ def as_inp_dataclass_node(cls):
 # ---------------------------------------------------------------------------
 # as_out_dataclass_node
 # ---------------------------------------------------------------------------
+
 
 def as_out_dataclass_node(cls):
     """Convert a dataclass into a Node with one input port ``'input'`` and one
@@ -906,7 +969,8 @@ def as_out_dataclass_node(cls):
                 self._source = None
             self._module_path = (
                 f"{cls.__module__}.{cls.__name__}"
-                if hasattr(cls, "__module__") else cls.__name__
+                if hasattr(cls, "__module__")
+                else cls.__name__
             )
             if pos_args:
                 self.inputs["input"].value = pos_args[0]
@@ -949,6 +1013,7 @@ def as_out_dataclass_node(cls):
 # ---------------------------------------------------------------------------
 # Placeholders and utilities
 # ---------------------------------------------------------------------------
+
 
 def as_macro_node(x):
     """Placeholder macro-node decorator. Returns the argument unchanged."""

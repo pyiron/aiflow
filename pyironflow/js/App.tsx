@@ -32,7 +32,6 @@ import {
   CodeIcon,
   PlusIcon,
   Cross2Icon,
-  ReloadIcon,
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
@@ -48,6 +47,7 @@ import {
   WorkflowTab,
 } from "./types";
 import CustomNodeImport from "./CustomNode";
+import BoundaryPortNode from "./BoundaryPortNode";
 import TreeView from "./TreeView";
 import OutputPanel from "./OutputPanel";
 import LogPanel from "./LogPanel";
@@ -65,8 +65,6 @@ import {
   GLOBAL_CSS,
   ERROR_CARD_STYLE,
 } from "./theme";
-
-import BoundaryPortNode from "./BoundaryPortNode";
 
 // ---------------------------------------------------------------------------
 // resolveCustomNode
@@ -94,12 +92,7 @@ function resolveCustomNode(): ReactComponentFn {
   return function FallbackNode(props: Record<string, unknown>) {
     const data = props.data as Record<string, unknown> | undefined;
     return (
-      <div
-        style={{
-          ...ERROR_CARD_STYLE,
-          minWidth: "120px",
-        }}
-      >
+      <div style={{ ...ERROR_CARD_STYLE, minWidth: "120px" }}>
         <div style={{ fontWeight: 600, marginBottom: "2px" }}>
           ⚠ CustomNode unavailable
         </div>
@@ -149,34 +142,22 @@ function SafeCustomNode(props: Record<string, unknown>) {
         <div style={{ fontWeight: 600, marginBottom: "4px" }}>
           ⚠ Node render error
         </div>
-        <div
-          style={{
-            color: COLOR.gray500,
-            marginBottom: "4px",
-            fontSize: "10px",
-          }}
-        >
+        <div style={{ color: COLOR.gray500, marginBottom: "4px", fontSize: "10px" }}>
           {String(data?.label ?? props.id ?? "")}
         </div>
-        <div
-          style={{
-            wordBreak: "break-all",
-            marginBottom: "6px",
-            fontSize: "10px",
-          }}
-        >
+        <div style={{ wordBreak: "break-all", marginBottom: "6px", fontSize: "10px" }}>
           {nodeError}
         </div>
         <button
           onClick={() => setNodeError(null)}
           style={{
-            padding: "2px 8px",
-            background: COLOR.accentGlow,
-            border: `1px solid ${COLOR.accent}`,
+            padding:      "2px 8px",
+            background:   COLOR.accentGlow,
+            border:       `1px solid ${COLOR.accent}`,
             borderRadius: "4px",
-            color: COLOR.accentText,
-            cursor: "pointer",
-            fontSize: "10px",
+            color:        COLOR.accentText,
+            cursor:       "pointer",
+            fontSize:     "10px",
           }}
         >
           Retry
@@ -192,35 +173,35 @@ function SafeCustomNode(props: Record<string, unknown>) {
 }
 
 const NODE_TYPES = {
-  customNode: SafeCustomNode,
-  boundaryPortNode: BoundaryPortNode, // ← new
+  customNode:       SafeCustomNode,
+  boundaryPortNode: BoundaryPortNode,
 };
 
 // ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 const CMD = {
-  CHANGE_NODE_VALUE: "change_node_value",
-  SELECTED_NODES: "selected_nodes",
-  ADD_EDGE: "add_edge",
-  DELETE_NODE: "delete_node",
-  DELETE_EDGE: "delete_edge",
+  CHANGE_NODE_VALUE:  "change_node_value",
+  SELECTED_NODES:     "selected_nodes",
+  ADD_EDGE:           "add_edge",
+  DELETE_NODE:        "delete_node",
+  DELETE_EDGE:        "delete_edge",
   REFRESH_GRAPH_VIEW: "refreshGraphView",
-  SAVE_FLOW: "saveFlow",
-  RESTORE_FLOW: "restoreFlow",
-  CLEAR_FLOW: "clearFlow",
-  GROUP_NODES: "groupSelectedNodes",
+  SAVE_FLOW:          "saveFlow",
+  RESTORE_FLOW:       "restoreFlow",
+  CLEAR_FLOW:         "clearFlow",
+  GROUP_NODES:        "groupSelectedNodes",
   SAVE_WORKFLOW_NAME: "saveWorkflowName",
-  CONVERT_TO_CODE: "convert_to_code",
-  LOAD_WORKFLOW: "loadWorkflow",
-  ADD_TAB: "addTab",
-  REMOVE_TAB: "removeTab",
-  SWITCH_TAB: "switchTab",
-  CLEAR_OUTPUT: "clearOutput",
-  CLEAR_LOG: "clearLog",
-  CLEAR_AI: "clearAI",
-  AI_SEND: "ai_send",
-  UPDATE_SETTINGS: "updateSettings",
+  CONVERT_TO_CODE:    "convert_to_code",
+  LOAD_WORKFLOW:      "loadWorkflow",
+  ADD_TAB:            "addTab",
+  REMOVE_TAB:         "removeTab",
+  SWITCH_TAB:         "switchTab",
+  CLEAR_OUTPUT:       "clearOutput",
+  CLEAR_LOG:          "clearLog",
+  CLEAR_AI:           "clearAI",
+  AI_SEND:            "ai_send",
+  UPDATE_SETTINGS:    "updateSettings",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -228,7 +209,9 @@ const CMD = {
 // ---------------------------------------------------------------------------
 function normaliseNodes(nodes: Node[]): Node[] {
   const groupIds = new Set(
-    (nodes ?? []).filter((n) => n.parentId).map((n) => n.parentId as string),
+    (nodes ?? [])
+      .filter((n) => n.parentId)
+      .map((n) => n.parentId as string),
   );
 
   return (nodes ?? []).map((n) => {
@@ -237,15 +220,15 @@ function normaliseNodes(nodes: Node[]): Node[] {
     const sh = (n.style as Record<string, unknown>)?.height;
 
     const width =
-      typeof n.width === "number" ? n.width : typeof sw === "number" ? sw : 280;
+      typeof n.width === "number" ? n.width
+      : typeof sw === "number"    ? sw
+      : 280;
 
     const height = isGroup
       ? 0
-      : typeof n.height === "number"
-        ? n.height
-        : typeof sh === "number"
-          ? sh
-          : 100;
+      : typeof n.height === "number" ? n.height
+        : typeof sh === "number"     ? sh
+        : 100;
 
     return {
       ...n,
@@ -266,7 +249,7 @@ function normaliseEdges(edges: Edge[]): Edge[] {
 }
 
 // ---------------------------------------------------------------------------
-// useSidebarDrag — horizontal resize
+// useSidebarDrag
 // ---------------------------------------------------------------------------
 function useSidebarDrag(
   initial: number,
@@ -287,10 +270,7 @@ function useSidebarDrag(
         if (!el.hasPointerCapture(ev.pointerId)) return;
         const newW = Math.max(
           min,
-          Math.min(
-            getMax(),
-            ref.current.startW + ev.clientX - ref.current.startX,
-          ),
+          Math.min(getMax(), ref.current.startW + ev.clientX - ref.current.startX),
         );
         setWidth(newW);
       };
@@ -298,10 +278,10 @@ function useSidebarDrag(
         el.releasePointerCapture(ev.pointerId);
         document.body.classList.remove("pf-dragging");
         el.removeEventListener("pointermove", move as EventListener);
-        el.removeEventListener("pointerup", up as EventListener);
+        el.removeEventListener("pointerup",   up   as EventListener);
       };
       el.addEventListener("pointermove", move as EventListener);
-      el.addEventListener("pointerup", up as EventListener);
+      el.addEventListener("pointerup",   up   as EventListener);
     },
     [width, min, getMax],
   );
@@ -309,7 +289,7 @@ function useSidebarDrag(
 }
 
 // ---------------------------------------------------------------------------
-// usePanelDrag — inverted vertical resize (drag UP = taller panel)
+// usePanelDrag
 // ---------------------------------------------------------------------------
 function usePanelDrag(
   initial: number,
@@ -329,7 +309,7 @@ function usePanelDrag(
       const move = (ev: PointerEvent) => {
         if (!el.hasPointerCapture(ev.pointerId)) return;
         const delta = ref.current.startY - ev.clientY;
-        const newH = Math.max(
+        const newH  = Math.max(
           min,
           Math.min(getMax(), ref.current.startH + delta),
         );
@@ -339,10 +319,10 @@ function usePanelDrag(
         el.releasePointerCapture(ev.pointerId);
         document.body.classList.remove("pf-dragging");
         el.removeEventListener("pointermove", move as EventListener);
-        el.removeEventListener("pointerup", up as EventListener);
+        el.removeEventListener("pointerup",   up   as EventListener);
       };
       el.addEventListener("pointermove", move as EventListener);
-      el.addEventListener("pointerup", up as EventListener);
+      el.addEventListener("pointerup",   up   as EventListener);
     },
     [height, min, getMax],
   );
@@ -354,7 +334,7 @@ function usePanelDrag(
 // ---------------------------------------------------------------------------
 interface AppProps {
   model: WidgetModel;
-  dbg: PersistentDebugLog;
+  dbg:   PersistentDebugLog;
 }
 
 // ---------------------------------------------------------------------------
@@ -367,47 +347,45 @@ export default function App({ model, dbg }: AppProps) {
 
   // ── UI state ─────────────────────────────────────────────────────
   const [appState, setAppState] = useState<AppState>({
-    tabs: [],
+    tabs:           [],
     activeTabIndex: 0,
-    sidebarWidth: CHROME.sidebarWidthInit,
-    selectedPanel: "output",
+    sidebarWidth:   CHROME.sidebarWidthInit,
+    selectedPanel:  "output",
     sidebarVisible: true,
   });
-  const [logPanelCollapsed, setLogPanelCollapsed] = useState(true);
 
   // ── Panel data ───────────────────────────────────────────────────
-  const [treeData, setTreeData] = useState<TreeNode[]>([]);
-  const [outputData, setOutputData] = useState<string>("");
-  const [outputMime, setOutputMime] = useState<string>("[]");
-  const [logData, setLogData] = useState<LogEntry[]>([]);
-  const [aiData, setAIData] = useState<ChatMessage[]>([]);
+  const [treeData,     setTreeData]     = useState<TreeNode[]>([]);
+  const [outputData,   setOutputData]   = useState<string>("");
+  const [outputMime,   setOutputMime]   = useState<string>("[]");
+  const [logData,      setLogData]      = useState<LogEntry[]>([]);
+  const [aiData,       setAIData]       = useState<ChatMessage[]>([]);
   const [workflowName, setWorkflowName] = useState("");
 
-  // ── Settings state ───────────────────────────────────────────────
+  // ── Settings ─────────────────────────────────────────────────────
   const [isEditingSettings, setIsEditingSettings] = useState(false);
-  const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
-    debug: false,
+  const [currentSettings,   setCurrentSettings]   = useState<ControlSettings>({
+    debug:               false,
     force_module_reload: false,
-    hash_nodes: false,
-    workflow_path: "",
-    nodes_path: "",
-    database: null,
+    hash_nodes:          false,
+    workflow_path:       "",
+    nodes_path:          "",
+    database:            null,
   });
+
   // ── Container dimensions ─────────────────────────────────────────
   const [containerHeight, setContainerHeight] = useState(600);
-  const [containerWidth, setContainerWidth] = useState(1200);
+  const [containerWidth,  setContainerWidth]  = useState(1200);
 
   // ── Refs ─────────────────────────────────────────────────────────
-  const containerRef = useRef<HTMLDivElement>(null);
-  const keyboardRef = useRef<HTMLDivElement>(null);
+  const containerRef     = useRef<HTMLDivElement>(null);
+  const keyboardRef      = useRef<HTMLDivElement>(null);
   const selectedNodesRef = useRef<Node[]>([]);
-  const mountedRef = useRef(true);
+  const mountedRef       = useRef(true);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
+    return () => { mountedRef.current = false; };
   }, []);
 
   // ── Derived sizes ─────────────────────────────────────────────────
@@ -418,8 +396,10 @@ export default function App({ model, dbg }: AppProps) {
     [containerWidth],
   );
   const getPanelMax = useCallback(
-    () =>
-      Math.min(CHROME.panelHeightMax, mainHeight - CHROME.panelTabsHeight - 60),
+    () => Math.min(
+      CHROME.panelHeightMax,
+      mainHeight - CHROME.panelTabsHeight - 60,
+    ),
     [mainHeight],
   );
 
@@ -439,42 +419,16 @@ export default function App({ model, dbg }: AppProps) {
     mainHeight - panelHeight - CHROME.panelTabsHeight - 5,
   );
 
-  // ── Inject global CSS once ───────────────────────────────────────
+  // ── Global CSS ───────────────────────────────────────────────────
   useEffect(() => {
     const id = "pf-global-styles";
     if (!document.getElementById(id)) {
       const tag = document.createElement("style");
-      tag.id = id;
+      tag.id          = id;
       tag.textContent = GLOBAL_CSS;
       document.head.appendChild(tag);
     }
-    return () => {
-      document.getElementById(id)?.remove();
-    };
-  }, []);
-
-  // ── Startup diagnostics ──────────────────────────────────────────
-  useEffect(() => {
-    dbg.log("info", "=== App startup diagnostics ===");
-    dbg.log("info", `NODE_TYPES keys: ${Object.keys(NODE_TYPES).join(", ")}`);  // ← ADD
-    dbg.log("info", `CustomNodeImport typeof: ${typeof CustomNodeImport}`);
-    if (CustomNodeImport && typeof CustomNodeImport === "object") {
-      const obj = CustomNodeImport as Record<string, unknown>;
-      dbg.log("info", `keys: ${Object.keys(obj).join(", ")}`);
-      const sym = obj["$$typeof"];
-      dbg.log("info", `$$typeof: ${sym ? sym.toString() : "absent"}`);
-    }
-    dbg.log(
-      "info",
-      `ResolvedCustomNode: ${typeof ResolvedCustomNode} / ` +
-        `name=${
-          (ResolvedCustomNode as React.FC).displayName ??
-          (ResolvedCustomNode as React.FC).name ??
-          "anon"
-        }`,
-    );
-    dbg.log("info", "=== End diagnostics ===");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => { document.getElementById(id)?.remove(); };
   }, []);
 
   // ── Measure container ────────────────────────────────────────────
@@ -485,7 +439,7 @@ export default function App({ model, dbg }: AppProps) {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         if (height > 0) setContainerHeight(height);
-        if (width > 0) setContainerWidth(width);
+        if (width  > 0) setContainerWidth(width);
       }
     });
     ro.observe(el);
@@ -508,11 +462,7 @@ export default function App({ model, dbg }: AppProps) {
     (nodeLabel, handleIndex, newValue) => {
       sendCommand(
         CMD.CHANGE_NODE_VALUE,
-        JSON.stringify({
-          label: nodeLabel,
-          handle: handleIndex,
-          value: newValue,
-        }),
+        JSON.stringify({ label: nodeLabel, handle: handleIndex, value: newValue }),
       );
       setNodes((prev) =>
         prev.map((node) => {
@@ -530,25 +480,6 @@ export default function App({ model, dbg }: AppProps) {
   const applyGraphData = useCallback(
     (rawNodes: Node[], rawEdges: Edge[]) => {
       dbg.log("info", `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges`);
-
-      // ── LOG ALL EDGES ──────────────────────────────────────────────
-      rawEdges.forEach((e, i) => {
-        const srcIsProxy = (e.source ?? "").includes("::");
-        const tgtIsProxy = (e.target ?? "").includes("::");
-        dbg.log("info",
-          `  edge[${i}]: ${e.source}[${e.sourceHandle}] → ${e.target}[${e.targetHandle}] ` +
-          `srcProxy=${srcIsProxy} tgtProxy=${tgtIsProxy}`
-        );
-      });
-
-      // ── LOG ALL NODES ──────────────────────────────────────────────
-      rawNodes.forEach((n, i) => {
-        dbg.log("info",
-          `  node[${i}]: id="${n.id}" type="${(n as any).type ?? "?"}" ` +
-          `parentId="${(n as any).parentId ?? "-"}"`
-        );
-      });
-
       const safeNodes = normaliseNodes(rawNodes);
       const safeEdges = normaliseEdges(rawEdges);
       dbg.log("info", "Calling ELK…");
@@ -556,23 +487,6 @@ export default function App({ model, dbg }: AppProps) {
         .then((layouted) => {
           if (!mountedRef.current) return;
           dbg.log("info", `ELK done: ${layouted.length} nodes`);
-
-          // ── LOG FINAL EDGES BEING SET ──────────────────────────────
-          dbg.log("info", `Setting ${safeEdges.length} edges in React Flow:`);
-          safeEdges.forEach((e, i) => {
-            dbg.log("info",
-              `  setEdge[${i}]: ${e.source}[${e.sourceHandle}] → ${e.target}[${e.targetHandle}]`
-            );
-          });
-
-          layouted.forEach((node, i) => {
-            const name   = node.data?.label ?? node.id ?? "(unnamed)";
-            const pos    = node.position ?? { x: 0, y: 0 };
-            const width  = node.width  ?? 0;
-            const height = node.height ?? 0;
-            dbg.log("info", `  Node[${i}]: name="${name}" id="${node.id}" pos=(${pos.x}, ${pos.y}) size=${width}x${height}`);
-          });
-
           setNodes(layouted);
           setEdges(safeEdges);
         })
@@ -592,82 +506,44 @@ export default function App({ model, dbg }: AppProps) {
 
   // ── Model listeners ──────────────────────────────────────────────
   useEffect(() => {
-    dbg.log("info", "Registering model listeners");
-
     const onMyData = () => {
       try {
         const raw = model.get("mydata");
-        dbg.log("info", `mydata: ${raw?.length ?? 0} chars`);
-        if (!raw || raw === "{}" || raw === "") {
-          dbg.log("warn", "mydata empty");
-          return;
-        }
+        if (!raw || raw === "{}" || raw === "") return;
         let data: { nodes: Node[]; edges: Edge[]; date: string };
-        try {
-          data = JSON.parse(raw);
-        } catch (pe) {
-          dbg.log("error", `mydata parse: ${pe}`);
-          return;
-        }
-        dbg.log(
-          "info",
-          `mydata OK: ${data.nodes?.length ?? 0} nodes, ` +
-            `${data.edges?.length ?? 0} edges, date=${data.date}`,
-        );
+        try { data = JSON.parse(raw); }
+        catch { return; }
+        dbg.log("info", `mydata OK: ${data.nodes?.length ?? 0} nodes, ${data.edges?.length ?? 0} edges, date=${data.date}`);
         applyGraphData(data.nodes ?? [], data.edges ?? []);
-      } catch (e) {
-        dbg.log("error", `onMyData: ${e}`);
-      }
+      } catch (e) { dbg.log("error", `onMyData: ${e}`); }
     };
 
     const onTreeData = () => {
       try {
         const raw = model.get("tree_data");
-        dbg.log("info", `tree_data: ${raw?.length ?? 0} chars`);
-        if (!raw || raw === "[]" || raw === "") {
-          dbg.log("warn", "tree_data empty");
-          return;
-        }
+        if (!raw || raw === "[]" || raw === "") return;
         const parsed = JSON.parse(raw);
-        if (!Array.isArray(parsed)) {
-          dbg.log("error", "tree_data not array");
-          return;
-        }
-        dbg.log("info", `tree_data: ${parsed.length} root items`);
-        setTreeData(parsed as TreeNode[]);
-      } catch (e) {
-        dbg.log("error", `onTreeData: ${e}`);
-      }
+        if (Array.isArray(parsed)) setTreeData(parsed as TreeNode[]);
+      } catch (e) { dbg.log("error", `onTreeData: ${e}`); }
     };
 
     const onOutputData = () => {
       try {
         const val = model.get("output_data") || "";
-        dbg.log("info", `output_data: ${val.length} chars`);
         setOutputData(val);
-      } catch (e) {
-        dbg.log("error", `onOutputData: ${e}`);
-      }
+      } catch (e) { dbg.log("error", `onOutputData: ${e}`); }
     };
 
     const onOutputMime = () => {
       try {
         const raw = model.get("output_mime");
-        dbg.log("info", `output_mime: ${raw?.length ?? 0} chars`);
         if (!raw || raw === "[]" || raw === "{}" || raw === "") return;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          dbg.log(
-            "info",
-            `output_mime parts: ${parsed.length} — ` +
-              parsed.map((p: { mime_type: string }) => p.mime_type).join(", "),
-          );
           setOutputMime(raw);
           setAppState((prev) => ({ ...prev, selectedPanel: "output" }));
         }
-      } catch (e) {
-        dbg.log("error", `onOutputMime: ${e}`);
-      }
+      } catch (e) { dbg.log("error", `onOutputMime: ${e}`); }
     };
 
     const onLogData = () => {
@@ -676,9 +552,7 @@ export default function App({ model, dbg }: AppProps) {
         if (!raw || raw === "") return;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) setLogData(parsed as LogEntry[]);
-      } catch (e) {
-        console.error("[onLogData]", e);
-      }
+      } catch { /* ignore */ }
     };
 
     const onAIData = () => {
@@ -687,30 +561,17 @@ export default function App({ model, dbg }: AppProps) {
         if (!raw || raw === "") return;
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) setAIData(parsed as ChatMessage[]);
-      } catch (e) {
-        dbg.log("error", `onAIData: ${e}`);
-      }
+      } catch (e) { dbg.log("error", `onAIData: ${e}`); }
     };
 
     const onAppState = () => {
       try {
         const raw = model.get("app_state");
-        dbg.log("info", `app_state: ${raw?.length ?? 0} chars`);
-        if (!raw || raw === "{}" || raw === "") {
-          dbg.log("warn", "app_state empty");
-          return;
-        }
+        if (!raw || raw === "{}" || raw === "") return;
         const incoming = JSON.parse(raw) as {
-          tabs?: WorkflowTab[];
+          tabs?:           WorkflowTab[];
           activeTabIndex?: number;
         };
-        dbg.log(
-          "info",
-          `app_state: ${incoming.tabs?.length ?? 0} tabs, active=${incoming.activeTabIndex}`,
-        );
-        incoming.tabs?.forEach((t, i) =>
-          dbg.log("info", `  tab[${i}]: id=${t.id} label=${t.label}`),
-        );
         setAppState((prev) => ({
           ...prev,
           ...(Array.isArray(incoming.tabs) ? { tabs: incoming.tabs } : {}),
@@ -718,83 +579,60 @@ export default function App({ model, dbg }: AppProps) {
             ? { activeTabIndex: incoming.activeTabIndex }
             : {}),
         }));
-      } catch (e) {
-        dbg.log("error", `onAppState: ${e}`);
-      }
+      } catch (e) { dbg.log("error", `onAppState: ${e}`); }
     };
 
     const onSettingsData = () => {
       try {
         const raw = model.get("settings_data");
         if (!raw || raw === "{}" || raw === "") return;
-        const rawData = JSON.parse(raw);
-        // Convert None (null) from backend to false for boolean fields
-        const settings: ControlSettings = {
-          debug: rawData.debug ?? false,
-          force_module_reload: rawData.force_module_reload ?? false,
-          hash_nodes: rawData.hash_nodes ?? false,
-          workflow_path: rawData.workflow_path ?? "",
-          nodes_path: rawData.nodes_path ?? "",
-          database: rawData.database ?? null,
-        };
-        setCurrentSettings(settings);
-        dbg.log(
-          "info",
-          `Settings loaded: debug=${settings.debug}, force_module_reload=${settings.force_module_reload}`,
-        );
-      } catch (e) {
-        dbg.log("error", `onSettingsData: ${e}`);
-      }
+        const d = JSON.parse(raw);
+        setCurrentSettings({
+          debug:               d.debug               ?? false,
+          force_module_reload: d.force_module_reload ?? false,
+          hash_nodes:          d.hash_nodes          ?? false,
+          workflow_path:       d.workflow_path        ?? "",
+          nodes_path:          d.nodes_path           ?? "",
+          database:            d.database             ?? null,
+        });
+      } catch (e) { dbg.log("error", `onSettingsData: ${e}`); }
     };
 
-    model.on("change:mydata", onMyData);
-    model.on("change:tree_data", onTreeData);
-    model.on("change:output_data", onOutputData);
-    model.on("change:output_mime", onOutputMime);
-    model.on("change:log_data", onLogData);
-    model.on("change:ai_data", onAIData);
-    model.on("change:app_state", onAppState);
+    model.on("change:mydata",        onMyData);
+    model.on("change:tree_data",     onTreeData);
+    model.on("change:output_data",   onOutputData);
+    model.on("change:output_mime",   onOutputMime);
+    model.on("change:log_data",      onLogData);
+    model.on("change:ai_data",       onAIData);
+    model.on("change:app_state",     onAppState);
     model.on("change:settings_data", onSettingsData);
 
-    dbg.log("info", "Reading initial traitlet values…");
-    onMyData();
-    onTreeData();
-    onOutputData();
-    onOutputMime();
-    onLogData();
-    onAIData();
-    onAppState();
-    onSettingsData();
-    dbg.log("info", "Initial read complete");
+    onMyData(); onTreeData(); onOutputData();
+    onOutputMime(); onLogData(); onAIData();
+    onAppState(); onSettingsData();
 
     return () => {
-      model.off("change:mydata", onMyData);
-      model.off("change:tree_data", onTreeData);
-      model.off("change:output_data", onOutputData);
-      model.off("change:output_mime", onOutputMime);
-      model.off("change:log_data", onLogData);
-      model.off("change:ai_data", onAIData);
-      model.off("change:app_state", onAppState);
+      model.off("change:mydata",        onMyData);
+      model.off("change:tree_data",     onTreeData);
+      model.off("change:output_data",   onOutputData);
+      model.off("change:output_mime",   onOutputMime);
+      model.off("change:log_data",      onLogData);
+      model.off("change:ai_data",       onAIData);
+      model.off("change:app_state",     onAppState);
       model.off("change:settings_data", onSettingsData);
     };
   }, [model, applyGraphData, dbg]);
 
   useEffect(() => {
     const onUnhandledRejection = (e: PromiseRejectionEvent) => {
-      const msg =
-        e.reason instanceof Error ? e.reason.message : String(e.reason ?? "");
-      if (
-        msg.includes("Cannot read properties of null") &&
-        msg.includes("replace")
-      ) {
+      const msg = e.reason instanceof Error ? e.reason.message : String(e.reason ?? "");
+      if (msg.includes("Cannot read properties of null") && msg.includes("replace")) {
         e.preventDefault();
         dbg.log("warn", "Suppressed nglview null-comm error");
       }
     };
     window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () =>
-      window.removeEventListener("unhandledrejection", onUnhandledRejection);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => window.removeEventListener("unhandledrejection", onUnhandledRejection);
   }, [dbg]);
 
   // ── ReactFlow handlers ───────────────────────────────────────────
@@ -806,10 +644,7 @@ export default function App({ model, dbg }: AppProps) {
         selectedNodesRef.current = updated.filter((n) => n.selected);
         return updated;
       });
-      sendCommand(
-        CMD.SELECTED_NODES,
-        selectedNodesRef.current.map((n) => n.id).join(","),
-      );
+      sendCommand(CMD.SELECTED_NODES, selectedNodesRef.current.map((n) => n.id).join(","));
       model.set("nodes", JSON.stringify(updated));
       model.save_changes();
     },
@@ -819,10 +654,7 @@ export default function App({ model, dbg }: AppProps) {
   const onEdgesChangeHandler: OnEdgesChange = useCallback(
     (changes) => {
       let updated: Edge[] = [];
-      setEdges((eds) => {
-        updated = applyEdgeChanges(changes, eds);
-        return updated;
-      });
+      setEdges((eds) => { updated = applyEdgeChanges(changes, eds); return updated; });
       model.set("edges", JSON.stringify(updated));
       model.save_changes();
     },
@@ -832,10 +664,7 @@ export default function App({ model, dbg }: AppProps) {
   const onConnectHandler: OnConnect = useCallback(
     (params) => {
       let newEdges: Edge[] = [];
-      setEdges((eds) => {
-        newEdges = addEdge(params, eds);
-        return newEdges;
-      });
+      setEdges((eds) => { newEdges = addEdge(params, eds); return newEdges; });
       model.set("edges", JSON.stringify(newEdges));
       model.save_changes();
       sendCommand(
@@ -849,24 +678,31 @@ export default function App({ model, dbg }: AppProps) {
   const onEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       deleted.forEach((e) =>
-        sendCommand(
-          CMD.DELETE_EDGE,
-          `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`,
-        ),
+        sendCommand(CMD.DELETE_EDGE, `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`),
       );
     },
     [sendCommand],
   );
 
+  // ── Keyboard handler — only for ReactFlow canvas ─────────────────
+  // Guards against Monaco editor and sidebar to prevent interference.
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
+
+      // Ignore events originating from Monaco editor
+      if (t.closest(".monaco-editor")) return;
+
+      // Ignore events from sidebar (inputs, buttons, etc.)
+      if (t.closest(".pf-sidebar")) return;
+
+      // Ignore standard input elements
       if (
-        t.tagName === "INPUT" ||
+        t.tagName === "INPUT"    ||
         t.tagName === "TEXTAREA" ||
         t.isContentEditable
-      )
-        return;
+      ) return;
+
       if (e.key !== "Delete" && e.key !== "Backspace") return;
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
@@ -893,40 +729,33 @@ export default function App({ model, dbg }: AppProps) {
   // ── Tree / tab / panel handlers ──────────────────────────────────
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
-      dbg.log("info", `Tree click: ${node.type} | ${node.name}`);
       if (node.type === "function") {
-        if (node.importPath)
-          sendCommand("add_node", `${node.importPath}:${node.name}`);
+        if (node.importPath) sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
-        if (node.path.endsWith(".json"))
-          sendCommand("loadWorkflowFile:", node.name);
-        else if (node.path.endsWith(".py"))
-          sendCommand("get_module_functions", node.path);
+        if (node.path.endsWith(".json"))  sendCommand("loadWorkflowFile:", node.name);
+        else if (node.path.endsWith(".py")) sendCommand("get_module_functions", node.path);
       }
     },
-    [sendCommand, dbg],
+    [sendCommand],
   );
 
   const handleRefreshTree = useCallback(() => {
-    dbg.log("info", "Refresh tree");
     sendCommand("refreshTree", "");
-  }, [sendCommand, dbg]);
+  }, [sendCommand]);
 
   const handleAddTab = useCallback(() => {
-    dbg.log("info", "Add tab");
     sendCommand(CMD.ADD_TAB, "");
-  }, [sendCommand, dbg]);
+  }, [sendCommand]);
 
   const handleSwitchTab = useCallback(
     (tab: WorkflowTab) => {
-      dbg.log("info", `Switch tab: ${tab.id}`);
       setAppState((prev) => ({
         ...prev,
         activeTabIndex: prev.tabs.findIndex((t) => t.id === tab.id),
       }));
       sendCommand(CMD.SWITCH_TAB, tab.id);
     },
-    [sendCommand, dbg],
+    [sendCommand],
   );
 
   const handleRemoveTab = useCallback(
@@ -958,9 +787,9 @@ export default function App({ model, dbg }: AppProps) {
       setAIData((prev) => [
         ...prev,
         {
-          id: Date.now().toString(),
-          role: "user",
-          content: message,
+          id:        Date.now().toString(),
+          role:      "user",
+          content:   message,
           timestamp: new Date().toISOString(),
         } as ChatMessage,
       ]);
@@ -973,10 +802,7 @@ export default function App({ model, dbg }: AppProps) {
     (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.key !== "Enter") return;
       const t = workflowName.trim();
-      if (t) {
-        sendCommand(CMD.SAVE_WORKFLOW_NAME, t);
-        setWorkflowName("");
-      }
+      if (t) { sendCommand(CMD.SAVE_WORKFLOW_NAME, t); setWorkflowName(""); }
     },
     [workflowName, sendCommand],
   );
@@ -988,22 +814,15 @@ export default function App({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  const handleOpenSettings = useCallback(() => {
-    sendCommand("getSettings", "");
-    setAppState((prev) => ({ ...prev, selectedPanel: "settings" }));
-  }, [sendCommand]);
-
-  // State for code generation options (shared with OutputPanel)
-  const [groupStyle, setGroupStyle] = useState<"list" | "decorator">(
-    "decorator",
-  );
+  // ── Code generation options ──────────────────────────────────────
+  const [groupStyle,       setGroupStyle]       = useState<"list" | "decorator">("decorator");
   const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
 
   const handleRegenerateCode = useCallback(
-    (groupStyle: "list" | "decorator", inlineLocalNodes: boolean) => {
+    (gs: "list" | "decorator", il: boolean) => {
       sendCommand(
         "regenerate_code_with_options",
-        JSON.stringify({ groupStyle, inlineLocalNodes }),
+        JSON.stringify({ groupStyle: gs, inlineLocalNodes: il }),
       );
     },
     [sendCommand],
@@ -1011,11 +830,11 @@ export default function App({ model, dbg }: AppProps) {
 
   const toolbar = useMemo(
     () => ({
-      refresh: () => sendCommand(CMD.REFRESH_GRAPH_VIEW),
-      save: () => sendCommand(CMD.SAVE_FLOW),
-      restore: () => sendCommand(CMD.RESTORE_FLOW),
-      clear: () => sendCommand(CMD.CLEAR_FLOW),
-      group: () => sendCommand(CMD.GROUP_NODES),
+      refresh:     () => sendCommand(CMD.REFRESH_GRAPH_VIEW),
+      save:        () => sendCommand(CMD.SAVE_FLOW),
+      restore:     () => sendCommand(CMD.RESTORE_FLOW),
+      clear:       () => sendCommand(CMD.CLEAR_FLOW),
+      group:       () => sendCommand(CMD.GROUP_NODES),
       convertCode: () =>
         sendCommand(
           "regenerate_code_with_options",
@@ -1029,349 +848,301 @@ export default function App({ model, dbg }: AppProps) {
     () =>
       edges.map((e) => ({
         ...e,
-        id: String(e.id),
-        style: { stroke: EDGE.stroke, strokeWidth: EDGE.strokeWidth },
+        id:        String(e.id),
+        style:     { stroke: EDGE.stroke, strokeWidth: EDGE.strokeWidth },
         markerEnd: { type: "arrowclosed" as const, color: EDGE.markerColor },
       })),
     [edges],
   );
 
-  // ── Render ───────────────────────────────────────────────────────
+  // ── Tab bar button style helper ───────────────────────────────────
+  const tabBarBtn = (
+    extra: React.CSSProperties = {},
+  ): React.CSSProperties => ({
+    padding:      "5px 10px",
+    border:       `1px solid ${BORDER.dark}`,
+    borderRadius: "6px",
+    background:   "transparent",
+    color:        TEXT.darkSecond,
+    cursor:       "pointer",
+    display:      "flex",
+    alignItems:   "center",
+    gap:          "4px",
+    fontSize:     `${FONT.smallUI}px`,
+    flexShrink:   0,
+    transition:   "all 0.15s",
+    ...extra,
+  });
+
+  const tabBarBtnHover = {
+    background:  "rgba(99,102,241,0.22)",
+    borderColor: COLOR.accent,
+    color:       COLOR.accentLight,
+  };
+
+  // ── Render ────────────────────────────────────────────────────────
   return (
     <UpdateDataContext.Provider value={updateData}>
-      <div
-        ref={containerRef}
-        style={{
-          width: "100%",
-          height: "100%",
-          minHeight: "400px",
-          display: "flex",
-          flexDirection: "column",
-          fontFamily: FONT.family,
-          overflow: "hidden",
-          boxSizing: "border-box",
-          background: SURFACE.canvas,
-        }}
-      >
-        {/* ── Tab Bar ───────────────────────────────────────── */}
+      {/*
+       * SendCommandContext wraps the ENTIRE widget so that OutputPanel,
+       * LogPanel, AIChat, SettingsPanelInline, TreeView, CustomNode, and
+       * BoundaryPortNode can all access sendCommand via useContext().
+       */}
+      <SendCommandContext.Provider value={sendCommand}>
         <div
+          ref={containerRef}
           style={{
-            display: "flex",
-            alignItems: "center",
-            padding: "0 10px",
-            background: SURFACE.tabBar,
-            borderBottom: `1px solid ${BORDER.dark}`,
-            gap: "5px",
-            height: `${CHROME.tabBarHeight}px`,
-            flexShrink: 0,
-            overflow: "hidden",
+            width:         "100%",
+            height:        "100%",
+            minHeight:     "400px",
+            display:       "flex",
+            flexDirection: "column",
+            fontFamily:    FONT.family,
+            overflow:      "hidden",
+            boxSizing:     "border-box",
+            background:    SURFACE.canvas,
           }}
         >
-          <input
-            type="text"
-            placeholder="Workflow name…"
-            value={workflowName}
-            onChange={(e) => setWorkflowName(e.target.value)}
-            onKeyDown={handleWorkflowNameKeyDown}
-            onFocus={(e) => (e.target.style.borderColor = COLOR.accent)}
-            onBlur={(e) => (e.target.style.borderColor = BORDER.darkMedium)}
-            style={{
-              padding: "4px 9px",
-              border: `1px solid ${BORDER.darkMedium}`,
-              borderRadius: "6px",
-              fontSize: `${FONT.baseUI}px`,
-              background: "rgba(255,255,255,0.07)",
-              color: TEXT.darkPrimary,
-              width: "155px",
-              flexShrink: 0,
-              outline: "none",
-              transition: "border-color 0.15s",
-            }}
-          />
-
-          {/* Save/Load buttons */}
-          <button
-            onClick={toolbar.save}
-            title="Save workflow"
-            style={{
-              padding: "5px 10px",
-              border: `1px solid ${BORDER.dark}`,
-              borderRadius: "6px",
-              background: "transparent",
-              color: TEXT.darkSecond,
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              fontSize: `${FONT.smallUI}px`,
-              flexShrink: 0,
-              transition: "all 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "rgba(99,102,241,0.22)";
-              b.style.borderColor = COLOR.accent;
-              b.style.color = COLOR.accentLight;
-            }}
-            onMouseLeave={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "transparent";
-              b.style.borderColor = BORDER.dark;
-              b.style.color = TEXT.darkSecond;
-            }}
-          >
-            <UploadIcon />
-            <span>Save</span>
-          </button>
-          <button
-            onClick={toolbar.restore}
-            title="Load workflow"
-            style={{
-              padding: "5px 10px",
-              border: `1px solid ${BORDER.dark}`,
-              borderRadius: "6px",
-              background: "transparent",
-              color: TEXT.darkSecond,
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              fontSize: `${FONT.smallUI}px`,
-              flexShrink: 0,
-              transition: "all 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "rgba(99,102,241,0.22)";
-              b.style.borderColor = COLOR.accent;
-              b.style.color = COLOR.accentLight;
-            }}
-            onMouseLeave={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "transparent";
-              b.style.borderColor = BORDER.dark;
-              b.style.color = TEXT.darkSecond;
-            }}
-          >
-            <DownloadIcon />
-            <span>Load</span>
-          </button>
-
+          {/* ── Tab bar ─────────────────────────────────────────── */}
           <div
             style={{
-              width: "1px",
-              height: "18px",
-              background: BORDER.dark,
-              flexShrink: 0,
-            }}
-          />
-
-          {appState.tabs.length === 0 ? (
-            <span
-              style={{ color: TEXT.darkMuted, fontSize: `${FONT.baseUI}px` }}
-            >
-              No tabs — click + to add one
-            </span>
-          ) : (
-            appState.tabs.map((tab, index) => {
-              const active = index === appState.activeTabIndex;
-              return (
-                <button
-                  key={tab.id}
-                  onClick={() => handleSwitchTab(tab)}
-                  style={{
-                    padding: "3px 10px 3px 12px",
-                    border: `1px solid ${active ? COLOR.accent : BORDER.dark}`,
-                    borderRadius: "6px",
-                    background: active
-                      ? "rgba(99,102,241,0.22)"
-                      : "transparent",
-                    color: active ? COLOR.accentLight : TEXT.darkSecond,
-                    cursor: "pointer",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "5px",
-                    fontSize: `${FONT.baseUI}px`,
-                    fontWeight: active ? 500 : 400,
-                    flexShrink: 0,
-                    transition: "all 0.15s",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {tab.label}
-                  <span
-                    onClick={(e) => handleRemoveTab(e, tab)}
-                    title="Close tab"
-                    style={{
-                      display: "flex",
-                      alignItems: "center",
-                      opacity: 0.45,
-                      transition: "opacity 0.15s",
-                      cursor: "pointer",
-                      marginLeft: "2px",
-                    }}
-                    onMouseEnter={(e) =>
-                      ((e.currentTarget as HTMLElement).style.opacity = "1")
-                    }
-                    onMouseLeave={(e) =>
-                      ((e.currentTarget as HTMLElement).style.opacity = "0.45")
-                    }
-                  >
-                    <Cross2Icon />
-                  </span>
-                </button>
-              );
-            })
-          )}
-
-          <button
-            onClick={handleAddTab}
-            title="Add workflow tab"
-            style={{
-              width: "28px",
-              height: "28px",
-              border: `1px solid ${BORDER.dark}`,
-              borderRadius: "6px",
-              background: "transparent",
-              color: TEXT.darkSecond,
-              cursor: "pointer",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              flexShrink: 0,
-              transition: "all 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "rgba(99,102,241,0.22)";
-              b.style.borderColor = COLOR.accent;
-              b.style.color = COLOR.accentLight;
-            }}
-            onMouseLeave={(e) => {
-              const b = e.currentTarget;
-              b.style.background = "transparent";
-              b.style.borderColor = BORDER.dark;
-              b.style.color = TEXT.darkSecond;
+              display:      "flex",
+              alignItems:   "center",
+              padding:      "0 10px",
+              background:   SURFACE.tabBar,
+              borderBottom: `1px solid ${BORDER.dark}`,
+              gap:          "5px",
+              height:       `${CHROME.tabBarHeight}px`,
+              flexShrink:   0,
+              overflow:     "hidden",
             }}
           >
-            <PlusIcon />
-          </button>
-        </div>
+            {/* Workflow name input */}
+            <input
+              type="text"
+              placeholder="Workflow name…"
+              value={workflowName}
+              onChange={(e) => setWorkflowName(e.target.value)}
+              onKeyDown={handleWorkflowNameKeyDown}
+              onFocus={(e) => (e.target.style.borderColor = COLOR.accent)}
+              onBlur={(e)  => (e.target.style.borderColor = BORDER.darkMedium)}
+              style={{
+                padding:      "4px 9px",
+                border:       `1px solid ${BORDER.darkMedium}`,
+                borderRadius: "6px",
+                fontSize:     `${FONT.baseUI}px`,
+                background:   "rgba(255,255,255,0.07)",
+                color:        TEXT.darkPrimary,
+                width:        "155px",
+                flexShrink:   0,
+                outline:      "none",
+                transition:   "border-color 0.15s",
+              }}
+            />
 
-        {/* ── Main row ──────────────────────────────────────── */}
-        <div
-          ref={keyboardRef}
-          tabIndex={0}
-          style={{
-            display: "flex",
-            flexDirection: "row",
-            height: `${mainHeight}px`,
-            overflow: "hidden",
-            outline: "none",
-          }}
-        >
-          {/* ── Sidebar ───────────────────────────────────── */}
-          {appState.sidebarVisible && (
-            <>
-              <div
-                className="pf-sidebar"
-                style={{
-                  width: `${sidebarWidth}px`,
-                  minWidth: `${sidebarWidth}px`,
-                  height: `${mainHeight}px`,
-                  background: SURFACE.sidebar,
-                  display: "flex",
-                  flexDirection: "column",
-                  overflow: "hidden",
-                  flexShrink: 0,
-                  boxShadow: "2px 0 6px rgba(0,0,0,0.06)",
-                  zIndex: 1,
+            {/* Save / Load */}
+            {[
+              { label: "Save", icon: <UploadIcon />,   onClick: toolbar.save },
+              { label: "Load", icon: <DownloadIcon />, onClick: toolbar.restore },
+            ].map(({ label, icon, onClick }) => (
+              <button
+                key={label}
+                onClick={onClick}
+                title={`${label} workflow`}
+                style={tabBarBtn()}
+                onMouseEnter={(e) => Object.assign(e.currentTarget.style, tabBarBtnHover)}
+                onMouseLeave={(e) => {
+                  e.currentTarget.style.background  = "transparent";
+                  e.currentTarget.style.borderColor = BORDER.dark;
+                  e.currentTarget.style.color       = TEXT.darkSecond;
                 }}
               >
-                {/* Tree */}
-                <div
-                  style={{
-                    height: `${treeHeight}px`,
-                    overflow: "auto",
-                    padding: "10px 8px 6px",
-                    boxSizing: "border-box",
-                  }}
-                >
-                  <div
+                {icon}
+                <span>{label}</span>
+              </button>
+            ))}
+
+            <div style={{
+              width:      "1px",
+              height:     "18px",
+              background: BORDER.dark,
+              flexShrink: 0,
+            }} />
+
+            {/* Workflow tabs */}
+            {appState.tabs.length === 0 ? (
+              <span style={{ color: TEXT.darkMuted, fontSize: `${FONT.baseUI}px` }}>
+                No tabs — click + to add one
+              </span>
+            ) : (
+              appState.tabs.map((tab, index) => {
+                const active = index === appState.activeTabIndex;
+                return (
+                  <button
+                    key={tab.id}
+                    onClick={() => handleSwitchTab(tab)}
                     style={{
-                      fontSize: `${FONT.tinyUI + 1}px`,
-                      fontWeight: 700,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color: TEXT.muted,
-                      padding: "0 6px 8px",
-                      borderBottom: `1px solid ${BORDER.light}`,
-                      marginBottom: "6px",
+                      padding:      "3px 10px 3px 12px",
+                      border:       `1px solid ${active ? COLOR.accent : BORDER.dark}`,
+                      borderRadius: "6px",
+                      background:   active ? "rgba(99,102,241,0.22)" : "transparent",
+                      color:        active ? COLOR.accentLight : TEXT.darkSecond,
+                      cursor:       "pointer",
+                      display:      "flex",
+                      alignItems:   "center",
+                      gap:          "5px",
+                      fontSize:     `${FONT.baseUI}px`,
+                      fontWeight:   active ? 500 : 400,
+                      flexShrink:   0,
+                      transition:   "all 0.15s",
+                      whiteSpace:   "nowrap",
                     }}
                   >
-                    Library
-                  </div>
-                  <TreeView
-                    treeData={treeData}
-                    onFileClick={handleTreeNodeClick}
-                    onRefresh={handleRefreshTree}
-                    title="Workflow & Node Library"
-                  />
-                </div>
+                    {tab.label}
+                    <span
+                      onClick={(e) => handleRemoveTab(e, tab)}
+                      title="Close tab"
+                      style={{
+                        display:    "flex",
+                        alignItems: "center",
+                        opacity:    0.45,
+                        transition: "opacity 0.15s",
+                        cursor:     "pointer",
+                        marginLeft: "2px",
+                      }}
+                      onMouseEnter={(e) =>
+                        ((e.currentTarget as HTMLElement).style.opacity = "1")
+                      }
+                      onMouseLeave={(e) =>
+                        ((e.currentTarget as HTMLElement).style.opacity = "0.45")
+                      }
+                    >
+                      <Cross2Icon />
+                    </span>
+                  </button>
+                );
+              })
+            )}
 
-                {/* Panel resize handle */}
-                <div
-                  className="pf-drag-v"
-                  onPointerDown={panelDragDown}
-                  style={{
-                    width: "100%",
-                    height: `${CHROME.dragHandleSize}px`,
-                    background: SURFACE.dragHandle,
-                    cursor: "ns-resize",
-                    flexShrink: 0,
-                    transition: "background 0.15s",
-                  }}
-                  title="Drag to resize output panel"
-                />
+            {/* Add tab */}
+            <button
+              onClick={handleAddTab}
+              title="Add workflow tab"
+              style={tabBarBtn({ width: "28px", height: "28px", padding: "0", justifyContent: "center" })}
+              onMouseEnter={(e) => Object.assign(e.currentTarget.style, tabBarBtnHover)}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background  = "transparent";
+                e.currentTarget.style.borderColor = BORDER.dark;
+                e.currentTarget.style.color       = TEXT.darkSecond;
+              }}
+            >
+              <PlusIcon />
+            </button>
+          </div>
 
-                {/* Panel selector tabs */}
+          {/* ── Main row ────────────────────────────────────────── */}
+          <div
+            ref={keyboardRef}
+            tabIndex={0}
+            style={{
+              display:       "flex",
+              flexDirection: "row",
+              height:        `${mainHeight}px`,
+              overflow:      "hidden",
+              outline:       "none",
+            }}
+          >
+            {/* ── Sidebar ─────────────────────────────────────── */}
+            {appState.sidebarVisible && (
+              <>
                 <div
+                  className="pf-sidebar"
                   style={{
-                    display: "flex",
-                    height: `${CHROME.panelTabsHeight}px`,
-                    flexShrink: 0,
-                    background: SURFACE.panelTabs,
-                    borderTop: `1px solid ${BORDER.light}`,
-                    borderBottom: `1px solid ${BORDER.light}`,
-                    padding: "4px 6px",
-                    gap: "2px",
+                    width:         `${sidebarWidth}px`,
+                    minWidth:      `${sidebarWidth}px`,
+                    height:        `${mainHeight}px`,
+                    background:    SURFACE.sidebar,
+                    display:       "flex",
+                    flexDirection: "column",
+                    overflow:      "hidden",
+                    flexShrink:    0,
+                    boxShadow:     "2px 0 6px rgba(0,0,0,0.06)",
+                    zIndex:        1,
                   }}
                 >
-                  {(["output", "log", "ai", "settings"] as const).map(
-                    (panel) => {
+                  {/* Library tree */}
+                  <div style={{
+                    height:    `${treeHeight}px`,
+                    overflow:  "auto",
+                    padding:   "10px 8px 6px",
+                    boxSizing: "border-box",
+                    flexShrink: 0,
+                  }}>
+                    <div style={{
+                      fontSize:      `${FONT.tinyUI + 1}px`,
+                      fontWeight:    700,
+                      letterSpacing: "0.08em",
+                      textTransform: "uppercase",
+                      color:         TEXT.muted,
+                      padding:       "0 6px 8px",
+                      borderBottom:  `1px solid ${BORDER.light}`,
+                      marginBottom:  "6px",
+                    }}>
+                      Library
+                    </div>
+                    <TreeView
+                      treeData={treeData}
+                      onFileClick={handleTreeNodeClick}
+                      onRefresh={handleRefreshTree}
+                      title="Workflow & Node Library"
+                    />
+                  </div>
+
+                  {/* Panel vertical drag handle */}
+                  <div
+                    className="pf-drag-v"
+                    onPointerDown={panelDragDown}
+                    style={{
+                      width:      "100%",
+                      height:     `${CHROME.dragHandleSize}px`,
+                      background: SURFACE.dragHandle,
+                      cursor:     "ns-resize",
+                      flexShrink: 0,
+                      transition: "background 0.15s",
+                    }}
+                    title="Drag to resize output panel"
+                  />
+
+                  {/* Panel selector tabs */}
+                  <div style={{
+                    display:      "flex",
+                    height:       `${CHROME.panelTabsHeight}px`,
+                    flexShrink:   0,
+                    background:   SURFACE.panelTabs,
+                    borderTop:    `1px solid ${BORDER.light}`,
+                    borderBottom: `1px solid ${BORDER.light}`,
+                    padding:      "4px 6px",
+                    gap:          "2px",
+                  }}>
+                    {(["output", "log", "ai", "settings"] as const).map((panel) => {
                       const active = appState.selectedPanel === panel;
                       return (
                         <button
                           key={panel}
                           onClick={() =>
-                            setAppState((prev) => ({
-                              ...prev,
-                              selectedPanel: panel,
-                            }))
+                            setAppState((prev) => ({ ...prev, selectedPanel: panel }))
                           }
                           style={{
-                            flex: 1,
-                            height: "100%",
-                            border: "none",
+                            flex:         1,
+                            height:       "100%",
+                            border:       "none",
                             borderRadius: "5px",
-                            background: active
-                              ? COLOR.accentGlow
-                              : "transparent",
-                            cursor: "pointer",
-                            fontSize: `${FONT.smallUI}px`,
-                            fontWeight: active ? 600 : 400,
-                            color: active ? COLOR.accentText : TEXT.secondary,
-                            transition: "all 0.15s",
+                            background:   active ? COLOR.accentGlow : "transparent",
+                            cursor:       "pointer",
+                            fontSize:     `${FONT.smallUI}px`,
+                            fontWeight:   active ? 600 : 400,
+                            color:        active ? COLOR.accentText : TEXT.secondary,
+                            transition:   "all 0.15s",
                             letterSpacing: "0.02em",
                             borderBottom: active
                               ? `2px solid ${COLOR.accent}`
@@ -1379,13 +1150,11 @@ export default function App({ model, dbg }: AppProps) {
                           }}
                           onMouseEnter={(e) => {
                             if (!active)
-                              (e.currentTarget as HTMLElement).style.color =
-                                TEXT.primary;
+                              (e.currentTarget as HTMLElement).style.color = TEXT.primary;
                           }}
                           onMouseLeave={(e) => {
                             if (!active)
-                              (e.currentTarget as HTMLElement).style.color =
-                                TEXT.secondary;
+                              (e.currentTarget as HTMLElement).style.color = TEXT.secondary;
                           }}
                         >
                           {panel === "ai"
@@ -1393,23 +1162,20 @@ export default function App({ model, dbg }: AppProps) {
                             : panel.charAt(0).toUpperCase() + panel.slice(1)}
                         </button>
                       );
-                    },
-                  )}
-                </div>
+                    })}
+                  </div>
 
-                {/* Panel content */}
-                <div
-                  style={{
-                    height: `${panelHeight}px`,
-                    flexShrink: 0,
-                    overflow: "hidden",
-                    background: SURFACE.panelContent,
-                    display: "flex",
+                  {/* Panel content area */}
+                  <div style={{
+                    height:        `${panelHeight}px`,
+                    flexShrink:    0,
+                    overflow:      "hidden",
+                    background:    SURFACE.panelContent,
+                    display:       "flex",
                     flexDirection: "column",
-                  }}
-                >
-                  {appState.selectedPanel === "output" && (
-                    <div style={{ height: "100%", overflow: "auto" }}>
+                    minHeight:     0,
+                  }}>
+                    {appState.selectedPanel === "output" && (
                       <OutputPanel
                         outputData={outputData}
                         outputMime={outputMime}
@@ -1422,20 +1188,16 @@ export default function App({ model, dbg }: AppProps) {
                         inlineLocalNodes={inlineLocalNodes}
                         setInlineLocalNodes={setInlineLocalNodes}
                       />
-                    </div>
-                  )}
-                  {appState.selectedPanel === "log" && (
-                    <div style={{ height: "100%", overflow: "auto" }}>
+                    )}
+                    {appState.selectedPanel === "log" && (
                       <LogPanel
                         logData={logData}
                         onClear={handleClearLog}
                         title="Log"
                         maxHeight={`${panelHeight}px`}
                       />
-                    </div>
-                  )}
-                  {appState.selectedPanel === "ai" && (
-                    <div style={{ height: "100%", overflow: "auto" }}>
+                    )}
+                    {appState.selectedPanel === "ai" && (
                       <AIChat
                         aiData={aiData}
                         onSendMessage={handleSendAIMessage}
@@ -1443,10 +1205,8 @@ export default function App({ model, dbg }: AppProps) {
                         title="AI Assistant"
                         maxHeight={`${panelHeight}px`}
                       />
-                    </div>
-                  )}
-                  {appState.selectedPanel === "settings" && (
-                    <div style={{ height: "100%", overflow: "auto" }}>
+                    )}
+                    {appState.selectedPanel === "settings" && (
                       <SettingsPanelInline
                         currentSettings={currentSettings}
                         onSave={handleSaveSettings}
@@ -1454,169 +1214,80 @@ export default function App({ model, dbg }: AppProps) {
                         onEdit={() => setIsEditingSettings(true)}
                         onCancel={() => setIsEditingSettings(false)}
                       />
-                    </div>
-                  )}
+                    )}
+                  </div>
+
+                  {/*
+                   * The Debug Log collapsible bar has been removed.
+                   * Log output is accessible via the "Log" panel tab above.
+                   */}
                 </div>
 
-                {/* Log panel (collapsible) */}
+                {/* Sidebar / canvas horizontal drag handle */}
                 <div
+                  className="pf-drag-h"
+                  onPointerDown={sidebarDragDown}
                   style={{
+                    width:      `${CHROME.dragHandleSize}px`,
+                    minWidth:   `${CHROME.dragHandleSize}px`,
+                    height:     `${mainHeight}px`,
+                    background: SURFACE.dragHandle,
+                    cursor:     "ew-resize",
                     flexShrink: 0,
-                    borderTop: `1px solid ${BORDER.light}`,
+                    transition: "background 0.15s",
+                    zIndex:     1,
                   }}
-                >
-                  {/* collapsed state */}
-                  {logPanelCollapsed ? (
-                    <div
-                      onClick={() => setLogPanelCollapsed(false)}
-                      style={{
-                        height: "28px",
-                        background: SURFACE.logCollapsed,
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        padding: "0 10px",
-                        borderBottom: `1px solid ${BORDER.light}`,
-                      }}
-                      title="Click to show debug log"
-                    >
-                      <span
-                        style={{
-                          fontSize: `${FONT.smallUI}px`,
-                          color: TEXT.muted,
-                          fontWeight: 600,
-                        }}
-                      >
-                        Debug Log
-                      </span>
-                      <PlusIcon style={{ transform: "rotate(90deg)" }} />
-                    </div>
-                  ) : (
-                    /* expanded state */
-                    <div
-                      style={{
-                        height: "150px",
-                        display: "flex",
-                        flexDirection: "column",
-                      }}
-                    >
-                      {/* header */}
-                      <div
-                        onClick={() => setLogPanelCollapsed(true)}
-                        style={{
-                          height: "28px",
-                          background: SURFACE.logCollapsed,
-                          cursor: "pointer",
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "space-between",
-                          padding: "0 10px",
-                          borderBottom: `1px solid ${BORDER.light}`,
-                        }}
-                        title="Click to hide debug log"
-                      >
-                        <span
-                          style={{
-                            fontSize: `${FONT.smallUI}px`,
-                            color: TEXT.muted,
-                            fontWeight: 600,
-                          }}
-                        >
-                          Debug Log
-                        </span>
-                        <Cross2Icon />
-                      </div>
-                      {/* content */}
-                      <div
-                        style={{
-                          height: "calc(100% - 28px)",
-                          overflow: "auto",
-                        }}
-                      >
-                        <LogPanel
-                          logData={logData}
-                          onClear={handleClearLog}
-                          title=""
-                          maxHeight="100%"
-                          autoScroll={true}
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
+                  title="Drag to resize sidebar"
+                />
+              </>
+            )}
 
-              {/* Sidebar / canvas drag handle */}
-              <div
-                className="pf-drag-h"
-                onPointerDown={sidebarDragDown}
-                style={{
-                  width: `${CHROME.dragHandleSize}px`,
-                  minWidth: `${CHROME.dragHandleSize}px`,
-                  height: `${mainHeight}px`,
-                  background: SURFACE.dragHandle,
-                  cursor: "ew-resize",
-                  flexShrink: 0,
-                  transition: "background 0.15s",
-                  zIndex: 1,
-                }}
-                title="Drag to resize sidebar"
-              />
-            </>
-          )}
+            {/* Sidebar toggle button */}
+            <button
+              onClick={() =>
+                setAppState((prev) => ({
+                  ...prev,
+                  sidebarVisible: !prev.sidebarVisible,
+                }))
+              }
+              title={appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"}
+              style={{
+                width:          `${CHROME.toggleBtnWidth}px`,
+                minWidth:       `${CHROME.toggleBtnWidth}px`,
+                height:         `${mainHeight}px`,
+                border:         "none",
+                borderRight:    `1px solid ${BORDER.light}`,
+                background:     SURFACE.toggle,
+                color:          TEXT.muted,
+                cursor:         "pointer",
+                flexShrink:     0,
+                display:        "flex",
+                alignItems:     "center",
+                justifyContent: "center",
+                padding:        0,
+                fontSize:       `${FONT.tinyUI}px`,
+                transition:     "background 0.15s, color 0.15s",
+              }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.background = COLOR.accentGlow;
+                e.currentTarget.style.color      = COLOR.accentText;
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.background = SURFACE.toggle;
+                e.currentTarget.style.color      = TEXT.muted;
+              }}
+            >
+              {appState.sidebarVisible ? "◀" : "▶"}
+            </button>
 
-          {/* Sidebar toggle */}
-          <button
-            onClick={() =>
-              setAppState((prev) => ({
-                ...prev,
-                sidebarVisible: !prev.sidebarVisible,
-              }))
-            }
-            title={appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"}
-            style={{
-              width: `${CHROME.toggleBtnWidth}px`,
-              minWidth: `${CHROME.toggleBtnWidth}px`,
-              height: `${mainHeight}px`,
-              border: "none",
-              borderRight: `1px solid ${BORDER.light}`,
-              background: SURFACE.toggle,
-              color: TEXT.muted,
-              cursor: "pointer",
-              flexShrink: 0,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: 0,
-              fontSize: `${FONT.tinyUI}px`,
-              transition: "background 0.15s, color 0.15s",
-            }}
-            onMouseEnter={(e) => {
-              const b = e.currentTarget;
-              b.style.background = COLOR.accentGlow;
-              b.style.color = COLOR.accentText;
-            }}
-            onMouseLeave={(e) => {
-              const b = e.currentTarget;
-              b.style.background = SURFACE.toggle;
-              b.style.color = TEXT.muted;
-            }}
-          >
-            {appState.sidebarVisible ? "◀" : "▶"}
-          </button>
-
-          {/* ReactFlow canvas */}
-          <div
-            style={{
-              flex: 1,
-              height: `${mainHeight}px`,
+            {/* ── ReactFlow canvas ─────────────────────────────── */}
+            <div style={{
+              flex:     1,
+              height:   `${mainHeight}px`,
               position: "relative",
               overflow: "hidden",
               minWidth: 0,
-            }}
-          >
-            <SendCommandContext.Provider value={sendCommand}>
+            }}>
               <ReactFlow
                 nodes={nodes}
                 edges={styledEdges}
@@ -1641,33 +1312,24 @@ export default function App({ model, dbg }: AppProps) {
                   style={{ width: 160, height: 100 }}
                 />
                 <Controls position="top-right" orientation="horizontal">
-                  <ControlButton
-                    onClick={toolbar.refresh}
-                    title="Refresh graph layout"
-                  >
+                  <ControlButton onClick={toolbar.refresh} title="Refresh graph layout">
                     <SymbolIcon />
                   </ControlButton>
                   <ControlButton onClick={toolbar.clear} title="Clear workflow">
                     <Cross1Icon />
                   </ControlButton>
-                  <ControlButton
-                    onClick={toolbar.group}
-                    title="Group selected nodes"
-                  >
+                  <ControlButton onClick={toolbar.group} title="Group selected nodes">
                     <GroupIcon />
                   </ControlButton>
-                  <ControlButton
-                    onClick={toolbar.convertCode}
-                    title="Convert to Python code"
-                  >
+                  <ControlButton onClick={toolbar.convertCode} title="Convert to Python code">
                     <CodeIcon />
                   </ControlButton>
                 </Controls>
               </ReactFlow>
-            </SendCommandContext.Provider>
+            </div>
           </div>
         </div>
-      </div>
+      </SendCommandContext.Provider>
     </UpdateDataContext.Provider>
   );
 }
