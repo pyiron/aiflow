@@ -20,14 +20,14 @@
   ## 🚀 Quick Start
 
   ```python
-  from pyiron_core import Workflow, as_node_function
+  from pyiron_core import Workflow, as_function_node
 
   # Define simple operations
-  @as_node_function
+  @as_function_node
   def add(a, b):
       return a + b
 
-  @as_node_function
+  @as_function_node
   def multiply(value, factor):
       return value * factor
 

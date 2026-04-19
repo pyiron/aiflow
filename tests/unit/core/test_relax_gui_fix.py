@@ -49,11 +49,11 @@
 #     - opt_mode: "Literal['volume', 'full']" (gets special dropdown UI)
 #     - store: "bool" (primitive type)
 #     """
-#     from core.node import as_node_function
+#     from core.node import as_function_node
 #     from core.graph import Graph
     
-#     # Convert Relax function to a node class using as_node_function
-#     RelaxNode = as_node_function(Relax)
+#     # Convert Relax function to a node class using as_function_node
+#     RelaxNode = as_function_node(Relax)
     
 #     # Create an instance of the node
 #     node = RelaxNode()

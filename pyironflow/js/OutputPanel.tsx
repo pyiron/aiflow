@@ -429,15 +429,20 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     };
   }, []);
 
-  // ── Protect all standard inputs from Jupyter's global key handler ─
-  // Jupyter enters "command mode" when focus is outside a cell and
-  // intercepts single-character keystrokes (b, dd, etc.) at the window
-  // level.  We register a capture-phase handler that runs first and
-  // calls stopImmediatePropagation for any event whose target is a
-  // standard HTML input so Jupyter never sees it.
+  // ── Protect standard inputs from Jupyter's global key handler ────
   useEffect(() => {
     const protectInputs = (e: KeyboardEvent) => {
       const target = e.target as Element | null;
+      if (!target) return;
+
+      // Check if this input is INSIDE a Monaco editor container.
+      // Monaco uses a hidden <textarea> as its keyboard input surface.
+      // We must NOT intercept those events — Monaco needs them for
+      // cursor movement, selection, typing, etc.
+      if (target.closest(".monaco-editor")) return;
+
+      // For all other standard inputs (our File/Node name fields),
+      // block Jupyter's command-mode handler from seeing the event.
       if (
         target instanceof HTMLInputElement    ||
         target instanceof HTMLTextAreaElement ||
@@ -446,9 +451,11 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         e.stopImmediatePropagation();
       }
     };
+
     window.addEventListener("keydown",  protectInputs, true);
     window.addEventListener("keypress", protectInputs, true);
     window.addEventListener("keyup",    protectInputs, true);
+
     return () => {
       window.removeEventListener("keydown",  protectInputs, true);
       window.removeEventListener("keypress", protectInputs, true);
@@ -463,6 +470,14 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     const keyHandler = (e: KeyboardEvent) => {
       if (!monacoHasFocusRef.current) return;
       const target = e.target as Element | null;
+      if (!target) return;
+
+      // Never intercept events originating from inside Monaco's own DOM.
+      // Monaco uses a hidden <textarea> as its keyboard surface — blocking
+      // its events would break cursor movement, selection, and typing.
+      if ((target as Element).closest?.(".monaco-editor")) return;
+
+      // Allow standard HTML inputs to receive their own keystrokes.
       if (
         target instanceof HTMLInputElement    ||
         target instanceof HTMLTextAreaElement ||
@@ -471,6 +486,8 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
       ) {
         return;
       }
+
+      // Block Jupyter's command-mode handler from seeing this event.
       e.stopImmediatePropagation();
     };
 
@@ -608,13 +625,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     setValidError(null);
   }, []);
 
-  const handleTextareaChange = useCallback(
-    (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-      setEditedCode(e.target.value);
-    },
-    [],
-  );
-
   const enterEditMode = useCallback(() => {
     const code = extractCodeFromMime(sourceMime || outputMime);
     setEditedCode(code);
@@ -723,6 +733,60 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     setViewTab("output");
     setRunOutputReady(false);
   }, [onClear]);
+
+// ── Monaco mount for NODE mode ────────────────────────────────────
+// Same keyboard handling as edit mode but also blurs Monaco on mount
+// so the File / Node name inputs can receive focus immediately.
+const handleNodeEditorMount: OnMount = useCallback((editor) => {
+  editorRef.current = editor;
+
+  setTimeout(() => {
+    monacoHasFocusRef.current = false;
+    try {
+      const domNode = editor.getDomNode();
+      if (domNode) (domNode as HTMLElement).blur();
+    } catch { /* ignore */ }
+  }, 0);
+
+  const keyHandler = (e: KeyboardEvent) => {
+    if (!monacoHasFocusRef.current) return;
+    const target = e.target as Element | null;
+    if (!target) return;
+
+    // Never intercept events from inside Monaco's own DOM
+    if ((target as Element).closest?.(".monaco-editor")) return;
+
+    if (
+      target instanceof HTMLInputElement    ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement   ||
+      (target instanceof HTMLElement && target.isContentEditable)
+    ) {
+      return;
+    }
+
+    e.stopImmediatePropagation();
+  };
+
+  window.addEventListener("keydown",  keyHandler, true);
+  window.addEventListener("keypress", keyHandler, true);
+  window.addEventListener("keyup",    keyHandler, true);
+
+  editor.onDidFocusEditorWidget(() => {
+    monacoHasFocusRef.current = true;
+  });
+
+  editor.onDidBlurEditorWidget(() => {
+    monacoHasFocusRef.current = false;
+  });
+
+  (editor as any)._cleanup = () => {
+    window.removeEventListener("keydown",  keyHandler, true);
+    window.removeEventListener("keypress", keyHandler, true);
+    window.removeEventListener("keyup",    keyHandler, true);
+    monacoHasFocusRef.current = false;
+  };
+}, []);
 
   // ── Derived ───────────────────────────────────────────────────────
   const btnDisabled       = sendCommand === null;
@@ -1150,42 +1214,27 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             )}
           </div>
         )}
+        
 
-        {/* NODE mode: plain <textarea>
-            Monaco is intentionally NOT rendered here.  When Monaco is
-            mounted in the same panel it auto-focuses on mount and then
-            reclaims focus after .blur(), making the File / Node name
-            inputs impossible to type in.  A plain textarea has no such
-            behaviour and coexists correctly with the metadata inputs. */}
-        {mode === "node" && (
-          <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
-            <textarea
-              value={editedCode}
-              onChange={handleTextareaChange}
-              spellCheck={false}
-              style={{
-                width:        "100%",
-                height:       "100%",
-                resize:       "none",
-                border:       "none",
-                outline:      "none",
-                padding:      "10px 12px",
-                fontSize:     "12px",
-                fontFamily:   "'JetBrains Mono','Fira Code',monospace",
-                background:   "#1e1e1e",
-                color:        "#d4d4d4",
-                boxSizing:    "border-box",
-                lineHeight:   "1.6",
-                tabSize:      4,
-                whiteSpace:   "pre",
-                overflowWrap: "normal",
-                overflowX:    "auto",
-                overflowY:    "auto",
-                display:      "block",
-              }}
-            />
-          </div>
-        )}
+        {/* NODE mode: Monaco editor WITH syntax highlighting.
+          The handleEditorMount handler manages focus correctly via
+          monacoHasFocusRef — Monaco is blurred immediately on mount
+          so the File / Node name inputs in the toolbar can receive focus.
+          The window-level protectInputs handler ensures Jupyter does not
+          intercept keystrokes directed at the metadata inputs. */}
+      {mode === "node" && (
+        <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
+          <Editor
+            height="100%"
+            defaultLanguage="python"
+            value={editedCode}
+            onChange={handleCodeChange}
+            onMount={handleNodeEditorMount}
+            theme="vs-dark"
+            options={monacoOptions}
+          />
+        </div>
+      )}
 
         {/* EDIT mode: Monaco editor */}
         {mode === "edit" && (

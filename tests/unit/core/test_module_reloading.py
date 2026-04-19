@@ -10,9 +10,9 @@ from core import Graph, Node, get_node_from_path
 
 # Create a temporary test module
 TEST_MODULE_CODE = """
-from core import as_node_function
+from core import as_function_node
 
-@as_node_function("result")
+@as_function_node("result")
 def TestNode(x: int, y: int = 0):
     '''A simple test node.'''
     result = x + y

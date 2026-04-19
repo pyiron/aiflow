@@ -17,7 +17,7 @@ import tempfile
 import pytest
 
 from core.graph import Graph
-from core.node import as_node_function, Port, NotData
+from core.node import as_function_node, Port, NotData
 from core.edge import Edge
 
 
@@ -30,12 +30,12 @@ def make_simple_nodes():
     - ``tgt``: adds two inputs ``a`` and ``b`` and produces an output ``sum``.
     Returns the pair (src_node, tgt_node).
     """
-    @as_node_function(output_label=["value"])
+    @as_function_node(output_label=["value"])
     def source():
         """Return a constant integer."""
         return 5
 
-    @as_node_function(output_label=["sum"])
+    @as_function_node(output_label=["sum"])
     def target(a, b):
         """Add two numbers."""
         return a + b
@@ -118,10 +118,10 @@ def test_delete_edge_resets_to_explicit_default():
     2. Set ready=True (because the default is a valid, non-None value)
     3. Set connected=False (because it's no longer connected to an edge)
     """
-    from core.node import as_node_function
+    from core.node import as_function_node
     
     # Create a node with an input that has an explicit default value
-    @as_node_function(output_label=["sum"])
+    @as_function_node(output_label=["sum"])
     def add_with_default(a=10, b=20):
         """Add two numbers with defaults."""
         return a + b
@@ -137,7 +137,7 @@ def test_delete_edge_resets_to_explicit_default():
     assert tgt_node.inputs["b"].ready  # Ready because it has a default
     
     # Create a source node and connect it to the target
-    @as_node_function(output_label=["value"])
+    @as_function_node(output_label=["value"])
     def source():
         return 5
     

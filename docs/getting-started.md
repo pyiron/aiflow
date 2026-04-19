@@ -63,10 +63,10 @@ pip install -e ./pyironflow
   Verify your installation by running a simple test:
 
   ```python
-  from pyiron_core import Workflow, as_node_function
+  from pyiron_core import Workflow, as_function_node
 
   # Create a simple workflow
-  @as_node_function("output")
+  @as_function_node("output")
   def simple_calculation(x):
       return x * 2
 
@@ -182,14 +182,14 @@ aiflow/
 Let's create a simple workflow to get familiar with the system:
 
 ```python
-from pyiron_core import Workflow, as_node_function
+from pyiron_core import Workflow, as_function_node
 
 # 1. Define simple operations as nodes with explicit output labels
-@as_node_function("result")
+@as_function_node("result")
 def add_numbers(a, b):
     return a + b
 
-@as_node_function("result")
+@as_function_node("result")
 def multiply_result(a, factor):
     return a * factor
 

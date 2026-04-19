@@ -50,18 +50,18 @@ Add operations to your workflow by assigning nodes as attributes:
 from pyiron_nodes.math import Add
 workflow.addition = Add(x=10, y=5)
 
-# Using custom node classes with @as_node_function
-from pyiron_core import as_node_function
+# Using custom node classes with @as_function_node
+from pyiron_core import as_function_node
 
 # Option 1: Explicitly specify output label
-@as_node_function("result")
+@as_function_node("result")
 def my_calculation(a, b):
     return a * b + a / b
 
 workflow.compute = my_calculation(a=10, b=2)
 
 # Option 2: Return a named variable (output label inferred)
-@as_node_function
+@as_function_node
 def my_calculation2(a, b):
     result = a * b + a / b
     return result
@@ -70,7 +70,7 @@ workflow.compute2 = my_calculation2(a=10, b=2)
 ```
 
 !!! warning
-    When using `@as_node_function` without an explicit output label, the return statement must return a named variable (not an expression). Expressions like `return a * b` cannot be automatically converted to a valid Python identifier for the output port name.
+    When using `@as_function_node` without an explicit output label, the return statement must return a named variable (not an expression). Expressions like `return a * b` cannot be automatically converted to a valid Python identifier for the output port name.
 
 When you assign a node to a workflow attribute, it:
 1. Adds the node to the workflow
@@ -117,23 +117,23 @@ All outputs are available through the `outputs` attribute of each node.
 Let's create a workflow that processes a list of numbers:
 
 ```python
-from pyiron_core import Workflow, as_node_function
+from pyiron_core import Workflow, as_function_node
 import numpy as np
 
 # Define operations with explicit output labels
-@as_node_function("data")
+@as_function_node("data")
 def generate_data(n):
     return np.random.randn(n)
 
-@as_node_function("mean")
+@as_function_node("mean")
 def calculate_mean(data):
     return float(np.mean(data))
 
-@as_node_function("std")
+@as_function_node("std")
 def calculate_std(data):
     return float(np.std(data))
 
-@as_node_function("normalized")
+@as_function_node("normalized")
 def normalize_data(data, mean, std):
     return (data - mean) / std
 
@@ -167,9 +167,9 @@ Execute independent operations in parallel:
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
-from pyiron_core import Workflow, as_node_function
+from pyiron_core import Workflow, as_function_node
 
-@as_node_function("result")
+@as_function_node("result")
 def process_task(task_id, delay=1):
     import time
     time.sleep(delay)
@@ -319,9 +319,9 @@ You've learned the basics! Now explore:
 ### Conditional Operations
 
 ```python
-from pyiron_core import as_node_function
+from pyiron_core import as_function_node
 
-@as_node_function("output")
+@as_function_node("output")
 def conditional_output(condition, if_true, if_false):
     if condition:
         return if_true
@@ -338,7 +338,7 @@ workflow.condition_check = conditional_output(
 ### Processing Lists
 
 ```python
-@as_node_function("results")
+@as_function_node("results")
 def process_all_items(items):
     results = []
     for item in items:
@@ -354,7 +354,7 @@ workflow.batch_process = process_all_items(
 ### Error Handling
 
 ```python
-@as_node_function("result_error")  # Returns tuple (result, error)
+@as_function_node("result_error")  # Returns tuple (result, error)
 def safe_compute(data):
     try:
         result = computation(data)

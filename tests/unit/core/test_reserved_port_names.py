@@ -3,18 +3,18 @@ Test that reserved port names are detected and reported with clear error message
 """
 
 import pytest
-from pyiron_core.src.core.node import as_node_function, as_inp_dataclass_node, as_out_dataclass_node
+from pyiron_core.src.core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
 from dataclasses import dataclass
 
 
 class TestReservedPortNames:
     """Test that reserved keywords like 'label' and 'name' are caught early."""
 
-    def test_as_node_function_with_reserved_label(self):
+    def test_as_function_node_with_reserved_label(self):
         """Test that using 'label' as a parameter raises a clear error when instantiated."""
         
         # The decorator itself doesn't raise an error, but instantiation does
-        @as_node_function
+        @as_function_node
         def report(label: str, value: float):
             """Print a labelled result."""
             result_msg = f"  [report] {label}: {value:.4f}"
@@ -29,11 +29,11 @@ class TestReservedPortNames:
         assert "Reserved port names are: label, name" in error_msg
         assert "Please rename the parameter in your function 'report'" in error_msg
 
-    def test_as_node_function_with_reserved_name(self):
+    def test_as_function_node_with_reserved_name(self):
         """Test that using 'name' as a parameter raises a clear error when instantiated."""
         
         # The decorator itself doesn't raise an error, but instantiation does
-        @as_node_function("result")  # Must specify output since it returns data * 2
+        @as_function_node("result")  # Must specify output since it returns data * 2
         def process(name: str, data: int):
             """Process with a name parameter."""
             return data * 2
@@ -81,7 +81,7 @@ class TestReservedPortNames:
 
     def test_normal_function_works(self):
         """Test that normal functions without reserved names still work."""
-        @as_node_function
+        @as_function_node
         def add(a: float, b: float):
             result = a + b
             return result

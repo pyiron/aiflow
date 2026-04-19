@@ -3,46 +3,46 @@
 import pickle
 import pytest
 
-from core import as_node_function, Workflow
+from core import as_function_node, Workflow
 
 
 # Module-level functions for pickle tests (must be importable)
-@as_node_function(output_label="result")
+@as_function_node(output_label="result")
 def _test_add(a: float, b: float) -> float:
     """Add two numbers."""
     result = a + b
     return result
 
 
-@as_node_function(output_label="result")
+@as_function_node(output_label="result")
 def _test_multiply(x: float, y: float = 2.0) -> float:
     """Multiply numbers."""
     result = x * y
     return result
 
 
-@as_node_function(output_label="result")
+@as_function_node(output_label="result")
 def _test_square(x: float) -> float:
     """Square a number."""
     result = x ** 2
     return result
 
 
-@as_node_function(output_label="sum_val")
+@as_function_node(output_label="sum_val")
 def _test_add_two(a: float, b: float) -> float:
     """Add two numbers."""
     sum_val = a + b
     return sum_val
 
 
-@as_node_function(output_label="value")
+@as_function_node(output_label="value")
 def _test_identity(x: float) -> float:
     """Identity function."""
     value = x
     return value
 
 
-@as_node_function(output_label=['sum', 'product'])
+@as_function_node(output_label=['sum', 'product'])
 def _test_calculate(a: float, b: float):
     """Calculate sum and product."""
     return a + b, a * b

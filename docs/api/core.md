@@ -104,11 +104,11 @@ Decorator to convert a dataclass into a node with output ports.
 ### as_inp_dataclass_node
 Decorator to convert a dataclass into a node with input ports.
 
-### as_node_function
+### as_function_node
 Decorator to convert a function into a node.
 
 ### as_function_node
-Alias for `as_node_function`.
+Alias for `as_function_node`.
 
 ### get_node_from_path
 Retrieve a node from a path string.

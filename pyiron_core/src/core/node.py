@@ -8,7 +8,7 @@ Public API
     Node                    Base graph node
     GroupNode               Node wrapping an executable subgraph
     FunctionNode            Node that wraps a plain Python function
-    as_node_function        Decorator: function  → FunctionNode class
+    as_function_node        Decorator: function  → FunctionNode class
     as_inp_dataclass_node   Decorator: dataclass → input  Node class
     as_out_dataclass_node   Decorator: dataclass → output Node class
     as_macro_node           Placeholder passthrough decorator
@@ -33,7 +33,7 @@ __all__ = [
     "Node",
     "GroupNode",
     "FunctionNode",
-    "as_node_function",
+    "as_function_node",
     "as_inp_dataclass_node",
     "as_out_dataclass_node",
     "as_macro_node",
@@ -94,7 +94,7 @@ def get_node_from_path(
             _log_error(log, f"Error loading module from {import_path}: {exc}")
             return None
         node = module()
-        return as_node_function(node.outputs.keys())(node._func)()
+        return as_function_node(node.outputs.keys())(node._func)()
 
     # ── Case 2: dotted path or plain module name ──────────────────────────
     module_path, _, attr_name = import_path.rpartition(".")
@@ -681,7 +681,7 @@ def _reconstruct_function_node(
     args: list,
     kwargs: dict,
 ) -> "Node":
-    """Reconstruct a :func:`as_node_function`-produced node during unpickling."""
+    """Reconstruct a :func:`as_function_node`-produced node during unpickling."""
     node = get_node_from_path(f"{module_name}.{func_name}")
     if label is not None:
         node.label = label
@@ -697,20 +697,20 @@ def _reconstruct_function_node(
 
 
 # ---------------------------------------------------------------------------
-# as_node_function
+# as_function_node
 # ---------------------------------------------------------------------------
 
 
-def as_node_function(output_label=None):
+def as_function_node(output_label=None):
     """Decorator that converts a function into a :class:`FunctionNode` class.
 
     Can be used with or without arguments::
 
-        @as_node_function
+        @as_function_node
         def add(a: int, b: int):
             return result          # output port name inferred as 'result'
 
-        @as_node_function("out")
+        @as_function_node("out")
         def multiply(a: int, b: int):
             return a * b
 

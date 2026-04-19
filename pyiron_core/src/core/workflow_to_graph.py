@@ -136,9 +136,9 @@ def _build_namespace(
     force_module_reload: bool | None,
     workflow_source: str = "",
 ) -> dict:
-    """Build exec namespace with source-aware exec-safe as_node_function."""
+    """Build exec namespace with source-aware exec-safe as_function_node."""
 
-    exec_safe_anf = _make_exec_safe_as_node_function(workflow_source)
+    exec_safe_anf = _make_exec_safe_as_function_node(workflow_source)
 
     _builtins_dict: dict = (
         dict(__builtins__) if isinstance(__builtins__, dict) else vars(__builtins__)
@@ -147,10 +147,10 @@ def _build_namespace(
 
     def _patched_import(name, globals=None, locals=None, fromlist=(), level=0):
         module = _real_import(name, globals, locals, fromlist, level)
-        if name == "core" and fromlist and "as_node_function" in fromlist:
-            return _ModuleProxy(module, {"as_node_function": exec_safe_anf})
+        if name == "core" and fromlist and "as_function_node" in fromlist:
+            return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
         if name == "core" and not fromlist:
-            return _ModuleProxy(module, {"as_node_function": exec_safe_anf})
+            return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
         return module
 
     ns: dict = {
@@ -158,7 +158,7 @@ def _build_namespace(
             **_builtins_dict,
             "__import__": _patched_import,
         },
-        "as_node_function": exec_safe_anf,
+        "as_function_node": exec_safe_anf,
     }
 
     def _safe_from_import(module_name: str, *names: str) -> None:
@@ -168,7 +168,7 @@ def _build_namespace(
             else:
                 mod = importlib.import_module(module_name)
             for name in names:
-                if name == "as_node_function":
+                if name == "as_function_node":
                     continue  # never overwrite exec-safe version
                 obj = getattr(mod, name, None)
                 if obj is not None:
@@ -222,7 +222,7 @@ class _ModuleProxy:
     """
     Thin wrapper around a real module that overrides specific attributes.
 
-    Used so that ``from core import as_node_function`` returns the
+    Used so that ``from core import as_function_node`` returns the
     exec-safe version without modifying the real ``core`` module.
     """
 
@@ -245,13 +245,13 @@ class _ModuleProxy:
 
 
 # ---------------------------------------------------------------------------
-# Exec-safe @as_node_function
+# Exec-safe @as_function_node
 # ---------------------------------------------------------------------------
 
 
-def _make_exec_safe_as_node_function(workflow_source: str = ""):
+def _make_exec_safe_as_function_node(workflow_source: str = ""):
     """
-    Return a version of @as_node_function that infers output labels by
+    Return a version of @as_function_node that infers output labels by
     parsing the original workflow source string rather than calling
     inspect.getsource (which always fails for exec'd functions).
     """
@@ -272,7 +272,7 @@ def _make_exec_safe_as_node_function(workflow_source: str = ""):
         except SyntaxError:
             pass
 
-    def as_node_function_exec_safe(output_label=None):
+    def as_function_node_exec_safe(output_label=None):
 
         def actual_decorator(func):
             final_output: list[str]
@@ -361,7 +361,7 @@ def _make_exec_safe_as_node_function(workflow_source: str = ""):
 
         return actual_decorator
 
-    return as_node_function_exec_safe
+    return as_function_node_exec_safe
 
 
 def _infer_labels_from_funcdef(

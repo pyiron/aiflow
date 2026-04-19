@@ -13,15 +13,15 @@
 
 # try:
 #     from core import Graph, GroupNode, Node
-#     from core.node import as_node_function
+#     from core.node import as_function_node
 #     from pyironflow.gui_utilities import _nodes_to_gui
     
-#     @as_node_function("c")
+#     @as_function_node("c")
 #     def add(a: int, b: int = 0) -> int:
 #         """Add two numbers"""
 #         return a + b
     
-#     @as_node_function("c")
+#     @as_function_node("c")
 #     def multiply(a: int, b: int = 1) -> int:
 #         """Multiply two numbers"""
 #         return a * b

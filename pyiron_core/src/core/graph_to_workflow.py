@@ -36,10 +36,10 @@ GroupNodes can be represented in two styles, controlled by the
 Local node support
 ------------------
 Nodes whose ``_module_path`` points to ``__main__`` or another non-importable
-module can be inlined as ``@as_node_function`` definitions when
+module can be inlined as ``@as_function_node`` definitions when
 ``inline_local_nodes=True``::
 
-    @as_node_function
+    @as_function_node
     def add(a: float, b: float):
         result = a + b
         return result
@@ -87,7 +87,7 @@ def _is_local_node(node: Node) -> bool:
     (e.g. ``__main__``, a Jupyter notebook cell, or has no module path).
 
     Such nodes cannot be reconstructed via ``from module import Name``
-    and must be inlined as ``@as_node_function`` source code.
+    and must be inlined as ``@as_function_node`` source code.
     """
     module_path = getattr(node, "_module_path", None)
     if not module_path:
@@ -107,7 +107,7 @@ def _get_node_source(node: Node) -> Optional[str]:
     """
     Return the source code of the function wrapped by *node*, or None.
 
-    Works for nodes created with ``@as_node_function`` which store the
+    Works for nodes created with ``@as_function_node`` which store the
     original function in ``_original_func`` and its source in ``_source``.
     """
     # Prefer the pre-captured source (handles notebooks correctly)
@@ -200,7 +200,7 @@ def _collect_local_node_sources(
 
     Returns
     -------
-    dict mapping function/class name → ``@as_node_function`` source string.
+    dict mapping function/class name → ``@as_function_node`` source string.
     Keys are ordered by first appearance in topological order.
     """
     seen: Dict[str, str] = {}  # class_name → source
@@ -216,13 +216,13 @@ def _collect_local_node_sources(
             # Cannot recover source — emit a placeholder comment
             seen[class_name] = (
                 f"# WARNING: could not recover source for '{class_name}'\n"
-                f"# Re-define it manually with @as_node_function"
+                f"# Re-define it manually with @as_function_node"
             )
         else:
-            # Ensure the @as_node_function decorator is present
+            # Ensure the @as_function_node decorator is present
             stripped = src.strip()
-            if not stripped.startswith("@as_node_function"):
-                src = "@as_node_function\n" + stripped
+            if not stripped.startswith("@as_function_node"):
+                src = "@as_function_node\n" + stripped
             seen[class_name] = src
 
     return seen
@@ -597,7 +597,7 @@ def graph_to_workflow_code(
         lines.append("from core.groups import group_node")
 
     if local_sources:
-        lines.append("from core import as_node_function")
+        lines.append("from core import as_function_node")
 
     lines.append("")
 

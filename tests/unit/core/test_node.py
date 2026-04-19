@@ -1,5 +1,5 @@
 import unittest
-from core import Node, GroupNode, as_node_function, FunctionNode
+from core import Node, GroupNode, as_function_node, FunctionNode
 from core import Graph
 
 
@@ -7,7 +7,7 @@ class TestFunctionNode(unittest.TestCase):
     def test_single_output_inference(self):
         """Test automatic output port naming from simple return statement"""
 
-        @as_node_function
+        @as_function_node
         def square(x: float) -> float:
             result = x * x
             return result
@@ -25,7 +25,7 @@ class TestFunctionNode(unittest.TestCase):
     def test_multi_output_inference(self):
         """Test automatic output port naming from tuple return"""
 
-        @as_node_function
+        @as_function_node
         def calculate(a: int, b: int):
             sum_val = a + b
             prod = a * b
@@ -44,7 +44,7 @@ class TestFunctionNode(unittest.TestCase):
     def test_explicit_output_labels(self):
         """Test explicit output labeling for complex return statements"""
 
-        @as_node_function(output_label=["sum", "product"])
+        @as_function_node(output_label=["sum", "product"])
         def calc(a, b):
             return a + b, a * b  # Expression-based return requires explicit labels
 
@@ -68,7 +68,7 @@ def dynamic(x):
         exec(func_str, namespace)
         DynamicFunc = namespace["dynamic"]
 
-        DynamicNode = as_node_function(output_label=["square", "cube"])(DynamicFunc)
+        DynamicNode = as_function_node(output_label=["square", "cube"])(DynamicFunc)
         node = DynamicNode()
 
         self.assertIn("x", node.inputs)
@@ -84,14 +84,14 @@ def dynamic(x):
         """Test proper error when output labels cannot be inferred"""
         with self.assertRaises(ValueError):
 
-            @as_node_function
+            @as_function_node
             def invalid(a, b):
                 return a + b  # Cannot infer output name from expression
 
     def test_graph_integration(self):
         """Test FunctionNode within a graph execution"""
 
-        @as_node_function
+        @as_function_node
         def square(x):
             squared = x * x
             return squared
@@ -101,7 +101,7 @@ def dynamic(x):
         graph.add_node(square_node)
 
         # Create input node
-        @as_node_function
+        @as_function_node
         def input_node():
             value = 3
             return value
@@ -123,12 +123,12 @@ def dynamic(x):
         # Test that expression return without output_label raises error
         with self.assertRaises(ValueError):
 
-            @as_node_function
+            @as_function_node
             def add(a: int, b: int = 5) -> int:
                 return a + b
 
         # Test with explicit output label
-        @as_node_function(output_label="sum")
+        @as_function_node(output_label="sum")
         def add_with_label(a: int, b: int = 5) -> int:
             return a + b
 
@@ -143,7 +143,7 @@ def dynamic(x):
         node = Node("test")
         self.assertIsNone(node.parent)
 
-        @as_node_function(output_label="out")
+        @as_function_node(output_label="out")
         def func():
             return 42
 
@@ -232,7 +232,7 @@ def dynamic(x):
     def test_optional_literal_type_handling(self):
         """Test handling of Optional[Literal] type annotations."""
 
-        @as_node_function
+        @as_function_node
         def dummy(
             crystalstructure: "Optional[Literal['fcc', 'bcc', 'hcp', 'diamond', 'rocksalt']]",
         ):

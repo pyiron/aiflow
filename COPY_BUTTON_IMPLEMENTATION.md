@@ -212,7 +212,7 @@ elif command == "regenerate_code_with_options":
      - **decorator**: Uses `@group_node` decorator (default, cleaner)
      - **list**: Uses list assignment notation (e.g., `wf.prep = [wf.load, wf.clean]`)
    - Toggle **inline local** checkbox:
-     - **checked**: Includes local node definitions as `@as_node_function` (default)
+     - **checked**: Includes local node definitions as `@as_function_node` (default)
      - **unchecked**: Omits local node definitions (imports won't work)
    - The code automatically regenerates with the new options
 
@@ -326,9 +326,9 @@ Potential improvements:
 ```python
 from ... import Workflow
 from core.nodes.groups import group_node
-from core import as_node_function
+from core import as_function_node
 
-@as_node_function
+@as_function_node
 def [...](...):
     ...
 

@@ -328,7 +328,7 @@ scancel <jobid>
   ```bash
   # 1. Create your workflow script
   cat > my_simulation.py <<'EOF'
-  from pyiron_core import Workflow, as_node_function
+  from pyiron_core import Workflow, as_function_node
   # Your workflow code here
   EOF
 
