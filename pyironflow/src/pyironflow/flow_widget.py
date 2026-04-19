@@ -665,9 +665,9 @@ class PyironFlowWidget:
 
             elif command == "editModuleFile":
                 self._cmd_edit_module_file(payload)
-                
+
             elif command == "deleteNodeFromFile":
-                self._cmd_delete_node_from_file(payload)                
+                self._cmd_delete_node_from_file(payload)
 
             elif command == "createNodeDirectory":
                 self._cmd_create_node_directory(payload)
@@ -1821,17 +1821,8 @@ class PyironFlowWidget:
     # -----------------------------------------------------------------------
 
     def add_node(self, node_path: str, label: str):
-        """
-        Load and add a node to the graph.
-
-        Tries three strategies in order:
-        1. get_node_from_path (standard import)
-        2. Look up the module in sys.modules (handles freshly hot-reloaded
-           modules that importlib.import_module cannot find yet)
-        3. importlib.import_module with the module portion of node_path
-        """
         debug = getattr(self.main_widget, "debug", False)
-        node = None
+        node  = None
 
         if ":" in node_path:
             node_path, label = node_path.split(":", 1)
@@ -1871,8 +1862,9 @@ class PyironFlowWidget:
         if node is None:
             try:
                 import importlib
-
-                force = getattr(self.graph, "force_module_reload", False) or False
+                force = (
+                    getattr(self.graph, "force_module_reload", False) or False
+                )
                 module_name, _, func_name = node_path.rpartition(".")
                 if force and module_name in sys.modules:
                     module = importlib.reload(sys.modules[module_name])
@@ -1882,8 +1874,14 @@ class PyironFlowWidget:
                     module, func_name.capitalize(), None
                 )
                 if candidate is None:
-                    raise ImportError(f"'{func_name}' not found in '{module_name}'")
-                node = candidate() if isinstance(candidate, type) else candidate
+                    raise ImportError(
+                        f"'{func_name}' not found in '{module_name}'"
+                    )
+                node = (
+                    candidate()
+                    if isinstance(candidate, type)
+                    else candidate
+                )
             except Exception as e:
                 self._add_log_entry(
                     "error",
@@ -1891,6 +1889,116 @@ class PyironFlowWidget:
                 )
                 return
 
+        if node is None:
+            self._add_log_entry(
+                "error", f"add_node: could not load '{node_path}'"
+            )
+            return
+
+        # ── Handle WorkflowGroup (@group_node decorated functions) ───────────
+        #
+        # WorkflowGroup is NOT a Node — it is a container produced by calling
+        # a @group_node decorated factory. It holds:
+        #   - _graph       : the internal Graph with child nodes and edges
+        #   - inputs       : GroupPortRegistry  (alias → Port)
+        #   - outputs      : GroupPortRegistry  (alias → Port)
+        #   - node_labels  : list[str] of child node labels
+        #
+        # Conversion strategy:
+        #   1. Add all child nodes from WorkflowGroup._graph to self.graph
+        #   2. Call self.graph.group_nodes() to create a proper GroupNode
+        #      with correct boundary metadata (_input_boundaries etc.)
+        #   3. Rename the GroupNode to the requested label
+        #
+        # The boundary ports are derived from the child node ports that
+        # WorkflowGroup.inputs/outputs aliases point to — graph.group_nodes()
+        # auto-exposes unconnected input ports and the last node's outputs.
+        try:
+            from core.groups import WorkflowGroup
+            is_wg = isinstance(node, WorkflowGroup)
+        except ImportError:
+            is_wg = False
+
+        if is_wg:
+            try:
+                wg = node
+                wg_graph = wg._graph
+
+                self._add_log_entry(
+                    "info",
+                    f"add_node: WorkflowGroup '{label}' — "
+                    f"child nodes: {list(wg_graph.nodes.keys())}, "
+                    f"input aliases: {list(wg.inputs._aliases.keys())}, "
+                    f"output aliases: {list(wg.outputs._aliases.keys())}",
+                )
+
+                # ── Step 1: add child nodes to self.graph ────────────────────
+                child_labels: list[str] = []
+                for child_label, child_node in wg_graph.nodes.items():
+                    # Avoid label collision — append suffix if needed
+                    unique_label = child_label
+                    counter = 1
+                    while unique_label in self.graph.nodes:
+                        unique_label = f"{child_label}_{counter}"
+                        counter += 1
+                    child_node.label = unique_label
+                    child_node._graph = self.graph
+                    child_node.parent = None
+                    self.graph.nodes[unique_label] = child_node
+                    child_labels.append(unique_label)
+
+                # ── Step 2: add internal edges to self.graph ─────────────────
+                # Remap edge endpoints if any labels were changed
+                label_map = {
+                    orig: new
+                    for orig, new in zip(
+                        list(wg_graph.nodes.keys()), child_labels
+                    )
+                }
+                for edge in wg_graph.edges:
+                    from core import Edge as _Edge
+                    new_edge = _Edge(
+                        source=label_map.get(edge.source, edge.source),
+                        sourceHandle=edge.sourceHandle,
+                        target=label_map.get(edge.target, edge.target),
+                        targetHandle=edge.targetHandle,
+                    )
+                    try:
+                        self.graph.edges.append(new_edge)
+                    except Exception:
+                        pass  # duplicate edges are harmless
+
+                # ── Step 3: call group_nodes() to create a proper GroupNode ──
+                # Use the requested label as the group name
+                group_name = label
+                counter = 1
+                while group_name in self.graph.nodes:
+                    group_name = f"{label}_{counter}"
+                    counter += 1
+
+                group_node_obj = self.graph.group_nodes(
+                    child_labels,
+                    group_name=group_name,
+                )
+
+                self._add_log_entry(
+                    "info",
+                    f"add_node: GroupNode '{group_name}' created — "
+                    f"inputs: {list(group_node_obj.inputs.ports.keys())}, "
+                    f"outputs: {list(group_node_obj.outputs.ports.keys())}",
+                )
+                self.update_gui()
+                return
+
+            except Exception as e:
+                self._add_log_entry(
+                    "error",
+                    f"add_node: WorkflowGroup conversion failed: {e}",
+                )
+                self._add_log_entry("error", traceback.format_exc()[:600])
+                return
+
+        # ── Standard Node ─────────────────────────────────────────────────────
         try:
             node.label = label
             self.graph.add_node(node)

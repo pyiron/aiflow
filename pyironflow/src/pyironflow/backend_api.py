@@ -567,6 +567,7 @@ def list_module_functions(
         "as_macro_node",
         "as_inp_dataclass_node",
         "as_out_dataclass_node",
+        "group_node",
     )
     
     # Try to parse the file

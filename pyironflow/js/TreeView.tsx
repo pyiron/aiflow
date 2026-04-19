@@ -758,7 +758,11 @@ export default function TreeView({
 
                         {/* Function icon */}
                         <span className="tree-icon">
-                          {func.nodeType === "class" ? "📦" : "🔧"}
+                          {func.decorator === "group_node"
+                            ? "🧩"
+                            : func.nodeType === "class"
+                            ? "📦"
+                            : "🔧"}
                         </span>
 
                         {/* Function name */}
