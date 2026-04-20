@@ -9,6 +9,7 @@ import React, {
 } from "react";
 import {
   ReactFlow,
+  ReactFlowProvider,
   Controls,
   ControlButton,
   MiniMap,
@@ -22,6 +23,7 @@ import {
   OnNodesChange,
   OnEdgesChange,
   OnConnect,
+  useReactFlow,
 } from "@xyflow/react";
 import {
   SymbolIcon,
@@ -135,17 +137,24 @@ class NodeErrorBoundary extends React.Component<
 function SafeCustomNode(props: Record<string, unknown>) {
   const [nodeError, setNodeError] = React.useState<string | null>(null);
   const data = props.data as Record<string, unknown> | undefined;
-
   if (nodeError) {
     return (
       <div style={ERROR_CARD_STYLE}>
         <div style={{ fontWeight: 600, marginBottom: "4px" }}>
           ⚠ Node render error
         </div>
-        <div style={{ color: COLOR.gray500, marginBottom: "4px", fontSize: "10px" }}>
+        <div style={{
+          color:        COLOR.gray500,
+          marginBottom: "4px",
+          fontSize:     "10px",
+        }}>
           {String(data?.label ?? props.id ?? "")}
         </div>
-        <div style={{ wordBreak: "break-all", marginBottom: "6px", fontSize: "10px" }}>
+        <div style={{
+          wordBreak:    "break-all",
+          marginBottom: "6px",
+          fontSize:     "10px",
+        }}>
           {nodeError}
         </div>
         <button
@@ -202,6 +211,7 @@ const CMD = {
   CLEAR_AI:           "clearAI",
   AI_SEND:            "ai_send",
   UPDATE_SETTINGS:    "updateSettings",
+  DROP_NODE:          "dropNode",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -213,23 +223,19 @@ function normaliseNodes(nodes: Node[]): Node[] {
       .filter((n) => n.parentId)
       .map((n) => n.parentId as string),
   );
-
   return (nodes ?? []).map((n) => {
     const isGroup = groupIds.has(n.id);
     const sw = (n.style as Record<string, unknown>)?.width;
     const sh = (n.style as Record<string, unknown>)?.height;
-
     const width =
       typeof n.width === "number" ? n.width
-      : typeof sw === "number"    ? sw
+      : typeof sw    === "number" ? sw
       : 280;
-
     const height = isGroup
       ? 0
       : typeof n.height === "number" ? n.height
-        : typeof sh === "number"     ? sh
+        : typeof sh      === "number" ? sh
         : 100;
-
     return {
       ...n,
       position: n.position ?? { x: 0, y: 0 },
@@ -258,7 +264,6 @@ function useSidebarDrag(
 ): [number, React.PointerEventHandler<HTMLDivElement>] {
   const [width, setWidth] = useState(initial);
   const ref = useRef({ startX: 0, startW: 0 });
-
   const onPointerDown: React.PointerEventHandler<HTMLDivElement> = useCallback(
     (e) => {
       e.preventDefault();
@@ -298,7 +303,6 @@ function usePanelDrag(
 ): [number, React.PointerEventHandler<HTMLDivElement>] {
   const [height, setHeight] = useState(initial);
   const ref = useRef({ startY: 0, startH: 0 });
-
   const onPointerDown: React.PointerEventHandler<HTMLDivElement> = useCallback(
     (e) => {
       e.preventDefault();
@@ -330,6 +334,140 @@ function usePanelDrag(
 }
 
 // ---------------------------------------------------------------------------
+// CanvasDropZone
+// A child component that has access to useReactFlow() for accurate
+// screen → flow coordinate conversion.
+// ---------------------------------------------------------------------------
+
+interface CanvasDropZoneProps {
+  mainHeight:  number;
+  isDragOver:  boolean;
+  onDragOver:  React.DragEventHandler<HTMLDivElement>;
+  onDragEnter: React.DragEventHandler<HTMLDivElement>;
+  onDragLeave: React.DragEventHandler<HTMLDivElement>;
+  onNodeDrop:  (importPath: string, name: string, x: number, y: number) => void;
+  setIsDragOver: (v: boolean) => void;
+  dbg:         PersistentDebugLog;
+  children:    React.ReactNode;
+}
+
+function CanvasDropZone({
+  mainHeight,
+  isDragOver,
+  onDragOver,
+  onDragEnter,
+  onDragLeave,
+  onNodeDrop,
+  setIsDragOver,
+  dbg,
+  children,
+}: CanvasDropZoneProps) {
+  // useReactFlow() is available here because this component is rendered
+  // inside <ReactFlowProvider> (via the <ReactFlow> ancestor).
+  const { screenToFlowPosition } = useReactFlow();
+
+  const handleDrop = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDragOver(false);
+
+      const raw = e.dataTransfer.getData("application/pyironflow-node");
+      if (!raw) {
+        dbg.log("warn", "Canvas drop: no pyironflow-node data");
+        return;
+      }
+
+      let nodeData: { import_path: string; name: string; decorator?: string };
+      try {
+        nodeData = JSON.parse(raw);
+      } catch {
+        dbg.log("error", `Canvas drop: bad JSON: ${raw}`);
+        return;
+      }
+
+      if (!nodeData.import_path || !nodeData.name) {
+        dbg.log("warn", "Canvas drop: missing import_path or name");
+        return;
+      }
+
+      // Convert screen coordinates → ReactFlow canvas coordinates.
+      // screenToFlowPosition correctly accounts for current pan and zoom.
+      const flowPos = screenToFlowPosition({
+        x: e.clientX,
+        y: e.clientY,
+      });
+
+      dbg.log(
+        "info",
+        `Drop: ${nodeData.name} ` +
+        `screen=(${Math.round(e.clientX)},${Math.round(e.clientY)}) ` +
+        `flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
+      );
+
+      onNodeDrop(
+        nodeData.import_path,
+        nodeData.name,
+        flowPos.x,
+        flowPos.y,
+      );
+    },
+    [screenToFlowPosition, onNodeDrop, setIsDragOver, dbg],
+  );
+
+  return (
+    <div
+      style={{
+        flex:          1,
+        height:        `${mainHeight}px`,
+        position:      "relative",
+        overflow:      "hidden",
+        minWidth:      0,
+        outline:       isDragOver
+          ? `2px dashed ${COLOR.accent}`
+          : "none",
+        outlineOffset: "-2px",
+        transition:    "outline 0.12s",
+      }}
+      onDragOver={onDragOver}
+      onDragEnter={onDragEnter}
+      onDragLeave={onDragLeave}
+      onDrop={handleDrop}
+    >
+      {children}
+
+      {/* Drop overlay */}
+      {isDragOver && (
+        <div style={{
+          position:       "absolute",
+          inset:          0,
+          background:     "rgba(99,102,241,0.06)",
+          pointerEvents:  "none",
+          display:        "flex",
+          alignItems:     "center",
+          justifyContent: "center",
+          zIndex:         10,
+        }}>
+          <div style={{
+            padding:      "10px 22px",
+            background:   "rgba(99,102,241,0.88)",
+            color:        "#fff",
+            borderRadius: "8px",
+            fontSize:     "14px",
+            fontWeight:   600,
+            boxShadow:    "0 4px 20px rgba(99,102,241,0.4)",
+            pointerEvents:"none",
+            letterSpacing:"0.02em",
+          }}>
+            ＋ Drop to add node
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Props
 // ---------------------------------------------------------------------------
 interface AppProps {
@@ -338,9 +476,9 @@ interface AppProps {
 }
 
 // ---------------------------------------------------------------------------
-// App
+// AppInner — the real implementation, rendered inside ReactFlowProvider
 // ---------------------------------------------------------------------------
-export default function App({ model, dbg }: AppProps) {
+function AppInner({ model, dbg }: AppProps) {
   // ── Graph state ──────────────────────────────────────────────────
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -353,6 +491,8 @@ export default function App({ model, dbg }: AppProps) {
     selectedPanel:  "output",
     sidebarVisible: true,
   });
+
+  const [isDragOver, setIsDragOver] = useState(false);
 
   // ── Panel data ───────────────────────────────────────────────────
   const [treeData,     setTreeData]     = useState<TreeNode[]>([]);
@@ -373,7 +513,7 @@ export default function App({ model, dbg }: AppProps) {
     database:            null,
   });
 
-  // ── Container dimensions ─────────────────────────────────────────
+  // ── Dimensions ───────────────────────────────────────────────────
   const [containerHeight, setContainerHeight] = useState(600);
   const [containerWidth,  setContainerWidth]  = useState(1200);
 
@@ -404,14 +544,10 @@ export default function App({ model, dbg }: AppProps) {
   );
 
   const [sidebarWidth, sidebarDragDown] = useSidebarDrag(
-    CHROME.sidebarWidthInit,
-    CHROME.sidebarWidthMin,
-    getSidebarMax,
+    CHROME.sidebarWidthInit, CHROME.sidebarWidthMin, getSidebarMax,
   );
   const [panelHeight, panelDragDown] = usePanelDrag(
-    CHROME.panelHeightInit,
-    CHROME.panelHeightMin,
-    getPanelMax,
+    CHROME.panelHeightInit, CHROME.panelHeightMin, getPanelMax,
   );
 
   const treeHeight = Math.max(
@@ -477,17 +613,58 @@ export default function App({ model, dbg }: AppProps) {
   );
 
   // ── applyGraphData ───────────────────────────────────────────────
+  // Nodes that carry _use_drop_position=true are placed at their stored
+  // position instead of being fed to ELK.  This preserves the drop
+  // location the user chose while still running ELK for existing nodes.
   const applyGraphData = useCallback(
     (rawNodes: Node[], rawEdges: Edge[]) => {
       dbg.log("info", `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges`);
-      const safeNodes = normaliseNodes(rawNodes);
-      const safeEdges = normaliseEdges(rawEdges);
-      dbg.log("info", "Calling ELK…");
-      getLayoutedNodes(safeNodes, safeEdges, dbg)
+
+      const droppedNodes: Node[] = [];
+      const layoutNodes:  Node[] = [];
+
+      rawNodes.forEach((n) => {
+        if ((n as any)._use_drop_position) droppedNodes.push(n);
+        else                               layoutNodes.push(n);
+      });
+
+      const safeEdges   = normaliseEdges(rawEdges);
+      const safeDropped = normaliseNodes(droppedNodes).map((n) => ({
+        ...n,
+        position: n.position ?? { x: 100, y: 100 },
+      }));
+
+      // ── Empty graph (new tab or cleared workflow) ──────────────────
+      if (layoutNodes.length === 0 && droppedNodes.length === 0) {
+        if (!mountedRef.current) return;
+        setNodes([]);
+        setEdges([]);
+        return;
+      }
+
+      // ── Only dropped nodes — place at exact drop position ──────────
+      if (layoutNodes.length === 0) {
+        if (!mountedRef.current) return;
+        setNodes((prev) => {
+          const droppedIds = new Set(safeDropped.map((n) => n.id));
+          return [
+            ...prev.filter((n) => !droppedIds.has(n.id)),
+            ...safeDropped,
+          ];
+        });
+        setEdges(safeEdges);
+        return;
+      }
+
+      // ── Normal case: run ELK on layout nodes ───────────────────────
+      const safeLayout = normaliseNodes(layoutNodes);
+      dbg.log("info", `Calling ELK for ${safeLayout.length} node(s)…`);
+
+      getLayoutedNodes(safeLayout, safeEdges, dbg)
         .then((layouted) => {
           if (!mountedRef.current) return;
           dbg.log("info", `ELK done: ${layouted.length} nodes`);
-          setNodes(layouted);
+          setNodes([...layouted, ...safeDropped]);
           setEdges(safeEdges);
         })
         .catch((err: unknown) => {
@@ -497,7 +674,7 @@ export default function App({ model, dbg }: AppProps) {
           dbg.log("error", `ELK stack: ${stack.split("\n").slice(0, 5).join(" | ")}`);
           dbg.show();
           if (!mountedRef.current) return;
-          setNodes(safeNodes);
+          setNodes([...safeLayout, ...safeDropped]);
           setEdges(safeEdges);
         });
     },
@@ -511,9 +688,12 @@ export default function App({ model, dbg }: AppProps) {
         const raw = model.get("mydata");
         if (!raw || raw === "{}" || raw === "") return;
         let data: { nodes: Node[]; edges: Edge[]; date: string };
-        try { data = JSON.parse(raw); }
-        catch { return; }
-        dbg.log("info", `mydata OK: ${data.nodes?.length ?? 0} nodes, ${data.edges?.length ?? 0} edges, date=${data.date}`);
+        try { data = JSON.parse(raw); } catch { return; }
+        dbg.log(
+          "info",
+          `mydata OK: ${data.nodes?.length ?? 0} nodes, ` +
+          `${data.edges?.length ?? 0} edges, date=${data.date}`,
+        );
         applyGraphData(data.nodes ?? [], data.edges ?? []);
       } catch (e) { dbg.log("error", `onMyData: ${e}`); }
     };
@@ -529,8 +709,7 @@ export default function App({ model, dbg }: AppProps) {
 
     const onOutputData = () => {
       try {
-        const val = model.get("output_data") || "";
-        setOutputData(val);
+        setOutputData(model.get("output_data") || "");
       } catch (e) { dbg.log("error", `onOutputData: ${e}`); }
     };
 
@@ -576,8 +755,7 @@ export default function App({ model, dbg }: AppProps) {
           ...prev,
           ...(Array.isArray(incoming.tabs) ? { tabs: incoming.tabs } : {}),
           ...(typeof incoming.activeTabIndex === "number"
-            ? { activeTabIndex: incoming.activeTabIndex }
-            : {}),
+            ? { activeTabIndex: incoming.activeTabIndex } : {}),
         }));
       } catch (e) { dbg.log("error", `onAppState: ${e}`); }
     };
@@ -625,14 +803,17 @@ export default function App({ model, dbg }: AppProps) {
 
   useEffect(() => {
     const onUnhandledRejection = (e: PromiseRejectionEvent) => {
-      const msg = e.reason instanceof Error ? e.reason.message : String(e.reason ?? "");
-      if (msg.includes("Cannot read properties of null") && msg.includes("replace")) {
+      const msg = e.reason instanceof Error
+        ? e.reason.message : String(e.reason ?? "");
+      if (msg.includes("Cannot read properties of null") &&
+          msg.includes("replace")) {
         e.preventDefault();
         dbg.log("warn", "Suppressed nglview null-comm error");
       }
     };
     window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () => window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    return () =>
+      window.removeEventListener("unhandledrejection", onUnhandledRejection);
   }, [dbg]);
 
   // ── ReactFlow handlers ───────────────────────────────────────────
@@ -644,7 +825,10 @@ export default function App({ model, dbg }: AppProps) {
         selectedNodesRef.current = updated.filter((n) => n.selected);
         return updated;
       });
-      sendCommand(CMD.SELECTED_NODES, selectedNodesRef.current.map((n) => n.id).join(","));
+      sendCommand(
+        CMD.SELECTED_NODES,
+        selectedNodesRef.current.map((n) => n.id).join(","),
+      );
       model.set("nodes", JSON.stringify(updated));
       model.save_changes();
     },
@@ -654,7 +838,10 @@ export default function App({ model, dbg }: AppProps) {
   const onEdgesChangeHandler: OnEdgesChange = useCallback(
     (changes) => {
       let updated: Edge[] = [];
-      setEdges((eds) => { updated = applyEdgeChanges(changes, eds); return updated; });
+      setEdges((eds) => {
+        updated = applyEdgeChanges(changes, eds);
+        return updated;
+      });
       model.set("edges", JSON.stringify(updated));
       model.save_changes();
     },
@@ -669,7 +856,8 @@ export default function App({ model, dbg }: AppProps) {
       model.save_changes();
       sendCommand(
         CMD.ADD_EDGE,
-        `${params.source}/${params.sourceHandle} > ${params.target}/${params.targetHandle}`,
+        `${params.source}/${params.sourceHandle} > ` +
+        `${params.target}/${params.targetHandle}`,
       );
     },
     [model, sendCommand],
@@ -678,31 +866,26 @@ export default function App({ model, dbg }: AppProps) {
   const onEdgesDelete = useCallback(
     (deleted: Edge[]) => {
       deleted.forEach((e) =>
-        sendCommand(CMD.DELETE_EDGE, `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`),
+        sendCommand(
+          CMD.DELETE_EDGE,
+          `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`,
+        ),
       );
     },
     [sendCommand],
   );
 
-  // ── Keyboard handler — only for ReactFlow canvas ─────────────────
-  // Guards against Monaco editor and sidebar to prevent interference.
+  // ── Keyboard handler ─────────────────────────────────────────────
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-
-      // Ignore events originating from Monaco editor
       if (t.closest(".monaco-editor")) return;
-
-      // Ignore events from sidebar (inputs, buttons, etc.)
-      if (t.closest(".pf-sidebar")) return;
-
-      // Ignore standard input elements
+      if (t.closest(".pf-sidebar"))    return;
       if (
         t.tagName === "INPUT"    ||
         t.tagName === "TEXTAREA" ||
         t.isContentEditable
       ) return;
-
       if (e.key !== "Delete" && e.key !== "Backspace") return;
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
@@ -726,26 +909,76 @@ export default function App({ model, dbg }: AppProps) {
     return () => el.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
-  // ── Tree / tab / panel handlers ──────────────────────────────────
+  // ── Canvas drag-over handlers ────────────────────────────────────
+  const handleCanvasDragOver = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (e.dataTransfer.types.includes("application/pyironflow-node")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        setIsDragOver(true);
+      }
+    },
+    [],
+  );
+
+  const handleCanvasDragEnter = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      if (e.dataTransfer.types.includes("application/pyironflow-node")) {
+        e.preventDefault();
+        setIsDragOver(true);
+      }
+    },
+    [],
+  );
+
+  const handleCanvasDragLeave = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (
+        e.clientX <= rect.left   ||
+        e.clientX >= rect.right  ||
+        e.clientY <= rect.top    ||
+        e.clientY >= rect.bottom
+      ) {
+        setIsDragOver(false);
+      }
+    },
+    [],
+  );
+
+  // ── Drop handler (called by CanvasDropZone with flow coords) ─────
+  const handleNodeDrop = useCallback(
+    (importPath: string, name: string, x: number, y: number) => {
+      sendCommand(
+        CMD.DROP_NODE,
+        JSON.stringify({ import_path: importPath, name, x, y }),
+      );
+    },
+    [sendCommand],
+  );
+
+  // ── Tree / tab handlers ──────────────────────────────────────────
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
       if (node.type === "function") {
-        if (node.importPath) sendCommand("add_node", `${node.importPath}:${node.name}`);
+        if (node.importPath)
+          sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
-        if (node.path.endsWith(".json"))  sendCommand("loadWorkflowFile:", node.name);
-        else if (node.path.endsWith(".py")) sendCommand("get_module_functions", node.path);
+        if (node.path.endsWith(".json"))
+          sendCommand("loadWorkflowFile:", node.name);
+        else if (node.path.endsWith(".py"))
+          sendCommand("get_module_functions", node.path);
       }
     },
     [sendCommand],
   );
 
-  const handleRefreshTree = useCallback(() => {
-    sendCommand("refreshTree", "");
-  }, [sendCommand]);
-
-  const handleAddTab = useCallback(() => {
-    sendCommand(CMD.ADD_TAB, "");
-  }, [sendCommand]);
+  const handleRefreshTree = useCallback(
+    () => sendCommand("refreshTree", ""), [sendCommand],
+  );
+  const handleAddTab = useCallback(
+    () => sendCommand(CMD.ADD_TAB, ""), [sendCommand],
+  );
 
   const handleSwitchTab = useCallback(
     (tab: WorkflowTab) => {
@@ -767,19 +1000,15 @@ export default function App({ model, dbg }: AppProps) {
   );
 
   const handleClearOutput = useCallback(() => {
-    setOutputData("");
-    setOutputMime("[]");
-    sendCommand(CMD.CLEAR_OUTPUT);
+    setOutputData(""); setOutputMime("[]"); sendCommand(CMD.CLEAR_OUTPUT);
   }, [sendCommand]);
 
   const handleClearLog = useCallback(() => {
-    setLogData([]);
-    sendCommand(CMD.CLEAR_LOG);
+    setLogData([]); sendCommand(CMD.CLEAR_LOG);
   }, [sendCommand]);
 
   const handleClearAI = useCallback(() => {
-    setAIData([]);
-    sendCommand(CMD.CLEAR_AI);
+    setAIData([]); sendCommand(CMD.CLEAR_AI);
   }, [sendCommand]);
 
   const handleSendAIMessage = useCallback(
@@ -815,7 +1044,8 @@ export default function App({ model, dbg }: AppProps) {
   );
 
   // ── Code generation options ──────────────────────────────────────
-  const [groupStyle,       setGroupStyle]       = useState<"list" | "decorator">("decorator");
+  const [groupStyle,       setGroupStyle]       =
+    useState<"list" | "decorator">("decorator");
   const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
 
   const handleRegenerateCode = useCallback(
@@ -855,10 +1085,8 @@ export default function App({ model, dbg }: AppProps) {
     [edges],
   );
 
-  // ── Tab bar button style helper ───────────────────────────────────
-  const tabBarBtn = (
-    extra: React.CSSProperties = {},
-  ): React.CSSProperties => ({
+  // ── Shared tab-bar button helpers ────────────────────────────────
+  const tbBase: React.CSSProperties = {
     padding:      "5px 10px",
     border:       `1px solid ${BORDER.dark}`,
     borderRadius: "6px",
@@ -871,23 +1099,23 @@ export default function App({ model, dbg }: AppProps) {
     fontSize:     `${FONT.smallUI}px`,
     flexShrink:   0,
     transition:   "all 0.15s",
-    ...extra,
-  });
-
-  const tabBarBtnHover = {
-    background:  "rgba(99,102,241,0.22)",
-    borderColor: COLOR.accent,
-    color:       COLOR.accentLight,
+  };
+  const onBtnEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const b = e.currentTarget;
+    b.style.background  = "rgba(99,102,241,0.22)";
+    b.style.borderColor = COLOR.accent;
+    b.style.color       = COLOR.accentLight;
+  };
+  const onBtnLeave = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const b = e.currentTarget;
+    b.style.background  = "transparent";
+    b.style.borderColor = BORDER.dark;
+    b.style.color       = TEXT.darkSecond;
   };
 
   // ── Render ────────────────────────────────────────────────────────
   return (
     <UpdateDataContext.Provider value={updateData}>
-      {/*
-       * SendCommandContext wraps the ENTIRE widget so that OutputPanel,
-       * LogPanel, AIChat, SettingsPanelInline, TreeView, CustomNode, and
-       * BoundaryPortNode can all access sendCommand via useContext().
-       */}
       <SendCommandContext.Provider value={sendCommand}>
         <div
           ref={containerRef}
@@ -904,20 +1132,17 @@ export default function App({ model, dbg }: AppProps) {
           }}
         >
           {/* ── Tab bar ─────────────────────────────────────────── */}
-          <div
-            style={{
-              display:      "flex",
-              alignItems:   "center",
-              padding:      "0 10px",
-              background:   SURFACE.tabBar,
-              borderBottom: `1px solid ${BORDER.dark}`,
-              gap:          "5px",
-              height:       `${CHROME.tabBarHeight}px`,
-              flexShrink:   0,
-              overflow:     "hidden",
-            }}
-          >
-            {/* Workflow name input */}
+          <div style={{
+            display:      "flex",
+            alignItems:   "center",
+            padding:      "0 10px",
+            background:   SURFACE.tabBar,
+            borderBottom: `1px solid ${BORDER.dark}`,
+            gap:          "5px",
+            height:       `${CHROME.tabBarHeight}px`,
+            flexShrink:   0,
+            overflow:     "hidden",
+          }}>
             <input
               type="text"
               placeholder="Workflow name…"
@@ -940,22 +1165,17 @@ export default function App({ model, dbg }: AppProps) {
               }}
             />
 
-            {/* Save / Load */}
             {[
-              { label: "Save", icon: <UploadIcon />,   onClick: toolbar.save },
+              { label: "Save", icon: <UploadIcon />,   onClick: toolbar.save    },
               { label: "Load", icon: <DownloadIcon />, onClick: toolbar.restore },
             ].map(({ label, icon, onClick }) => (
               <button
                 key={label}
                 onClick={onClick}
                 title={`${label} workflow`}
-                style={tabBarBtn()}
-                onMouseEnter={(e) => Object.assign(e.currentTarget.style, tabBarBtnHover)}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background  = "transparent";
-                  e.currentTarget.style.borderColor = BORDER.dark;
-                  e.currentTarget.style.color       = TEXT.darkSecond;
-                }}
+                style={tbBase}
+                onMouseEnter={onBtnEnter}
+                onMouseLeave={onBtnLeave}
               >
                 {icon}
                 <span>{label}</span>
@@ -969,7 +1189,6 @@ export default function App({ model, dbg }: AppProps) {
               flexShrink: 0,
             }} />
 
-            {/* Workflow tabs */}
             {appState.tabs.length === 0 ? (
               <span style={{ color: TEXT.darkMuted, fontSize: `${FONT.baseUI}px` }}>
                 No tabs — click + to add one
@@ -985,7 +1204,9 @@ export default function App({ model, dbg }: AppProps) {
                       padding:      "3px 10px 3px 12px",
                       border:       `1px solid ${active ? COLOR.accent : BORDER.dark}`,
                       borderRadius: "6px",
-                      background:   active ? "rgba(99,102,241,0.22)" : "transparent",
+                      background:   active
+                        ? "rgba(99,102,241,0.22)"
+                        : "transparent",
                       color:        active ? COLOR.accentLight : TEXT.darkSecond,
                       cursor:       "pointer",
                       display:      "flex",
@@ -1024,17 +1245,18 @@ export default function App({ model, dbg }: AppProps) {
               })
             )}
 
-            {/* Add tab */}
             <button
               onClick={handleAddTab}
               title="Add workflow tab"
-              style={tabBarBtn({ width: "28px", height: "28px", padding: "0", justifyContent: "center" })}
-              onMouseEnter={(e) => Object.assign(e.currentTarget.style, tabBarBtnHover)}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background  = "transparent";
-                e.currentTarget.style.borderColor = BORDER.dark;
-                e.currentTarget.style.color       = TEXT.darkSecond;
+              style={{
+                ...tbBase,
+                width:          "28px",
+                height:         "28px",
+                padding:        "0",
+                justifyContent: "center",
               }}
+              onMouseEnter={onBtnEnter}
+              onMouseLeave={onBtnLeave}
             >
               <PlusIcon />
             </button>
@@ -1072,10 +1294,10 @@ export default function App({ model, dbg }: AppProps) {
                 >
                   {/* Library tree */}
                   <div style={{
-                    height:    `${treeHeight}px`,
-                    overflow:  "auto",
-                    padding:   "10px 8px 6px",
-                    boxSizing: "border-box",
+                    height:     `${treeHeight}px`,
+                    overflow:   "auto",
+                    padding:    "10px 8px 6px",
+                    boxSizing:  "border-box",
                     flexShrink: 0,
                   }}>
                     <div style={{
@@ -1130,31 +1352,40 @@ export default function App({ model, dbg }: AppProps) {
                         <button
                           key={panel}
                           onClick={() =>
-                            setAppState((prev) => ({ ...prev, selectedPanel: panel }))
+                            setAppState((prev) => ({
+                              ...prev,
+                              selectedPanel: panel,
+                            }))
                           }
                           style={{
                             flex:         1,
                             height:       "100%",
                             border:       "none",
                             borderRadius: "5px",
-                            background:   active ? COLOR.accentGlow : "transparent",
+                            background:   active
+                              ? COLOR.accentGlow
+                              : "transparent",
                             cursor:       "pointer",
                             fontSize:     `${FONT.smallUI}px`,
                             fontWeight:   active ? 600 : 400,
-                            color:        active ? COLOR.accentText : TEXT.secondary,
+                            color:        active
+                              ? COLOR.accentText
+                              : TEXT.secondary,
                             transition:   "all 0.15s",
-                            letterSpacing: "0.02em",
+                            letterSpacing:"0.02em",
                             borderBottom: active
                               ? `2px solid ${COLOR.accent}`
                               : "2px solid transparent",
                           }}
                           onMouseEnter={(e) => {
                             if (!active)
-                              (e.currentTarget as HTMLElement).style.color = TEXT.primary;
+                              (e.currentTarget as HTMLElement).style.color =
+                                TEXT.primary;
                           }}
                           onMouseLeave={(e) => {
                             if (!active)
-                              (e.currentTarget as HTMLElement).style.color = TEXT.secondary;
+                              (e.currentTarget as HTMLElement).style.color =
+                                TEXT.secondary;
                           }}
                         >
                           {panel === "ai"
@@ -1165,7 +1396,7 @@ export default function App({ model, dbg }: AppProps) {
                     })}
                   </div>
 
-                  {/* Panel content area */}
+                  {/* Panel content */}
                   <div style={{
                     height:        `${panelHeight}px`,
                     flexShrink:    0,
@@ -1216,11 +1447,6 @@ export default function App({ model, dbg }: AppProps) {
                       />
                     )}
                   </div>
-
-                  {/*
-                   * The Debug Log collapsible bar has been removed.
-                   * Log output is accessible via the "Log" panel tab above.
-                   */}
                 </div>
 
                 {/* Sidebar / canvas horizontal drag handle */}
@@ -1242,7 +1468,7 @@ export default function App({ model, dbg }: AppProps) {
               </>
             )}
 
-            {/* Sidebar toggle button */}
+            {/* Sidebar toggle */}
             <button
               onClick={() =>
                 setAppState((prev) => ({
@@ -1250,7 +1476,9 @@ export default function App({ model, dbg }: AppProps) {
                   sidebarVisible: !prev.sidebarVisible,
                 }))
               }
-              title={appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"}
+              title={
+                appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"
+              }
               style={{
                 width:          `${CHROME.toggleBtnWidth}px`,
                 minWidth:       `${CHROME.toggleBtnWidth}px`,
@@ -1280,14 +1508,24 @@ export default function App({ model, dbg }: AppProps) {
               {appState.sidebarVisible ? "◀" : "▶"}
             </button>
 
-            {/* ── ReactFlow canvas ─────────────────────────────── */}
-            <div style={{
-              flex:     1,
-              height:   `${mainHeight}px`,
-              position: "relative",
-              overflow: "hidden",
-              minWidth: 0,
-            }}>
+            {/* ── ReactFlow canvas wrapped in CanvasDropZone ──── */}
+            {/*
+             * CanvasDropZone is a child component that calls useReactFlow()
+             * to get screenToFlowPosition — which correctly converts screen
+             * coordinates to canvas coordinates accounting for pan/zoom.
+             * It must be rendered inside the ReactFlow tree (which provides
+             * the ReactFlowProvider context).
+             */}
+            <CanvasDropZone
+              mainHeight={mainHeight}
+              isDragOver={isDragOver}
+              onDragOver={handleCanvasDragOver}
+              onDragEnter={handleCanvasDragEnter}
+              onDragLeave={handleCanvasDragLeave}
+              onNodeDrop={handleNodeDrop}
+              setIsDragOver={setIsDragOver}
+              dbg={dbg}
+            >
               <ReactFlow
                 nodes={nodes}
                 edges={styledEdges}
@@ -1312,24 +1550,49 @@ export default function App({ model, dbg }: AppProps) {
                   style={{ width: 160, height: 100 }}
                 />
                 <Controls position="top-right" orientation="horizontal">
-                  <ControlButton onClick={toolbar.refresh} title="Refresh graph layout">
+                  <ControlButton
+                    onClick={toolbar.refresh}
+                    title="Refresh graph layout"
+                  >
                     <SymbolIcon />
                   </ControlButton>
-                  <ControlButton onClick={toolbar.clear} title="Clear workflow">
+                  <ControlButton
+                    onClick={toolbar.clear}
+                    title="Clear workflow"
+                  >
                     <Cross1Icon />
                   </ControlButton>
-                  <ControlButton onClick={toolbar.group} title="Group selected nodes">
+                  <ControlButton
+                    onClick={toolbar.group}
+                    title="Group selected nodes"
+                  >
                     <GroupIcon />
                   </ControlButton>
-                  <ControlButton onClick={toolbar.convertCode} title="Convert to Python code">
+                  <ControlButton
+                    onClick={toolbar.convertCode}
+                    title="Convert to Python code"
+                  >
                     <CodeIcon />
                   </ControlButton>
                 </Controls>
               </ReactFlow>
-            </div>
+            </CanvasDropZone>
+
           </div>
         </div>
       </SendCommandContext.Provider>
     </UpdateDataContext.Provider>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// App — wraps AppInner in ReactFlowProvider so useReactFlow() works
+// inside CanvasDropZone even before <ReactFlow> has mounted.
+// ---------------------------------------------------------------------------
+export default function App({ model, dbg }: AppProps) {
+  return (
+    <ReactFlowProvider>
+      <AppInner model={model} dbg={dbg} />
+    </ReactFlowProvider>
   );
 }

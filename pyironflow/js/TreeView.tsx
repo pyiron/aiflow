@@ -738,10 +738,44 @@ export default function TreeView({
                     >
                       <div
                         className="tree-node"
+                        draggable
                         style={{
-                          cursor:     "pointer",
+                          cursor:     "grab",
                           display:    "flex",
                           alignItems: "center",
+                        }}
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          // Encode node metadata as JSON in the drag payload
+                          const data = JSON.stringify({
+                            import_path: func.importPath ?? "",
+                            name:        func.name,
+                            decorator:   func.decorator ?? "",
+                          });
+                          e.dataTransfer.setData("application/pyironflow-node", data);
+                          e.dataTransfer.effectAllowed = "copy";
+                          // Custom drag image: show the node name
+                          const ghost = document.createElement("div");
+                          ghost.textContent = func.name;
+                          Object.assign(ghost.style, {
+                            position:     "fixed",
+                            top:          "-1000px",
+                            padding:      "4px 10px",
+                            background:   "#6366f1",
+                            color:        "#fff",
+                            borderRadius: "6px",
+                            fontSize:     "12px",
+                            fontFamily:   "'JetBrains Mono','Fira Code',monospace",
+                            pointerEvents:"none",
+                            whiteSpace:   "nowrap",
+                          });
+                          document.body.appendChild(ghost);
+                          e.dataTransfer.setDragImage(ghost, ghost.offsetWidth / 2, 14);
+                          // Clean up ghost after drag ends
+                          setTimeout(() => document.body.removeChild(ghost), 0);
+                        }}
+                        onDragEnd={(e) => {
+                          e.stopPropagation();
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -766,7 +800,11 @@ export default function TreeView({
                         </span>
 
                         {/* Function name */}
-                        <span className="tree-label" style={{ flex: 1 }}>
+                        <span
+                          className="tree-label"
+                          style={{ flex: 1 }}
+                          title={`Drag to canvas to add  •  Click to add at default position`}
+                        >
                           {highlightMatch(func.name, localSearch)}
                         </span>
 
@@ -1123,3 +1161,53 @@ export default function TreeView({
     </div>
   );
 }
+
+<style>{`
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  .tree-node {
+    display:     flex;
+    align-items: center;
+    padding:     3px 6px 3px 0;
+    border-radius: 4px;
+    transition:  background 0.1s;
+    min-height:  24px;
+  }
+  .tree-node:hover { background: rgba(99,102,241,0.08); }
+
+  /* Draggable function nodes get a subtle drag cursor */
+  .tree-node[draggable="true"]:hover {
+    background: rgba(99,102,241,0.14);
+    cursor: grab;
+  }
+  .tree-node[draggable="true"]:active {
+    cursor: grabbing;
+  }
+
+  .tree-expand-icon {
+    width:      16px;
+    text-align: center;
+    font-size:  9px;
+    color:      #94a3b8;
+    flex-shrink: 0;
+  }
+  .tree-icon {
+    margin-right: 5px;
+    font-size:    13px;
+    flex-shrink:  0;
+  }
+  .tree-label {
+    font-size:     12px;
+    color:         #374151;
+    overflow:      hidden;
+    text-overflow: ellipsis;
+    white-space:   nowrap;
+  }
+  .tree-children { margin-left: 0; }
+  .tree-empty {
+    padding:    16px;
+    text-align: center;
+    color:      #999;
+    font-style: italic;
+  }
+`}</style>

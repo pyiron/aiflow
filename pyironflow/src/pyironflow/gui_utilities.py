@@ -750,7 +750,17 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             gui_node.parentId = parent_label
             gui_node.extent = "parent"
 
-        rows.append(asdict(gui_node))
+        node_dict = asdict(gui_node)
+
+        # Apply stored drop position if this node was just dropped
+        # onto the canvas.  The position is popped so it is only
+        # applied once (on the next mydata push after the drop).
+        drop_positions = getattr(graph, "_drop_positions", {})
+        if k in drop_positions:
+            node_dict["position"]           = drop_positions.pop(k)
+            node_dict["_use_drop_position"] = True
+
+        rows.append(node_dict)
 
         # Inject boundary proxy nodes for expanded GroupNodes
         if is_expanded_group:

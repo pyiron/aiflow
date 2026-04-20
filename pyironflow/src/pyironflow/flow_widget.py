@@ -654,6 +654,9 @@ class PyironFlowWidget:
             elif command == "validateCode":
                 self._cmd_validate_code(payload)
 
+            elif command == "dropNode":
+                self._cmd_drop_node(payload)
+
             elif command == "saveNodeSource":
                 self._cmd_save_node_source(payload)
 
@@ -1359,6 +1362,36 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"createNodeModule: {e}")
 
+    def _cmd_drop_node(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            import_path = opts.get("import_path", "")
+            name = opts.get("name", "")
+            x = float(opts.get("x", 100))
+            y = float(opts.get("y", 100))
+
+            if not import_path or not name:
+                self._add_log_entry("warning", "dropNode: missing import_path or name")
+                return
+
+            self._add_log_entry(
+                "info", f"dropNode: {import_path}:{name} at ({x:.0f},{y:.0f})"
+            )
+
+            # Store drop coordinates so update_gui can pass them to the frontend
+            if not hasattr(self.graph, "_drop_positions"):
+                self.graph._drop_positions = {}
+
+            # The node label may get a suffix if there is a collision —
+            # store under the base name; update_gui will match by label prefix
+            self.graph._drop_positions[name] = {"x": x, "y": y}
+
+            self.add_node(f"{import_path}:{name}", name)
+
+        except Exception as e:
+            self._add_log_entry("error", f"dropNode: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:400])
+
     def _cmd_delete_tree_item(self, payload: str):
         """Delete a file or directory (with safety checks)."""
         try:
@@ -1822,7 +1855,7 @@ class PyironFlowWidget:
 
     def add_node(self, node_path: str, label: str):
         debug = getattr(self.main_widget, "debug", False)
-        node  = None
+        node = None
 
         if ":" in node_path:
             node_path, label = node_path.split(":", 1)
@@ -1862,9 +1895,8 @@ class PyironFlowWidget:
         if node is None:
             try:
                 import importlib
-                force = (
-                    getattr(self.graph, "force_module_reload", False) or False
-                )
+
+                force = getattr(self.graph, "force_module_reload", False) or False
                 module_name, _, func_name = node_path.rpartition(".")
                 if force and module_name in sys.modules:
                     module = importlib.reload(sys.modules[module_name])
@@ -1874,14 +1906,8 @@ class PyironFlowWidget:
                     module, func_name.capitalize(), None
                 )
                 if candidate is None:
-                    raise ImportError(
-                        f"'{func_name}' not found in '{module_name}'"
-                    )
-                node = (
-                    candidate()
-                    if isinstance(candidate, type)
-                    else candidate
-                )
+                    raise ImportError(f"'{func_name}' not found in '{module_name}'")
+                node = candidate() if isinstance(candidate, type) else candidate
             except Exception as e:
                 self._add_log_entry(
                     "error",
@@ -1890,9 +1916,7 @@ class PyironFlowWidget:
                 return
 
         if node is None:
-            self._add_log_entry(
-                "error", f"add_node: could not load '{node_path}'"
-            )
+            self._add_log_entry("error", f"add_node: could not load '{node_path}'")
             return
 
         # ── Handle WorkflowGroup (@group_node decorated functions) ───────────
@@ -1915,6 +1939,7 @@ class PyironFlowWidget:
         # auto-exposes unconnected input ports and the last node's outputs.
         try:
             from core.groups import WorkflowGroup
+
             is_wg = isinstance(node, WorkflowGroup)
         except ImportError:
             is_wg = False
@@ -1951,12 +1976,11 @@ class PyironFlowWidget:
                 # Remap edge endpoints if any labels were changed
                 label_map = {
                     orig: new
-                    for orig, new in zip(
-                        list(wg_graph.nodes.keys()), child_labels
-                    )
+                    for orig, new in zip(list(wg_graph.nodes.keys()), child_labels)
                 }
                 for edge in wg_graph.edges:
                     from core import Edge as _Edge
+
                     new_edge = _Edge(
                         source=label_map.get(edge.source, edge.source),
                         sourceHandle=edge.sourceHandle,
