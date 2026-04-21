@@ -657,6 +657,9 @@ class PyironFlowWidget:
             elif command == "dropNode":
                 self._cmd_drop_node(payload)
 
+            elif command == "showNodeError":
+                self._cmd_show_node_error(payload)                
+
             elif command == "saveNodeSource":
                 self._cmd_save_node_source(payload)
 
@@ -966,6 +969,34 @@ class PyironFlowWidget:
             result = {"valid": False, "error": str(e)}
 
         self.flow_widget.output_data = json.dumps({"validate_result": result})
+
+    def _cmd_show_node_error(self, payload: str):
+        """
+        Display a node's error details in the output panel.
+        Called when the user clicks '⚠ details' on a broken node in the tree.
+        """
+        try:
+            opts  = json.loads(payload)
+            name  = opts.get("name",  "unknown")
+            path  = opts.get("path",  "")
+            error = opts.get("error", "Unknown error")
+
+            msg = (
+                f"Node: {name}\n"
+                f"File: {path}\n"
+                f"\nError:\n{error}\n"
+                f"\nFix: Rename the parameter(s) listed above in your "
+                f"function definition to avoid reserved names (label, name)."
+            )
+
+            self._set_mime_output([{
+                "mime_type": "text/plain",
+                "data":      msg,
+                "metadata":  {"error": True},
+            }])
+            self._add_log_entry("info", f"showNodeError: {name} — {error}")
+        except Exception as e:
+            self._add_log_entry("error", f"showNodeError: {e}")        
 
     def _cmd_save_node_source(self, payload: str):
         """
@@ -1378,19 +1409,25 @@ class PyironFlowWidget:
                 "info", f"dropNode: {import_path}:{name} at ({x:.0f},{y:.0f})"
             )
 
-            # Store drop coordinates so update_gui can pass them to the frontend
             if not hasattr(self.graph, "_drop_positions"):
                 self.graph._drop_positions = {}
-
-            # The node label may get a suffix if there is a collision —
-            # store under the base name; update_gui will match by label prefix
             self.graph._drop_positions[name] = {"x": x, "y": y}
 
             self.add_node(f"{import_path}:{name}", name)
 
         except Exception as e:
-            self._add_log_entry("error", f"dropNode: {e}")
+            self._add_log_entry("error", f"dropNode failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
+            # Show the error in the output panel so the user sees it
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": f"Cannot add node '{opts.get('name', '?')}'\n\n{e}",
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
 
     def _cmd_delete_tree_item(self, payload: str):
         """Delete a file or directory (with safety checks)."""
@@ -1855,7 +1892,7 @@ class PyironFlowWidget:
 
     def add_node(self, node_path: str, label: str):
         debug = getattr(self.main_widget, "debug", False)
-        node = None
+        node  = None
 
         if ":" in node_path:
             node_path, label = node_path.split(":", 1)
@@ -1868,7 +1905,7 @@ class PyironFlowWidget:
         except Exception:
             node = None
 
-        # Strategy 2: look up in sys.modules (freshly hot-reloaded modules)
+        # Strategy 2: look up in sys.modules
         if node is None:
             parts = node_path.rsplit(".", 1)
             if len(parts) == 2:
@@ -1885,18 +1922,23 @@ class PyironFlowWidget:
                                 f"sys.modules['{module_name}']",
                             )
                         except Exception as e:
-                            self._add_log_entry(
-                                "error",
-                                f"add_node: instantiation failed: {e}",
-                            )
-                            node = None
+                            # Surface instantiation errors to the user
+                            msg = f"Cannot instantiate node '{func_name}': {e}"
+                            self._add_log_entry("error", msg)
+                            self._set_mime_output([{
+                                "mime_type": "text/plain",
+                                "data":      msg,
+                                "metadata":  {"error": True},
+                            }])
+                            return
 
         # Strategy 3: importlib.import_module
         if node is None:
             try:
                 import importlib
-
-                force = getattr(self.graph, "force_module_reload", False) or False
+                force = (
+                    getattr(self.graph, "force_module_reload", False) or False
+                )
                 module_name, _, func_name = node_path.rpartition(".")
                 if force and module_name in sys.modules:
                     module = importlib.reload(sys.modules[module_name])
@@ -1906,81 +1948,67 @@ class PyironFlowWidget:
                     module, func_name.capitalize(), None
                 )
                 if candidate is None:
-                    raise ImportError(f"'{func_name}' not found in '{module_name}'")
-                node = candidate() if isinstance(candidate, type) else candidate
-            except Exception as e:
-                self._add_log_entry(
-                    "error",
-                    f"Failed to load node '{node_path}': {e}",
+                    raise ImportError(
+                        f"'{func_name}' not found in '{module_name}'"
+                    )
+                node = (
+                    candidate()
+                    if isinstance(candidate, type)
+                    else candidate
                 )
+            except Exception as e:
+                msg = f"Failed to load node '{node_path}':\n{e}"
+                self._add_log_entry("error", msg)
+                self._set_mime_output([{
+                    "mime_type": "text/plain",
+                    "data":      msg,
+                    "metadata":  {"error": True},
+                }])
                 return
 
         if node is None:
-            self._add_log_entry("error", f"add_node: could not load '{node_path}'")
+            msg = f"Could not load node '{node_path}'"
+            self._add_log_entry("error", msg)
+            self._set_mime_output([{
+                "mime_type": "text/plain",
+                "data":      msg,
+                "metadata":  {"error": True},
+            }])
             return
 
-        # ── Handle WorkflowGroup (@group_node decorated functions) ───────────
-        #
-        # WorkflowGroup is NOT a Node — it is a container produced by calling
-        # a @group_node decorated factory. It holds:
-        #   - _graph       : the internal Graph with child nodes and edges
-        #   - inputs       : GroupPortRegistry  (alias → Port)
-        #   - outputs      : GroupPortRegistry  (alias → Port)
-        #   - node_labels  : list[str] of child node labels
-        #
-        # Conversion strategy:
-        #   1. Add all child nodes from WorkflowGroup._graph to self.graph
-        #   2. Call self.graph.group_nodes() to create a proper GroupNode
-        #      with correct boundary metadata (_input_boundaries etc.)
-        #   3. Rename the GroupNode to the requested label
-        #
-        # The boundary ports are derived from the child node ports that
-        # WorkflowGroup.inputs/outputs aliases point to — graph.group_nodes()
-        # auto-exposes unconnected input ports and the last node's outputs.
+        # Handle WorkflowGroup
         try:
             from core.groups import WorkflowGroup
-
             is_wg = isinstance(node, WorkflowGroup)
         except ImportError:
             is_wg = False
 
         if is_wg:
             try:
-                wg = node
+                wg       = node
                 wg_graph = wg._graph
 
-                self._add_log_entry(
-                    "info",
-                    f"add_node: WorkflowGroup '{label}' — "
-                    f"child nodes: {list(wg_graph.nodes.keys())}, "
-                    f"input aliases: {list(wg.inputs._aliases.keys())}, "
-                    f"output aliases: {list(wg.outputs._aliases.keys())}",
-                )
-
-                # ── Step 1: add child nodes to self.graph ────────────────────
                 child_labels: list[str] = []
                 for child_label, child_node in wg_graph.nodes.items():
-                    # Avoid label collision — append suffix if needed
                     unique_label = child_label
                     counter = 1
                     while unique_label in self.graph.nodes:
                         unique_label = f"{child_label}_{counter}"
                         counter += 1
-                    child_node.label = unique_label
+                    child_node.label  = unique_label
                     child_node._graph = self.graph
                     child_node.parent = None
                     self.graph.nodes[unique_label] = child_node
                     child_labels.append(unique_label)
 
-                # ── Step 2: add internal edges to self.graph ─────────────────
-                # Remap edge endpoints if any labels were changed
                 label_map = {
                     orig: new
-                    for orig, new in zip(list(wg_graph.nodes.keys()), child_labels)
+                    for orig, new in zip(
+                        list(wg_graph.nodes.keys()), child_labels
+                    )
                 }
                 for edge in wg_graph.edges:
                     from core import Edge as _Edge
-
                     new_edge = _Edge(
                         source=label_map.get(edge.source, edge.source),
                         sourceHandle=edge.sourceHandle,
@@ -1990,45 +2018,42 @@ class PyironFlowWidget:
                     try:
                         self.graph.edges.append(new_edge)
                     except Exception:
-                        pass  # duplicate edges are harmless
+                        pass
 
-                # ── Step 3: call group_nodes() to create a proper GroupNode ──
-                # Use the requested label as the group name
                 group_name = label
                 counter = 1
                 while group_name in self.graph.nodes:
                     group_name = f"{label}_{counter}"
                     counter += 1
 
-                group_node_obj = self.graph.group_nodes(
-                    child_labels,
-                    group_name=group_name,
-                )
-
-                self._add_log_entry(
-                    "info",
-                    f"add_node: GroupNode '{group_name}' created — "
-                    f"inputs: {list(group_node_obj.inputs.ports.keys())}, "
-                    f"outputs: {list(group_node_obj.outputs.ports.keys())}",
-                )
+                self.graph.group_nodes(child_labels, group_name=group_name)
+                self._add_log_entry("info", f"GroupNode '{group_name}' added.")
                 self.update_gui()
                 return
 
             except Exception as e:
-                self._add_log_entry(
-                    "error",
-                    f"add_node: WorkflowGroup conversion failed: {e}",
-                )
-                self._add_log_entry("error", traceback.format_exc()[:600])
+                msg = f"WorkflowGroup conversion failed for '{label}':\n{e}"
+                self._add_log_entry("error", msg)
+                self._set_mime_output([{
+                    "mime_type": "text/plain",
+                    "data":      msg,
+                    "metadata":  {"error": True},
+                }])
                 return
 
-        # ── Standard Node ─────────────────────────────────────────────────────
+        # Standard Node
         try:
             node.label = label
             self.graph.add_node(node)
             self._add_log_entry("info", f"Node '{label}' added.")
         except Exception as e:
-            self._add_log_entry("error", f"Error adding node: {e}")
+            msg = f"Error adding node '{label}':\n{e}"
+            self._add_log_entry("error", msg)
+            self._set_mime_output([{
+                "mime_type": "text/plain",
+                "data":      msg,
+                "metadata":  {"error": True},
+            }])
             return
 
         self.update_gui()

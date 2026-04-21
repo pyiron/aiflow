@@ -31,7 +31,7 @@ interface DeleteConfirmState {
 }
 
 // ---------------------------------------------------------------------------
-// Sub-component: InlineInput — used for new directory / module creation
+// Sub-component: InlineInput
 // ---------------------------------------------------------------------------
 
 interface InlineInputProps {
@@ -50,9 +50,7 @@ const InlineInput: React.FC<InlineInputProps> = ({
   const [value, setValue] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
+  useEffect(() => { inputRef.current?.focus(); }, []);
 
   const commit = () => {
     const v = value.trim();
@@ -62,10 +60,10 @@ const InlineInput: React.FC<InlineInputProps> = ({
 
   return (
     <div style={{
-      display:    "flex",
-      alignItems: "center",
-      gap:        "4px",
-      padding:    "2px 4px 2px 0",
+      display:     "flex",
+      alignItems:  "center",
+      gap:         "4px",
+      padding:     "2px 4px 2px 0",
       paddingLeft: `${depth * 16 + 28}px`,
     }}>
       <input
@@ -255,12 +253,9 @@ export default function TreeView({
   const [renaming,      setRenaming]      = useState<string | null>(null);
   const [deleteConfirm, setDeleteConfirm] = useState<DeleteConfirmState | null>(null);
 
-  // ── Initialise filtered data ─────────────────────────────────────
-  useEffect(() => {
-    setFilteredData(treeData);
-  }, [treeData]);
+  // ── Initialise & filter ──────────────────────────────────────────
+  useEffect(() => { setFilteredData(treeData); }, [treeData]);
 
-  // ── Apply search / extension filter ─────────────────────────────
   useEffect(() => {
     if (localSearch && localSearch.trim()) {
       if (!hasSearchedOnce && onBatchLoadFunctions) {
@@ -290,8 +285,7 @@ export default function TreeView({
     }
   }, [allFunctionsLoaded, localSearch, treeData]);
 
-  // ── Helpers ───────────────────────────────────────────────────────
-
+  // ── Filter helpers ───────────────────────────────────────────────
   const toggleDir = (path: string) => {
     setExpandedDirs((prev) => {
       const next = new Set(prev);
@@ -370,15 +364,12 @@ export default function TreeView({
     );
   };
 
-  // ── Tree action handlers ──────────────────────────────────────────
-
+  // ── Tree action handlers ─────────────────────────────────────────
   const handleCreateDirectory = useCallback(
     (parentPath: string, name: string) => {
       if (!sendCommand) return;
-      sendCommand(
-        "createNodeDirectory",
-        JSON.stringify({ parent_path: parentPath, name }),
-      );
+      sendCommand("createNodeDirectory",
+        JSON.stringify({ parent_path: parentPath, name }));
       setInlineCreate(null);
       setExpandedDirs((prev) => new Set([...prev, parentPath]));
     },
@@ -388,10 +379,8 @@ export default function TreeView({
   const handleCreateModule = useCallback(
     (dirPath: string, name: string) => {
       if (!sendCommand) return;
-      sendCommand(
-        "createNodeModule",
-        JSON.stringify({ dir_path: dirPath, name }),
-      );
+      sendCommand("createNodeModule",
+        JSON.stringify({ dir_path: dirPath, name }));
       setInlineCreate(null);
       setExpandedDirs((prev) => new Set([...prev, dirPath]));
     },
@@ -426,10 +415,8 @@ export default function TreeView({
   const handleDeleteNodeFromFile = useCallback(
     (filePath: string, nodeName: string) => {
       if (!sendCommand) return;
-      sendCommand(
-        "deleteNodeFromFile",
-        JSON.stringify({ file_path: filePath, node_name: nodeName }),
-      );
+      sendCommand("deleteNodeFromFile",
+        JSON.stringify({ file_path: filePath, node_name: nodeName }));
       setDeleteConfirm(null);
     },
     [sendCommand],
@@ -438,10 +425,8 @@ export default function TreeView({
   const handleRename = useCallback(
     (oldPath: string, newName: string) => {
       if (!sendCommand) return;
-      sendCommand(
-        "renameTreeItem",
-        JSON.stringify({ old_path: oldPath, new_name: newName }),
-      );
+      sendCommand("renameTreeItem",
+        JSON.stringify({ old_path: oldPath, new_name: newName }));
       setRenaming(null);
     },
     [sendCommand],
@@ -452,24 +437,39 @@ export default function TreeView({
     setAutoExpandPaths(new Set());
   };
 
-  // ── Determine if a tree node is in the Nodes section ─────────────
-  // Action buttons (add/edit/delete) are shown only for .py files and
-  // directories inside the Nodes root — not for Workflows or JSON files.
+  // ── Determine if node belongs to editable Nodes section ──────────
   const isInNodesSection = (node: TreeNode): boolean =>
     node.path.endsWith(".py") ||
     (node.type === "directory" &&
       !node.name.endsWith(".json") &&
       node.name !== "Workflows");
 
-  // ── Render a single tree row ──────────────────────────────────────
+  // ── Drag ghost helper — declared once, used in renderNode ─────────
+  const makeDragGhost = useCallback((label: string): HTMLElement => {
+    const ghost = document.createElement("div");
+    ghost.textContent = label;
+    Object.assign(ghost.style, {
+      position:      "fixed",
+      top:           "-1000px",
+      padding:       "4px 10px",
+      background:    "#6366f1",
+      color:         "#fff",
+      borderRadius:  "6px",
+      fontSize:      "12px",
+      fontFamily:    "'JetBrains Mono','Fira Code',monospace",
+      pointerEvents: "none",
+      whiteSpace:    "nowrap",
+      boxShadow:     "0 2px 8px rgba(99,102,241,0.4)",
+    });
+    return ghost;
+  }, []);
 
+  // ── Render a single tree row ─────────────────────────────────────
   const renderNode = (node: TreeNode, depth = 0): React.ReactNode => {
-    // Use ONLY local expandedDirs for expansion state.
-    // node.expanded from the backend is intentionally ignored —
-    // it is a one-way flag that never gets cleared, so using it
-    // would prevent collapsing a previously-expanded module.
+    // Use ONLY local expandedDirs state — never node.expanded from the
+    // backend (it is a one-way flag that never gets cleared and would
+    // prevent collapsing a previously-expanded module).
     const isExpanded   = expandedDirs.has(node.path);
-    const paddingLeft  = `${depth * 16}px`;
     const isPyFile     = node.type === "file" && node.path.endsWith(".py");
     const isJsonFile   = node.type === "file" && node.path.endsWith(".json");
     const hasFunctions = !!(node.functions && node.functions.length > 0);
@@ -477,9 +477,9 @@ export default function TreeView({
     const showActions  = isInNodesSection(node);
 
     const icon =
-      node.hasError           ? "⚠️"
+      node.hasError               ? "⚠️"
       : node.type === "directory" ? "📁"
-      : isPyFile              ? "🐍"
+      : isPyFile                  ? "🐍"
       : "📄";
 
     return (
@@ -489,11 +489,11 @@ export default function TreeView({
         <div
           className="tree-node"
           style={{
-            paddingLeft,
-            cursor:     "pointer",
-            display:    "flex",
-            alignItems: "center",
-            position:   "relative",
+            paddingLeft: `${depth * 16}px`,
+            cursor:      "pointer",
+            display:     "flex",
+            alignItems:  "center",
+            position:    "relative",
           }}
           onMouseEnter={() => setHoveredPath(node.path)}
           onMouseLeave={() => setHoveredPath(null)}
@@ -502,14 +502,9 @@ export default function TreeView({
               toggleDir(node.path);
               onDirectoryClick?.(node);
             } else if (isPyFile) {
-              // Toggle expand/collapse.
-              // Only request functions from backend when expanding
-              // and functions have not been loaded yet.
               const nowExpanded = !isExpanded;
               toggleDir(node.path);
-              if (nowExpanded && !hasFunctions) {
-                onFileClick?.(node);
-              }
+              if (nowExpanded && !hasFunctions) onFileClick?.(node);
             } else if (isJsonFile) {
               onFileClick?.(node);
             } else if (node.type === "function") {
@@ -586,55 +581,54 @@ export default function TreeView({
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Directory: add subdirectory */}
               {node.type === "directory" && (
-                <button
-                  style={actionBtn()}
-                  title="Add subdirectory"
-                  onClick={() =>
-                    setInlineCreate({ parentPath: node.path, type: "directory" })
-                  }
-                >
-                  📁
-                </button>
+                <>
+                  <button
+                    style={actionBtn()}
+                    title="Add subdirectory"
+                    onClick={() =>
+                      setInlineCreate({
+                        parentPath: node.path,
+                        type:       "directory",
+                      })
+                    }
+                  >
+                    📁
+                  </button>
+                  <button
+                    style={actionBtn()}
+                    title="Add Python module (.py)"
+                    onClick={() =>
+                      setInlineCreate({
+                        parentPath: node.path,
+                        type:       "module",
+                      })
+                    }
+                  >
+                    🐍
+                  </button>
+                </>
               )}
 
-              {/* Directory: add Python module */}
-              {node.type === "directory" && (
-                <button
-                  style={actionBtn()}
-                  title="Add Python module (.py)"
-                  onClick={() =>
-                    setInlineCreate({ parentPath: node.path, type: "module" })
-                  }
-                >
-                  🐍
-                </button>
-              )}
-
-              {/* Python file: add new node function (appends to file) */}
               {isPyFile && (
-                <button
-                  style={actionBtn()}
-                  title="Add new node function to this module"
-                  onClick={() => handleNewNodeInFile(node.path)}
-                >
-                  ⚡
-                </button>
+                <>
+                  <button
+                    style={actionBtn()}
+                    title="Add new node function to this module"
+                    onClick={() => handleNewNodeInFile(node.path)}
+                  >
+                    ⚡
+                  </button>
+                  <button
+                    style={actionBtn()}
+                    title="Edit entire module"
+                    onClick={() => handleEditModule(node.path)}
+                  >
+                    ✎
+                  </button>
+                </>
               )}
 
-              {/* Python file: edit entire module */}
-              {isPyFile && (
-                <button
-                  style={actionBtn()}
-                  title="Edit entire module in editor"
-                  onClick={() => handleEditModule(node.path)}
-                >
-                  ✎
-                </button>
-              )}
-
-              {/* Rename — directories and .py files */}
               {(node.type === "directory" || isPyFile) && (
                 <button
                   style={actionBtn()}
@@ -645,7 +639,6 @@ export default function TreeView({
                 </button>
               )}
 
-              {/* Delete — directories and .py files */}
               {(node.type === "directory" || isPyFile) && (
                 <button
                   style={actionBtn(true)}
@@ -661,7 +654,7 @@ export default function TreeView({
           )}
         </div>
 
-        {/* ── Delete confirmation for files / directories ────────── */}
+        {/* ── Delete confirmation for files / directories ───────── */}
         {deleteConfirm?.path === node.path && !deleteConfirm.isFunction && (
           <div
             style={{ position: "relative", zIndex: 200 }}
@@ -675,7 +668,7 @@ export default function TreeView({
           </div>
         )}
 
-        {/* ── Inline creation input (new directory or module) ───── */}
+        {/* ── Inline creation input ─────────────────────────────── */}
         {inlineCreate?.parentPath === node.path && (
           <div onClick={(e) => e.stopPropagation()}>
             {inlineCreate.type === "directory" && (
@@ -704,8 +697,10 @@ export default function TreeView({
           <div className="tree-children">
             {[...node.children]
               .sort((a, b) => {
-                if (a.type === "directory" && b.type !== "directory") return -1;
-                if (a.type !== "directory" && b.type === "directory")  return 1;
+                if (a.type === "directory" && b.type !== "directory")
+                  return -1;
+                if (a.type !== "directory" && b.type === "directory")
+                  return 1;
                 return a.name.localeCompare(b.name, undefined, {
                   sensitivity: "base",
                 });
@@ -719,15 +714,25 @@ export default function TreeView({
           <div className="tree-children">
             {[...node.functions]
               .sort((a, b) =>
-                a.name.localeCompare(b.name, undefined, { sensitivity: "base" }),
+                a.name.localeCompare(b.name, undefined, {
+                  sensitivity: "base",
+                }),
               )
               .map((func, idx) => {
-                const funcKey     = `${node.path}::${func.name}`;
-                const isFuncHov   = hoveredPath === funcKey;
-                const isFuncDel   =
+                const funcKey      = `${node.path}::${func.name}`;
+                const isFuncHov    = hoveredPath === funcKey;
+                const isFuncDel    =
                   deleteConfirm?.path         === node.path &&
                   deleteConfirm?.isFunction   === true &&
                   deleteConfirm?.functionName === func.name;
+                const hasNodeError = !!(func.error);
+
+                // Choose icon
+                const funcIcon =
+                  hasNodeError                      ? "⚠️"
+                  : func.decorator === "group_node" ? "🧩"
+                  : func.nodeType  === "class"      ? "📦"
+                  : "🔧";
 
                 return (
                   <div key={`${node.path}-fn-${idx}`}>
@@ -738,51 +743,55 @@ export default function TreeView({
                     >
                       <div
                         className="tree-node"
-                        draggable
+                        draggable={!hasNodeError}
                         style={{
-                          cursor:     "grab",
+                          cursor:     hasNodeError ? "not-allowed" : "grab",
                           display:    "flex",
                           alignItems: "center",
+                          opacity:    hasNodeError ? 0.65 : 1,
                         }}
-                        onDragStart={(e) => {
-                          e.stopPropagation();
-                          // Encode node metadata as JSON in the drag payload
-                          const data = JSON.stringify({
-                            import_path: func.importPath ?? "",
-                            name:        func.name,
-                            decorator:   func.decorator ?? "",
-                          });
-                          e.dataTransfer.setData("application/pyironflow-node", data);
-                          e.dataTransfer.effectAllowed = "copy";
-                          // Custom drag image: show the node name
-                          const ghost = document.createElement("div");
-                          ghost.textContent = func.name;
-                          Object.assign(ghost.style, {
-                            position:     "fixed",
-                            top:          "-1000px",
-                            padding:      "4px 10px",
-                            background:   "#6366f1",
-                            color:        "#fff",
-                            borderRadius: "6px",
-                            fontSize:     "12px",
-                            fontFamily:   "'JetBrains Mono','Fira Code',monospace",
-                            pointerEvents:"none",
-                            whiteSpace:   "nowrap",
-                          });
-                          document.body.appendChild(ghost);
-                          e.dataTransfer.setDragImage(ghost, ghost.offsetWidth / 2, 14);
-                          // Clean up ghost after drag ends
-                          setTimeout(() => document.body.removeChild(ghost), 0);
-                        }}
-                        onDragEnd={(e) => {
-                          e.stopPropagation();
-                        }}
+                        title={
+                          hasNodeError
+                            ? `⚠ Cannot use: ${func.error}`
+                            : `Drag to canvas  •  Click to add\n` +
+                              `${func.decorator ?? ""}: ${func.name}`
+                        }
+                        onDragStart={
+                          hasNodeError
+                            ? undefined
+                            : (e) => {
+                                e.stopPropagation();
+                                const data = JSON.stringify({
+                                  import_path: func.importPath ?? "",
+                                  name:        func.name,
+                                  decorator:   func.decorator ?? "",
+                                });
+                                e.dataTransfer.setData(
+                                  "application/pyironflow-node",
+                                  data,
+                                );
+                                e.dataTransfer.effectAllowed = "copy";
+                                const ghost = makeDragGhost(func.name);
+                                document.body.appendChild(ghost);
+                                e.dataTransfer.setDragImage(
+                                  ghost,
+                                  ghost.offsetWidth / 2,
+                                  14,
+                                );
+                                setTimeout(
+                                  () => document.body.removeChild(ghost),
+                                  0,
+                                );
+                              }
+                        }
+                        onDragEnd={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (hasNodeError) return;
                           onFileClick?.(func as any);
                         }}
                       >
-                        {/* Invisible arrow to align with files */}
+                        {/* Invisible arrow for alignment */}
                         <span
                           className="tree-expand-icon"
                           style={{ visibility: "hidden" }}
@@ -790,26 +799,39 @@ export default function TreeView({
                           ▶
                         </span>
 
-                        {/* Function icon */}
-                        <span className="tree-icon">
-                          {func.decorator === "group_node"
-                            ? "🧩"
-                            : func.nodeType === "class"
-                            ? "📦"
-                            : "🔧"}
-                        </span>
+                        {/* Icon */}
+                        <span className="tree-icon">{funcIcon}</span>
 
                         {/* Function name */}
                         <span
                           className="tree-label"
-                          style={{ flex: 1 }}
-                          title={`Drag to canvas to add  •  Click to add at default position`}
+                          style={{
+                            flex:  1,
+                            color: hasNodeError ? "#f87171" : undefined,
+                          }}
                         >
                           {highlightMatch(func.name, localSearch)}
                         </span>
 
-                        {/* Hover buttons for function nodes */}
-                        {isFuncHov && (
+                        {/* Error badge */}
+                        {hasNodeError && (
+                          <span style={{
+                            fontSize:     "9px",
+                            color:        "#f87171",
+                            background:   "rgba(239,68,68,0.12)",
+                            border:       "1px solid rgba(239,68,68,0.3)",
+                            borderRadius: "3px",
+                            padding:      "0 4px",
+                            flexShrink:   0,
+                            marginLeft:   "4px",
+                            whiteSpace:   "nowrap",
+                          }}>
+                            error
+                          </span>
+                        )}
+
+                        {/* Hover buttons — valid nodes */}
+                        {isFuncHov && !hasNodeError && (
                           <div
                             style={{
                               display:    "flex",
@@ -820,7 +842,6 @@ export default function TreeView({
                             }}
                             onClick={(e) => e.stopPropagation()}
                           >
-                            {/* Add to graph */}
                             <button
                               style={{
                                 ...actionBtn(),
@@ -837,7 +858,62 @@ export default function TreeView({
                               + graph
                             </button>
 
-                            {/* Delete function from module */}
+                            <button
+                              style={actionBtn(true)}
+                              title={`Delete '${func.name}' from ${node.name}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteConfirm({
+                                  path:         node.path,
+                                  name:         func.name,
+                                  isFunction:   true,
+                                  functionName: func.name,
+                                });
+                              }}
+                            >
+                              🗑
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Hover buttons — broken nodes */}
+                        {isFuncHov && hasNodeError && (
+                          <div
+                            style={{
+                              display:    "flex",
+                              alignItems: "center",
+                              gap:        "2px",
+                              marginLeft: "4px",
+                              flexShrink: 0,
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                          <button
+                            style={{
+                              ...actionBtn(true),
+                              fontSize: "9px",
+                              width:    "auto",
+                              padding:  "1px 5px",
+                            }}
+                            title="Show full error details in output panel"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (sendCommand) {
+                                sendCommand(
+                                  "showNodeError",
+                                  JSON.stringify({
+                                    name:  func.name,
+                                    path:  node.path,
+                                    error: func.error ?? "Unknown error",
+                                  }),
+                                );
+                              }
+                            }}
+                          >
+                            ⚠ details
+                          </button>
+
+                            {/* Allow deleting broken nodes */}
                             <button
                               style={actionBtn(true)}
                               title={`Delete '${func.name}' from ${node.name}`}
@@ -866,7 +942,10 @@ export default function TreeView({
                           <DeleteConfirm
                             name={`function '${func.name}'`}
                             onConfirm={() =>
-                              handleDeleteNodeFromFile(node.path, func.name)
+                              handleDeleteNodeFromFile(
+                                node.path,
+                                func.name,
+                              )
                             }
                             onCancel={() => setDeleteConfirm(null)}
                           />
@@ -895,7 +974,7 @@ export default function TreeView({
         overflow:     "auto",
       }}
     >
-      {/* ── Header ────────────────────────────────────────────────── */}
+      {/* ── Header ──────────────────────────────────────────────── */}
       {title && (
         <div
           className="tree-title"
@@ -944,7 +1023,7 @@ export default function TreeView({
         </div>
       )}
 
-      {/* ── Search ────────────────────────────────────────────────── */}
+      {/* ── Search ──────────────────────────────────────────────── */}
       <div style={{
         padding:      "6px 8px",
         borderBottom: "1px solid #e5e7eb",
@@ -980,8 +1059,9 @@ export default function TreeView({
               }
             }}
             onBlur={(e) => {
-              e.target.style.borderColor = localSearch ? "#6366f1" : "#d1d5db";
-              e.target.style.boxShadow   = "none";
+              e.target.style.borderColor =
+                localSearch ? "#6366f1" : "#d1d5db";
+              e.target.style.boxShadow = "none";
             }}
           />
           {localSearch && !isBatchLoading && (
@@ -1048,7 +1128,7 @@ export default function TreeView({
         </div>
       </div>
 
-      {/* ── Batch-load indicator ───────────────────────────────────── */}
+      {/* ── Batch-load indicator ─────────────────────────────────── */}
       {isBatchLoading && (
         <div style={{
           padding:      "12px",
@@ -1072,7 +1152,7 @@ export default function TreeView({
         </div>
       )}
 
-      {/* ── Tree content ───────────────────────────────────────────── */}
+      {/* ── Tree content ─────────────────────────────────────────── */}
       <div
         className="tree-content"
         style={{ padding: "4px", position: "relative" }}
@@ -1098,12 +1178,7 @@ export default function TreeView({
         )}
 
         {filteredData.length === 0 && !isBatchLoading ? (
-          <div className="tree-empty" style={{
-            padding:   "16px",
-            textAlign: "center",
-            color:     "#999",
-            fontStyle: "italic",
-          }}>
+          <div className="tree-empty">
             {localSearch
               ? `No matches for "${localSearch}"`
               : "No items found"}
@@ -1113,34 +1188,38 @@ export default function TreeView({
         )}
       </div>
 
-      {/* ── Global styles ─────────────────────────────────────────── */}
+      {/* ── Global styles ────────────────────────────────────────── */}
       <style>{`
         @keyframes spin { to { transform: rotate(360deg); } }
 
         .tree-node {
-          display:     flex;
-          align-items: center;
-          padding:     3px 6px 3px 0;
+          display:       flex;
+          align-items:   center;
+          padding:       3px 6px 3px 0;
           border-radius: 4px;
-          transition:  background 0.1s;
-          min-height:  24px;
+          transition:    background 0.1s;
+          min-height:    24px;
         }
         .tree-node:hover { background: rgba(99,102,241,0.08); }
 
+        .tree-node[draggable="true"]:hover {
+          background: rgba(99,102,241,0.13);
+          cursor: grab;
+        }
+        .tree-node[draggable="true"]:active { cursor: grabbing; }
+
         .tree-expand-icon {
-          width:      16px;
-          text-align: center;
-          font-size:  9px;
-          color:      #94a3b8;
+          width:       16px;
+          text-align:  center;
+          font-size:   9px;
+          color:       #94a3b8;
           flex-shrink: 0;
         }
-
         .tree-icon {
           margin-right: 5px;
           font-size:    13px;
           flex-shrink:  0;
         }
-
         .tree-label {
           font-size:     12px;
           color:         #374151;
@@ -1148,9 +1227,7 @@ export default function TreeView({
           text-overflow: ellipsis;
           white-space:   nowrap;
         }
-
         .tree-children { margin-left: 0; }
-
         .tree-empty {
           padding:    16px;
           text-align: center;
@@ -1161,53 +1238,3 @@ export default function TreeView({
     </div>
   );
 }
-
-<style>{`
-  @keyframes spin { to { transform: rotate(360deg); } }
-
-  .tree-node {
-    display:     flex;
-    align-items: center;
-    padding:     3px 6px 3px 0;
-    border-radius: 4px;
-    transition:  background 0.1s;
-    min-height:  24px;
-  }
-  .tree-node:hover { background: rgba(99,102,241,0.08); }
-
-  /* Draggable function nodes get a subtle drag cursor */
-  .tree-node[draggable="true"]:hover {
-    background: rgba(99,102,241,0.14);
-    cursor: grab;
-  }
-  .tree-node[draggable="true"]:active {
-    cursor: grabbing;
-  }
-
-  .tree-expand-icon {
-    width:      16px;
-    text-align: center;
-    font-size:  9px;
-    color:      #94a3b8;
-    flex-shrink: 0;
-  }
-  .tree-icon {
-    margin-right: 5px;
-    font-size:    13px;
-    flex-shrink:  0;
-  }
-  .tree-label {
-    font-size:     12px;
-    color:         #374151;
-    overflow:      hidden;
-    text-overflow: ellipsis;
-    white-space:   nowrap;
-  }
-  .tree-children { margin-left: 0; }
-  .tree-empty {
-    padding:    16px;
-    text-align: center;
-    color:      #999;
-    font-style: italic;
-  }
-`}</style>

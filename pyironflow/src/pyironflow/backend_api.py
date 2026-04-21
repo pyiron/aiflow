@@ -29,7 +29,7 @@ def get_file_tree(
 ) -> List[Dict[str, Any]]:
     """
     Build a tree structure of files and directories.
-    
+
     Parameters
     ----------
     root_path : str or pathlib.Path
@@ -42,7 +42,7 @@ def get_file_tree(
         Whether to include files in the tree
     include_directories : bool
         Whether to include directories in the tree
-        
+
     Returns
     -------
     list of dict
@@ -56,51 +56,54 @@ def get_file_tree(
     root_path = pathlib.Path(root_path)
     if not root_path.exists():
         return []
-    
+
     def _build_tree(path: pathlib.Path, depth: int) -> List[Dict[str, Any]]:
         result = []
-        
+
         if include_directories:
             for dir_path in sorted(path.iterdir()):
                 if dir_path.is_dir():
                     # Skip hidden directories and common cache directories
-                    if dir_path.name.startswith('.') or dir_path.name in ['__pycache__', 'node_modules']:
+                    if dir_path.name.startswith(".") or dir_path.name in [
+                        "__pycache__",
+                        "node_modules",
+                    ]:
                         continue
-                    
+
                     item = {
                         "name": dir_path.name,
                         "path": str(dir_path),
                         "type": "directory",
-                        "children": []
+                        "children": [],
                     }
-                    
+
                     if max_depth is None or depth < max_depth:
                         item["children"] = _build_tree(dir_path, depth + 1)
-                    
+
                     result.append(item)
-        
+
         if include_files:
             for file_path in sorted(path.iterdir()):
                 if file_path.is_file():
                     # Skip hidden files and files starting with "_"
-                    if file_path.name.startswith('.') or file_path.stem.startswith('_'):
+                    if file_path.name.startswith(".") or file_path.stem.startswith("_"):
                         continue
-                    
+
                     # Filter by extension if provided
                     if extensions is not None:
                         if file_path.suffix not in extensions:
                             continue
-                    
+
                     item = {
                         "name": file_path.stem,
                         "path": str(file_path),
                         "type": "file",
-                        "extension": file_path.suffix
+                        "extension": file_path.suffix,
                     }
                     result.append(item)
-        
+
         return result
-    
+
     try:
         return _build_tree(root_path, 0)
     except PermissionError:
@@ -110,12 +113,12 @@ def get_file_tree(
 def list_workflows(workflow_path: str | pathlib.Path) -> List[Dict[str, Any]]:
     """
     List all workflow files in the workflow directory.
-    
+
     Parameters
     ----------
     workflow_path : str or pathlib.Path
         Path to workflow directory
-        
+
     Returns
     -------
     list of dict
@@ -124,41 +127,44 @@ def list_workflows(workflow_path: str | pathlib.Path) -> List[Dict[str, Any]]:
     workflow_path = pathlib.Path(workflow_path)
     if not workflow_path.exists():
         return []
-    
+
     workflows = []
     for file_path in sorted(workflow_path.glob("*.json")):
         try:
             # Try to load the workflow to get metadata
-            with open(file_path, 'r') as f:
+            with open(file_path, "r") as f:
                 data = json.load(f)
-                label = data.get('label', file_path.stem)
+                label = data.get("label", file_path.stem)
         except Exception:
             label = file_path.stem
-        
-        workflows.append({
-            "name": file_path.name,
-            "path": str(file_path),
-            "label": label,
-            "modified": datetime.fromtimestamp(file_path.stat().st_mtime).isoformat()
-        })
-    
+
+        workflows.append(
+            {
+                "name": file_path.name,
+                "path": str(file_path),
+                "label": label,
+                "modified": datetime.fromtimestamp(
+                    file_path.stat().st_mtime
+                ).isoformat(),
+            }
+        )
+
     return workflows
 
 
 def load_workflow(
-    workflow_path: str | pathlib.Path,
-    force_module_reload: Optional[bool] = None
+    workflow_path: str | pathlib.Path, force_module_reload: Optional[bool] = None
 ) -> Graph:
     """
     Load a workflow from a JSON file.
-    
+
     Parameters
     ----------
     workflow_path : str or pathlib.Path
         Path to the workflow JSON file
     force_module_reload : bool, optional
         Whether to force reload modules when loading
-        
+
     Returns
     -------
     Graph
@@ -171,14 +177,14 @@ def load_workflow(
 def save_workflow(graph: Graph, workflow_path: str | pathlib.Path) -> str:
     """
     Save a workflow to a JSON file.
-    
+
     Parameters
     ----------
     graph : Graph
         Workflow graph to save
     workflow_path : str or pathlib.Path
         Path to save the workflow JSON file
-        
+
     Returns
     -------
     str
@@ -186,12 +192,12 @@ def save_workflow(graph: Graph, workflow_path: str | pathlib.Path) -> str:
     """
     workflow_path = pathlib.Path(workflow_path)
     # Ensure .json extension
-    if workflow_path.suffix != '.json':
-        workflow_path = workflow_path.with_suffix('.json')
-    
+    if workflow_path.suffix != ".json":
+        workflow_path = workflow_path.with_suffix(".json")
+
     # Create parent directory if it doesn't exist
     workflow_path.parent.mkdir(parents=True, exist_ok=True)
-    
+
     graph.save(str(workflow_path))
     return str(workflow_path)
 
@@ -199,12 +205,12 @@ def save_workflow(graph: Graph, workflow_path: str | pathlib.Path) -> str:
 def delete_workflow(workflow_path: str | pathlib.Path) -> bool:
     """
     Delete a workflow file.
-    
+
     Parameters
     ----------
     workflow_path : str or pathlib.Path
         Path to the workflow JSON file
-        
+
     Returns
     -------
     bool
@@ -222,11 +228,11 @@ def load_node(
     label: Optional[str] = None,
     graph: Optional[Graph] = None,
     log_output: Optional[Any] = None,
-    debug: bool = False
+    debug: bool = False,
 ) -> Node:
     """
     Load a node from the node library.
-    
+
     Parameters
     ----------
     node_path : str
@@ -239,49 +245,52 @@ def load_node(
         Output object for logging (e.g., ipywidgets.Output)
     debug : bool
         Enable debug logging
-        
+
     Returns
     -------
     Node
         Loaded node instance
-        
+
     Raises
     ------
     ImportError
         If the node cannot be loaded
     """
+
     def log(msg: str):
         if log_output:
             log_output.append_stdout(msg + "\n")
         elif debug:
             print(msg)
-    
+
     # Try using the helper function from core
     try:
         node = get_node_from_path(node_path, log=log_output, graph=graph, debug=debug)
         if debug:
             log(f"  -> get_node_from_path returned: {node}")
             log(f"  -> Node id: {id(node)}")
-        
+
         if node is not None and label is not None:
             node.label = label
-        
+
         return node
     except Exception as e:
         msg = f"⚠ Failed to load node via get_node_from_path: {e}"
         log(msg)
-    
+
     # Fallback: try importing directly
     try:
         import importlib
-        
+
         # Determine if we should reload modules based on graph configuration
         force_reload = False
-        if graph is not None and hasattr(graph, 'force_module_reload'):
+        if graph is not None and hasattr(graph, "force_module_reload"):
             force_reload = graph.force_module_reload
         elif force_reload is None:
             # Fall back to environment variable
-            force_reload = os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
+            force_reload = (
+                os.getenv("PYIRONFLOW_RELOAD_MODULES", "false").lower() == "true"
+            )
 
         # Import the module specified by node_path
         module = None
@@ -289,46 +298,52 @@ def load_node(
             module = importlib.reload(sys.modules[node_path])
         else:
             module = importlib.import_module(node_path)
-        
+
         # Determine the class/function name from the path
         if label is None:
             # If node_path contains a dot after the module, use that as the label
-            if '.' in node_path.split('/')[-1]:
-                class_name = node_path.split('.')[-1]
+            if "." in node_path.split("/")[-1]:
+                class_name = node_path.split(".")[-1]
             else:
-                class_name = node_path.split('/')[-1]
+                class_name = node_path.split("/")[-1]
         else:
             class_name = label
-        
+
         # Attempt to get the attribute matching the class name
         candidate = getattr(module, class_name, None)
         if candidate is None:
             # Try capitalized version
             candidate = getattr(module, class_name.capitalize(), None)
-        
+
         if candidate is None:
             raise ImportError(
                 f"Attribute '{class_name}' not found in module '{node_path}'."
             )
-        
+
         # Reload if needed and it's a class
-        if force_reload and isinstance(candidate, type) and hasattr(candidate, '__module__'):
+        if (
+            force_reload
+            and isinstance(candidate, type)
+            and hasattr(candidate, "__module__")
+        ):
             candidate_module = candidate.__module__
             if candidate_module in sys.modules:
                 importlib.reload(sys.modules[candidate_module])
                 module = importlib.import_module(node_path)
-                candidate = getattr(module, class_name, None) or getattr(module, class_name.capitalize(), None)
-        
+                candidate = getattr(module, class_name, None) or getattr(
+                    module, class_name.capitalize(), None
+                )
+
         # Instantiate if it's a class
         node = candidate() if isinstance(candidate, type) else candidate
-        
+
         if label is not None:
             node.label = label
-        elif hasattr(node, 'label'):
+        elif hasattr(node, "label"):
             label = node.label
-        
+
         return node
-        
+
     except Exception as e:
         err_msg = f"⚠ Error loading node from '{node_path}': {e}"
         log(err_msg)
@@ -338,14 +353,14 @@ def load_node(
 def add_node_to_graph(graph: Graph, node: Node) -> None:
     """
     Add a node to a graph.
-    
+
     Parameters
     ----------
     graph : Graph
         Graph to add the node to
     node : Node
         Node instance to add
-        
+
     Raises
     ------
     ValueError
@@ -357,7 +372,7 @@ def add_node_to_graph(graph: Graph, node: Node) -> None:
 def remove_node_from_graph(graph: Graph, node_label: str) -> None:
     """
     Remove a node from a graph.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -371,7 +386,7 @@ def remove_node_from_graph(graph: Graph, node_label: str) -> None:
 def add_edge_to_graph(graph: Graph, edge: Edge) -> None:
     """
     Add an edge to a graph.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -385,7 +400,7 @@ def add_edge_to_graph(graph: Graph, edge: Edge) -> None:
 def remove_edge_from_graph(graph: Graph, edge: Edge) -> None:
     """
     Remove an edge from a graph.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -397,14 +412,11 @@ def remove_edge_from_graph(graph: Graph, edge: Edge) -> None:
 
 
 def change_node_input(
-    graph: Graph,
-    node_label: str,
-    input_port_label: str,
-    value: Any
+    graph: Graph, node_label: str, input_port_label: str, value: Any
 ) -> None:
     """
     Change the value of a node's input port.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -422,7 +434,7 @@ def change_node_input(
 def rename_node_in_graph(graph: Graph, old_label: str, new_label: str) -> None:
     """
     Rename a node in a graph.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -438,7 +450,7 @@ def rename_node_in_graph(graph: Graph, old_label: str, new_label: str) -> None:
 def execute_node(graph: Graph, node_label: str, db=None) -> Dict[str, Any]:
     """
     Execute a single node in the graph.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -447,7 +459,7 @@ def execute_node(graph: Graph, node_label: str, db=None) -> Dict[str, Any]:
         Label of the node to execute
     db : Database connection, optional
         Database for execution storage
-        
+
     Returns
     -------
     dict
@@ -459,55 +471,55 @@ def execute_node(graph: Graph, node_label: str, db=None) -> Dict[str, Any]:
 def convert_graph_to_code(graph: Graph, workflow_name: str) -> str:
     """
     Convert a graph to Python workflow code.
-    
+
     Parameters
     ----------
     graph : Graph
         Graph to convert
     workflow_name : str
         Name for the workflow
-        
+
     Returns
     -------
     str
         Python code representing the workflow
     """
     from core.graph_to_workflow import graph_to_workflow_code
-    
+
     return graph_to_workflow_code(graph, workflow_name=workflow_name)
 
 
 def get_node_source_code(node: Node) -> str:
     """
     Get the source code for a node.
-    
+
     Parameters
     ----------
     node : Node
         Node to get source code for
-        
+
     Returns
     -------
     str
         Source code string
     """
-    if hasattr(node, 'subgraph'):
+    if hasattr(node, "subgraph"):
         return "# Group node - source code not available"
-    
+
     code = ""
-    if hasattr(node, '_module_path'):
+    if hasattr(node, "_module_path"):
         code += f"# {node._module_path}\n"
-    
-    if hasattr(node, '_source'):
+
+    if hasattr(node, "_source"):
         code += node._source
-    
+
     return code
 
 
 def group_nodes(graph: Graph, node_labels: List[str]) -> None:
     """
     Group selected nodes into a GroupNode.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -521,7 +533,7 @@ def group_nodes(graph: Graph, node_labels: List[str]) -> None:
 def ungroup_node(graph: Graph, node_label: str) -> None:
     """
     Ungroup a GroupNode.
-    
+
     Parameters
     ----------
     graph : Graph
@@ -533,14 +545,13 @@ def ungroup_node(graph: Graph, node_label: str) -> None:
 
 
 def list_module_functions(
-    file_path: str | pathlib.Path,
-    nodes_path: str | pathlib.Path | None = None
+    file_path: str | pathlib.Path, nodes_path: str | pathlib.Path | None = None
 ) -> List[Dict[str, Any]]:
     """
     Parse a Python file and return decorated function/class info for node library.
-    
+
     Uses AST to find functions and classes decorated with node decorators.
-    
+
     Parameters
     ----------
     file_path : str or pathlib.Path
@@ -548,7 +559,7 @@ def list_module_functions(
     nodes_path : str or pathlib.Path, optional
         Base path for the nodes library (e.g., pyiron_nodes directory).
         Used to build the relative import path.
-        
+
     Returns
     -------
     list of dict
@@ -560,7 +571,7 @@ def list_module_functions(
         - error: error message if parsing failed
     """
     import ast
-    
+
     file_path = pathlib.Path(file_path)
     decorators = (
         "as_function_node",
@@ -569,33 +580,39 @@ def list_module_functions(
         "as_out_dataclass_node",
         "group_node",
     )
-    
+
     # Try to parse the file
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
+        with open(file_path, "r", encoding="utf-8") as f:
             source = f.read()
         tree = ast.parse(source)
     except SyntaxError as e:
-        return [{
-            "name": file_path.stem,
-            "type": "error",
-            "decorator": None,
-            "import_path": None,
-            "error": f"Syntax error: {e}"
-        }]
+        return [
+            {
+                "name": file_path.stem,
+                "type": "error",
+                "decorator": None,
+                "import_path": None,
+                "error": f"Syntax error: {e}",
+            }
+        ]
     except Exception as e:
-        return [{
-            "name": file_path.stem,
-            "type": "error",
-            "decorator": None,
-            "import_path": None,
-            "error": str(e)
-        }]
-    
+        return [
+            {
+                "name": file_path.stem,
+                "type": "error",
+                "decorator": None,
+                "import_path": None,
+                "error": str(e),
+            }
+        ]
+
     result = []
-    
+
     # Helper: get relative path from last occurrence of a directory name
-    def get_rel_path_for_last_occurrence(path: pathlib.Path, relpath_start: str) -> pathlib.Path:
+    def get_rel_path_for_last_occurrence(
+        path: pathlib.Path, relpath_start: str
+    ) -> pathlib.Path:
         """Return the relative path from the last occurrence of relpath_start in path."""
         if relpath_start in path.parts:
             reversed_parts = path.parts[::-1]
@@ -603,7 +620,7 @@ def list_module_functions(
             rel_path = pathlib.Path(*path.parts[last_occurrence:])
             return rel_path.with_suffix("")
         return path.parent / path.stem  # Fallback: return parent/stem
-    
+
     # Build the base import path
     # Try to find pyiron_nodes or core in the path to build the relative import
     import_base = None
@@ -618,36 +635,66 @@ def list_module_functions(
             if base_name in file_path.parts:
                 import_base = base_name
                 break
-    
-    # Walk the AST to find decorated functions/classes
+
+    # In list_module_functions, after finding a decorated function,
+    # try to validate it by attempting a dry import:
+
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
-            # Check decorators
             for deco in node.decorator_list:
                 decorator_name = None
-                
-                # Handle @decorator and @decorator() forms
-                if isinstance(deco, ast.Call) and hasattr(deco.func, 'id'):
+                if isinstance(deco, ast.Call) and hasattr(deco.func, "id"):
                     decorator_name = deco.func.id
-                elif hasattr(deco, 'id'):
+                elif hasattr(deco, "id"):
                     decorator_name = deco.id
-                
+
                 if decorator_name in decorators:
-                    # Build import path
                     if import_base:
-                        rel = get_rel_path_for_last_occurrence(file_path, import_base) / node.name
+                        rel = (
+                            get_rel_path_for_last_occurrence(file_path, import_base)
+                            / node.name
+                        )
                         import_path = str(rel).replace("/", ".")
                     else:
-                        # Fallback: use just module name
                         import_path = f"{file_path.stem}.{node.name}"
-                    
-                    result.append({
-                        "name": node.name,
-                        "type": "class" if isinstance(node, ast.ClassDef) else "function",
-                        "decorator": decorator_name,
-                        "import_path": import_path,
-                        "error": None
-                    })
-                    break  # Only count the first matching decorator
-    
+
+                    # Check for reserved port names via AST —
+                    # no need to import the module
+                    reserved = {"label"}
+                    bad_params = []
+                    if isinstance(node, ast.FunctionDef):
+                        for arg in node.args.args:
+                            if arg.arg in reserved:
+                                bad_params.append(arg.arg)
+
+                    if bad_params:
+                        result.append(
+                            {
+                                "name": node.name,
+                                "type": "function",
+                                "decorator": decorator_name,
+                                "import_path": import_path,
+                                "error": (
+                                    f"Reserved parameter name(s): "
+                                    f"{', '.join(bad_params)}. "
+                                    f"Rename to avoid conflict with Node internals."
+                                ),
+                            }
+                        )
+                    else:
+                        result.append(
+                            {
+                                "name": node.name,
+                                "type": (
+                                    "class"
+                                    if isinstance(node, ast.ClassDef)
+                                    else "function"
+                                ),
+                                "decorator": decorator_name,
+                                "import_path": import_path,
+                                "error": None,
+                            }
+                        )
+                    break
+
     return result

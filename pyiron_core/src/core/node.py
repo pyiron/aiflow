@@ -557,7 +557,7 @@ class FunctionNode(Node):
 
     def _setup_ports(self, output_labels: list[str] | str | None) -> None:
         # Reserved port names that conflict with Node/Workflow internals
-        RESERVED_PORT_NAMES = {"label", "name"}
+        RESERVED_PORT_NAMES = {"label"}
 
         sig = inspect.signature(self.func)
         for name, param in sig.parameters.items():
@@ -850,7 +850,7 @@ def as_inp_dataclass_node(cls):
     class DataclassInputNode(Node):
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             # Reserved port names that conflict with Node/Workflow internals
-            RESERVED_PORT_NAMES = {"label", "name"}
+            RESERVED_PORT_NAMES = {"label"}
 
             # Check for reserved port names in dataclass fields
             for field in fields(cls):
