@@ -60,10 +60,12 @@ class GuiStyle:
 class _NodesGUIResult(list):
     def __repr__(self):
         import pandas as pd
+
         return pd.DataFrame(self).__repr__()
 
     def _repr_html_(self):
         import pandas as pd
+
         return pd.DataFrame(self).to_html()
 
 
@@ -138,47 +140,42 @@ def _is_primitive_type(type_str: str) -> bool:
     # Optional[X]
     s_lower = s.lower()
     if s_lower.startswith("optional[") and s.endswith("]"):
-        inner = s[len("optional["):-1]
+        inner = s[len("optional[") : -1]
         types_to_check = _split_type_args(inner)
         non_none = [
-            t.strip() for t in types_to_check
+            t.strip()
+            for t in types_to_check
             if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
         ]
         if not non_none:
             return True
-        return all(
-            _is_primitive_type(t.split("[")[0].strip()) for t in non_none
-        )
+        return all(_is_primitive_type(t) for t in non_none)
 
     # Union[X, Y, ...]
     if s_lower.startswith("union[") and s.endswith("]"):
-        inner = s[len("union["):-1]
+        inner = s[len("union[") : -1]
         types_to_check = _split_type_args(inner)
         non_none = [
-            t.strip() for t in types_to_check
+            t.strip()
+            for t in types_to_check
             if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
         ]
         if not non_none:
             return True
-        return all(
-            _is_primitive_type(t.split("[")[0].strip()) for t in non_none
-        )
+        return all(_is_primitive_type(t.split("[")[0].strip()) for t in non_none)
 
     # Pipe syntax: str | int | None
     if "|" in s:
         parts = re.split(r"\s*\|\s*", s)
         if len(parts) > 1:
             non_none = [
-                t.strip() for t in parts
-                if t.strip().lower() not in {
-                    "none", "builtins.nonetype", "type(none)"
-                }
+                t.strip()
+                for t in parts
+                if t.strip().lower() not in {"none", "builtins.nonetype", "type(none)"}
             ]
             if not non_none:
                 return True
-            return all(
-                _is_primitive_type(t.split("[")[0].strip()) for t in non_none
-            )
+            return all(_is_primitive_type(t.split("[")[0].strip()) for t in non_none)
 
     return False
 
@@ -218,11 +215,7 @@ def type_to_str(tp: Any) -> str:
         return " | ".join(type_to_str(a) for a in args)
     if origin is typing.Callable:
         arg_t, ret_t = get_args(tp)
-        args_str = (
-            "..."
-            if arg_t is ...
-            else ", ".join(type_to_str(a) for a in arg_t)
-        )
+        args_str = "..." if arg_t is ... else ", ".join(type_to_str(a) for a in arg_t)
         return f"Callable[[{args_str}], {type_to_str(ret_t)}]"
     if origin is typing.Literal:
         return f"Literal[{', '.join(repr(v) for v in get_args(tp))}]"
@@ -260,7 +253,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     port_values = [p.value for p in node.inputs.values()]
     is_connected = [v.connected for v in node.inputs.ports.values()]
     target_values = [
-        NotData if connected else ("" if v is NotData else _to_jsonifyable(v))
+        NotData if connected else (NotData if v is NotData else _to_jsonifyable(v))
         for v, connected in zip(port_values, is_connected)
     ]
     target_types = [
@@ -331,67 +324,71 @@ def _make_boundary_proxy_nodes(
 
     for port_name, bp in getattr(group_node, "_input_boundaries", {}).items():
         proxy_id = f"{group_label}::input::{port_name}"
-        proxies.append({
-            "id":       proxy_id,
-            "type":     "boundaryPortNode",
-            "parentId": group_label,
-            "extent":   "parent",
-            "data": {
-                "label":         port_name,
-                "is_input":      True,
-                "group_label":   group_label,
-                "internal_node": bp.internal_node_label,
-                "internal_port": bp.internal_port_name,
-                "source_labels": ["out"],
-                "target_labels": ["in"],
-            },
-            "position": {"x": 0, "y": 0},
-            "style": {
-                "width":        node_width,
-                "height":       proxy_height,
-                "background":   "rgba(99,102,241,0.08)",
-                "border":       "1px dashed #6366f1",
-                "borderRadius": "6px",
-                "fontSize":     "11px",
-                "padding":      "0",
-            },
-            "sourcePosition": "right",
-            "targetPosition": "left",
-            "width":  node_width,
-            "height": proxy_height,
-        })
+        proxies.append(
+            {
+                "id": proxy_id,
+                "type": "boundaryPortNode",
+                "parentId": group_label,
+                "extent": "parent",
+                "data": {
+                    "label": port_name,
+                    "is_input": True,
+                    "group_label": group_label,
+                    "internal_node": bp.internal_node_label,
+                    "internal_port": bp.internal_port_name,
+                    "source_labels": ["out"],
+                    "target_labels": ["in"],
+                },
+                "position": {"x": 0, "y": 0},
+                "style": {
+                    "width": node_width,
+                    "height": proxy_height,
+                    "background": "rgba(99,102,241,0.08)",
+                    "border": "1px dashed #6366f1",
+                    "borderRadius": "6px",
+                    "fontSize": "11px",
+                    "padding": "0",
+                },
+                "sourcePosition": "right",
+                "targetPosition": "left",
+                "width": node_width,
+                "height": proxy_height,
+            }
+        )
 
     for port_name, bp in getattr(group_node, "_output_boundaries", {}).items():
         proxy_id = f"{group_label}::output::{port_name}"
-        proxies.append({
-            "id":       proxy_id,
-            "type":     "boundaryPortNode",
-            "parentId": group_label,
-            "extent":   "parent",
-            "data": {
-                "label":         port_name,
-                "is_input":      False,
-                "group_label":   group_label,
-                "internal_node": bp.internal_node_label,
-                "internal_port": bp.internal_port_name,
-                "source_labels": ["out"],
-                "target_labels": ["in"],
-            },
-            "position": {"x": 0, "y": 0},
-            "style": {
-                "width":        node_width,
-                "height":       proxy_height,
-                "background":   "rgba(99,102,241,0.08)",
-                "border":       "1px dashed #6366f1",
-                "borderRadius": "6px",
-                "fontSize":     "11px",
-                "padding":      "0",
-            },
-            "sourcePosition": "right",
-            "targetPosition": "left",
-            "width":  node_width,
-            "height": proxy_height,
-        })
+        proxies.append(
+            {
+                "id": proxy_id,
+                "type": "boundaryPortNode",
+                "parentId": group_label,
+                "extent": "parent",
+                "data": {
+                    "label": port_name,
+                    "is_input": False,
+                    "group_label": group_label,
+                    "internal_node": bp.internal_node_label,
+                    "internal_port": bp.internal_port_name,
+                    "source_labels": ["out"],
+                    "target_labels": ["in"],
+                },
+                "position": {"x": 0, "y": 0},
+                "style": {
+                    "width": node_width,
+                    "height": proxy_height,
+                    "background": "rgba(99,102,241,0.08)",
+                    "border": "1px dashed #6366f1",
+                    "borderRadius": "6px",
+                    "fontSize": "11px",
+                    "padding": "0",
+                },
+                "sourcePosition": "right",
+                "targetPosition": "left",
+                "width": node_width,
+                "height": proxy_height,
+            }
+        )
 
     return proxies
 
@@ -413,10 +410,10 @@ def _make_boundary_proxy_edges(
     eid = base_id
 
     PROXY_STYLE = {
-        "strokeWidth":     1.5,
-        "stroke":          "#6366f1",
+        "strokeWidth": 1.5,
+        "stroke": "#6366f1",
         "strokeDasharray": "5 3",
-        "opacity":         0.7,
+        "opacity": 0.7,
     }
 
     try:
@@ -435,20 +432,22 @@ def _make_boundary_proxy_edges(
             and isinstance(child_node, _GN)
             and getattr(child_node, "expanded", False)
         ):
-            tgt_node   = f"{bp.internal_node_label}::input::{bp.internal_port_name}"
+            tgt_node = f"{bp.internal_node_label}::input::{bp.internal_port_name}"
             tgt_handle = "in"
         else:
-            tgt_node   = bp.internal_node_label
+            tgt_node = bp.internal_node_label
             tgt_handle = bp.internal_port_name
 
-        synthetic.append({
-            "id":           str(eid),
-            "source":       proxy_id,
-            "sourceHandle": "out",
-            "target":       tgt_node,
-            "targetHandle": tgt_handle,
-            "style":        PROXY_STYLE,
-        })
+        synthetic.append(
+            {
+                "id": str(eid),
+                "source": proxy_id,
+                "sourceHandle": "out",
+                "target": tgt_node,
+                "targetHandle": tgt_handle,
+                "style": PROXY_STYLE,
+            }
+        )
         eid += 1
 
     for port_name, bp in getattr(group_node, "_output_boundaries", {}).items():
@@ -462,20 +461,22 @@ def _make_boundary_proxy_edges(
             and isinstance(child_node, _GN)
             and getattr(child_node, "expanded", False)
         ):
-            src_node   = f"{bp.internal_node_label}::output::{bp.internal_port_name}"
+            src_node = f"{bp.internal_node_label}::output::{bp.internal_port_name}"
             src_handle = "out"
         else:
-            src_node   = bp.internal_node_label
+            src_node = bp.internal_node_label
             src_handle = bp.internal_port_name
 
-        synthetic.append({
-            "id":           str(eid),
-            "source":       src_node,
-            "sourceHandle": src_handle,
-            "target":       proxy_id,
-            "targetHandle": "in",
-            "style":        PROXY_STYLE,
-        })
+        synthetic.append(
+            {
+                "id": str(eid),
+                "source": src_node,
+                "sourceHandle": src_handle,
+                "target": proxy_id,
+                "targetHandle": "in",
+                "style": PROXY_STYLE,
+            }
+        )
         eid += 1
 
     return synthetic
@@ -505,10 +506,10 @@ def _make_exposed_port_edges(
     eid = base_id
 
     EXPOSED_STYLE = {
-        "strokeWidth":     1.5,
-        "stroke":          "#6366f1",
+        "strokeWidth": 1.5,
+        "stroke": "#6366f1",
         "strokeDasharray": "5 3",
-        "opacity":         0.7,
+        "opacity": 0.7,
     }
 
     try:
@@ -527,14 +528,16 @@ def _make_exposed_port_edges(
             continue
         src_proxy = f"{group_label}::input::{gport_name}"
         tgt_proxy = f"{child_label}::input::{child_port_name}"
-        synthetic.append({
-            "id":           str(eid),
-            "source":       src_proxy,
-            "sourceHandle": "out",
-            "target":       tgt_proxy,
-            "targetHandle": "in",
-            "style":        EXPOSED_STYLE,
-        })
+        synthetic.append(
+            {
+                "id": str(eid),
+                "source": src_proxy,
+                "sourceHandle": "out",
+                "target": tgt_proxy,
+                "targetHandle": "in",
+                "style": EXPOSED_STYLE,
+            }
+        )
         eid += 1
 
     # Output exposed: child proxy → parent proxy
@@ -548,14 +551,16 @@ def _make_exposed_port_edges(
             continue
         src_proxy = f"{child_label}::output::{child_port_name}"
         tgt_proxy = f"{group_label}::output::{gport_name}"
-        synthetic.append({
-            "id":           str(eid),
-            "source":       src_proxy,
-            "sourceHandle": "out",
-            "target":       tgt_proxy,
-            "targetHandle": "in",
-            "style":        EXPOSED_STYLE,
-        })
+        synthetic.append(
+            {
+                "id": str(eid),
+                "source": src_proxy,
+                "sourceHandle": "out",
+                "target": tgt_proxy,
+                "targetHandle": "in",
+                "style": EXPOSED_STYLE,
+            }
+        )
         eid += 1
 
     return synthetic
@@ -612,9 +617,7 @@ def _resolve_parent_label(node, graph: "Graph", _GN) -> Optional[str]:
         return None
 
     parent_node = (
-        graph.nodes.get(raw_parent)
-        if isinstance(raw_parent, str)
-        else raw_parent
+        graph.nodes.get(raw_parent) if isinstance(raw_parent, str) else raw_parent
     )
 
     if parent_node is None:
@@ -757,7 +760,7 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
         # applied once (on the next mydata push after the drop).
         drop_positions = getattr(graph, "_drop_positions", {})
         if k in drop_positions:
-            node_dict["position"]           = drop_positions.pop(k)
+            node_dict["position"] = drop_positions.pop(k)
             node_dict["_use_drop_position"] = True
 
         rows.append(node_dict)
@@ -823,9 +826,13 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
             if isinstance(node, _GN) and getattr(node, "expanded", False):
                 raw_parent = getattr(node, "parent", None)
                 parent_label = (
-                    raw_parent if isinstance(raw_parent, str)
-                    else getattr(raw_parent, "label", None)
-                    if raw_parent is not None else None
+                    raw_parent
+                    if isinstance(raw_parent, str)
+                    else (
+                        getattr(raw_parent, "label", None)
+                        if raw_parent is not None
+                        else None
+                    )
                 )
                 all_expanded_groups[node.label] = node
                 child_of[node.label] = parent_label
@@ -839,16 +846,14 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
 
                 _recurse(node.subgraph, node.label)
 
-    _dbg(
-        f"[_edges_to_gui] all_expanded_groups: "
-        f"{list(all_expanded_groups.keys())}"
-    )
+    _dbg(f"[_edges_to_gui] all_expanded_groups: " f"{list(all_expanded_groups.keys())}")
     _dbg(f"[_edges_to_gui] child_of: {child_of}")
 
     # ── Top-level expanded groups ─────────────────────────────────────────
     # Only these are entry points for _emit_subgraph_edges.
     top_level_expanded = {
-        label for label, parent in child_of.items()
+        label
+        for label, parent in child_of.items()
         if parent is None or parent not in all_expanded_groups
     }
     _dbg(f"[_edges_to_gui] top_level_expanded: {top_level_expanded}")
@@ -943,11 +948,11 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         tgt_key = (d["target"], d["targetHandle"])
         changed = False
         if src_key in proxy_src_reroute:
-            d["source"]       = proxy_src_reroute[src_key]
+            d["source"] = proxy_src_reroute[src_key]
             d["sourceHandle"] = "out"
             changed = True
         if tgt_key in proxy_tgt_reroute:
-            d["target"]       = proxy_tgt_reroute[tgt_key]
+            d["target"] = proxy_tgt_reroute[tgt_key]
             d["targetHandle"] = "in"
             changed = True
         if changed:
@@ -959,10 +964,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         return d
 
     # ── Top-level edges ───────────────────────────────────────────────────
-    _dbg(
-        f"[_edges_to_gui] processing {len(graph.edges)} "
-        f"top-level edges"
-    )
+    _dbg(f"[_edges_to_gui] processing {len(graph.edges)} " f"top-level edges")
     for i, edge in enumerate(graph.edges):
         if edge.source in collapsed or edge.target in collapsed:
             _dbg(
@@ -982,7 +984,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
             continue
 
         d = edge.asdict()
-        d["id"]    = i
+        d["id"] = i
         d["style"] = {"strokeWidth": 2, "stroke": "#6366f1"}
         d = _apply_proxy_reroute(d)
         edges.append(d)
@@ -997,9 +999,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
 
         # ── Internal subgraph edges ───────────────────────────────────────────
         for sub_edge in grp_node.subgraph.edges:
-            skip = _is_internal_to_nested(
-                sub_edge.source, sub_edge.target, grp_label
-            )
+            skip = _is_internal_to_nested(sub_edge.source, sub_edge.target, grp_label)
             _dbg(
                 f"[_edges_to_gui]   sub_edge: "
                 f"{sub_edge.source}[{sub_edge.sourceHandle}]"
@@ -1009,7 +1009,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
             if skip:
                 continue
             d = sub_edge.asdict()
-            d["id"]    = len(edges)
+            d["id"] = len(edges)
             d["style"] = {"strokeWidth": 2, "stroke": "#6366f1"}
             d = _apply_proxy_reroute(d)
             edges.append(d)
@@ -1018,10 +1018,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         proxy_edges = _make_boundary_proxy_edges(
             grp_node, grp_label, base_id=len(edges)
         )
-        _dbg(
-            f"[_edges_to_gui]   proxy_edges({grp_label}): "
-            f"{len(proxy_edges)}"
-        )
+        _dbg(f"[_edges_to_gui]   proxy_edges({grp_label}): " f"{len(proxy_edges)}")
         edges.extend(proxy_edges)
 
         # NOTE: _make_exposed_port_edges is NOT called here.
@@ -1090,7 +1087,7 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
 
     # ── Parent ordering check ─────────────────────────────────────────────
     node_order = [n["id"] for n in nodes]
-    index_map  = {nid: i for i, nid in enumerate(node_order)}
+    index_map = {nid: i for i, nid in enumerate(node_order)}
     for nid, node in node_dict.items():
         pid = node.get("parentId")
         if pid and pid in index_map and index_map[pid] >= index_map[nid]:
@@ -1099,7 +1096,7 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
     # ── Edge endpoint validation ──────────────────────────────────────────
     for edge in edges:
         src, tgt = edge.get("source"), edge.get("target")
-        sh,  th  = edge.get("sourceHandle"), edge.get("targetHandle")
+        sh, th = edge.get("sourceHandle"), edge.get("targetHandle")
 
         # Skip synthetic boundary proxy edges
         is_proxy_src = "::" in (src or "")
@@ -1197,6 +1194,7 @@ def _capture_rich_output(callable_fn) -> tuple:
     try:
         with out_widget:
             from IPython.display import display as ipy_display
+
             ipy_display(result)
     except Exception:
         return _try_widget_repr(result), result
@@ -1206,7 +1204,7 @@ def _capture_rich_output(callable_fn) -> tuple:
         output_type = output.get("output_type", "")
 
         if output_type in ("display_data", "execute_result"):
-            data     = output.get("data", {})
+            data = output.get("data", {})
             metadata = output.get("metadata", {})
 
             if "application/vnd.jupyter.widget-view+json" in data:
@@ -1223,16 +1221,16 @@ def _capture_rich_output(callable_fn) -> tuple:
                 parts.append(
                     {
                         "mime_type": "image/png",
-                        "data":      data["image/png"],
-                        "metadata":  metadata,
+                        "data": data["image/png"],
+                        "metadata": metadata,
                     }
                 )
             elif "image/jpeg" in data:
                 parts.append(
                     {
                         "mime_type": "image/jpeg",
-                        "data":      data["image/jpeg"],
-                        "metadata":  metadata,
+                        "data": data["image/jpeg"],
+                        "metadata": metadata,
                     }
                 )
             elif "image/svg+xml" in data:
@@ -1255,20 +1253,18 @@ def _capture_rich_output(callable_fn) -> tuple:
             if isinstance(text, list):
                 text = "".join(text)
             if text.strip():
-                parts.append(
-                    {"mime_type": "text/plain", "data": text, "metadata": {}}
-                )
+                parts.append({"mime_type": "text/plain", "data": text, "metadata": {}})
 
         elif output_type == "error":
-            ename  = output.get("ename", "Error")
+            ename = output.get("ename", "Error")
             evalue = output.get("evalue", "")
-            tb     = "\n".join(output.get("traceback", []))
+            tb = "\n".join(output.get("traceback", []))
             tb_clean = _re.sub(r"\x1b$[0-9;]*m", "", tb)
             parts.append(
                 {
                     "mime_type": "text/plain",
-                    "data":      f"{ename}: {evalue}\n{tb_clean}",
-                    "metadata":  {"error": True},
+                    "data": f"{ename}: {evalue}\n{tb_clean}",
+                    "metadata": {"error": True},
                 }
             )
 
@@ -1285,10 +1281,10 @@ def _capture_rich_output(callable_fn) -> tuple:
 
 class GuiGraph:
     def __init__(self, graph: Graph, sleep=0.5, width=800, height=600):
-        self.graph   = graph
-        self._width  = width
+        self.graph = graph
+        self._width = width
         self._height = height
-        self._sleep  = sleep
+        self._sleep = sleep
 
     def _update_graph_view(self, w):
         import json
@@ -1310,9 +1306,7 @@ class GuiGraph:
             layout={"width": f"{self._width}px", "height": f"{self._height}px"}
         )
         if not hasattr(self, "_thread") or not self._thread.is_alive():
-            self._thread = threading.Thread(
-                target=self._update_graph_view, args=(w,)
-            )
+            self._thread = threading.Thread(target=self._update_graph_view, args=(w,))
             self._thread.start()
         return display(w)
 
@@ -1343,7 +1337,7 @@ def _run_on_main_thread(fn) -> None:
                 )
 
     try:
-        ip     = get_ipython()  # noqa: F821
+        ip = get_ipython()  # noqa: F821
         kernel = getattr(ip, "kernel", None)
         if kernel is not None:
             loop = getattr(kernel, "io_loop", None)
@@ -1351,6 +1345,7 @@ def _run_on_main_thread(fn) -> None:
                 loop.add_callback(_safe)
                 return
             import asyncio
+
             aloop = getattr(kernel, "_eventloop", None)
             if aloop is None:
                 try:
