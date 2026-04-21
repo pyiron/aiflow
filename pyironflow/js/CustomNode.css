@@ -1,26 +1,39 @@
-/* CustomNode.css
-   Handle CSS only — all colors come from theme.ts via
-   CSS custom properties set on :root by a one-time
-   style injection in App.tsx.                          */
+/* CustomNode.css */
 
 :root {
-  --handle-node-type-fill:   #4a90e2;
-  --handle-node-type-border: #1c5d99;
+  --handle-node-type-fill:         #475569;
+  --handle-node-type-fill-hover:   #6366f1;
+  --handle-node-type-border:       #334155;
+  --handle-node-type-border-hover: #6366f1;
 }
 
+/* ── Do NOT add transform: none here ──────────────────────────────
+   ReactFlow uses transform: translate(-50%, -50%) to centre handles
+   on their registered connection point.  Removing it shifts all
+   handles by half their size, placing them inside the node.        */
+
+/* Node-type input handles — large filled disk */
 .react-flow__handle.node-type-handle[data-nodetype="true"] {
-  width:         14px !important;
-  height:        14px !important;
+  width:         16px !important;
+  height:        16px !important;
   background:    var(--handle-node-type-fill) !important;
   border:        2px solid var(--handle-node-type-border) !important;
   border-radius: 50% !important;
+  box-shadow:    0 1px 4px rgba(0, 0, 0, 0.22) !important;
+  transition:    all 0.15s !important;
+}
+
+.react-flow__handle.node-type-handle[data-nodetype="true"]:hover {
+  background:   var(--handle-node-type-fill-hover) !important;
+  border-color: var(--handle-node-type-border-hover) !important;
+  box-shadow:   0 0 0 4px rgba(99, 102, 241, 0.28) !important;
 }
 
 .react-flow__handle.node-type-handle[data-nodetype="true"].connected,
 .react-flow__handle.connected.node-type-handle[data-nodetype="true"] {
-  width:      14px !important;
-  height:     14px !important;
-  background: var(--handle-node-type-fill) !important;
-  border:     2px solid var(--handle-node-type-border) !important;
+  width:        16px !important;
+  height:       16px !important;
+  background:   var(--handle-node-type-fill-hover) !important;
+  border-color: var(--handle-node-type-border-hover) !important;
+  box-shadow:   0 0 0 3px rgba(99, 102, 241, 0.20) !important;
 }
-

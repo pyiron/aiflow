@@ -49,12 +49,13 @@ class GuiData:
 
 @dataclass
 class GuiStyle:
-    backgroundColor: str = "rgba(255,255,255,0.95)"
+    backgroundColor: str = "rgba(255,255,255,0.97)"
     height: int = 50
     width: int = 100
     padding: int = 5
-    border: str = "1px solid #cbd5e1"
+    border: str = "2px solid #cbd5e1"
     borderRadius: str = "8px"
+    boxShadow: str = "0 2px 8px rgba(0,0,0,0.08)"
 
 
 class _NodesGUIResult(list):
@@ -302,7 +303,9 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
 def _get_node_height(node: Node) -> int:
     if isinstance(node, Graph) or node is None:
         return 250
-    return 30 + 20 * max(len(node.outputs.ports), len(node.inputs.ports))
+    n_ports = max(len(node.outputs.ports), len(node.inputs.ports))
+    # HEADER_HEIGHT=32  ROW_HEIGHT=24  BOTTOM_PAD=8
+    return 32 + 24 * n_ports + 8
 
 
 # ---------------------------------------------------------------------------
@@ -702,15 +705,22 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         style = GuiStyle(width=node_width, height=_get_node_height(node))
         if hasattr(node, "subgraph"):
-            style.backgroundColor = "rgba(251,191,36,0.12)"
-            style.border = "1px solid rgba(251,191,36,0.5)"
+            style.backgroundColor = "rgba(251,191,36,0.10)"
+            style.border = "2px solid rgba(251,191,36,0.6)"
+            style.boxShadow = "0 2px 10px rgba(251,191,36,0.15)"
         elif hasattr(node, "node_type"):
             if node.node_type == "out_dataclass_node":
-                style.backgroundColor = "rgba(167,243,208,0.20)"
-                style.border = "1px solid rgba(52,211,153,0.4)"
+                style.backgroundColor = "rgba(167,243,208,0.15)"
+                style.border = "2px solid rgba(52,211,153,0.5)"
+                style.boxShadow = "0 2px 10px rgba(52,211,153,0.12)"
             elif node.node_type == "inp_dataclass_node":
-                style.backgroundColor = "rgba(147,197,253,0.20)"
-                style.border = "1px solid rgba(59,130,246,0.4)"
+                style.backgroundColor = "rgba(147,197,253,0.15)"
+                style.border = "2px solid rgba(59,130,246,0.5)"
+                style.boxShadow = "0 2px 10px rgba(59,130,246,0.12)"
+        else:
+            # Regular function nodes — subtle indigo accent
+            style.border = "2px solid #e2e8f0"
+            style.boxShadow = "0 2px 8px rgba(0,0,0,0.06)"
 
         is_expanded_group = (
             _GN is not None

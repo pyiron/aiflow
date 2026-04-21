@@ -1076,12 +1076,22 @@ function AppInner({ model, dbg }: AppProps) {
 
   const styledEdges = useMemo(
     () =>
-      edges.map((e) => ({
-        ...e,
-        id:        String(e.id),
-        style:     { stroke: EDGE.stroke, strokeWidth: EDGE.strokeWidth },
-        markerEnd: { type: "arrowclosed" as const, color: EDGE.markerColor },
-      })),
+      edges.map((e) => {
+        const isNodeEdge = e.sourceHandle === "self";
+        return {
+          ...e,
+          id:        String(e.id),
+          style:     {
+            stroke:          isNodeEdge ? "#475569" : EDGE.stroke,
+            strokeWidth:     isNodeEdge ? 2.5 : EDGE.strokeWidth,
+            strokeDasharray: isNodeEdge ? "6 3" : undefined,
+          },
+          markerEnd: {
+            type:  "arrowclosed" as const,
+            color: isNodeEdge ? "#475569" : EDGE.markerColor,
+          },
+        };
+      }),
     [edges],
   );
 

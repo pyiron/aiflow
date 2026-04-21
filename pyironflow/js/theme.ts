@@ -40,7 +40,7 @@ export const COLOR = Object.freeze({
   warning:            "#ca8a04",
   warningBg:          "yellow",
 
-  canvas:             "#f1f5f9",
+  canvas:             "#f1f5f9", 
   canvasDot:          "#cbd5e1",
   minimapMask:        "rgba(241,245,249,0.88)",
 });
