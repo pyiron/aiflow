@@ -864,6 +864,15 @@ function AppInner({ model, dbg }: AppProps) {
       // Route debug-only messages straight to the local log
       // without sending to the Python backend.
       if (command === "debugLog") {
+        // Push directly to logData so it appears in the Log panel
+        setLogData((prev) => [
+          ...prev,
+          {
+            level: "info",
+            message: payload,
+            timestamp: new Date().toISOString(),
+          } as LogEntry,
+        ]);
         dbg.log("info", payload);
         return;
       }

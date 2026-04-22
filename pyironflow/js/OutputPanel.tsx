@@ -5,7 +5,6 @@
  *  view  — syntax-highlighted HTML / images / plain text (read-only)
  *  edit  — Monaco editor for live workflow code editing
  *  node  — plain textarea + compact single-line metadata toolbar
- *          for creating/editing node functions
  */
 
 import React, {
@@ -108,14 +107,8 @@ function mimeIsSourceCode(mime: string): boolean {
     }>;
     if (!parts.length) return false;
     const meta = parts[0]?.metadata ?? {};
-
-    // Explicitly marked as source code by the backend
     if (meta.source_node !== undefined) return true;
     if (meta.is_group !== undefined) return true;
-
-    // Do NOT classify all text/html as source code — DataFrames are
-    // also text/html but should be shown as run output, not source.
-    // Only treat as source when the metadata explicitly says so.
     return false;
   } catch {
     return false;
@@ -192,7 +185,6 @@ const tabBtnStyle = (active: boolean): React.CSSProperties => ({
   flexShrink: 0,
 });
 
-// Shared style for node-editor plain inputs
 const nodeInputStyle: React.CSSProperties = {
   fontSize: "11px",
   padding: "2px 7px",
@@ -208,13 +200,7 @@ const nodeInputStyle: React.CSSProperties = {
 };
 
 // ---------------------------------------------------------------------------
-// DataFrameView
-// Renders HTML output (pandas DataFrames, styled tables, etc.) by:
-//  1. Extracting <style> blocks and injecting them into document.head
-//     (so CSS class rules like .dataframe actually apply)
-//  2. Setting innerHTML on a ref div for the remaining table/body markup
-// This bypasses dangerouslySetInnerHTML which does not execute <style>
-// tags reliably in all Jupyter/VS Code environments.
+// DataFrameView — injects <style> blocks into <head> then renders table HTML
 // ---------------------------------------------------------------------------
 
 const injectedStyleIds = new Set<string>();
@@ -232,13 +218,9 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
 
   useEffect(() => {
     if (!html) return;
-
-    // Parse the full HTML string
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, "text/html");
 
-    // Extract every <style> element and inject into document <head>
-    // with deduplication so identical DataFrame CSS is only added once.
     Array.from(doc.querySelectorAll("style")).forEach((styleEl) => {
       const css = styleEl.textContent ?? "";
       if (!css.trim()) return;
@@ -250,11 +232,9 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
         document.head.appendChild(tag);
         injectedStyleIds.add(id);
       }
-      // Remove from the parsed doc so it is not re-rendered inline
       styleEl.remove();
     });
 
-    // Inject remaining markup (the actual table) into the container div
     if (containerRef.current) {
       containerRef.current.innerHTML = doc.body.innerHTML;
     }
@@ -272,7 +252,6 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
         fontSize: "13px",
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif",
         color: "#111827",
-        // Ensure table borders and backgrounds render correctly
         lineHeight: "1.4",
       }}
     />
@@ -280,7 +259,7 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
 };
 
 // ---------------------------------------------------------------------------
-// Sub-component: MIME renderer
+// MimeView
 // ---------------------------------------------------------------------------
 
 const MimeView: React.FC<{
@@ -317,35 +296,22 @@ const MimeView: React.FC<{
   return (
     <div style={{ overflowY: "auto", maxHeight }}>
       {parts.map((part, i) => {
-        // ── text/html ────────────────────────────────────────────────
-        // Use DataFrameView which extracts <style> blocks into <head>
-        // so CSS class rules (e.g. .dataframe) actually apply.
         if (part.mime_type === "text/html") {
           return <DataFrameView key={i} html={part.data} />;
         }
-
-        // ── raster images ─────────────────────────────────────────────
         if (part.mime_type === "image/png" || part.mime_type === "image/jpeg") {
           return (
             <img
               key={i}
               src={`data:${part.mime_type};base64,${part.data}`}
               alt="output"
-              style={{
-                maxWidth: "100%",
-                display: "block",
-                margin: "8px 0",
-              }}
+              style={{ maxWidth: "100%", display: "block", margin: "8px 0" }}
             />
           );
         }
-
-        // ── SVG ──────────────────────────────────────────────────────
         if (part.mime_type === "image/svg+xml") {
           return <DataFrameView key={i} html={part.data} />;
         }
-
-        // ── text/plain ───────────────────────────────────────────────
         const isError = part.metadata?.error === true;
         return (
           <pre
@@ -370,7 +336,7 @@ const MimeView: React.FC<{
 };
 
 // ---------------------------------------------------------------------------
-// Sub-component: read-only source view (Monaco)
+// SourceView — read-only Monaco
 // ---------------------------------------------------------------------------
 
 const SourceView: React.FC<{ code: string; maxHeight: string }> = ({
@@ -417,13 +383,13 @@ const SourceView: React.FC<{ code: string; maxHeight: string }> = ({
 };
 
 // ---------------------------------------------------------------------------
-// Sub-component: Validation badge
+// ValidBadge
 // ---------------------------------------------------------------------------
 
-const ValidBadge: React.FC<{
-  status: ValidStatus;
-  error: string | null;
-}> = ({ status, error }) => {
+const ValidBadge: React.FC<{ status: ValidStatus; error: string | null }> = ({
+  status,
+  error,
+}) => {
   if (status === "idle") return null;
   const ok = status === "valid";
   return (
@@ -486,7 +452,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
 }) => {
   const sendCommand = useContext(SendCommandContext);
 
-  // Keep a ref so Monaco mount callback (empty deps []) can access latest value
   const sendCommandRef = useRef(sendCommand);
   useEffect(() => {
     sendCommandRef.current = sendCommand;
@@ -496,7 +461,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
   const [mode, setMode] = useState<PanelMode>("view");
   const [viewTab, setViewTab] = useState<ViewTab>("output");
 
-  // Ref so handleEditorMount (empty deps) can check current mode
   const modeRef = useRef<PanelMode>("view");
   useEffect(() => {
     modeRef.current = mode;
@@ -527,6 +491,9 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
   const runTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevMimeRef = useRef(outputMime);
   const prevDataRef = useRef(outputData);
+  // Tracks whether Monaco's editor widget currently has focus.
+  // Written by onDidFocusEditorWidget / onDidBlurEditorWidget.
+  // Read by the window keydown guard to decide whether to act.
   const monacoHasFocusRef = useRef(false);
 
   // ── Cleanup ──────────────────────────────────────────────────────
@@ -539,13 +506,19 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     };
   }, []);
 
-  // ── Protect standard inputs from Jupyter's global key handler ────
-  // REPLACE the entire protectInputs useEffect with:
+  // ── Protect sidebar inputs from Jupyter's global key handler ─────
+  //
+  // Register in bubble phase so Monaco's own capture-phase listeners
+  // on its textarea always fire first and are never interrupted.
+  // Only call stopPropagation (never stopImmediatePropagation) so
+  // sibling bubble-phase listeners on the same element still fire.
   useEffect(() => {
     const protectInputs = (e: KeyboardEvent) => {
       const target = e.target as Element | null;
       if (!target) return;
+      // Never interfere with Monaco's own input element
       if (target.closest?.(".monaco-editor")) return;
+      // Only act on sidebar inputs
       if (!target.closest?.(".pf-sidebar")) return;
       if (
         !(
@@ -555,12 +528,14 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         )
       )
         return;
-      e.stopPropagation(); // bubble only — capture-phase handlers still fire
+      // Bubble-phase stop: Jupyter's document handler won't see it,
+      // but capture-phase handlers on the element itself already ran.
+      e.stopPropagation();
     };
 
     window.addEventListener("keydown", protectInputs, false);
-    // keypress intentionally omitted (deprecated)
     window.addEventListener("keyup", protectInputs, false);
+    // keypress intentionally omitted (deprecated in modern browsers)
 
     return () => {
       window.removeEventListener("keydown", protectInputs, false);
@@ -568,88 +543,249 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     };
   }, []);
 
-  // ── Monaco mount ─────────────────────────────────────────────────
   const handleEditorMount: OnMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor;
 
-    const disableJupyterKM = () => {
-      /* unchanged */
-    };
-    const enableJupyterKM = () => {
-      /* unchanged */
+    const dbgLog = (
+      category: string,
+      msg: string,
+      data?: Record<string, unknown>,
+    ) => {
+      const line = `[Monaco/${category}] ${msg}${
+        data ? " | " + JSON.stringify(data) : ""
+      }`;
+      console.log(line);
+      if (sendCommandRef.current) {
+        try {
+          sendCommandRef.current("debugLog", line);
+        } catch {
+          /* ignore */
+        }
+      }
     };
 
+    dbgLog("mount", "start");
+
+    // ── Fix broken keyCode mapping in sandboxed iframe context ────
+    //
+    // In a Jupyter output cell (sandboxed iframe), Monaco's internal
+    // keyCode translation maps:
+    //   browser 38 (ArrowUp)   → Monaco 16 (Shift)  ✗
+    //   browser 40 (ArrowDown) → Monaco 18 (Alt)    ✗
+    // causing cursor movement commands to never fire.
+    //
+    // Fix: intercept ONLY the broken navigation keys in onKeyDown,
+    // prevent Monaco's default (broken) handling, and trigger the
+    // correct command directly via editor.trigger().
+    //
+    // All other keys (Backspace, Delete, Enter, character keys, etc.)
+    // are left completely untouched so Monaco handles them natively.
+
+    // Keys whose Monaco keyCode mapping is broken in sandboxed context.
+    // These are browser keyCodes (always reliable).
+    const BROKEN_NAV_KEYS = new Set([
+      37, // ArrowLeft  (include for completeness / Ctrl+Left)
+      38, // ArrowUp
+      39, // ArrowRight (include for completeness / Ctrl+Right)
+      40, // ArrowDown
+      35, // End
+      36, // Home
+      33, // PageUp
+      34, // PageDown
+    ]);
+
+    // browser keyCode → [plain command, shift command]
+    const CURSOR_CMDS: Record<number, [string, string]> = {
+      38: ["cursorUp", "cursorUpSelect"],
+      40: ["cursorDown", "cursorDownSelect"],
+      37: ["cursorLeft", "cursorLeftSelect"],
+      39: ["cursorRight", "cursorRightSelect"],
+      36: ["cursorHome", "cursorHomeSelect"],
+      35: ["cursorEnd", "cursorEndSelect"],
+      33: ["cursorPageUp", "cursorPageUpSelect"],
+      34: ["cursorPageDown", "cursorPageDownSelect"],
+    };
+
+    // Ctrl/Cmd + nav key commands
+    const CTRL_CMDS: Record<number, [string, string]> = {
+      37: ["cursorWordStartLeft", "cursorWordStartLeftSelect"],
+      39: ["cursorWordEndRight", "cursorWordEndRightSelect"],
+      38: ["cursorTop", "cursorTopSelect"],
+      40: ["cursorBottom", "cursorBottomSelect"],
+      36: ["cursorTop", "cursorTopSelect"],
+      35: ["cursorBottom", "cursorBottomSelect"],
+    };
+
+    // Alt + nav key commands (move lines, jump by word on Mac)
+    const ALT_CMDS: Record<number, [string, string]> = {
+      38: [
+        "editor.action.moveLinesUpAction",
+        "editor.action.moveLinesUpAction",
+      ],
+      40: [
+        "editor.action.moveLinesDownAction",
+        "editor.action.moveLinesDownAction",
+      ],
+      37: ["cursorWordStartLeft", "cursorWordStartLeftSelect"],
+      39: ["cursorWordEndRight", "cursorWordEndRightSelect"],
+    };
+
+    editor.onKeyDown((e) => {
+      const bkc = e.browserEvent.keyCode;
+
+      // Keys whose Monaco internal keyCode mapping is broken in the
+      // sandboxed Jupyter iframe context. All other keys pass through
+      // untouched so Monaco handles them with its native logic.
+      const BROKEN_NAV_KEYS = new Set([
+        13, // Enter
+        37, // ArrowLeft
+        38, // ArrowUp
+        39, // ArrowRight
+        40, // ArrowDown
+        35, // End
+        36, // Home
+        33, // PageUp
+        34, // PageDown
+      ]);
+
+      if (!BROKEN_NAV_KEYS.has(bkc)) {
+        // No stopPropagation — let Monaco handle natively.
+        return;
+      }
+
+      const isCtrl = e.browserEvent.ctrlKey || e.browserEvent.metaKey;
+      const isShift = e.browserEvent.shiftKey;
+      const isAlt = e.browserEvent.altKey;
+
+      // ── Enter ────────────────────────────────────────────────────
+      if (bkc === 13) {
+        e.preventDefault();
+        e.stopPropagation();
+        e.browserEvent.preventDefault();
+        e.browserEvent.stopPropagation();
+
+        if (isCtrl || isShift) {
+          // Ctrl+Enter or Shift+Enter = insert line below / above
+          // without splitting the current line
+          const cmd = isCtrl
+            ? "editor.action.insertLineAfter"
+            : "editor.action.insertLineBefore";
+          editor.trigger("keyboard", cmd, null);
+        } else {
+          // Plain Enter = newline with auto-indent
+          editor.trigger("keyboard", "type", { text: "\n" });
+        }
+        return;
+      }
+
+      // ── Navigation / cursor keys ──────────────────────────────────
+      const CURSOR_CMDS: Record<number, [string, string]> = {
+        38: ["cursorUp", "cursorUpSelect"],
+        40: ["cursorDown", "cursorDownSelect"],
+        37: ["cursorLeft", "cursorLeftSelect"],
+        39: ["cursorRight", "cursorRightSelect"],
+        36: ["cursorHome", "cursorHomeSelect"],
+        35: ["cursorEnd", "cursorEndSelect"],
+        33: ["cursorPageUp", "cursorPageUpSelect"],
+        34: ["cursorPageDown", "cursorPageDownSelect"],
+      };
+
+      const CTRL_CMDS: Record<number, [string, string]> = {
+        37: ["cursorWordStartLeft", "cursorWordStartLeftSelect"],
+        39: ["cursorWordEndRight", "cursorWordEndRightSelect"],
+        38: ["cursorTop", "cursorTopSelect"],
+        40: ["cursorBottom", "cursorBottomSelect"],
+        36: ["cursorTop", "cursorTopSelect"],
+        35: ["cursorBottom", "cursorBottomSelect"],
+      };
+
+      const ALT_CMDS: Record<number, [string, string]> = {
+        38: [
+          "editor.action.moveLinesUpAction",
+          "editor.action.moveLinesUpAction",
+        ],
+        40: [
+          "editor.action.moveLinesDownAction",
+          "editor.action.moveLinesDownAction",
+        ],
+        37: ["cursorWordStartLeft", "cursorWordStartLeftSelect"],
+        39: ["cursorWordEndRight", "cursorWordEndRightSelect"],
+      };
+
+      let pair: [string, string] | undefined;
+      if (isCtrl) {
+        pair = CTRL_CMDS[bkc] ?? CURSOR_CMDS[bkc];
+      } else if (isAlt) {
+        pair = ALT_CMDS[bkc] ?? CURSOR_CMDS[bkc];
+      } else {
+        pair = CURSOR_CMDS[bkc];
+      }
+
+      if (!pair) return;
+
+      const cmd = isShift ? pair[1] : pair[0];
+
+      e.preventDefault();
+      e.stopPropagation();
+      e.browserEvent.preventDefault();
+      e.browserEvent.stopPropagation();
+
+      editor.trigger("keyboard", cmd, null);
+    });
+
+    // ── Suppress NotAllowedError from execCommand ─────────────────
+    // Monaco calls document.execCommand() for clipboard in some
+    // browsers. In a sandboxed iframe this throws NotAllowedError
+    // repeatedly. Suppress it so the console stays clean.
+    try {
+      const origExecCommand = document.execCommand.bind(document);
+      (document as any).execCommand = (cmd: string, ...args: any[]) => {
+        try {
+          return origExecCommand(cmd, ...args);
+        } catch {
+          return false;
+        }
+      };
+    } catch {
+      /* ignore */
+    }
+
+    // ── Cursor position (kept for verification, remove when stable) ─
+    editor.onDidChangeCursorPosition((e) => {
+      dbgLog("cursor", "moved", {
+        line: e.position.lineNumber,
+        col: e.position.column,
+        reason: e.reason,
+        source: e.source,
+      });
+    });
+
+    // ── Focus / blur ──────────────────────────────────────────────
     editor.onDidFocusEditorWidget(() => {
       monacoHasFocusRef.current = true;
-      disableJupyterKM();
+      dbgLog("focus", "focused");
     });
 
     editor.onDidBlurEditorWidget(() => {
       monacoHasFocusRef.current = false;
-      enableJupyterKM();
+      dbgLog("blur", "blurred");
       const value = editor.getValue();
       if (sendCommandRef.current && value.trim()) {
         sendCommandRef.current("validateCode", value);
       }
     });
 
-    // Monaco's own key handler — fires AFTER Monaco has processed the key.
-    // Only stop propagation; do NOT stopImmediatePropagation here because
-    // Monaco itself needs the event for cursor movement etc.
-    editor.onKeyDown((e) => {
-      e.browserEvent.stopPropagation();
-      // DO NOT call stopImmediatePropagation here
-    });
-
-    // Window-level guard — only intercepts events that bubble up to window
-    // WITHOUT originating inside Monaco's own DOM subtree.
-    const keyHandler = (e: KeyboardEvent) => {
-      if (!monacoHasFocusRef.current) return;
-
-      // Always ignore pure modifier keys
-      if (
-        e.key === "Control" ||
-        e.key === "Alt" ||
-        e.key === "Shift" ||
-        e.key === "Meta"
-      )
-        return;
-
-      const target = e.target as Element | null;
-
-      // If the event originates inside Monaco's DOM, only stop it from
-      // reaching Jupyter's document-level handlers — do NOT prevent default
-      // or stop immediate propagation, because Monaco needs to process it.
-      if (target?.closest?.(".monaco-editor")) {
-        e.stopPropagation(); // prevents Jupyter bubble-phase handlers
-        return; // do NOT stopImmediatePropagation
-      }
-
-      // Event reached window from outside Monaco while Monaco has focus
-      // (e.g. a synthetic event injected by Jupyter or the host shell).
-      // Kill it completely — it is not a legitimate Monaco key event.
-      e.stopImmediatePropagation();
-      e.preventDefault();
-    };
-
-    // Use bubble phase (false) so Monaco's own capture-phase handlers
-    // on the textarea run first and are never interrupted.
-    window.addEventListener("keydown", keyHandler, false);
-    window.addEventListener("keypress", keyHandler, false);
-    window.addEventListener("keyup", keyHandler, false);
-
+    // ── Cleanup ────────────────────────────────────────────────────
     (editor as any)._cleanup = () => {
-      window.removeEventListener("keydown", keyHandler, false);
-      window.removeEventListener("keypress", keyHandler, false);
-      window.removeEventListener("keyup", keyHandler, false);
       monacoHasFocusRef.current = false;
-      enableJupyterKM();
     };
-  }, []); // empty deps — stable ref pattern via sendCommandRef
+
+    dbgLog("mount", "complete");
+  }, []);
 
   // ── Monaco options ────────────────────────────────────────────────
   const monacoOptions: Monaco.editor.IStandaloneEditorConstructionOptions = {
-    accessibilitySupport: "off", // ← ADD THIS
+    accessibilitySupport: "off",
     minimap: { enabled: false },
     fontSize: 12,
     fontFamily: "'JetBrains Mono','Fira Code',monospace",
@@ -668,7 +804,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     parameterHints: { enabled: false },
     hover: { enabled: false },
     links: false,
-    // occurrencesHighlight: "off",
     selectionHighlight: false,
     cursorBlinking: "solid",
     cursorStyle: "line",
@@ -687,24 +822,20 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
       if (meta.editor_mode === "node") return;
 
       if (mimeIsSourceCode(outputMime)) {
-        // Source code from "Source" button or "Regenerate"
         if (modeRef.current !== "edit") {
           setSourceMime(outputMime);
           setViewTab("source");
         }
         setHasRunOutput(false);
       } else {
-        // Run output (includes DataFrames, plots, text, etc.)
         setRunOutputMime(outputMime);
         setHasRunOutput(true);
-        setViewTab("output"); // ← always show Output tab for run results
-
+        setViewTab("output");
         setIsRunning(false);
         if (runTimerRef.current) {
           clearTimeout(runTimerRef.current);
           runTimerRef.current = null;
         }
-
         if (runFromEditRef.current) {
           runFromEditRef.current = false;
           setRunOutputReady(true);
@@ -715,7 +846,7 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
     }
   }, [outputMime]);
 
-  // ── Belt-and-suspenders: clear spinner on outputData change ──────
+  // ── Clear spinner on outputData change ───────────────────────────
   useEffect(() => {
     if (outputData === prevDataRef.current) return;
     prevDataRef.current = outputData;
@@ -896,7 +1027,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         ? runOutputMime
         : sourceMime || outputMime;
 
-  // Shared run button
   const RunBtn = (onClick: () => void, disabled: boolean) => (
     <button
       onClick={onClick}
@@ -924,7 +1054,7 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         minHeight: 0,
       }}
     >
-      {/* ── Toolbar row 1: top-level controls ───────────────────── */}
+      {/* ── Toolbar row 1 ────────────────────────────────────────── */}
       <div
         style={{
           display: "flex",
@@ -938,7 +1068,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
           overflow: "hidden",
         }}
       >
-        {/* Code-gen controls — view mode only */}
         {mode === "view" && (
           <>
             <select
@@ -946,7 +1075,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
               onChange={(e) =>
                 setGroupStyle(e.target.value as "list" | "decorator")
               }
-              title="Group style"
               style={{
                 fontSize: "11px",
                 padding: "1px 4px",
@@ -963,7 +1091,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             </select>
 
             <label
-              title="Include local node definitions in generated code"
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -1017,7 +1144,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             onClick={enterEditMode}
             disabled={btnDisabled}
             style={{ ...btn(), opacity: btnDisabled ? 0.4 : 1 }}
-            title="Edit code in Monaco editor"
           >
             ✎ Edit
           </button>
@@ -1028,18 +1154,13 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             onClick={handleNewNode}
             disabled={btnDisabled}
             style={{ ...btn(), opacity: btnDisabled ? 0.4 : 1 }}
-            title="Create a new node function"
           >
             + Node
           </button>
         )}
 
         {(mode === "edit" || mode === "node") && (
-          <button
-            onClick={handleCancel}
-            style={btn(false, true)}
-            title="Discard changes"
-          >
+          <button onClick={handleCancel} style={btn(false, true)}>
             ✗ Cancel
           </button>
         )}
@@ -1098,7 +1219,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
                 fontSize: "10px",
                 flexShrink: 0,
               }}
-              title="Return to Monaco editor with edits preserved"
             >
               ✎ Back to editor
             </button>
@@ -1153,7 +1273,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             onClick={handleApply}
             disabled={btnDisabled}
             style={{ ...btn(true), opacity: btnDisabled ? 0.4 : 1 }}
-            title="Apply code to graph"
           >
             ✓ Apply
           </button>
@@ -1166,7 +1285,7 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         </div>
       )}
 
-      {/* ── Node-editor toolbar: single compact line ─────────────── */}
+      {/* ── Node-editor toolbar ──────────────────────────────────── */}
       {mode === "node" && (
         <div
           style={{
@@ -1181,7 +1300,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             overflow: "hidden",
           }}
         >
-          {/* File label */}
           <span style={{ fontSize: "11px", color: TEXT.muted, flexShrink: 0 }}>
             File:
           </span>
@@ -1213,7 +1331,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
               value={nodeFilePath}
               onChange={(e) => setNodeFilePath(e.target.value)}
               placeholder="path/to/nodes/my_node.py"
-              aria-label="Node file path"
               style={{ ...nodeInputStyle, maxWidth: "220px", flexShrink: 1 }}
             />
           )}
@@ -1223,7 +1340,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
               color: BORDER.darkMedium,
               flexShrink: 0,
               fontSize: "14px",
-              lineHeight: 1,
             }}
           >
             |
@@ -1238,7 +1354,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
             value={nodeName}
             onChange={(e) => setNodeName(e.target.value)}
             placeholder="function_name"
-            aria-label="Node function name"
             style={{ ...nodeInputStyle, maxWidth: "150px", flexShrink: 1 }}
           />
 
@@ -1254,11 +1369,6 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
                 btnDisabled || !nodeFilePath.trim() ? "not-allowed" : "pointer",
               flexShrink: 0,
             }}
-            title={
-              !nodeFilePath.trim()
-                ? "Enter a file path first"
-                : "Save node source and reload"
-            }
           >
             ✓ Save &amp; Reload
           </button>
@@ -1298,21 +1408,16 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
         {mode === "node" && (
           <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
             {lockedPath ? (
-              // File path came from tree view — use Monaco with syntax highlighting
-              // The metadata inputs are read-only so Monaco focus-stealing is not
-              // an issue here.
               <Editor
                 height="100%"
                 defaultLanguage="python"
                 value={editedCode}
                 onChange={handleCodeChange}
-                onMount={handleEditorMount} // ← unchanged
+                onMount={handleEditorMount}
                 theme="vs-dark"
                 options={monacoOptions}
               />
             ) : (
-              // File path is manually entered — use plain textarea so the
-              // File/Node name inputs above can receive keyboard focus.
               <textarea
                 value={editedCode}
                 onChange={handleTextareaChange}
@@ -1342,10 +1447,9 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
           </div>
         )}
 
-        {/* EDIT mode — Monaco editor */}
+        {/* EDIT mode */}
         {mode === "edit" && (
           <>
-            {/* Run-complete banner */}
             {runOutputReady && (
               <div
                 style={{
