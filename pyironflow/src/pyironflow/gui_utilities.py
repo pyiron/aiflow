@@ -1181,18 +1181,22 @@ def _try_widget_repr(obj) -> list:
     return []
 
 
+def _is_matplotlib_figure(obj) -> bool:
+    """Return True if obj is a matplotlib Figure or Axes."""
+    try:
+        module = getattr(type(obj), "__module__", "")
+        name = type(obj).__name__
+        return "matplotlib" in module or name in (
+            "Figure",
+            "Axes",
+            "AxesSubplot",
+            "SubplotBase",
+        )
+    except Exception:
+        return False
+
+
 def _capture_rich_output(callable_fn) -> tuple:
-    """
-    Execute callable_fn() and capture display output as MIME bundles.
-
-    For ipywidgets: returns ([], result) immediately.
-    For non-widgets: captures output via an ipywidgets.Output context.
-
-    Returns
-    -------
-    parts  : list[dict]  — [{mime_type, data, metadata}, ...]
-    result : object      — return value of callable_fn()
-    """
     import re as _re
 
     result = callable_fn()
@@ -1200,17 +1204,84 @@ def _capture_rich_output(callable_fn) -> tuple:
     if _is_ipywidget(result):
         return [], result
 
-    out_widget = ipyw.Output()
+    # ── Fast path: matplotlib figure ─────────────────────────────────────
+    if _is_matplotlib_figure(result):
+        try:
+            import io as _io
+            import base64 as _b64
+            import matplotlib.pyplot as _plt
+
+            buf = _io.BytesIO()
+            result.savefig(buf, format="png", bbox_inches="tight", dpi=100)
+            buf.seek(0)
+            png_b64 = _b64.b64encode(buf.read()).decode("ascii")
+
+            # ── Close the figure so it does NOT render in the notebook ──
+            # Without this, Jupyter renders the figure in the output cell
+            # even though we already captured it as PNG.
+            _plt.close(result)
+
+            if png_b64:
+                return [
+                    {"mime_type": "image/png", "data": png_b64, "metadata": {}}
+                ], result
+        except Exception:
+            pass
+
+    # ── Fast path: HTML table ─────────────────────────────────────────────
+    html_repr_fn = getattr(result, "_repr_html_", None)
+    if callable(html_repr_fn):
+        try:
+            html = html_repr_fn()
+            if html and isinstance(html, str) and "<table" in html.lower():
+                return [
+                    {"mime_type": "text/html", "data": html, "metadata": {}}
+                ], result
+        except Exception:
+            pass
+
+    # ── General path: ipywidgets.Output ──────────────────────────────────
+    # Use IPython's capture_output context to prevent the display from
+    # leaking to the notebook cell output.
     try:
-        with out_widget:
+        from IPython.utils.capture import capture_output as _capture_output
+
+        with _capture_output() as captured:
             from IPython.display import display as ipy_display
 
             ipy_display(result)
+        # Re-create what ipywidgets.Output would have given us
+        mock_outputs = []
+        for out in captured.outputs:
+            mock_outputs.append(
+                {
+                    "output_type": "display_data",
+                    "data": out.data,
+                    "metadata": out.metadata,
+                }
+            )
+        if captured.stdout.strip():
+            mock_outputs.append(
+                {
+                    "output_type": "stream",
+                    "text": captured.stdout,
+                }
+            )
+        out_outputs = mock_outputs
     except Exception:
-        return _try_widget_repr(result), result
+        # Fallback to ipywidgets.Output if capture_output unavailable
+        out_widget = ipyw.Output()
+        try:
+            with out_widget:
+                from IPython.display import display as ipy_display
+
+                ipy_display(result)
+        except Exception:
+            return _try_widget_repr(result), result
+        out_outputs = list(out_widget.outputs)
 
     parts = []
-    for output in out_widget.outputs:
+    for output in out_outputs:
         output_type = output.get("output_type", "")
 
         if output_type in ("display_data", "execute_result"):
@@ -1220,14 +1291,7 @@ def _capture_rich_output(callable_fn) -> tuple:
             if "application/vnd.jupyter.widget-view+json" in data:
                 continue
 
-            if "text/html" in data:
-                html = data["text/html"]
-                if isinstance(html, list):
-                    html = "".join(html)
-                parts.append(
-                    {"mime_type": "text/html", "data": html, "metadata": metadata}
-                )
-            elif "image/png" in data:
+            if "image/png" in data:
                 parts.append(
                     {
                         "mime_type": "image/png",
@@ -1248,22 +1312,52 @@ def _capture_rich_output(callable_fn) -> tuple:
                 if isinstance(svg, list):
                     svg = "".join(svg)
                 parts.append(
-                    {"mime_type": "image/svg+xml", "data": svg, "metadata": metadata}
+                    {
+                        "mime_type": "image/svg+xml",
+                        "data": svg,
+                        "metadata": metadata,
+                    }
+                )
+            elif "text/html" in data:
+                html = data["text/html"]
+                if isinstance(html, list):
+                    html = "".join(html)
+                parts.append(
+                    {
+                        "mime_type": "text/html",
+                        "data": html,
+                        "metadata": metadata,
+                    }
                 )
             elif "text/plain" in data:
                 txt = data["text/plain"]
                 if isinstance(txt, list):
                     txt = "".join(txt)
-                parts.append(
-                    {"mime_type": "text/plain", "data": txt, "metadata": metadata}
-                )
+                if (
+                    txt
+                    and not txt.startswith("<Figure")
+                    and not txt.startswith("<Axes")
+                ):
+                    parts.append(
+                        {
+                            "mime_type": "text/plain",
+                            "data": txt,
+                            "metadata": metadata,
+                        }
+                    )
 
         elif output_type == "stream":
             text = output.get("text", "")
             if isinstance(text, list):
                 text = "".join(text)
             if text.strip():
-                parts.append({"mime_type": "text/plain", "data": text, "metadata": {}})
+                parts.append(
+                    {
+                        "mime_type": "text/plain",
+                        "data": text,
+                        "metadata": {},
+                    }
+                )
 
         elif output_type == "error":
             ename = output.get("ename", "Error")

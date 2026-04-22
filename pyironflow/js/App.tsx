@@ -143,30 +143,34 @@ function SafeCustomNode(props: Record<string, unknown>) {
         <div style={{ fontWeight: 600, marginBottom: "4px" }}>
           ⚠ Node render error
         </div>
-        <div style={{
-          color:        COLOR.gray500,
-          marginBottom: "4px",
-          fontSize:     "10px",
-        }}>
+        <div
+          style={{
+            color: COLOR.gray500,
+            marginBottom: "4px",
+            fontSize: "10px",
+          }}
+        >
           {String(data?.label ?? props.id ?? "")}
         </div>
-        <div style={{
-          wordBreak:    "break-all",
-          marginBottom: "6px",
-          fontSize:     "10px",
-        }}>
+        <div
+          style={{
+            wordBreak: "break-all",
+            marginBottom: "6px",
+            fontSize: "10px",
+          }}
+        >
           {nodeError}
         </div>
         <button
           onClick={() => setNodeError(null)}
           style={{
-            padding:      "2px 8px",
-            background:   COLOR.accentGlow,
-            border:       `1px solid ${COLOR.accent}`,
+            padding: "2px 8px",
+            background: COLOR.accentGlow,
+            border: `1px solid ${COLOR.accent}`,
             borderRadius: "4px",
-            color:        COLOR.accentText,
-            cursor:       "pointer",
-            fontSize:     "10px",
+            color: COLOR.accentText,
+            cursor: "pointer",
+            fontSize: "10px",
           }}
         >
           Retry
@@ -182,7 +186,7 @@ function SafeCustomNode(props: Record<string, unknown>) {
 }
 
 const NODE_TYPES = {
-  customNode:       SafeCustomNode,
+  customNode: SafeCustomNode,
   boundaryPortNode: BoundaryPortNode,
 };
 
@@ -190,28 +194,28 @@ const NODE_TYPES = {
 // Commands
 // ---------------------------------------------------------------------------
 const CMD = {
-  CHANGE_NODE_VALUE:  "change_node_value",
-  SELECTED_NODES:     "selected_nodes",
-  ADD_EDGE:           "add_edge",
-  DELETE_NODE:        "delete_node",
-  DELETE_EDGE:        "delete_edge",
+  CHANGE_NODE_VALUE: "change_node_value",
+  SELECTED_NODES: "selected_nodes",
+  ADD_EDGE: "add_edge",
+  DELETE_NODE: "delete_node",
+  DELETE_EDGE: "delete_edge",
   REFRESH_GRAPH_VIEW: "refreshGraphView",
-  SAVE_FLOW:          "saveFlow",
-  RESTORE_FLOW:       "restoreFlow",
-  CLEAR_FLOW:         "clearFlow",
-  GROUP_NODES:        "groupSelectedNodes",
+  SAVE_FLOW: "saveFlow",
+  RESTORE_FLOW: "restoreFlow",
+  CLEAR_FLOW: "clearFlow",
+  GROUP_NODES: "groupSelectedNodes",
   SAVE_WORKFLOW_NAME: "saveWorkflowName",
-  CONVERT_TO_CODE:    "convert_to_code",
-  LOAD_WORKFLOW:      "loadWorkflow",
-  ADD_TAB:            "addTab",
-  REMOVE_TAB:         "removeTab",
-  SWITCH_TAB:         "switchTab",
-  CLEAR_OUTPUT:       "clearOutput",
-  CLEAR_LOG:          "clearLog",
-  CLEAR_AI:           "clearAI",
-  AI_SEND:            "ai_send",
-  UPDATE_SETTINGS:    "updateSettings",
-  DROP_NODE:          "dropNode",
+  CONVERT_TO_CODE: "convert_to_code",
+  LOAD_WORKFLOW: "loadWorkflow",
+  ADD_TAB: "addTab",
+  REMOVE_TAB: "removeTab",
+  SWITCH_TAB: "switchTab",
+  CLEAR_OUTPUT: "clearOutput",
+  CLEAR_LOG: "clearLog",
+  CLEAR_AI: "clearAI",
+  AI_SEND: "ai_send",
+  UPDATE_SETTINGS: "updateSettings",
+  DROP_NODE: "dropNode",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -219,33 +223,27 @@ const CMD = {
 // ---------------------------------------------------------------------------
 function normaliseNodes(nodes: Node[]): Node[] {
   const groupIds = new Set(
-    (nodes ?? [])
-      .filter((n) => n.parentId)
-      .map((n) => n.parentId as string),
+    (nodes ?? []).filter((n) => n.parentId).map((n) => n.parentId as string),
   );
   return (nodes ?? []).map((n) => {
     const isGroup = groupIds.has(n.id);
     const sw = (n.style as Record<string, unknown>)?.width;
     const sh = (n.style as Record<string, unknown>)?.height;
     const width =
-      typeof n.width === "number" ? n.width
-      : typeof sw    === "number" ? sw
-      : 280;
+      typeof n.width === "number" ? n.width : typeof sw === "number" ? sw : 280;
     const height = isGroup
       ? 0
-      : typeof n.height === "number" ? n.height
-        : typeof sh      === "number" ? sh
-        : 100;
+      : typeof n.height === "number"
+        ? n.height
+        : typeof sh === "number"
+          ? sh
+          : 100;
     return {
       ...n,
       position: n.position ?? { x: 0, y: 0 },
       width,
       height,
-      style: {
-        ...n.style,
-        width,
-        height: isGroup ? undefined : height,
-      },
+      style: { ...n.style, width, height: isGroup ? undefined : height },
     };
   });
 }
@@ -273,20 +271,24 @@ function useSidebarDrag(
       document.body.classList.add("pf-dragging");
       const move = (ev: PointerEvent) => {
         if (!el.hasPointerCapture(ev.pointerId)) return;
-        const newW = Math.max(
-          min,
-          Math.min(getMax(), ref.current.startW + ev.clientX - ref.current.startX),
+        setWidth(
+          Math.max(
+            min,
+            Math.min(
+              getMax(),
+              ref.current.startW + ev.clientX - ref.current.startX,
+            ),
+          ),
         );
-        setWidth(newW);
       };
       const up = (ev: PointerEvent) => {
         el.releasePointerCapture(ev.pointerId);
         document.body.classList.remove("pf-dragging");
         el.removeEventListener("pointermove", move as EventListener);
-        el.removeEventListener("pointerup",   up   as EventListener);
+        el.removeEventListener("pointerup", up as EventListener);
       };
       el.addEventListener("pointermove", move as EventListener);
-      el.addEventListener("pointerup",   up   as EventListener);
+      el.addEventListener("pointerup", up as EventListener);
     },
     [width, min, getMax],
   );
@@ -313,20 +315,18 @@ function usePanelDrag(
       const move = (ev: PointerEvent) => {
         if (!el.hasPointerCapture(ev.pointerId)) return;
         const delta = ref.current.startY - ev.clientY;
-        const newH  = Math.max(
-          min,
-          Math.min(getMax(), ref.current.startH + delta),
+        setHeight(
+          Math.max(min, Math.min(getMax(), ref.current.startH + delta)),
         );
-        setHeight(newH);
       };
       const up = (ev: PointerEvent) => {
         el.releasePointerCapture(ev.pointerId);
         document.body.classList.remove("pf-dragging");
         el.removeEventListener("pointermove", move as EventListener);
-        el.removeEventListener("pointerup",   up   as EventListener);
+        el.removeEventListener("pointerup", up as EventListener);
       };
       el.addEventListener("pointermove", move as EventListener);
-      el.addEventListener("pointerup",   up   as EventListener);
+      el.addEventListener("pointerup", up as EventListener);
     },
     [height, min, getMax],
   );
@@ -335,20 +335,17 @@ function usePanelDrag(
 
 // ---------------------------------------------------------------------------
 // CanvasDropZone
-// A child component that has access to useReactFlow() for accurate
-// screen → flow coordinate conversion.
 // ---------------------------------------------------------------------------
-
 interface CanvasDropZoneProps {
-  mainHeight:  number;
-  isDragOver:  boolean;
-  onDragOver:  React.DragEventHandler<HTMLDivElement>;
+  mainHeight: number;
+  isDragOver: boolean;
+  onDragOver: React.DragEventHandler<HTMLDivElement>;
   onDragEnter: React.DragEventHandler<HTMLDivElement>;
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
-  onNodeDrop:  (importPath: string, name: string, x: number, y: number) => void;
+  onNodeDrop: (importPath: string, name: string, x: number, y: number) => void;
   setIsDragOver: (v: boolean) => void;
-  dbg:         PersistentDebugLog;
-  children:    React.ReactNode;
+  dbg: PersistentDebugLog;
+  children: React.ReactNode;
 }
 
 function CanvasDropZone({
@@ -362,8 +359,6 @@ function CanvasDropZone({
   dbg,
   children,
 }: CanvasDropZoneProps) {
-  // useReactFlow() is available here because this component is rendered
-  // inside <ReactFlowProvider> (via the <ReactFlow> ancestor).
   const { screenToFlowPosition } = useReactFlow();
 
   const handleDrop = useCallback(
@@ -371,46 +366,22 @@ function CanvasDropZone({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
-
       const raw = e.dataTransfer.getData("application/pyironflow-node");
-      if (!raw) {
-        dbg.log("warn", "Canvas drop: no pyironflow-node data");
-        return;
-      }
-
+      if (!raw) return;
       let nodeData: { import_path: string; name: string; decorator?: string };
       try {
         nodeData = JSON.parse(raw);
       } catch {
-        dbg.log("error", `Canvas drop: bad JSON: ${raw}`);
+        dbg.log("error", `Drop: bad JSON: ${raw}`);
         return;
       }
-
-      if (!nodeData.import_path || !nodeData.name) {
-        dbg.log("warn", "Canvas drop: missing import_path or name");
-        return;
-      }
-
-      // Convert screen coordinates → ReactFlow canvas coordinates.
-      // screenToFlowPosition correctly accounts for current pan and zoom.
-      const flowPos = screenToFlowPosition({
-        x: e.clientX,
-        y: e.clientY,
-      });
-
+      if (!nodeData.import_path || !nodeData.name) return;
+      const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       dbg.log(
         "info",
-        `Drop: ${nodeData.name} ` +
-        `screen=(${Math.round(e.clientX)},${Math.round(e.clientY)}) ` +
-        `flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
+        `Drop: ${nodeData.name} flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
       );
-
-      onNodeDrop(
-        nodeData.import_path,
-        nodeData.name,
-        flowPos.x,
-        flowPos.y,
-      );
+      onNodeDrop(nodeData.import_path, nodeData.name, flowPos.x, flowPos.y);
     },
     [screenToFlowPosition, onNodeDrop, setIsDragOver, dbg],
   );
@@ -418,16 +389,14 @@ function CanvasDropZone({
   return (
     <div
       style={{
-        flex:          1,
-        height:        `${mainHeight}px`,
-        position:      "relative",
-        overflow:      "hidden",
-        minWidth:      0,
-        outline:       isDragOver
-          ? `2px dashed ${COLOR.accent}`
-          : "none",
+        flex: 1,
+        height: `${mainHeight}px`,
+        position: "relative",
+        overflow: "hidden",
+        minWidth: 0,
+        outline: isDragOver ? `2px dashed ${COLOR.accent}` : "none",
         outlineOffset: "-2px",
-        transition:    "outline 0.12s",
+        transition: "outline 0.12s",
       }}
       onDragOver={onDragOver}
       onDragEnter={onDragEnter}
@@ -435,30 +404,32 @@ function CanvasDropZone({
       onDrop={handleDrop}
     >
       {children}
-
-      {/* Drop overlay */}
       {isDragOver && (
-        <div style={{
-          position:       "absolute",
-          inset:          0,
-          background:     "rgba(99,102,241,0.06)",
-          pointerEvents:  "none",
-          display:        "flex",
-          alignItems:     "center",
-          justifyContent: "center",
-          zIndex:         10,
-        }}>
-          <div style={{
-            padding:      "10px 22px",
-            background:   "rgba(99,102,241,0.88)",
-            color:        "#fff",
-            borderRadius: "8px",
-            fontSize:     "14px",
-            fontWeight:   600,
-            boxShadow:    "0 4px 20px rgba(99,102,241,0.4)",
-            pointerEvents:"none",
-            letterSpacing:"0.02em",
-          }}>
+        <div
+          style={{
+            position: "absolute",
+            inset: 0,
+            background: "rgba(99,102,241,0.06)",
+            pointerEvents: "none",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10,
+          }}
+        >
+          <div
+            style={{
+              padding: "10px 22px",
+              background: "rgba(99,102,241,0.88)",
+              color: "#fff",
+              borderRadius: "8px",
+              fontSize: "14px",
+              fontWeight: 600,
+              boxShadow: "0 4px 20px rgba(99,102,241,0.4)",
+              pointerEvents: "none",
+              letterSpacing: "0.02em",
+            }}
+          >
             ＋ Drop to add node
           </div>
         </div>
@@ -472,102 +443,407 @@ function CanvasDropZone({
 // ---------------------------------------------------------------------------
 interface AppProps {
   model: WidgetModel;
-  dbg:   PersistentDebugLog;
+  dbg: PersistentDebugLog;
 }
 
 // ---------------------------------------------------------------------------
-// AppInner — the real implementation, rendered inside ReactFlowProvider
+// useJupyterKeyboardManager
+// ---------------------------------------------------------------------------
+function useJupyterKeyboardManager(dbg: PersistentDebugLog) {
+  const disable = useCallback(() => {
+    try {
+      const w = window as any;
+      if (w.jupyterapp?.commands?.keymap) {
+        w.jupyterapp.commands.keymap.enabled = false;
+        dbg.log("info", "[jupyterKM] JupyterLab 4 keymap DISABLED");
+        return;
+      }
+      if (typeof w.jupyterapp?.keymap?.disable === "function") {
+        w.jupyterapp.keymap.disable();
+        dbg.log("info", "[jupyterKM] JupyterLab 3 keymap DISABLED");
+        return;
+      }
+      if (typeof w.Jupyter?.keyboard_manager?.disable === "function") {
+        w.Jupyter.keyboard_manager.disable();
+        dbg.log("info", "[jupyterKM] Classic keyboard_manager DISABLED");
+        return;
+      }
+      dbg.log(
+        "info",
+        "[jupyterKM] no keyboard manager found (non-Jupyter env)",
+      );
+    } catch (err) {
+      dbg.log("info", `[jupyterKM] disable error (ignored): ${err}`);
+    }
+  }, [dbg]);
+
+  const enable = useCallback(() => {
+    try {
+      const w = window as any;
+      if (w.jupyterapp?.commands?.keymap) {
+        w.jupyterapp.commands.keymap.enabled = true;
+        dbg.log("info", "[jupyterKM] JupyterLab 4 keymap RE-ENABLED");
+        return;
+      }
+      if (typeof w.jupyterapp?.keymap?.enable === "function") {
+        w.jupyterapp.keymap.enable();
+        dbg.log("info", "[jupyterKM] JupyterLab 3 keymap RE-ENABLED");
+        return;
+      }
+      if (typeof w.Jupyter?.keyboard_manager?.enable === "function") {
+        w.Jupyter.keyboard_manager.enable();
+        dbg.log("info", "[jupyterKM] Classic keyboard_manager RE-ENABLED");
+        return;
+      }
+    } catch (err) {
+      dbg.log("info", `[jupyterKM] enable error (ignored): ${err}`);
+    }
+  }, [dbg]);
+
+  return { disable, enable };
+}
+
+// ---------------------------------------------------------------------------
+// WorkflowNameInput
+// ---------------------------------------------------------------------------
+// VS Code webview host consumes keydown events (including Enter) at the
+// iframe boundary — no DOM listener receives them regardless of phase.
+// Text input events (oninput / onchange) do pass through.
+//
+// Strategy:
+//   1. Track whether the value has changed from the placeholder via the
+//      native "input" event.
+//   2. Commit on blur if the value is non-empty and different from the
+//      current workflow name (auto-commit on blur).
+//   3. Show a small ✓ confirm button that appears once the user starts
+//      typing — provides explicit confirmation without requiring Enter.
+//
+// The component remains uncontrolled (no React state for the text value)
+// to avoid re-render focus-loss in VS Code webview.
+// ---------------------------------------------------------------------------
+interface WorkflowNameInputProps {
+  placeholder: string;
+  onCommit: (value: string) => void;
+  onFocusIn: () => void;
+  onFocusOut: () => void;
+  dbg: PersistentDebugLog;
+}
+
+const WorkflowNameInput = React.memo(function WorkflowNameInput({
+  placeholder,
+  onCommit,
+  onFocusIn,
+  onFocusOut,
+  dbg,
+}: WorkflowNameInputProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const hasChangeRef = useRef(false); // true when input differs from placeholder
+
+  // Stable callback refs — updated without re-registering listeners
+  const onCommitRef = useRef(onCommit);
+  const onFocusInRef = useRef(onFocusIn);
+  const onFocusOutRef = useRef(onFocusOut);
+  const dbgRef = useRef(dbg);
+  const placeholderRef = useRef(placeholder);
+
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  }, [onCommit]);
+  useEffect(() => {
+    onFocusInRef.current = onFocusIn;
+  }, [onFocusIn]);
+  useEffect(() => {
+    onFocusOutRef.current = onFocusOut;
+  }, [onFocusOut]);
+  useEffect(() => {
+    dbgRef.current = dbg;
+  }, [dbg]);
+  useEffect(() => {
+    placeholderRef.current = placeholder;
+  }, [placeholder]);
+
+  // Show/hide the confirm button by toggling display directly on the DOM
+  // node — no React state, no re-render.
+  const showBtn = useCallback(() => {
+    if (btnRef.current) btnRef.current.style.display = "flex";
+  }, []);
+  const hideBtn = useCallback(() => {
+    if (btnRef.current) btnRef.current.style.display = "none";
+  }, []);
+
+  const doCommit = useCallback(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const value = el.value.trim();
+    dbgRef.current.log(
+      "info",
+      `[workflowInput] doCommit: value="${value}" hasChange=${hasChangeRef.current}`,
+    );
+    if (value && hasChangeRef.current) {
+      onCommitRef.current(value);
+      el.value = "";
+      hasChangeRef.current = false;
+      hideBtn();
+      dbgRef.current.log("info", "[workflowInput] committed and cleared");
+    }
+  }, [hideBtn]);
+
+  // Register all native listeners once on mount
+  useEffect(() => {
+    const el = inputRef.current;
+    const btn = btnRef.current;
+    if (!el) return;
+
+    // "input" fires on every character change — reliably passes through
+    // VS Code webview host, unlike keydown for special keys.
+    const onInput = () => {
+      const value = el.value;
+      hasChangeRef.current = value.length > 0;
+      dbgRef.current.log(
+        "info",
+        `[workflowInput/native] input: value="${value}" hasChange=${hasChangeRef.current}`,
+      );
+      if (hasChangeRef.current) showBtn();
+      else hideBtn();
+    };
+
+    // keydown: fires for regular characters; may or may not fire for Enter
+    // depending on the host. Log it either way — useful for diagnostics.
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.stopImmediatePropagation();
+      e.stopPropagation();
+      dbgRef.current.log(
+        "info",
+        `[workflowInput/native] keydown: key="${e.key}" value="${el.value}"`,
+      );
+      if (e.key === "Enter") {
+        e.preventDefault();
+        dbgRef.current.log(
+          "info",
+          "[workflowInput/native] Enter received — committing",
+        );
+        doCommit();
+      }
+      if (e.key === "Escape") {
+        el.value = "";
+        hasChangeRef.current = false;
+        hideBtn();
+        el.blur();
+      }
+    };
+
+    const onFocus = () => {
+      el.style.borderColor = COLOR.accent;
+      dbgRef.current.log(
+        "info",
+        `[workflowInput/native] focus — placeholder="${el.placeholder}"`,
+      );
+      onFocusInRef.current();
+    };
+
+    // On blur: auto-commit if the user typed something and moved away
+    // without clicking the confirm button (e.g. clicked elsewhere).
+    // Check relatedTarget to avoid committing when focus moves to the
+    // confirm button itself (which would double-commit).
+    const onBlur = (e: FocusEvent) => {
+      const movingToBtn = e.relatedTarget === btnRef.current;
+      dbgRef.current.log(
+        "info",
+        `[workflowInput/native] blur — movingToBtn=${movingToBtn} ` +
+          `hasChange=${hasChangeRef.current} value="${el.value}"`,
+      );
+      el.style.borderColor = BORDER.darkMedium;
+      onFocusOutRef.current();
+
+      if (!movingToBtn) {
+        // Auto-commit on blur if there is a pending change
+        doCommit();
+      }
+    };
+
+    el.addEventListener("input", onInput);
+    el.addEventListener("keydown", onKeyDown, { capture: true });
+    el.addEventListener("focus", onFocus);
+    el.addEventListener("blur", onBlur);
+
+    if (btn) {
+      btn.addEventListener("mousedown", (e) => {
+        // Prevent the input from blurring before the click registers
+        e.preventDefault();
+      });
+      btn.addEventListener("click", () => {
+        dbgRef.current.log("info", "[workflowInput] confirm button clicked");
+        doCommit();
+        inputRef.current?.blur();
+      });
+    }
+
+    dbgRef.current.log("info", "[workflowInput/native] listeners registered");
+
+    return () => {
+      el.removeEventListener("input", onInput);
+      el.removeEventListener("keydown", onKeyDown, { capture: true } as any);
+      el.removeEventListener("focus", onFocus);
+      el.removeEventListener("blur", onBlur);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "3px",
+        flexShrink: 0,
+      }}
+    >
+      <input
+        ref={inputRef}
+        type="text"
+        placeholder={placeholder}
+        defaultValue=""
+        style={{
+          padding: "4px 9px",
+          border: `1px solid ${BORDER.darkMedium}`,
+          borderRadius: "6px",
+          fontSize: `${FONT.baseUI}px`,
+          background: "rgba(255,255,255,0.07)",
+          color: TEXT.darkPrimary,
+          width: "140px",
+          flexShrink: 0,
+          outline: "none",
+          transition: "border-color 0.15s",
+        }}
+      />
+      {/* Confirm button — hidden until user types, shown via DOM ref */}
+      <button
+        ref={btnRef}
+        title="Rename workflow (or press Enter)"
+        style={{
+          display: "none", // shown by showBtn() when input has content
+          alignItems: "center",
+          justifyContent: "center",
+          width: "22px",
+          height: "22px",
+          padding: "0",
+          border: `1px solid ${COLOR.accent}`,
+          borderRadius: "5px",
+          background: COLOR.accentGlow,
+          color: COLOR.accentText,
+          cursor: "pointer",
+          fontSize: "13px",
+          flexShrink: 0,
+          lineHeight: 1,
+        }}
+      >
+        ✓
+      </button>
+    </div>
+  );
+});
+
+// ---------------------------------------------------------------------------
+// AppInner
 // ---------------------------------------------------------------------------
 function AppInner({ model, dbg }: AppProps) {
-  // ── Graph state ──────────────────────────────────────────────────
+  // ── Graph state ────────────────────────────────────────────────────
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
 
-  // ── UI state ─────────────────────────────────────────────────────
+  // ── UI state ───────────────────────────────────────────────────────
   const [appState, setAppState] = useState<AppState>({
-    tabs:           [],
+    tabs: [],
     activeTabIndex: 0,
-    sidebarWidth:   CHROME.sidebarWidthInit,
-    selectedPanel:  "output",
+    sidebarWidth: CHROME.sidebarWidthInit,
+    selectedPanel: "output",
     sidebarVisible: true,
   });
-
   const [isDragOver, setIsDragOver] = useState(false);
 
-  // ── Panel data ───────────────────────────────────────────────────
-  const [treeData,     setTreeData]     = useState<TreeNode[]>([]);
-  const [outputData,   setOutputData]   = useState<string>("");
-  const [outputMime,   setOutputMime]   = useState<string>("[]");
-  const [logData,      setLogData]      = useState<LogEntry[]>([]);
-  const [aiData,       setAIData]       = useState<ChatMessage[]>([]);
-  const [workflowName, setWorkflowName] = useState("");
+  // ── Panel data ─────────────────────────────────────────────────────
+  const [treeData, setTreeData] = useState<TreeNode[]>([]);
+  const [outputData, setOutputData] = useState<string>("");
+  const [outputMime, setOutputMime] = useState<string>("[]");
+  const [logData, setLogData] = useState<LogEntry[]>([]);
+  const [aiData, setAIData] = useState<ChatMessage[]>([]);
 
-  // ── Settings ─────────────────────────────────────────────────────
+  // ── Settings ───────────────────────────────────────────────────────
   const [isEditingSettings, setIsEditingSettings] = useState(false);
-  const [currentSettings,   setCurrentSettings]   = useState<ControlSettings>({
-    debug:               false,
+  const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
+    debug: false,
     force_module_reload: false,
-    hash_nodes:          false,
-    workflow_path:       "",
-    nodes_path:          "",
-    database:            null,
+    hash_nodes: false,
+    workflow_path: "",
+    nodes_path: "",
+    database: null,
   });
 
-  // ── Dimensions ───────────────────────────────────────────────────
+  // ── Dimensions ─────────────────────────────────────────────────────
   const [containerHeight, setContainerHeight] = useState(600);
-  const [containerWidth,  setContainerWidth]  = useState(1200);
+  const [containerWidth, setContainerWidth] = useState(1200);
 
-  // ── Refs ─────────────────────────────────────────────────────────
-  const containerRef     = useRef<HTMLDivElement>(null);
-  const keyboardRef      = useRef<HTMLDivElement>(null);
+  // ── Refs ───────────────────────────────────────────────────────────
+  const containerRef = useRef<HTMLDivElement>(null);
+  const keyboardRef = useRef<HTMLDivElement>(null);
   const selectedNodesRef = useRef<Node[]>([]);
-  const mountedRef       = useRef(true);
+  const mountedRef = useRef(true);
+  const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
+    () => {},
+  );
+
+  // ── Jupyter keyboard manager ───────────────────────────────────────
+  const jupyterKM = useJupyterKeyboardManager(dbg);
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+    };
   }, []);
 
-  // ── Derived sizes ─────────────────────────────────────────────────
+  // ── Derived sizes ──────────────────────────────────────────────────
   const mainHeight = containerHeight - CHROME.tabBarHeight;
-
   const getSidebarMax = useCallback(
     () => Math.max(CHROME.sidebarWidthMin + 100, containerWidth - 100),
     [containerWidth],
   );
   const getPanelMax = useCallback(
-    () => Math.min(
-      CHROME.panelHeightMax,
-      mainHeight - CHROME.panelTabsHeight - 60,
-    ),
+    () =>
+      Math.min(CHROME.panelHeightMax, mainHeight - CHROME.panelTabsHeight - 60),
     [mainHeight],
   );
-
   const [sidebarWidth, sidebarDragDown] = useSidebarDrag(
-    CHROME.sidebarWidthInit, CHROME.sidebarWidthMin, getSidebarMax,
+    CHROME.sidebarWidthInit,
+    CHROME.sidebarWidthMin,
+    getSidebarMax,
   );
   const [panelHeight, panelDragDown] = usePanelDrag(
-    CHROME.panelHeightInit, CHROME.panelHeightMin, getPanelMax,
+    CHROME.panelHeightInit,
+    CHROME.panelHeightMin,
+    getPanelMax,
   );
-
   const treeHeight = Math.max(
     40,
     mainHeight - panelHeight - CHROME.panelTabsHeight - 5,
   );
 
-  // ── Global CSS ───────────────────────────────────────────────────
+  // ── Global CSS ─────────────────────────────────────────────────────
   useEffect(() => {
     const id = "pf-global-styles";
     if (!document.getElementById(id)) {
       const tag = document.createElement("style");
-      tag.id          = id;
+      tag.id = id;
       tag.textContent = GLOBAL_CSS;
       document.head.appendChild(tag);
     }
-    return () => { document.getElementById(id)?.remove(); };
+    return () => {
+      document.getElementById(id)?.remove();
+    };
   }, []);
 
-  // ── Measure container ────────────────────────────────────────────
+  // ── Measure container ──────────────────────────────────────────────
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -575,16 +851,22 @@ function AppInner({ model, dbg }: AppProps) {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
         if (height > 0) setContainerHeight(height);
-        if (width  > 0) setContainerWidth(width);
+        if (width > 0) setContainerWidth(width);
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  // ── sendCommand ──────────────────────────────────────────────────
+  // ── sendCommand ────────────────────────────────────────────────────
   const sendCommand = useCallback(
     (command: string, payload = "__global__") => {
+      // Route debug-only messages straight to the local log
+      // without sending to the Python backend.
+      if (command === "debugLog") {
+        dbg.log("info", payload);
+        return;
+      }
       const msg = `${command}: ${payload} - ${Date.now()}`;
       dbg.log("info", `→ ${command} | ${payload.slice(0, 80)}`);
       model.set("commands", msg);
@@ -593,12 +875,20 @@ function AppInner({ model, dbg }: AppProps) {
     [model, dbg],
   );
 
-  // ── updateData ───────────────────────────────────────────────────
+  useEffect(() => {
+    sendCommandRef.current = sendCommand;
+  }, [sendCommand]);
+
+  // ── updateData ─────────────────────────────────────────────────────
   const updateData = useCallback<UpdateDataFn>(
     (nodeLabel, handleIndex, newValue) => {
       sendCommand(
         CMD.CHANGE_NODE_VALUE,
-        JSON.stringify({ label: nodeLabel, handle: handleIndex, value: newValue }),
+        JSON.stringify({
+          label: nodeLabel,
+          handle: handleIndex,
+          value: newValue,
+        }),
       );
       setNodes((prev) =>
         prev.map((node) => {
@@ -612,29 +902,27 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  // ── applyGraphData ───────────────────────────────────────────────
-  // Nodes that carry _use_drop_position=true are placed at their stored
-  // position instead of being fed to ELK.  This preserves the drop
-  // location the user chose while still running ELK for existing nodes.
+  // ── applyGraphData ─────────────────────────────────────────────────
   const applyGraphData = useCallback(
     (rawNodes: Node[], rawEdges: Edge[]) => {
-      dbg.log("info", `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges`);
+      dbg.log(
+        "info",
+        `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges`,
+      );
 
       const droppedNodes: Node[] = [];
-      const layoutNodes:  Node[] = [];
-
+      const layoutNodes: Node[] = [];
       rawNodes.forEach((n) => {
         if ((n as any)._use_drop_position) droppedNodes.push(n);
-        else                               layoutNodes.push(n);
+        else layoutNodes.push(n);
       });
 
-      const safeEdges   = normaliseEdges(rawEdges);
+      const safeEdges = normaliseEdges(rawEdges);
       const safeDropped = normaliseNodes(droppedNodes).map((n) => ({
         ...n,
         position: n.position ?? { x: 100, y: 100 },
       }));
 
-      // ── Empty graph (new tab or cleared workflow) ──────────────────
       if (layoutNodes.length === 0 && droppedNodes.length === 0) {
         if (!mountedRef.current) return;
         setNodes([]);
@@ -642,24 +930,18 @@ function AppInner({ model, dbg }: AppProps) {
         return;
       }
 
-      // ── Only dropped nodes — place at exact drop position ──────────
       if (layoutNodes.length === 0) {
         if (!mountedRef.current) return;
         setNodes((prev) => {
-          const droppedIds = new Set(safeDropped.map((n) => n.id));
-          return [
-            ...prev.filter((n) => !droppedIds.has(n.id)),
-            ...safeDropped,
-          ];
+          const ids = new Set(safeDropped.map((n) => n.id));
+          return [...prev.filter((n) => !ids.has(n.id)), ...safeDropped];
         });
         setEdges(safeEdges);
         return;
       }
 
-      // ── Normal case: run ELK on layout nodes ───────────────────────
       const safeLayout = normaliseNodes(layoutNodes);
       dbg.log("info", `Calling ELK for ${safeLayout.length} node(s)…`);
-
       getLayoutedNodes(safeLayout, safeEdges, dbg)
         .then((layouted) => {
           if (!mountedRef.current) return;
@@ -668,10 +950,13 @@ function AppInner({ model, dbg }: AppProps) {
           setEdges(safeEdges);
         })
         .catch((err: unknown) => {
-          const msg   = err instanceof Error ? err.message : String(err);
+          const msg = err instanceof Error ? err.message : String(err);
           const stack = err instanceof Error ? (err.stack ?? "") : "";
           dbg.log("error", `ELK failed: ${msg}`);
-          dbg.log("error", `ELK stack: ${stack.split("\n").slice(0, 5).join(" | ")}`);
+          dbg.log(
+            "error",
+            `ELK stack: ${stack.split("\n").slice(0, 5).join(" | ")}`,
+          );
           dbg.show();
           if (!mountedRef.current) return;
           setNodes([...safeLayout, ...safeDropped]);
@@ -681,142 +966,173 @@ function AppInner({ model, dbg }: AppProps) {
     [dbg],
   );
 
-  // ── Model listeners ──────────────────────────────────────────────
+  // ── Model listeners ────────────────────────────────────────────────
   useEffect(() => {
     const onMyData = () => {
       try {
         const raw = model.get("mydata");
         if (!raw || raw === "{}" || raw === "") return;
         let data: { nodes: Node[]; edges: Edge[]; date: string };
-        try { data = JSON.parse(raw); } catch { return; }
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          return;
+        }
         dbg.log(
           "info",
-          `mydata OK: ${data.nodes?.length ?? 0} nodes, ` +
-          `${data.edges?.length ?? 0} edges, date=${data.date}`,
+          `mydata OK: ${data.nodes?.length ?? 0} nodes, ${data.edges?.length ?? 0} edges`,
         );
         applyGraphData(data.nodes ?? [], data.edges ?? []);
-      } catch (e) { dbg.log("error", `onMyData: ${e}`); }
+      } catch (e) {
+        dbg.log("error", `onMyData: ${e}`);
+      }
     };
-
     const onTreeData = () => {
       try {
         const raw = model.get("tree_data");
         if (!raw || raw === "[]" || raw === "") return;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) setTreeData(parsed as TreeNode[]);
-      } catch (e) { dbg.log("error", `onTreeData: ${e}`); }
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) setTreeData(p as TreeNode[]);
+      } catch (e) {
+        dbg.log("error", `onTreeData: ${e}`);
+      }
     };
-
     const onOutputData = () => {
       try {
         setOutputData(model.get("output_data") || "");
-      } catch (e) { dbg.log("error", `onOutputData: ${e}`); }
+      } catch (e) {
+        dbg.log("error", `onOutputData: ${e}`);
+      }
     };
-
     const onOutputMime = () => {
       try {
         const raw = model.get("output_mime");
         if (!raw || raw === "[]" || raw === "{}" || raw === "") return;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
+        const p = JSON.parse(raw);
+        if (Array.isArray(p) && p.length > 0) {
           setOutputMime(raw);
           setAppState((prev) => ({ ...prev, selectedPanel: "output" }));
         }
-      } catch (e) { dbg.log("error", `onOutputMime: ${e}`); }
+      } catch (e) {
+        dbg.log("error", `onOutputMime: ${e}`);
+      }
     };
-
     const onLogData = () => {
       try {
         const raw = model.get("log_data");
         if (!raw || raw === "") return;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) setLogData(parsed as LogEntry[]);
-      } catch { /* ignore */ }
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) setLogData(p as LogEntry[]);
+      } catch {
+        /* ignore */
+      }
     };
-
     const onAIData = () => {
       try {
         const raw = model.get("ai_data");
         if (!raw || raw === "") return;
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) setAIData(parsed as ChatMessage[]);
-      } catch (e) { dbg.log("error", `onAIData: ${e}`); }
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) setAIData(p as ChatMessage[]);
+      } catch (e) {
+        dbg.log("error", `onAIData: ${e}`);
+      }
     };
-
     const onAppState = () => {
       try {
         const raw = model.get("app_state");
         if (!raw || raw === "{}" || raw === "") return;
+        dbg.log("info", `[onAppState] received: ${raw.slice(0, 120)}`);
         const incoming = JSON.parse(raw) as {
-          tabs?:           WorkflowTab[];
+          tabs?: WorkflowTab[];
           activeTabIndex?: number;
         };
-        setAppState((prev) => ({
-          ...prev,
-          ...(Array.isArray(incoming.tabs) ? { tabs: incoming.tabs } : {}),
-          ...(typeof incoming.activeTabIndex === "number"
-            ? { activeTabIndex: incoming.activeTabIndex } : {}),
-        }));
-      } catch (e) { dbg.log("error", `onAppState: ${e}`); }
+        setAppState((prev) => {
+          const next = {
+            ...prev,
+            ...(Array.isArray(incoming.tabs) ? { tabs: incoming.tabs } : {}),
+            ...(typeof incoming.activeTabIndex === "number"
+              ? { activeTabIndex: incoming.activeTabIndex }
+              : {}),
+          };
+          const prevLabel = prev.tabs[prev.activeTabIndex]?.label ?? "(none)";
+          const nextLabel = next.tabs[next.activeTabIndex]?.label ?? "(none)";
+          if (prevLabel !== nextLabel)
+            dbg.log(
+              "info",
+              `[onAppState] active tab label: "${prevLabel}" → "${nextLabel}"`,
+            );
+          return next;
+        });
+      } catch (e) {
+        dbg.log("error", `onAppState: ${e}`);
+      }
     };
-
     const onSettingsData = () => {
       try {
         const raw = model.get("settings_data");
         if (!raw || raw === "{}" || raw === "") return;
         const d = JSON.parse(raw);
         setCurrentSettings({
-          debug:               d.debug               ?? false,
+          debug: d.debug ?? false,
           force_module_reload: d.force_module_reload ?? false,
-          hash_nodes:          d.hash_nodes          ?? false,
-          workflow_path:       d.workflow_path        ?? "",
-          nodes_path:          d.nodes_path           ?? "",
-          database:            d.database             ?? null,
+          hash_nodes: d.hash_nodes ?? false,
+          workflow_path: d.workflow_path ?? "",
+          nodes_path: d.nodes_path ?? "",
+          database: d.database ?? null,
         });
-      } catch (e) { dbg.log("error", `onSettingsData: ${e}`); }
+      } catch (e) {
+        dbg.log("error", `onSettingsData: ${e}`);
+      }
     };
 
-    model.on("change:mydata",        onMyData);
-    model.on("change:tree_data",     onTreeData);
-    model.on("change:output_data",   onOutputData);
-    model.on("change:output_mime",   onOutputMime);
-    model.on("change:log_data",      onLogData);
-    model.on("change:ai_data",       onAIData);
-    model.on("change:app_state",     onAppState);
+    model.on("change:mydata", onMyData);
+    model.on("change:tree_data", onTreeData);
+    model.on("change:output_data", onOutputData);
+    model.on("change:output_mime", onOutputMime);
+    model.on("change:log_data", onLogData);
+    model.on("change:ai_data", onAIData);
+    model.on("change:app_state", onAppState);
     model.on("change:settings_data", onSettingsData);
 
-    onMyData(); onTreeData(); onOutputData();
-    onOutputMime(); onLogData(); onAIData();
-    onAppState(); onSettingsData();
+    onMyData();
+    onTreeData();
+    onOutputData();
+    onOutputMime();
+    onLogData();
+    onAIData();
+    onAppState();
+    onSettingsData();
 
     return () => {
-      model.off("change:mydata",        onMyData);
-      model.off("change:tree_data",     onTreeData);
-      model.off("change:output_data",   onOutputData);
-      model.off("change:output_mime",   onOutputMime);
-      model.off("change:log_data",      onLogData);
-      model.off("change:ai_data",       onAIData);
-      model.off("change:app_state",     onAppState);
+      model.off("change:mydata", onMyData);
+      model.off("change:tree_data", onTreeData);
+      model.off("change:output_data", onOutputData);
+      model.off("change:output_mime", onOutputMime);
+      model.off("change:log_data", onLogData);
+      model.off("change:ai_data", onAIData);
+      model.off("change:app_state", onAppState);
       model.off("change:settings_data", onSettingsData);
     };
   }, [model, applyGraphData, dbg]);
 
+  // ── Suppress nglview null-comm errors ─────────────────────────────
   useEffect(() => {
-    const onUnhandledRejection = (e: PromiseRejectionEvent) => {
-      const msg = e.reason instanceof Error
-        ? e.reason.message : String(e.reason ?? "");
-      if (msg.includes("Cannot read properties of null") &&
-          msg.includes("replace")) {
+    const handler = (e: PromiseRejectionEvent) => {
+      const msg =
+        e.reason instanceof Error ? e.reason.message : String(e.reason ?? "");
+      if (
+        msg.includes("Cannot read properties of null") &&
+        msg.includes("replace")
+      ) {
         e.preventDefault();
         dbg.log("warn", "Suppressed nglview null-comm error");
       }
     };
-    window.addEventListener("unhandledrejection", onUnhandledRejection);
-    return () =>
-      window.removeEventListener("unhandledrejection", onUnhandledRejection);
+    window.addEventListener("unhandledrejection", handler);
+    return () => window.removeEventListener("unhandledrejection", handler);
   }, [dbg]);
 
-  // ── ReactFlow handlers ───────────────────────────────────────────
+  // ── ReactFlow handlers ─────────────────────────────────────────────
   const onNodesChangeHandler: OnNodesChange = useCallback(
     (changes) => {
       let updated: Node[] = [];
@@ -851,13 +1167,16 @@ function AppInner({ model, dbg }: AppProps) {
   const onConnectHandler: OnConnect = useCallback(
     (params) => {
       let newEdges: Edge[] = [];
-      setEdges((eds) => { newEdges = addEdge(params, eds); return newEdges; });
+      setEdges((eds) => {
+        newEdges = addEdge(params, eds);
+        return newEdges;
+      });
       model.set("edges", JSON.stringify(newEdges));
       model.save_changes();
       sendCommand(
         CMD.ADD_EDGE,
         `${params.source}/${params.sourceHandle} > ` +
-        `${params.target}/${params.targetHandle}`,
+          `${params.target}/${params.targetHandle}`,
       );
     },
     [model, sendCommand],
@@ -875,17 +1194,18 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  // ── Keyboard handler ─────────────────────────────────────────────
+  // ── Canvas keyboard handler ────────────────────────────────────────
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       if (t.closest(".monaco-editor")) return;
-      if (t.closest(".pf-sidebar"))    return;
+      if (t.closest(".pf-sidebar")) return;
       if (
-        t.tagName === "INPUT"    ||
+        t.tagName === "INPUT" ||
         t.tagName === "TEXTAREA" ||
         t.isContentEditable
-      ) return;
+      )
+        return;
       if (e.key !== "Delete" && e.key !== "Backspace") return;
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
@@ -909,7 +1229,7 @@ function AppInner({ model, dbg }: AppProps) {
     return () => el.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
 
-  // ── Canvas drag-over handlers ────────────────────────────────────
+  // ── Canvas drag handlers ───────────────────────────────────────────
   const handleCanvasDragOver = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       if (e.dataTransfer.types.includes("application/pyironflow-node")) {
@@ -920,7 +1240,6 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [],
   );
-
   const handleCanvasDragEnter = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       if (e.dataTransfer.types.includes("application/pyironflow-node")) {
@@ -930,23 +1249,19 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [],
   );
-
   const handleCanvasDragLeave = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
       const rect = e.currentTarget.getBoundingClientRect();
       if (
-        e.clientX <= rect.left   ||
-        e.clientX >= rect.right  ||
-        e.clientY <= rect.top    ||
+        e.clientX <= rect.left ||
+        e.clientX >= rect.right ||
+        e.clientY <= rect.top ||
         e.clientY >= rect.bottom
-      ) {
+      )
         setIsDragOver(false);
-      }
     },
     [],
   );
-
-  // ── Drop handler (called by CanvasDropZone with flow coords) ─────
   const handleNodeDrop = useCallback(
     (importPath: string, name: string, x: number, y: number) => {
       sendCommand(
@@ -957,7 +1272,7 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  // ── Tree / tab handlers ──────────────────────────────────────────
+  // ── Tree / tab / panel handlers ────────────────────────────────────
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
       if (node.type === "function") {
@@ -974,10 +1289,12 @@ function AppInner({ model, dbg }: AppProps) {
   );
 
   const handleRefreshTree = useCallback(
-    () => sendCommand("refreshTree", ""), [sendCommand],
+    () => sendCommand("refreshTree", ""),
+    [sendCommand],
   );
   const handleAddTab = useCallback(
-    () => sendCommand(CMD.ADD_TAB, ""), [sendCommand],
+    () => sendCommand(CMD.ADD_TAB, ""),
+    [sendCommand],
   );
 
   const handleSwitchTab = useCallback(
@@ -990,7 +1307,6 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
-
   const handleRemoveTab = useCallback(
     (e: React.MouseEvent, tab: WorkflowTab) => {
       e.stopPropagation();
@@ -1000,25 +1316,26 @@ function AppInner({ model, dbg }: AppProps) {
   );
 
   const handleClearOutput = useCallback(() => {
-    setOutputData(""); setOutputMime("[]"); sendCommand(CMD.CLEAR_OUTPUT);
+    setOutputData("");
+    setOutputMime("[]");
+    sendCommand(CMD.CLEAR_OUTPUT);
   }, [sendCommand]);
-
   const handleClearLog = useCallback(() => {
-    setLogData([]); sendCommand(CMD.CLEAR_LOG);
+    setLogData([]);
+    sendCommand(CMD.CLEAR_LOG);
   }, [sendCommand]);
-
   const handleClearAI = useCallback(() => {
-    setAIData([]); sendCommand(CMD.CLEAR_AI);
+    setAIData([]);
+    sendCommand(CMD.CLEAR_AI);
   }, [sendCommand]);
-
   const handleSendAIMessage = useCallback(
     (message: string) => {
       setAIData((prev) => [
         ...prev,
         {
-          id:        Date.now().toString(),
-          role:      "user",
-          content:   message,
+          id: Date.now().toString(),
+          role: "user",
+          content: message,
           timestamp: new Date().toISOString(),
         } as ChatMessage,
       ]);
@@ -1026,16 +1343,6 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
-
-  const handleWorkflowNameKeyDown = useCallback(
-    (e: React.KeyboardEvent<HTMLInputElement>) => {
-      if (e.key !== "Enter") return;
-      const t = workflowName.trim();
-      if (t) { sendCommand(CMD.SAVE_WORKFLOW_NAME, t); setWorkflowName(""); }
-    },
-    [workflowName, sendCommand],
-  );
-
   const handleSaveSettings = useCallback(
     (settings: ControlSettings) => {
       sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
@@ -1043,9 +1350,10 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
-  // ── Code generation options ──────────────────────────────────────
-  const [groupStyle,       setGroupStyle]       =
-    useState<"list" | "decorator">("decorator");
+  // ── Code generation options ────────────────────────────────────────
+  const [groupStyle, setGroupStyle] = useState<"list" | "decorator">(
+    "decorator",
+  );
   const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
 
   const handleRegenerateCode = useCallback(
@@ -1060,11 +1368,11 @@ function AppInner({ model, dbg }: AppProps) {
 
   const toolbar = useMemo(
     () => ({
-      refresh:     () => sendCommand(CMD.REFRESH_GRAPH_VIEW),
-      save:        () => sendCommand(CMD.SAVE_FLOW),
-      restore:     () => sendCommand(CMD.RESTORE_FLOW),
-      clear:       () => sendCommand(CMD.CLEAR_FLOW),
-      group:       () => sendCommand(CMD.GROUP_NODES),
+      refresh: () => sendCommand(CMD.REFRESH_GRAPH_VIEW),
+      save: () => sendCommand(CMD.SAVE_FLOW),
+      restore: () => sendCommand(CMD.RESTORE_FLOW),
+      clear: () => sendCommand(CMD.CLEAR_FLOW),
+      group: () => sendCommand(CMD.GROUP_NODES),
       convertCode: () =>
         sendCommand(
           "regenerate_code_with_options",
@@ -1080,14 +1388,14 @@ function AppInner({ model, dbg }: AppProps) {
         const isNodeEdge = e.sourceHandle === "self";
         return {
           ...e,
-          id:        String(e.id),
-          style:     {
-            stroke:          isNodeEdge ? "#475569" : EDGE.stroke,
-            strokeWidth:     isNodeEdge ? 2.5 : EDGE.strokeWidth,
+          id: String(e.id),
+          style: {
+            stroke: isNodeEdge ? "#475569" : EDGE.stroke,
+            strokeWidth: isNodeEdge ? 2.5 : EDGE.strokeWidth,
             strokeDasharray: isNodeEdge ? "6 3" : undefined,
           },
           markerEnd: {
-            type:  "arrowclosed" as const,
+            type: "arrowclosed" as const,
             color: isNodeEdge ? "#475569" : EDGE.markerColor,
           },
         };
@@ -1095,89 +1403,100 @@ function AppInner({ model, dbg }: AppProps) {
     [edges],
   );
 
-  // ── Shared tab-bar button helpers ────────────────────────────────
+  // ── WorkflowNameInput callbacks ────────────────────────────────────
+  const handleWorkflowCommit = useCallback(
+    (value: string) => {
+      dbg.log("info", `[workflowInput] commit: "${value}"`);
+      sendCommand(CMD.SAVE_WORKFLOW_NAME, value);
+    },
+    [sendCommand, dbg],
+  );
+  const handleWorkflowFocusIn = useCallback(
+    () => jupyterKM.disable(),
+    [jupyterKM],
+  );
+  const handleWorkflowFocusOut = useCallback(
+    () => jupyterKM.enable(),
+    [jupyterKM],
+  );
+  const workflowPlaceholder =
+    appState.tabs[appState.activeTabIndex]?.label ?? "Workflow name…";
+
+  // ── Tab-bar button helpers ─────────────────────────────────────────
   const tbBase: React.CSSProperties = {
-    padding:      "5px 10px",
-    border:       `1px solid ${BORDER.dark}`,
+    padding: "5px 10px",
+    border: `1px solid ${BORDER.dark}`,
     borderRadius: "6px",
-    background:   "transparent",
-    color:        TEXT.darkSecond,
-    cursor:       "pointer",
-    display:      "flex",
-    alignItems:   "center",
-    gap:          "4px",
-    fontSize:     `${FONT.smallUI}px`,
-    flexShrink:   0,
-    transition:   "all 0.15s",
+    background: "transparent",
+    color: TEXT.darkSecond,
+    cursor: "pointer",
+    display: "flex",
+    alignItems: "center",
+    gap: "4px",
+    fontSize: `${FONT.smallUI}px`,
+    flexShrink: 0,
+    transition: "all 0.15s",
   };
   const onBtnEnter = (e: React.MouseEvent<HTMLButtonElement>) => {
     const b = e.currentTarget;
-    b.style.background  = "rgba(99,102,241,0.22)";
+    b.style.background = "rgba(99,102,241,0.22)";
     b.style.borderColor = COLOR.accent;
-    b.style.color       = COLOR.accentLight;
+    b.style.color = COLOR.accentLight;
   };
   const onBtnLeave = (e: React.MouseEvent<HTMLButtonElement>) => {
     const b = e.currentTarget;
-    b.style.background  = "transparent";
+    b.style.background = "transparent";
     b.style.borderColor = BORDER.dark;
-    b.style.color       = TEXT.darkSecond;
+    b.style.color = TEXT.darkSecond;
   };
 
-  // ── Render ────────────────────────────────────────────────────────
+  // ── Render ─────────────────────────────────────────────────────────
   return (
     <UpdateDataContext.Provider value={updateData}>
       <SendCommandContext.Provider value={sendCommand}>
         <div
           ref={containerRef}
           style={{
-            width:         "100%",
-            height:        "100%",
-            minHeight:     "400px",
-            display:       "flex",
+            width: "100%",
+            height: "100%",
+            minHeight: "400px",
+            display: "flex",
             flexDirection: "column",
-            fontFamily:    FONT.family,
-            overflow:      "hidden",
-            boxSizing:     "border-box",
-            background:    SURFACE.canvas,
+            fontFamily: FONT.family,
+            overflow: "hidden",
+            boxSizing: "border-box",
+            background: SURFACE.canvas,
           }}
         >
           {/* ── Tab bar ─────────────────────────────────────────── */}
-          <div style={{
-            display:      "flex",
-            alignItems:   "center",
-            padding:      "0 10px",
-            background:   SURFACE.tabBar,
-            borderBottom: `1px solid ${BORDER.dark}`,
-            gap:          "5px",
-            height:       `${CHROME.tabBarHeight}px`,
-            flexShrink:   0,
-            overflow:     "hidden",
-          }}>
-            <input
-              type="text"
-              placeholder="Workflow name…"
-              value={workflowName}
-              onChange={(e) => setWorkflowName(e.target.value)}
-              onKeyDown={handleWorkflowNameKeyDown}
-              onFocus={(e) => (e.target.style.borderColor = COLOR.accent)}
-              onBlur={(e)  => (e.target.style.borderColor = BORDER.darkMedium)}
-              style={{
-                padding:      "4px 9px",
-                border:       `1px solid ${BORDER.darkMedium}`,
-                borderRadius: "6px",
-                fontSize:     `${FONT.baseUI}px`,
-                background:   "rgba(255,255,255,0.07)",
-                color:        TEXT.darkPrimary,
-                width:        "155px",
-                flexShrink:   0,
-                outline:      "none",
-                transition:   "border-color 0.15s",
-              }}
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              padding: "0 10px",
+              background: SURFACE.tabBar,
+              borderBottom: `1px solid ${BORDER.dark}`,
+              gap: "5px",
+              height: `${CHROME.tabBarHeight}px`,
+              flexShrink: 0,
+              overflow: "hidden",
+            }}
+          >
+            <WorkflowNameInput
+              placeholder={workflowPlaceholder}
+              onCommit={handleWorkflowCommit}
+              onFocusIn={handleWorkflowFocusIn}
+              onFocusOut={handleWorkflowFocusOut}
+              dbg={dbg}
             />
 
             {[
-              { label: "Save", icon: <UploadIcon />,   onClick: toolbar.save    },
-              { label: "Load", icon: <DownloadIcon />, onClick: toolbar.restore },
+              { label: "Save", icon: <UploadIcon />, onClick: toolbar.save },
+              {
+                label: "Load",
+                icon: <DownloadIcon />,
+                onClick: toolbar.restore,
+              },
             ].map(({ label, icon, onClick }) => (
               <button
                 key={label}
@@ -1192,15 +1511,19 @@ function AppInner({ model, dbg }: AppProps) {
               </button>
             ))}
 
-            <div style={{
-              width:      "1px",
-              height:     "18px",
-              background: BORDER.dark,
-              flexShrink: 0,
-            }} />
+            <div
+              style={{
+                width: "1px",
+                height: "18px",
+                background: BORDER.dark,
+                flexShrink: 0,
+              }}
+            />
 
             {appState.tabs.length === 0 ? (
-              <span style={{ color: TEXT.darkMuted, fontSize: `${FONT.baseUI}px` }}>
+              <span
+                style={{ color: TEXT.darkMuted, fontSize: `${FONT.baseUI}px` }}
+              >
                 No tabs — click + to add one
               </span>
             ) : (
@@ -1211,22 +1534,22 @@ function AppInner({ model, dbg }: AppProps) {
                     key={tab.id}
                     onClick={() => handleSwitchTab(tab)}
                     style={{
-                      padding:      "3px 10px 3px 12px",
-                      border:       `1px solid ${active ? COLOR.accent : BORDER.dark}`,
+                      padding: "3px 10px 3px 12px",
+                      border: `1px solid ${active ? COLOR.accent : BORDER.dark}`,
                       borderRadius: "6px",
-                      background:   active
+                      background: active
                         ? "rgba(99,102,241,0.22)"
                         : "transparent",
-                      color:        active ? COLOR.accentLight : TEXT.darkSecond,
-                      cursor:       "pointer",
-                      display:      "flex",
-                      alignItems:   "center",
-                      gap:          "5px",
-                      fontSize:     `${FONT.baseUI}px`,
-                      fontWeight:   active ? 500 : 400,
-                      flexShrink:   0,
-                      transition:   "all 0.15s",
-                      whiteSpace:   "nowrap",
+                      color: active ? COLOR.accentLight : TEXT.darkSecond,
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      fontSize: `${FONT.baseUI}px`,
+                      fontWeight: active ? 500 : 400,
+                      flexShrink: 0,
+                      transition: "all 0.15s",
+                      whiteSpace: "nowrap",
                     }}
                   >
                     {tab.label}
@@ -1234,18 +1557,19 @@ function AppInner({ model, dbg }: AppProps) {
                       onClick={(e) => handleRemoveTab(e, tab)}
                       title="Close tab"
                       style={{
-                        display:    "flex",
+                        display: "flex",
                         alignItems: "center",
-                        opacity:    0.45,
+                        opacity: 0.45,
                         transition: "opacity 0.15s",
-                        cursor:     "pointer",
+                        cursor: "pointer",
                         marginLeft: "2px",
                       }}
                       onMouseEnter={(e) =>
                         ((e.currentTarget as HTMLElement).style.opacity = "1")
                       }
                       onMouseLeave={(e) =>
-                        ((e.currentTarget as HTMLElement).style.opacity = "0.45")
+                        ((e.currentTarget as HTMLElement).style.opacity =
+                          "0.45")
                       }
                     >
                       <Cross2Icon />
@@ -1260,9 +1584,9 @@ function AppInner({ model, dbg }: AppProps) {
               title="Add workflow tab"
               style={{
                 ...tbBase,
-                width:          "28px",
-                height:         "28px",
-                padding:        "0",
+                width: "28px",
+                height: "28px",
+                padding: "0",
                 justifyContent: "center",
               }}
               onMouseEnter={onBtnEnter}
@@ -1277,49 +1601,51 @@ function AppInner({ model, dbg }: AppProps) {
             ref={keyboardRef}
             tabIndex={0}
             style={{
-              display:       "flex",
+              display: "flex",
               flexDirection: "row",
-              height:        `${mainHeight}px`,
-              overflow:      "hidden",
-              outline:       "none",
+              height: `${mainHeight}px`,
+              overflow: "hidden",
+              outline: "none",
             }}
           >
-            {/* ── Sidebar ─────────────────────────────────────── */}
             {appState.sidebarVisible && (
               <>
                 <div
                   className="pf-sidebar"
                   style={{
-                    width:         `${sidebarWidth}px`,
-                    minWidth:      `${sidebarWidth}px`,
-                    height:        `${mainHeight}px`,
-                    background:    SURFACE.sidebar,
-                    display:       "flex",
+                    width: `${sidebarWidth}px`,
+                    minWidth: `${sidebarWidth}px`,
+                    height: `${mainHeight}px`,
+                    background: SURFACE.sidebar,
+                    display: "flex",
                     flexDirection: "column",
-                    overflow:      "hidden",
-                    flexShrink:    0,
-                    boxShadow:     "2px 0 6px rgba(0,0,0,0.06)",
-                    zIndex:        1,
+                    overflow: "hidden",
+                    flexShrink: 0,
+                    boxShadow: "2px 0 6px rgba(0,0,0,0.06)",
+                    zIndex: 1,
                   }}
                 >
-                  {/* Library tree */}
-                  <div style={{
-                    height:     `${treeHeight}px`,
-                    overflow:   "auto",
-                    padding:    "10px 8px 6px",
-                    boxSizing:  "border-box",
-                    flexShrink: 0,
-                  }}>
-                    <div style={{
-                      fontSize:      `${FONT.tinyUI + 1}px`,
-                      fontWeight:    700,
-                      letterSpacing: "0.08em",
-                      textTransform: "uppercase",
-                      color:         TEXT.muted,
-                      padding:       "0 6px 8px",
-                      borderBottom:  `1px solid ${BORDER.light}`,
-                      marginBottom:  "6px",
-                    }}>
+                  <div
+                    style={{
+                      height: `${treeHeight}px`,
+                      overflow: "auto",
+                      padding: "10px 8px 6px",
+                      boxSizing: "border-box",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div
+                      style={{
+                        fontSize: `${FONT.tinyUI + 1}px`,
+                        fontWeight: 700,
+                        letterSpacing: "0.08em",
+                        textTransform: "uppercase",
+                        color: TEXT.muted,
+                        padding: "0 6px 8px",
+                        borderBottom: `1px solid ${BORDER.light}`,
+                        marginBottom: "6px",
+                      }}
+                    >
                       Library
                     </div>
                     <TreeView
@@ -1330,92 +1656,93 @@ function AppInner({ model, dbg }: AppProps) {
                     />
                   </div>
 
-                  {/* Panel vertical drag handle */}
                   <div
                     className="pf-drag-v"
                     onPointerDown={panelDragDown}
                     style={{
-                      width:      "100%",
-                      height:     `${CHROME.dragHandleSize}px`,
+                      width: "100%",
+                      height: `${CHROME.dragHandleSize}px`,
                       background: SURFACE.dragHandle,
-                      cursor:     "ns-resize",
+                      cursor: "ns-resize",
                       flexShrink: 0,
                       transition: "background 0.15s",
                     }}
                     title="Drag to resize output panel"
                   />
 
-                  {/* Panel selector tabs */}
-                  <div style={{
-                    display:      "flex",
-                    height:       `${CHROME.panelTabsHeight}px`,
-                    flexShrink:   0,
-                    background:   SURFACE.panelTabs,
-                    borderTop:    `1px solid ${BORDER.light}`,
-                    borderBottom: `1px solid ${BORDER.light}`,
-                    padding:      "4px 6px",
-                    gap:          "2px",
-                  }}>
-                    {(["output", "log", "ai", "settings"] as const).map((panel) => {
-                      const active = appState.selectedPanel === panel;
-                      return (
-                        <button
-                          key={panel}
-                          onClick={() =>
-                            setAppState((prev) => ({
-                              ...prev,
-                              selectedPanel: panel,
-                            }))
-                          }
-                          style={{
-                            flex:         1,
-                            height:       "100%",
-                            border:       "none",
-                            borderRadius: "5px",
-                            background:   active
-                              ? COLOR.accentGlow
-                              : "transparent",
-                            cursor:       "pointer",
-                            fontSize:     `${FONT.smallUI}px`,
-                            fontWeight:   active ? 600 : 400,
-                            color:        active
-                              ? COLOR.accentText
-                              : TEXT.secondary,
-                            transition:   "all 0.15s",
-                            letterSpacing:"0.02em",
-                            borderBottom: active
-                              ? `2px solid ${COLOR.accent}`
-                              : "2px solid transparent",
-                          }}
-                          onMouseEnter={(e) => {
-                            if (!active)
-                              (e.currentTarget as HTMLElement).style.color =
-                                TEXT.primary;
-                          }}
-                          onMouseLeave={(e) => {
-                            if (!active)
-                              (e.currentTarget as HTMLElement).style.color =
-                                TEXT.secondary;
-                          }}
-                        >
-                          {panel === "ai"
-                            ? "AI"
-                            : panel.charAt(0).toUpperCase() + panel.slice(1)}
-                        </button>
-                      );
-                    })}
+                  <div
+                    style={{
+                      display: "flex",
+                      height: `${CHROME.panelTabsHeight}px`,
+                      flexShrink: 0,
+                      background: SURFACE.panelTabs,
+                      borderTop: `1px solid ${BORDER.light}`,
+                      borderBottom: `1px solid ${BORDER.light}`,
+                      padding: "4px 6px",
+                      gap: "2px",
+                    }}
+                  >
+                    {(["output", "log", "ai", "settings"] as const).map(
+                      (panel) => {
+                        const active = appState.selectedPanel === panel;
+                        return (
+                          <button
+                            key={panel}
+                            onClick={() =>
+                              setAppState((prev) => ({
+                                ...prev,
+                                selectedPanel: panel,
+                              }))
+                            }
+                            style={{
+                              flex: 1,
+                              height: "100%",
+                              border: "none",
+                              borderRadius: "5px",
+                              background: active
+                                ? COLOR.accentGlow
+                                : "transparent",
+                              cursor: "pointer",
+                              fontSize: `${FONT.smallUI}px`,
+                              fontWeight: active ? 600 : 400,
+                              color: active ? COLOR.accentText : TEXT.secondary,
+                              transition: "all 0.15s",
+                              letterSpacing: "0.02em",
+                              borderBottom: active
+                                ? `2px solid ${COLOR.accent}`
+                                : "2px solid transparent",
+                            }}
+                            onMouseEnter={(e) => {
+                              if (!active)
+                                (e.currentTarget as HTMLElement).style.color =
+                                  TEXT.primary;
+                            }}
+                            onMouseLeave={(e) => {
+                              if (!active)
+                                (e.currentTarget as HTMLElement).style.color =
+                                  TEXT.secondary;
+                            }}
+                          >
+                            {panel === "ai"
+                              ? "AI"
+                              : panel.charAt(0).toUpperCase() + panel.slice(1)}
+                          </button>
+                        );
+                      },
+                    )}
                   </div>
 
-                  {/* Panel content */}
-                  <div style={{
-                    height:        `${panelHeight}px`,
-                    flexShrink:    0,
-                    overflow:      "hidden",
-                    background:    SURFACE.panelContent,
-                    display:       "flex",
-                    flexDirection: "column",
-                    minHeight:     0,
-                  }}>
+                  <div
+                    style={{
+                      height: `${panelHeight}px`,
+                      flexShrink: 0,
+                      overflow: "hidden",
+                      background: SURFACE.panelContent,
+                      display: "flex",
+                      flexDirection: "column",
+                      minHeight: 0,
+                    }}
+                  >
                     {appState.selectedPanel === "output" && (
                       <OutputPanel
                         outputData={outputData}
@@ -1459,26 +1786,24 @@ function AppInner({ model, dbg }: AppProps) {
                   </div>
                 </div>
 
-                {/* Sidebar / canvas horizontal drag handle */}
                 <div
                   className="pf-drag-h"
                   onPointerDown={sidebarDragDown}
                   style={{
-                    width:      `${CHROME.dragHandleSize}px`,
-                    minWidth:   `${CHROME.dragHandleSize}px`,
-                    height:     `${mainHeight}px`,
+                    width: `${CHROME.dragHandleSize}px`,
+                    minWidth: `${CHROME.dragHandleSize}px`,
+                    height: `${mainHeight}px`,
                     background: SURFACE.dragHandle,
-                    cursor:     "ew-resize",
+                    cursor: "ew-resize",
                     flexShrink: 0,
                     transition: "background 0.15s",
-                    zIndex:     1,
+                    zIndex: 1,
                   }}
                   title="Drag to resize sidebar"
                 />
               </>
             )}
 
-            {/* Sidebar toggle */}
             <button
               onClick={() =>
                 setAppState((prev) => ({
@@ -1486,46 +1811,36 @@ function AppInner({ model, dbg }: AppProps) {
                   sidebarVisible: !prev.sidebarVisible,
                 }))
               }
-              title={
-                appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"
-              }
+              title={appState.sidebarVisible ? "Hide sidebar" : "Show sidebar"}
               style={{
-                width:          `${CHROME.toggleBtnWidth}px`,
-                minWidth:       `${CHROME.toggleBtnWidth}px`,
-                height:         `${mainHeight}px`,
-                border:         "none",
-                borderRight:    `1px solid ${BORDER.light}`,
-                background:     SURFACE.toggle,
-                color:          TEXT.muted,
-                cursor:         "pointer",
-                flexShrink:     0,
-                display:        "flex",
-                alignItems:     "center",
+                width: `${CHROME.toggleBtnWidth}px`,
+                minWidth: `${CHROME.toggleBtnWidth}px`,
+                height: `${mainHeight}px`,
+                border: "none",
+                borderRight: `1px solid ${BORDER.light}`,
+                background: SURFACE.toggle,
+                color: TEXT.muted,
+                cursor: "pointer",
+                flexShrink: 0,
+                display: "flex",
+                alignItems: "center",
                 justifyContent: "center",
-                padding:        0,
-                fontSize:       `${FONT.tinyUI}px`,
-                transition:     "background 0.15s, color 0.15s",
+                padding: 0,
+                fontSize: `${FONT.tinyUI}px`,
+                transition: "background 0.15s, color 0.15s",
               }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.background = COLOR.accentGlow;
-                e.currentTarget.style.color      = COLOR.accentText;
+                e.currentTarget.style.color = COLOR.accentText;
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.background = SURFACE.toggle;
-                e.currentTarget.style.color      = TEXT.muted;
+                e.currentTarget.style.color = TEXT.muted;
               }}
             >
               {appState.sidebarVisible ? "◀" : "▶"}
             </button>
 
-            {/* ── ReactFlow canvas wrapped in CanvasDropZone ──── */}
-            {/*
-             * CanvasDropZone is a child component that calls useReactFlow()
-             * to get screenToFlowPosition — which correctly converts screen
-             * coordinates to canvas coordinates accounting for pan/zoom.
-             * It must be rendered inside the ReactFlow tree (which provides
-             * the ReactFlowProvider context).
-             */}
             <CanvasDropZone
               mainHeight={mainHeight}
               isDragOver={isDragOver}
@@ -1566,10 +1881,7 @@ function AppInner({ model, dbg }: AppProps) {
                   >
                     <SymbolIcon />
                   </ControlButton>
-                  <ControlButton
-                    onClick={toolbar.clear}
-                    title="Clear workflow"
-                  >
+                  <ControlButton onClick={toolbar.clear} title="Clear workflow">
                     <Cross1Icon />
                   </ControlButton>
                   <ControlButton
@@ -1587,7 +1899,6 @@ function AppInner({ model, dbg }: AppProps) {
                 </Controls>
               </ReactFlow>
             </CanvasDropZone>
-
           </div>
         </div>
       </SendCommandContext.Provider>
@@ -1596,8 +1907,7 @@ function AppInner({ model, dbg }: AppProps) {
 }
 
 // ---------------------------------------------------------------------------
-// App — wraps AppInner in ReactFlowProvider so useReactFlow() works
-// inside CanvasDropZone even before <ReactFlow> has mounted.
+// App
 // ---------------------------------------------------------------------------
 export default function App({ model, dbg }: AppProps) {
   return (

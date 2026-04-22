@@ -561,12 +561,15 @@ class PyironFlowWidget:
                 self._cmd_load_workflow(payload)
             elif command == "clearFlow":
                 self._cmd_clear_flow()
-
             elif command == "saveWorkflowName":
                 self.graph.label = payload
-                self.main_widget._broadcast_app_state()
+                self._add_log_entry("info", f"Workflow renamed to '{payload}'")
+                # _push_app_state must be called to update the tab label in the frontend
+                if self.main_widget is not None:
+                    self.main_widget._broadcast_app_state()
+                else:
+                    self._push_app_state()
                 self.update_gui()
-
             elif command == "renameNode":
                 try:
                     d = json.loads(payload)
@@ -658,7 +661,7 @@ class PyironFlowWidget:
                 self._cmd_drop_node(payload)
 
             elif command == "showNodeError":
-                self._cmd_show_node_error(payload)                
+                self._cmd_show_node_error(payload)
 
             elif command == "saveNodeSource":
                 self._cmd_save_node_source(payload)
@@ -976,9 +979,9 @@ class PyironFlowWidget:
         Called when the user clicks '⚠ details' on a broken node in the tree.
         """
         try:
-            opts  = json.loads(payload)
-            name  = opts.get("name",  "unknown")
-            path  = opts.get("path",  "")
+            opts = json.loads(payload)
+            name = opts.get("name", "unknown")
+            path = opts.get("path", "")
             error = opts.get("error", "Unknown error")
 
             msg = (
@@ -989,14 +992,18 @@ class PyironFlowWidget:
                 f"function definition to avoid reserved names (label, name)."
             )
 
-            self._set_mime_output([{
-                "mime_type": "text/plain",
-                "data":      msg,
-                "metadata":  {"error": True},
-            }])
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
             self._add_log_entry("info", f"showNodeError: {name} — {error}")
         except Exception as e:
-            self._add_log_entry("error", f"showNodeError: {e}")        
+            self._add_log_entry("error", f"showNodeError: {e}")
 
     def _cmd_save_node_source(self, payload: str):
         """
@@ -1892,7 +1899,7 @@ class PyironFlowWidget:
 
     def add_node(self, node_path: str, label: str):
         debug = getattr(self.main_widget, "debug", False)
-        node  = None
+        node = None
 
         if ":" in node_path:
             node_path, label = node_path.split(":", 1)
@@ -1925,20 +1932,23 @@ class PyironFlowWidget:
                             # Surface instantiation errors to the user
                             msg = f"Cannot instantiate node '{func_name}': {e}"
                             self._add_log_entry("error", msg)
-                            self._set_mime_output([{
-                                "mime_type": "text/plain",
-                                "data":      msg,
-                                "metadata":  {"error": True},
-                            }])
+                            self._set_mime_output(
+                                [
+                                    {
+                                        "mime_type": "text/plain",
+                                        "data": msg,
+                                        "metadata": {"error": True},
+                                    }
+                                ]
+                            )
                             return
 
         # Strategy 3: importlib.import_module
         if node is None:
             try:
                 import importlib
-                force = (
-                    getattr(self.graph, "force_module_reload", False) or False
-                )
+
+                force = getattr(self.graph, "force_module_reload", False) or False
                 module_name, _, func_name = node_path.rpartition(".")
                 if force and module_name in sys.modules:
                     module = importlib.reload(sys.modules[module_name])
@@ -1948,44 +1958,47 @@ class PyironFlowWidget:
                     module, func_name.capitalize(), None
                 )
                 if candidate is None:
-                    raise ImportError(
-                        f"'{func_name}' not found in '{module_name}'"
-                    )
-                node = (
-                    candidate()
-                    if isinstance(candidate, type)
-                    else candidate
-                )
+                    raise ImportError(f"'{func_name}' not found in '{module_name}'")
+                node = candidate() if isinstance(candidate, type) else candidate
             except Exception as e:
                 msg = f"Failed to load node '{node_path}':\n{e}"
                 self._add_log_entry("error", msg)
-                self._set_mime_output([{
-                    "mime_type": "text/plain",
-                    "data":      msg,
-                    "metadata":  {"error": True},
-                }])
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/plain",
+                            "data": msg,
+                            "metadata": {"error": True},
+                        }
+                    ]
+                )
                 return
 
         if node is None:
             msg = f"Could not load node '{node_path}'"
             self._add_log_entry("error", msg)
-            self._set_mime_output([{
-                "mime_type": "text/plain",
-                "data":      msg,
-                "metadata":  {"error": True},
-            }])
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
             return
 
         # Handle WorkflowGroup
         try:
             from core.groups import WorkflowGroup
+
             is_wg = isinstance(node, WorkflowGroup)
         except ImportError:
             is_wg = False
 
         if is_wg:
             try:
-                wg       = node
+                wg = node
                 wg_graph = wg._graph
 
                 child_labels: list[str] = []
@@ -1995,7 +2008,7 @@ class PyironFlowWidget:
                     while unique_label in self.graph.nodes:
                         unique_label = f"{child_label}_{counter}"
                         counter += 1
-                    child_node.label  = unique_label
+                    child_node.label = unique_label
                     child_node._graph = self.graph
                     child_node.parent = None
                     self.graph.nodes[unique_label] = child_node
@@ -2003,12 +2016,11 @@ class PyironFlowWidget:
 
                 label_map = {
                     orig: new
-                    for orig, new in zip(
-                        list(wg_graph.nodes.keys()), child_labels
-                    )
+                    for orig, new in zip(list(wg_graph.nodes.keys()), child_labels)
                 }
                 for edge in wg_graph.edges:
                     from core import Edge as _Edge
+
                     new_edge = _Edge(
                         source=label_map.get(edge.source, edge.source),
                         sourceHandle=edge.sourceHandle,
@@ -2034,11 +2046,15 @@ class PyironFlowWidget:
             except Exception as e:
                 msg = f"WorkflowGroup conversion failed for '{label}':\n{e}"
                 self._add_log_entry("error", msg)
-                self._set_mime_output([{
-                    "mime_type": "text/plain",
-                    "data":      msg,
-                    "metadata":  {"error": True},
-                }])
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/plain",
+                            "data": msg,
+                            "metadata": {"error": True},
+                        }
+                    ]
+                )
                 return
 
         # Standard Node
@@ -2049,11 +2065,15 @@ class PyironFlowWidget:
         except Exception as e:
             msg = f"Error adding node '{label}':\n{e}"
             self._add_log_entry("error", msg)
-            self._set_mime_output([{
-                "mime_type": "text/plain",
-                "data":      msg,
-                "metadata":  {"error": True},
-            }])
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
             return
 
         self.update_gui()
