@@ -603,14 +603,21 @@ class WorkflowGroup:
             return ref()
         return None
 
-    def run(self, db=None, verbose=False):
+    def run(self, db=None):
         """
         Execute the WorkflowGroup by running its embedding GroupNode.
         
         This method makes WorkflowGroup compatible with Node objects for use
         with IterToDataFrame and other utilities that call node.run().
         
-        Note: If the WorkflowGroup is not embedded in a Workflow, this will
+        Parameters
+        ----------
+        db : optional
+            Database connection for storing/restoring node outputs.
+        
+        Note
+        ----
+        If the WorkflowGroup is not embedded in a Workflow, this will
         raise a RuntimeError. You must first embed it: wf.my_group = group_factory(...)
         """
         node = self.embedding_node
@@ -620,7 +627,7 @@ class WorkflowGroup:
                 f"Assign it to a workflow attribute first: "
                 f"wf.{self.name} = {self.name}_factory(...)"
             )
-        return node.run(db=db, verbose=verbose)
+        return node.run(db=db)
 
     def __repr__(self) -> str:
         return (
