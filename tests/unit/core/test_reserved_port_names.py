@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 
 class TestReservedPortNames:
-    """Test that reserved keywords like 'label' and 'name' are caught early."""
+    """Test that reserved keyword 'label' is caught early."""
 
     def test_as_function_node_with_reserved_label(self):
         """Test that using 'label' as a parameter raises a clear error when instantiated."""
@@ -26,25 +26,25 @@ class TestReservedPortNames:
         
         error_msg = str(exc_info.value)
         assert "Cannot use reserved keyword 'label' as an input port name" in error_msg
-        assert "Reserved port names are: label, name" in error_msg
+        assert "Reserved port names are: label" in error_msg
         assert "Please rename the parameter in your function 'report'" in error_msg
 
-    def test_as_function_node_with_reserved_name(self):
-        """Test that using 'name' as a parameter raises a clear error when instantiated."""
+    def test_as_function_node_with_name_parameter_works(self):
+        """Test that using 'name' as a parameter now works (only 'label' is reserved)."""
         
-        # The decorator itself doesn't raise an error, but instantiation does
-        @as_function_node("result")  # Must specify output since it returns data * 2
+        # 'name' is no longer reserved, so this should work fine
+        @as_function_node("result")
         def process(name: str, data: int):
             """Process with a name parameter."""
             return data * 2
         
-        with pytest.raises(ValueError) as exc_info:
-            node = process()
-        
-        error_msg = str(exc_info.value)
-        assert "Cannot use reserved keyword 'name' as an input port name" in error_msg
-        assert "Reserved port names are: label, name" in error_msg
-        assert "Please rename the parameter in your function 'process'" in error_msg
+        # Should not raise an error
+        node = process(name="test", data=5)
+        assert node.inputs.name.value == "test"
+        assert node.inputs.data.value == 5
+        # Execute the node to get the output
+        node.run()
+        assert node.outputs.result.value == 10
 
     def test_as_inp_dataclass_node_with_reserved_label(self):
         """Test that using 'label' as a dataclass field raises a clear error when instantiated."""
@@ -61,7 +61,7 @@ class TestReservedPortNames:
         
         error_msg = str(exc_info.value)
         assert "Cannot use reserved keyword 'label' as a port name in dataclass 'BadConfig'" in error_msg
-        assert "Reserved port names are: label, name" in error_msg
+        assert "Reserved port names are: label" in error_msg
         assert "Please rename the field in your dataclass" in error_msg
 
     def test_as_out_dataclass_node_with_reserved_label(self):

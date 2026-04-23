@@ -68,6 +68,17 @@ class GroupPortRegistry:
             object.__setattr__(self, alias, port)
             return
 
+        # ── Value assignment (scalar values, not Port objects) ────────────
+        # If the alias already exists and we're not assigning a Port,
+        # treat it as a value assignment to the underlying port.
+        # This makes GroupPortRegistry behave like PortCollection for inputs.
+        if self._kind == "inputs" and alias in self._aliases:
+            if not isinstance(port, Port):
+                # Value assignment: set value on the resolved port
+                self._aliases[alias].value = port
+                return
+
+        # ── Port assignment (alias creation/reassignment) ────────────────
         self._validate(alias, port)
 
         # If the owning group is a NodeGroup wrapping a GroupNode,
