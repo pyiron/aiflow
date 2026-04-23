@@ -568,6 +568,8 @@ class WorkflowGroup:
         Boundary input port aliases.
     outputs : GroupPortRegistry
         Boundary output port aliases.
+    _embedding_node : WeakReference[Node] | None
+        Weak reference to the GroupNode when embedded in a Workflow.
     """
 
     def __init__(self, name: str, graph, node_map: dict[str, Node]):
@@ -578,6 +580,8 @@ class WorkflowGroup:
         object.__setattr__(self, "inputs", GroupPortRegistry("inputs", self))
         object.__setattr__(self, "outputs", GroupPortRegistry("outputs", self))
         object.__setattr__(self, "_node_map", node_map)
+        from weakref import ref
+        object.__setattr__(self, "_embedding_node_ref", None)
 
     @property
     def interface(self) -> dict:
@@ -586,6 +590,37 @@ class WorkflowGroup:
             "inputs": {a: (p.node.label, p.label) for a, p in self.inputs},
             "outputs": {a: (p.node.label, p.label) for a, p in self.outputs},
         }
+
+    @property
+    def embedding_node(self) -> Optional[Node]:
+        """
+        Return the GroupNode when this WorkflowGroup is embedded in a Workflow.
+        
+        Returns None if the WorkflowGroup is not embedded.
+        """
+        ref = object.__getattribute__(self, "_embedding_node_ref")
+        if ref is not None:
+            return ref()
+        return None
+
+    def run(self, db=None, verbose=False):
+        """
+        Execute the WorkflowGroup by running its embedding GroupNode.
+        
+        This method makes WorkflowGroup compatible with Node objects for use
+        with IterToDataFrame and other utilities that call node.run().
+        
+        Note: If the WorkflowGroup is not embedded in a Workflow, this will
+        raise a RuntimeError. You must first embed it: wf.my_group = group_factory(...)
+        """
+        node = self.embedding_node
+        if node is None:
+            raise RuntimeError(
+                f"WorkflowGroup '{self.name}' is not embedded in a Workflow. "
+                f"Assign it to a workflow attribute first: "
+                f"wf.{self.name} = {self.name}_factory(...)"
+            )
+        return node.run(db=db, verbose=verbose)
 
     def __repr__(self) -> str:
         return (

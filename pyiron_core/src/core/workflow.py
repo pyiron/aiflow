@@ -410,6 +410,11 @@ class Workflow:
 
         # Register GroupNode and namespaced children as workflow attributes
         super().__setattr__(label, wg)
+        
+        # Set weak reference to GroupNode in WorkflowGroup so it can delegate run()
+        from weakref import ref
+        object.__setattr__(wg, "_embedding_node_ref", ref(group_node))
+        
         for ns_label in node_labels_in_graph:
             if ns_label in group_node.subgraph.nodes:
                 super().__setattr__(
