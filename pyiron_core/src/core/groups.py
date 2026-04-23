@@ -177,6 +177,15 @@ class GroupPortRegistry:
     def __len__(self) -> int:
         return len(self._aliases)
 
+    def keys(self):
+        """
+        Return the alias names in this registry.
+        
+        Makes GroupPortRegistry compatible with PortCollection behavior
+        for methods like IterToDataFrame that call node.outputs.keys().
+        """
+        return list(self._aliases.keys())
+
     def __repr__(self) -> str:
         lines = [
             f"  {alias:20s} → {p.node.label}/{p.label}"

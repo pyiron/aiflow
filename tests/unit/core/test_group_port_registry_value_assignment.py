@@ -209,3 +209,38 @@ class TestGroupPortRegistryValueAssignment:
         wf.run()
         result = wf.group.outputs.sum.value
         assert result == 300  # 100 + 200
+
+    def test_workflowgroup_keys_method(self):
+        """Test that GroupPortRegistry.keys() returns alias names."""
+        
+        @as_function_node("result")
+        def Add(x: int, y: int) -> int:
+            return x + y
+        
+        @group_node("sum")
+        def Add_Group(x: int, y: int):
+            wf = Workflow("inner")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+        
+        wf = Workflow("test")
+        wf.group = Add_Group(x=5, y=3)
+        
+        # Test inputs.keys()
+        input_keys = wf.group.inputs.keys()
+        assert isinstance(input_keys, list)
+        assert set(input_keys) == {'x', 'y'}
+        
+        # Test outputs.keys()
+        output_keys = wf.group.outputs.keys()
+        assert isinstance(output_keys, list)
+        assert output_keys == ['sum']
+        
+        # Test empty registry
+        wf.group2 = Add_Group(x=1, y=1)
+        # Remove all aliases
+        for alias in list(wf.group2.inputs._aliases.keys()):
+            del wf.group2.inputs._aliases[alias]
+        
+        empty_keys = wf.group2.inputs.keys()
+        assert empty_keys == []
