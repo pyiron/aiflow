@@ -298,10 +298,13 @@ class Node:
         return self.run()
 
     def pull(self) -> Any:
-        """Trigger upstream execution and return this node's output."""
+        """Pull-based execution. Returns same format as run()."""
         if self._graph is None:
             return self.execute()
-        return self._graph.pull_node(self.label)
+        result = self._graph.pull_node(self.label)
+        if len(result) == 1:
+            return list(result.values())[0]
+        return tuple(result.values())
 
     # ------------------------------------------------------------------ #
     #  Value resolution (used by FunctionNode and executor)               #

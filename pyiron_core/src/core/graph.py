@@ -6,7 +6,7 @@ from .node import Node, GroupNode, Port, get_node_from_path, NotData
 from types import SimpleNamespace
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
-from typing import Union
+from typing import Union, Any
 from dataclasses import dataclass, field
 import pandas as pd
 import json
@@ -1593,10 +1593,13 @@ class Graph:
             raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
 
-    def pull(self):
+    def pull(self) -> Any:
         """Execute the graph and return the output of the last node."""
         last_node = self.topological_sort()[-1]
-        return self.pull_node(last_node.label)
+        result = self.pull_node(last_node.label)
+        if len(result) == 1:
+            return list(result.values())[0]
+        return tuple(result.values())
 
     def run(self):
         """Execute the full graph in topological order.
