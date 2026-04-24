@@ -259,16 +259,7 @@ class Port:
     # ------------------------------------------------------------------ #
 
     def type_hint(self, v: Any) -> Any:
-        """Reconstruct *v* according to the port's type hint.
-
-        Handles:
-
-        * ``None`` type — returns *v* unchanged.
-        * String-based hints ending with :attr:`NODE_CLASS_NAME_POSTFIX`.
-        * Dicts with ``__import_path__`` / ``__getstate__`` keys (pyiron_database).
-        * Dataclass class objects.
-        * Simple built-in type evaluation.
-        """
+        """Reconstruct *v* according to the port's type hint."""
         from pydoc import locate
 
         if self.type is None:
@@ -286,20 +277,37 @@ class Port:
         if isinstance(v, dict):
             if "__import_path__" in v and "__getstate__" in v:
                 import_path = v["__import_path__"]
-                full_name = f"{import_path['module']}.{import_path['qualname']}"
-                Cls = locate(full_name)
-                if Cls is not None:
-                    try:
-                        from .nodes import Node as _Node
+                full_name   = f"{import_path['module']}.{import_path['qualname']}"
+                Cls         = locate(full_name)
 
+                if Cls is not None:
+                    state = v["__getstate__"]
+
+                    # ── pandas DataFrame ──────────────────────────────────────
+                    # pd.DataFrame.__setstate__ expects the internal pandas state
+                    # dict (_mgr, _typ, etc.) produced by pd.DataFrame.__getstate__.
+                    # We must NOT fall through to pd.DataFrame(state) which would
+                    # interpret the state dict as data and produce a garbled result.
+                    try:
+                        import pandas as pd
+                        if issubclass(Cls, pd.DataFrame):
+                            obj = pd.DataFrame.__new__(pd.DataFrame)
+                            pd.DataFrame.__setstate__(obj, state)
+                            return obj
+                    except Exception:
+                        pass
+
+                    # ── Node / dataclass nodes ────────────────────────────────
+                    try:
+                        from .node import Node as _Node
                         new_object = Cls.__new__(Cls)
                         if (
                             isinstance(new_object, _Node)
                             and getattr(new_object, "node_type", None)
                             == "out_dataclass_node"
                         ):
-                            return new_object.dataclass_type(**v["__getstate__"])
-                        new_object.__setstate__(v["__getstate__"])
+                            return new_object.dataclass_type(**state)
+                        new_object.__setstate__(state)
                         return new_object
                     except Exception:
                         pass
