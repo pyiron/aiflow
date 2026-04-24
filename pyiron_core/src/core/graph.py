@@ -18,6 +18,7 @@ import numpy as np
 # Replaces the fragile "node__port" string-splitting convention.
 # ---------------------------------------------------------------------------
 
+
 @dataclass
 class BoundaryPort:
     """
@@ -83,6 +84,7 @@ class BoundaryPort:
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _should_expose_port(port: Port) -> bool:
     """
     Decide whether a child input port should be exposed on the GroupNode
@@ -136,6 +138,7 @@ def _should_expose_port(port: Port) -> bool:
 # ---------------------------------------------------------------------------
 # EdgeCollection
 # ---------------------------------------------------------------------------
+
 
 class EdgeCollection:
     """
@@ -204,6 +207,7 @@ class EdgeCollection:
 # NodesDict
 # ---------------------------------------------------------------------------
 
+
 class NodesDict(dict):
     """
     Dictionary subclass that displays nodes as a :class:`pandas.DataFrame`.
@@ -249,13 +253,14 @@ class NodesDict(dict):
 # Graph
 # ---------------------------------------------------------------------------
 
+
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
 
     def __init__(self, label="", force_module_reload=None):
         self.label = label
-        self.nodes = NodesDict()        # label -> Node
-        self.edges = EdgeCollection()   # list of Edge objects
+        self.nodes = NodesDict()  # label -> Node
+        self.edges = EdgeCollection()  # list of Edge objects
 
         # Module reload configuration:
         # - None : use environment variable (backward compatibility)
@@ -272,6 +277,7 @@ class Graph:
         """Return edges as a :class:`pandas.DataFrame`."""
         try:
             import pandas as pd
+
             return pd.DataFrame([e.asdict() for e in self.edges])
         except ImportError:
             raise ImportError("pandas is required for edges_df")
@@ -281,6 +287,7 @@ class Graph:
         """Return nodes as a :class:`pandas.DataFrame`."""
         try:
             import pandas as pd
+
             rows = []
             for node in self.nodes.values():
                 parent_label = None
@@ -305,15 +312,10 @@ class Graph:
         *different* node object.
         """
         if not isinstance(node, Node):
-            raise ValueError(
-                f"add_node: node must be of type Node but is {type(node)}"
-            )
+            raise ValueError(f"add_node: node must be of type Node but is {type(node)}")
         original_name = node.label
         counter = 1
-        while (
-            node.label in self.nodes
-            and self.nodes[node.label] is not node
-        ):
+        while node.label in self.nodes and self.nodes[node.label] is not node:
             node.label = f"{original_name}_{counter}"
             counter += 1
         self.nodes[node.label] = node
@@ -335,10 +337,7 @@ class Graph:
         :class:`ValueError` is raised regardless.
         """
         # Raise immediately when both endpoints are unknown.
-        if (
-            edge.source not in self.nodes
-            and edge.target not in self.nodes
-        ):
+        if edge.source not in self.nodes and edge.target not in self.nodes:
             raise ValueError(
                 f"Both source node '{edge.source}' and target node "
                 f"'{edge.target}' not found"
@@ -359,10 +358,7 @@ class Graph:
                     )
             if edge.target in self.nodes:
                 tgt_node = self.nodes[edge.target]
-                if (
-                    tgt_node.inputs.ports
-                    and edge.targetHandle not in tgt_node.inputs
-                ):
+                if tgt_node.inputs.ports and edge.targetHandle not in tgt_node.inputs:
                     raise ValueError(
                         f"Target handle '{edge.targetHandle}' not in "
                         f"inputs of '{edge.target}'"
@@ -401,9 +397,7 @@ class Graph:
                     tgt_port.ready = True
                     tgt_port._connected = True
                     tgt_port.connections = [
-                        SimpleNamespace(
-                            owner=src_node, label=edge.sourceHandle
-                        )
+                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
                     ]
 
     # ------------------------------------------------------------------
@@ -544,17 +538,13 @@ class Graph:
         # Every requested node must exist at the top level.
         for name in node_names:
             if not dict.__contains__(self.nodes, name):
-                raise ValueError(
-                    f"Node '{name}' not found in top-level graph"
-                )
+                raise ValueError(f"Node '{name}' not found in top-level graph")
 
         # Determine and validate the group label.
         if group_name is None:
             group_name = f"group_{'_'.join(sorted(node_names))}"
         if dict.__contains__(self.nodes, group_name):
-            raise ValueError(
-                f"Group name '{group_name}' already exists in graph"
-            )
+            raise ValueError(f"Group name '{group_name}' already exists in graph")
 
         # ----------------------------------------------------------
         # 2. Build the subgraph — remove children from top-level
@@ -575,8 +565,8 @@ class Graph:
         # 3. Classify all current top-level edges
         # ----------------------------------------------------------
         remaining_edges = EdgeCollection()
-        internal_edges: list[Edge] = []   # both endpoints inside group
-        boundary_edges: list[Edge] = []   # exactly one endpoint inside
+        internal_edges: list[Edge] = []  # both endpoints inside group
+        boundary_edges: list[Edge] = []  # exactly one endpoint inside
 
         for edge in self.edges:
             src_in = edge.source in names_set
@@ -628,7 +618,7 @@ class Graph:
                 key = (edge.source, edge.sourceHandle)
                 if key not in output_port_map:
                     preferred = edge.sourceHandle
-                    fallback  = f"{edge.source}__{edge.sourceHandle}"
+                    fallback = f"{edge.source}__{edge.sourceHandle}"
                     gport = self._make_group_port_name(
                         preferred, fallback, allocated_output_names
                     )
@@ -645,8 +635,10 @@ class Graph:
                 gport = output_port_map[key]
                 rewired_edges.append(
                     Edge(
-                        group_name, gport,
-                        edge.target, edge.targetHandle,
+                        group_name,
+                        gport,
+                        edge.target,
+                        edge.targetHandle,
                     )
                 )
             else:
@@ -654,7 +646,7 @@ class Graph:
                 key = (edge.target, edge.targetHandle)
                 if key not in input_port_map:
                     preferred = edge.targetHandle
-                    fallback  = f"{edge.target}__{edge.targetHandle}"
+                    fallback = f"{edge.target}__{edge.targetHandle}"
                     gport = self._make_group_port_name(
                         preferred, fallback, allocated_input_names
                     )
@@ -671,8 +663,10 @@ class Graph:
                 gport = input_port_map[key]
                 rewired_edges.append(
                     Edge(
-                        edge.source, edge.sourceHandle,
-                        group_name, gport,
+                        edge.source,
+                        edge.sourceHandle,
+                        group_name,
+                        gport,
                     )
                 )
 
@@ -688,7 +682,7 @@ class Graph:
                     continue
 
                 preferred = port_name
-                fallback  = f"{child_name}__{port_name}"
+                fallback = f"{child_name}__{port_name}"
                 gport = self._make_group_port_name(
                     preferred, fallback, allocated_input_names
                 )
@@ -703,13 +697,9 @@ class Graph:
                 )
                 group_node.inputs.ports[gport].ready = port.ready
 
-                bp = BoundaryPort(
-                    gport, child_name, port_name, is_input=True
-                )
+                bp = BoundaryPort(gport, child_name, port_name, is_input=True)
                 group_node._input_boundaries[gport] = bp
-                group_node._exposed_input_map[gport] = (
-                    child_name, port_name
-                )
+                group_node._exposed_input_map[gport] = (child_name, port_name)
 
         # ----------------------------------------------------------
         # 6b. Expose output ports of the topologically last child node
@@ -721,10 +711,7 @@ class Graph:
             last_child = subgraph_order[-1] if subgraph_order else None
         except ValueError:
             # Cyclic subgraph — fall back to insertion order.
-            last_child = (
-                list(subgraph.nodes.values())[-1]
-                if subgraph.nodes else None
-            )
+            last_child = list(subgraph.nodes.values())[-1] if subgraph.nodes else None
 
         if last_child is not None:
             for port_name, port in last_child.outputs.ports.items():
@@ -736,7 +723,7 @@ class Graph:
                     continue
 
                 preferred = port_name
-                fallback  = f"{last_child.label}__{port_name}"
+                fallback = f"{last_child.label}__{port_name}"
                 gport = self._make_group_port_name(
                     preferred, fallback, allocated_output_names
                 )
@@ -758,9 +745,7 @@ class Graph:
                     is_input=False,
                 )
                 group_node._output_boundaries[gport] = bp
-                group_node._exposed_output_map[gport] = (
-                    last_child.label, port_name
-                )
+                group_node._exposed_output_map[gport] = (last_child.label, port_name)
 
         # ----------------------------------------------------------
         # 7. Rebuild self.edges cleanly (no duplicates possible)
@@ -879,9 +864,8 @@ class Graph:
         # Ensure boundary metadata exists on every GroupNode.
         for node in self.nodes.values():
             if isinstance(node, GroupNode):
-                if (
-                    not hasattr(node, "_input_boundaries")
-                    or not hasattr(node, "_output_boundaries")
+                if not hasattr(node, "_input_boundaries") or not hasattr(
+                    node, "_output_boundaries"
                 ):
                     try:
                         self.migrate_group_node(node.label)
@@ -939,9 +923,8 @@ class Graph:
             raise ValueError(f"'{group_name}' is not a GroupNode")
 
         # Already migrated — nothing to do.
-        if (
-            hasattr(group_node, "_input_boundaries")
-            and hasattr(group_node, "_output_boundaries")
+        if hasattr(group_node, "_input_boundaries") and hasattr(
+            group_node, "_output_boundaries"
         ):
             return
 
@@ -1033,16 +1016,13 @@ class Graph:
         # 1. Validate
         # ----------------------------------------------------------
         if not dict.__contains__(self.nodes, group_name):
-            raise ValueError(
-                f"Group node '{group_name}' not found in top-level graph"
-            )
+            raise ValueError(f"Group node '{group_name}' not found in top-level graph")
         group_node = dict.__getitem__(self.nodes, group_name)
         if not isinstance(group_node, GroupNode):
             raise ValueError(f"Node '{group_name}' is not a GroupNode")
 
-        if (
-            not hasattr(group_node, "_input_boundaries")
-            or not hasattr(group_node, "_output_boundaries")
+        if not hasattr(group_node, "_input_boundaries") or not hasattr(
+            group_node, "_output_boundaries"
         ):
             raise ValueError(
                 f"GroupNode '{group_name}' is missing boundary metadata "
@@ -1185,12 +1165,10 @@ class Graph:
                     ):
                         if removed.sourceHandle in group.outputs.ports:
                             del group.outputs.ports[removed.sourceHandle]
-                        group._output_boundaries.pop(
+                        group._output_boundaries.pop(removed.sourceHandle, None)
+                        getattr(group, "_exposed_output_map", {}).pop(
                             removed.sourceHandle, None
                         )
-                        getattr(
-                            group, "_exposed_output_map", {}
-                        ).pop(removed.sourceHandle, None)
 
                 # Clean up GroupNode input port if no other edge uses it.
                 if removed.target in self.nodes and isinstance(
@@ -1204,12 +1182,10 @@ class Graph:
                     ):
                         if removed.targetHandle in group.inputs.ports:
                             del group.inputs.ports[removed.targetHandle]
-                        group._input_boundaries.pop(
+                        group._input_boundaries.pop(removed.targetHandle, None)
+                        getattr(group, "_exposed_input_map", {}).pop(
                             removed.targetHandle, None
                         )
-                        getattr(
-                            group, "_exposed_input_map", {}
-                        ).pop(removed.targetHandle, None)
 
                 # Reset the target input port to its default value.
                 tgt_node = self.nodes.get(removed.target)
@@ -1270,13 +1246,10 @@ class Graph:
 
         # Regular node: delete connected edges first, then the node.
         to_delete = [
-            e for e in self.edges
-            if e.source == node_name or e.target == node_name
+            e for e in self.edges if e.source == node_name or e.target == node_name
         ]
         for e in to_delete:
-            self.delete_edge(
-                e.source, e.sourceHandle, e.target, e.targetHandle
-            )
+            self.delete_edge(e.source, e.sourceHandle, e.target, e.targetHandle)
         del self.nodes[node_name]
 
     def delete_port(self, node_name: str, port_name: str, is_input: bool):
@@ -1288,31 +1261,25 @@ class Graph:
         if is_input:
             if port_name not in node.inputs.ports:
                 raise ValueError(
-                    f"Input port '{port_name}' not found on node "
-                    f"'{node_name}'"
+                    f"Input port '{port_name}' not found on node " f"'{node_name}'"
                 )
             for edge in self.edges:
-                if (
-                    edge.target == node_name
-                    and edge.targetHandle == port_name
-                ):
+                if edge.target == node_name and edge.targetHandle == port_name:
                     edges_to_remove.append(edge)
         else:
             if port_name not in node.outputs.ports:
                 raise ValueError(
-                    f"Output port '{port_name}' not found on node "
-                    f"'{node_name}'"
+                    f"Output port '{port_name}' not found on node " f"'{node_name}'"
                 )
             for edge in self.edges:
-                if (
-                    edge.source == node_name
-                    and edge.sourceHandle == port_name
-                ):
+                if edge.source == node_name and edge.sourceHandle == port_name:
                     edges_to_remove.append(edge)
         for edge in edges_to_remove:
             self.delete_edge(
-                edge.source, edge.sourceHandle,
-                edge.target, edge.targetHandle,
+                edge.source,
+                edge.sourceHandle,
+                edge.target,
+                edge.targetHandle,
             )
         if is_input:
             del node.inputs.ports[port_name]
@@ -1327,8 +1294,10 @@ class Graph:
     def remove_edge(self, edge: Edge):
         """Remove an edge from the graph (alias for :meth:`delete_edge`)."""
         self.delete_edge(
-            edge.source, edge.sourceHandle,
-            edge.target, edge.targetHandle,
+            edge.source,
+            edge.sourceHandle,
+            edge.target,
+            edge.targetHandle,
         )
 
     # ------------------------------------------------------------------
@@ -1381,10 +1350,7 @@ class Graph:
         # If the renamed node is a GroupNode, update child parent refs.
         if isinstance(node, GroupNode):
             for child in node.subgraph.nodes.values():
-                if (
-                    isinstance(child.parent, str)
-                    and child.parent == old_label
-                ):
+                if isinstance(child.parent, str) and child.parent == old_label:
                     child.parent = new_label
 
         # If an *internal* node is being renamed (it lives inside a
@@ -1393,14 +1359,10 @@ class Graph:
         for top_node in self.nodes.values():
             if not isinstance(top_node, GroupNode):
                 continue
-            for bp in getattr(
-                top_node, "_input_boundaries", {}
-            ).values():
+            for bp in getattr(top_node, "_input_boundaries", {}).values():
                 if bp.internal_node_label == old_label:
                     bp.internal_node_label = new_label
-            for bp in getattr(
-                top_node, "_output_boundaries", {}
-            ).values():
+            for bp in getattr(top_node, "_output_boundaries", {}).values():
                 if bp.internal_node_label == old_label:
                     bp.internal_node_label = new_label
             # Update _exposed_input_map tuples.
@@ -1408,17 +1370,13 @@ class Graph:
                 getattr(top_node, "_exposed_input_map", {}).items()
             ):
                 if child_lbl == old_label:
-                    top_node._exposed_input_map[gport] = (
-                        new_label, child_port
-                    )
+                    top_node._exposed_input_map[gport] = (new_label, child_port)
             # Update _exposed_output_map tuples.
             for gport, (child_lbl, child_port) in list(
                 getattr(top_node, "_exposed_output_map", {}).items()
             ):
                 if child_lbl == old_label:
-                    top_node._exposed_output_map[gport] = (
-                        new_label, child_port
-                    )
+                    top_node._exposed_output_map[gport] = (new_label, child_port)
 
     # ------------------------------------------------------------------
     # Copy
@@ -1436,8 +1394,8 @@ class Graph:
     # ------------------------------------------------------------------
 
     # ---------------------------------------------------------------------------
-# Helpers for bidirectional group ↔ child port synchronisation
-# ---------------------------------------------------------------------------
+    # Helpers for bidirectional group ↔ child port synchronisation
+    # ---------------------------------------------------------------------------
 
     def _find_exposed_group_port(
         self,
@@ -1472,7 +1430,6 @@ class Graph:
                     return node, gport
         return None, None
 
-
     def _find_exposed_child_port(
         self,
         group_label: str,
@@ -1505,7 +1462,6 @@ class Graph:
         child_label, child_port_name = entry
         child_node = group_node.subgraph.nodes.get(child_label)
         return child_node, child_port_name
-
 
     # ---------------------------------------------------------------------------
     # Updated change_node_input
@@ -1584,9 +1540,7 @@ class Graph:
         # This applies when `node` is a regular (child) node that lives
         # inside a GroupNode's subgraph and the changed port is exposed
         # on the group surface.
-        group_node, gport_name = self._find_exposed_group_port(
-            node_label, port_name
-        )
+        group_node, gport_name = self._find_exposed_group_port(node_label, port_name)
         if group_node is not None and gport_name is not None:
             gport = group_node.inputs.ports.get(gport_name)
             if gport is not None:
@@ -1623,9 +1577,7 @@ class Graph:
             if edge.target in in_degree:
                 in_degree[edge.target] += 1
 
-        queue = deque(
-            sorted([n for n, d in in_degree.items() if d == 0])
-        )
+        queue = deque(sorted([n for n, d in in_degree.items() if d == 0]))
         ordered = []
 
         while queue:
@@ -1638,9 +1590,7 @@ class Graph:
                         queue.append(edge.target)
 
         if len(ordered) != len(self.nodes):
-            raise ValueError(
-                "Graph contains cycles, cannot perform topological sort"
-            )
+            raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
 
     def pull(self):
@@ -1676,6 +1626,7 @@ class Graph:
                         if isinstance(expected_type, str):
                             try:
                                 from .node import _resolve_type
+
                                 expected_type = _resolve_type(expected_type)
                             except Exception:
                                 expected_type = None
@@ -1722,9 +1673,7 @@ class Graph:
                     target_node = self.nodes.get(edge.target)
                     if target_node is None:
                         continue
-                    target_port = target_node.inputs.ports.get(
-                        edge.targetHandle
-                    )
+                    target_port = target_node.inputs.ports.get(edge.targetHandle)
                     if target_port is None:
                         continue
                     if edge.sourceHandle == "self":
@@ -1732,6 +1681,7 @@ class Graph:
                         if isinstance(expected_type, str):
                             try:
                                 from .node import _resolve_type
+
                                 expected_type = _resolve_type(expected_type)
                             except Exception:
                                 expected_type = None
@@ -1773,15 +1723,11 @@ class Graph:
         for edge in self.edges:
             src_node = _find_node(edge.source)
             if src_node is None:
-                errors.append(
-                    f"Edge source node '{edge.source}' does not exist"
-                )
+                errors.append(f"Edge source node '{edge.source}' does not exist")
                 continue
             tgt_node = _find_node(edge.target)
             if tgt_node is None:
-                errors.append(
-                    f"Edge target node '{edge.target}' does not exist"
-                )
+                errors.append(f"Edge target node '{edge.target}' does not exist")
                 continue
             if edge.sourceHandle != "self":
                 if edge.sourceHandle not in src_node.outputs.ports:
@@ -1801,30 +1747,33 @@ class Graph:
     # ------------------------------------------------------------------
 
     def pull_node(self, node_name: str) -> dict:
-        """Execute only the necessary dependencies to compute
-        *node_name*."""
+        """Execute only the necessary dependencies to compute *node_name*."""
         if node_name not in self.nodes:
             raise ValueError(f"Node '{node_name}' not found")
         deps = self._get_dependency_subgraph(node_name)
         sub = Graph()
         for n in deps:
-            sub.add_node(self.nodes[n])
+            node = self.nodes[n]
+            # Use the original node object directly for WorkflowGroup
+            # (avoids Node.copy() which uses __new__ and skips __init__)
+            sub.nodes[n] = node
+            node._graph = sub
         added_edges: set[tuple] = set()
         for edge in self.edges:
             if edge.source in deps and edge.target in deps:
                 key = (
-                    edge.source, edge.sourceHandle,
-                    edge.target, edge.targetHandle,
+                    edge.source,
+                    edge.sourceHandle,
+                    edge.target,
+                    edge.targetHandle,
                 )
                 if key not in added_edges:
-                    sub.add_edge(edge)
+                    sub.edges.append(edge)
                     added_edges.add(key)
         sub.run()
         target = sub.nodes[node_name]
         return {
-            p.label: p.value
-            for p in target.outputs.ports.values()
-            if p.label != "self"
+            p.label: p.value for p in target.outputs.ports.values() if p.label != "self"
         }
 
     def _get_dependency_subgraph(self, node_name: str) -> set:
@@ -1838,7 +1787,7 @@ class Graph:
                 for edge in self.edges:
                     if (
                         edge.target == cur
-                        and edge.sourceHandle != "self"
+                        and edge.sourceHandle != "self"  # ← restore this guard
                     ):
                         stack.append(edge.source)
         return visited
@@ -1857,8 +1806,7 @@ class Graph:
                     "type": getattr(
                         node,
                         "_module_path",
-                        f"{node.__class__.__module__}."
-                        f"{node.__class__.__name__}",
+                        f"{node.__class__.__module__}." f"{node.__class__.__name__}",
                     ),
                     "label": label,
                     "parent": parent_label,
@@ -1880,15 +1828,11 @@ class Graph:
                     # Save boundary metadata
                     node_state["input_boundaries"] = {
                         gport: bp.to_dict()
-                        for gport, bp in getattr(
-                            node, "_input_boundaries", {}
-                        ).items()
+                        for gport, bp in getattr(node, "_input_boundaries", {}).items()
                     }
                     node_state["output_boundaries"] = {
                         gport: bp.to_dict()
-                        for gport, bp in getattr(
-                            node, "_output_boundaries", {}
-                        ).items()
+                        for gport, bp in getattr(node, "_output_boundaries", {}).items()
                     }
                     node_state["exposed_input_map"] = {
                         gport: list(tup)
@@ -1910,9 +1854,7 @@ class Graph:
                     def _serialise_port(port) -> dict:
                         """Convert a Port to a JSON-safe dict."""
                         type_hint = port.type
-                        if type_hint is not None and not isinstance(
-                            type_hint, str
-                        ):
+                        if type_hint is not None and not isinstance(type_hint, str):
                             try:
                                 type_hint = (
                                     f"{type_hint.__module__}."
@@ -1921,14 +1863,10 @@ class Graph:
                             except AttributeError:
                                 type_hint = str(type_hint)
                         value = port._value
-                        if not isinstance(
-                            value, (str, int, float, bool, type(None))
-                        ):
+                        if not isinstance(value, (str, int, float, bool, type(None))):
                             value = None
                         default = port.default
-                        if not isinstance(
-                            default, (str, int, float, bool, type(None))
-                        ):
+                        if not isinstance(default, (str, int, float, bool, type(None))):
                             default = None
                         return {
                             "type": type_hint,
@@ -1989,35 +1927,26 @@ class Graph:
         # ----------------------------------------------------------
         temp_nodes: dict[str, Node] = {}
         for label, nstate in state["nodes"].items():
-            if nstate["type"].endswith("GroupNode"):
-                # Bug 3 fix: create GroupNode directly with the saved label
-                # so we never go through add_node (which could rename it).
+            node_type = nstate["type"]
+            if node_type.endswith("GroupNode") or node_type.endswith("WorkflowGroup"):
                 node = GroupNode(label, Graph())
 
                 # Restore boundary metadata
                 node._input_boundaries = {
                     gport: BoundaryPort.from_dict(d)
-                    for gport, d in nstate.get(
-                        "input_boundaries", {}
-                    ).items()
+                    for gport, d in nstate.get("input_boundaries", {}).items()
                 }
                 node._output_boundaries = {
                     gport: BoundaryPort.from_dict(d)
-                    for gport, d in nstate.get(
-                        "output_boundaries", {}
-                    ).items()
+                    for gport, d in nstate.get("output_boundaries", {}).items()
                 }
                 node._exposed_input_map = {
                     gport: tuple(tup)
-                    for gport, tup in nstate.get(
-                        "exposed_input_map", {}
-                    ).items()
+                    for gport, tup in nstate.get("exposed_input_map", {}).items()
                 }
                 node._exposed_output_map = {
                     gport: tuple(tup)
-                    for gport, tup in nstate.get(
-                        "exposed_output_map", {}
-                    ).items()
+                    for gport, tup in nstate.get("exposed_output_map", {}).items()
                 }
 
                 # Bug 2 fix: restore the GroupNode's own port objects with
@@ -2025,9 +1954,7 @@ class Graph:
                 # GroupNode.__init__ creates empty PortCollections; we must
                 # rebuild them from the saved port metadata here.
                 # Input ports
-                for port_name, pdata in nstate.get(
-                    "group_input_ports", {}
-                ).items():
+                for port_name, pdata in nstate.get("group_input_ports", {}).items():
                     type_hint = pdata.get("type")
                     if isinstance(type_hint, str):
                         # Attempt to resolve the saved type string back to a
@@ -2036,16 +1963,15 @@ class Graph:
                             module_path, _, cls_name = type_hint.rpartition(".")
                             if module_path:
                                 import importlib
+
                                 mod = importlib.import_module(module_path)
                                 type_hint = getattr(mod, cls_name, type_hint)
                             else:
                                 # Built-in types (e.g. "int", "float")
-                                type_hint = __builtins__.get(
-                                    type_hint, type_hint
-                                ) if isinstance(
-                                    __builtins__, dict
-                                ) else getattr(
-                                    __builtins__, type_hint, type_hint
+                                type_hint = (
+                                    __builtins__.get(type_hint, type_hint)
+                                    if isinstance(__builtins__, dict)
+                                    else getattr(__builtins__, type_hint, type_hint)
                                 )
                         except Exception:
                             pass  # keep as string — Port accepts strings
@@ -2073,29 +1999,24 @@ class Graph:
                             value=value,
                             has_explicit_default=has_explicit_default,
                         )
-                        node.inputs.ports[port_name].ready = pdata.get(
-                            "ready", False
-                        )
+                        node.inputs.ports[port_name].ready = pdata.get("ready", False)
 
                 # Output ports
-                for port_name, pdata in nstate.get(
-                    "group_output_ports", {}
-                ).items():
+                for port_name, pdata in nstate.get("group_output_ports", {}).items():
                     type_hint = pdata.get("type")
                     if isinstance(type_hint, str):
                         try:
                             module_path, _, cls_name = type_hint.rpartition(".")
                             if module_path:
                                 import importlib
+
                                 mod = importlib.import_module(module_path)
                                 type_hint = getattr(mod, cls_name, type_hint)
                             else:
-                                type_hint = __builtins__.get(
-                                    type_hint, type_hint
-                                ) if isinstance(
-                                    __builtins__, dict
-                                ) else getattr(
-                                    __builtins__, type_hint, type_hint
+                                type_hint = (
+                                    __builtins__.get(type_hint, type_hint)
+                                    if isinstance(__builtins__, dict)
+                                    else getattr(__builtins__, type_hint, type_hint)
                                 )
                         except Exception:
                             pass
@@ -2122,9 +2043,7 @@ class Graph:
                             value=value,
                             has_explicit_default=has_explicit_default,
                         )
-                        node.outputs.ports[port_name].ready = pdata.get(
-                            "ready", False
-                        )
+                        node.outputs.ports[port_name].ready = pdata.get("ready", False)
 
             elif nstate["type"].endswith(".Node"):
                 # Bug 3 fix: use the saved label directly.
@@ -2137,9 +2056,7 @@ class Graph:
                 # We insert directly into temp_nodes (and later into
                 # self.nodes / subgraph.nodes) by the saved label.
                 try:
-                    node = get_node_from_path(
-                        nstate["type"], graph=self
-                    )
+                    node = get_node_from_path(nstate["type"], graph=self)
                     if node is None:
                         raise ImportError(
                             f"get_node_from_path returned None for "
@@ -2157,9 +2074,7 @@ class Graph:
                 if inp_name in node.inputs:
                     node.inputs[inp_name].value = inp_data["value"]
                 else:
-                    node.inputs.add(
-                        inp_name, None, None, inp_data["value"]
-                    )
+                    node.inputs.add(inp_name, None, None, inp_data["value"])
 
             if "state" in nstate:
                 node.state = nstate["state"]
@@ -2180,7 +2095,7 @@ class Graph:
             if parent_label and parent_label in temp_nodes:
                 parent_node = temp_nodes[parent_label]
                 if isinstance(parent_node, GroupNode):
-                    node.parent = parent_label   # always a string
+                    node.parent = parent_label  # always a string
                     # Insert directly — bypassing add_node to prevent
                     # label-collision renaming (Bug 3).
                     parent_node.subgraph.nodes[label] = node
@@ -2277,9 +2192,7 @@ class Graph:
                             tgt_port.ready = True
                             tgt_port._connected = True
                     else:
-                        src_port = src_node.outputs.ports.get(
-                            edge.sourceHandle
-                        )
+                        src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:
                             tgt_port._value = src_port
                             tgt_port.ready = True
@@ -2302,14 +2215,10 @@ class Graph:
                 return obj.tolist()
             if isinstance(obj, (Node, Port)):
                 return str(obj)
-            raise TypeError(
-                f"Object of type {type(obj)} is not JSON serializable"
-            )
+            raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
         with open(path, "w", encoding="utf-8") as f:
-            json.dump(
-                self.__getstate__(), f, indent=2, default=_json_converter
-            )
+            json.dump(self.__getstate__(), f, indent=2, default=_json_converter)
 
     @classmethod
     def load(

@@ -438,7 +438,7 @@ class PortCollection:
         return self.ports.values()
 
     def keys(self):
-        return self.ports.keys()
+        return list(self.ports.keys())
 
     # ------------------------------------------------------------------ #
     #  Rich display                                                        #

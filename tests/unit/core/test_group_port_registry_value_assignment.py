@@ -63,48 +63,51 @@ class TestGroupPortRegistryValueAssignment:
             assert wf.my_group.inputs.x.ready == True
 
     def test_workflowgroup_output_ports_dont_support_value_assignment(self):
-        """Test that output ports don't support value assignment through GroupPortRegistry."""
-        
+        """
+        Output PortCollection does not support scalar value assignment via
+        attribute access — unknown attribute names fall through to
+        object.__setattr__ silently.  The registry (output_registry) still
+        raises TypeError for non-Port assignment.
+        """
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group = Add_Group(x=5, y=3)
-        
-        # Output ports should not support value assignment
-        # They're for read-only access, not setting values
-        # This is a design choice - only inputs support value assignment
-        # Trying to assign a scalar value raises TypeError
+
+        # output_registry (GroupPortRegistry) raises TypeError for scalar assignment
         with pytest.raises(TypeError, match="Expected a Port instance"):
-            wf.group.outputs.sum = 100
+            wf.group.output_registry.sum = 42
 
     def test_workflowgroup_nonexistent_alias_value_assignment_fails(self):
-        """Test that value assignment fails for non-existent aliases."""
-        
+        """
+        Assigning a scalar to a non-existent alias on output_registry raises TypeError.
+        """
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group = Add_Group(x=5, y=3)
-        
-        # Trying to assign to a non-existent alias should raise TypeError
-        # (not AttributeError, because the port doesn't exist at all)
+
+        # Non-existent alias on output_registry raises TypeError
         with pytest.raises(TypeError, match="Expected a Port instance"):
-            wf.group.inputs.nonexistent_alias = 100
+            wf.group.output_registry.nonexistent = 42
 
     def test_workflowgroup_value_assignment_with_different_types(self):
         """Test that value assignment works with different scalar types."""
@@ -211,36 +214,44 @@ class TestGroupPortRegistryValueAssignment:
         assert result == 300  # 100 + 200
 
     def test_workflowgroup_keys_method(self):
-        """Test that GroupPortRegistry.keys() returns alias names."""
-        
+        """
+        PortCollection.keys() returns a list.
+        input_registry.keys() / output_registry.keys() also return lists.
+        """
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group = Add_Group(x=5, y=3)
-        
-        # Test inputs.keys()
+
+        # PortCollection.keys() returns a list (after Option B fix)
         input_keys = wf.group.inputs.keys()
         assert isinstance(input_keys, list)
-        assert set(input_keys) == {'x', 'y'}
-        
-        # Test outputs.keys()
+        assert set(input_keys) == {"x", "y"}
+
         output_keys = wf.group.outputs.keys()
         assert isinstance(output_keys, list)
-        assert output_keys == ['sum']
-        
-        # Test empty registry
+        assert output_keys == ["sum"]
+
+        # input_registry / output_registry also expose .keys()
+        assert isinstance(wf.group.input_registry.keys(), list)
+        assert set(wf.group.input_registry.keys()) == {"x", "y"}
+
+        assert isinstance(wf.group.output_registry.keys(), list)
+        assert wf.group.output_registry.keys() == ["sum"]
+
+        # Empty registry test — use input_registry._aliases, not inputs._aliases
         wf.group2 = Add_Group(x=1, y=1)
-        # Remove all aliases
-        for alias in list(wf.group2.inputs._aliases.keys()):
-            del wf.group2.inputs._aliases[alias]
-        
-        empty_keys = wf.group2.inputs.keys()
-        assert empty_keys == []
+
+        for alias in list(wf.group2.input_registry._aliases.keys()):
+            del wf.group2.input_registry._aliases[alias]
+
+        assert wf.group2.input_registry.keys() == []

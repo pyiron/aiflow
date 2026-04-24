@@ -7,7 +7,7 @@ All structural graph logic (edge inspection, subgraph extraction,
 grouping, ungrouping) lives in graph.py.  This module provides:
 
     NodeGroup               Thin metadata proxy over a Graph group
-    WorkflowGroup           Self-contained workflow fragment
+    WorkflowGroup           Self-contained workflow fragment (IS a GroupNode)
     WorkflowGroupFactory    Callable factory produced by @group_node
     group_node              Decorator: function → WorkflowGroupFactory
 """
@@ -20,7 +20,7 @@ import logging
 from functools import wraps
 from typing import Any, Optional, Union
 
-from .node import Node, Port
+from .node import Node, GroupNode, Port
 from .ports import NotData
 
 __all__ = [
@@ -69,21 +69,14 @@ class GroupPortRegistry:
             return
 
         # ── Value assignment (scalar values, not Port objects) ────────────
-        # If the alias already exists and we're not assigning a Port,
-        # treat it as a value assignment to the underlying port.
-        # This makes GroupPortRegistry behave like PortCollection for inputs.
         if self._kind == "inputs" and alias in self._aliases:
             if not isinstance(port, Port):
-                # Value assignment: set value on the resolved port
                 self._aliases[alias].value = port
                 return
 
         # ── Port assignment (alias creation/reassignment) ────────────────
         self._validate(alias, port)
 
-        # If the owning group is a NodeGroup wrapping a GroupNode,
-        # resolve the child port to the GroupNode boundary port so that
-        # downstream wiring produces correct top-level edges.
         group = self._group
         if hasattr(group, "_resolve_to_boundary_port"):
             port = group._resolve_to_boundary_port(self._kind, port)
@@ -178,12 +171,6 @@ class GroupPortRegistry:
         return len(self._aliases)
 
     def keys(self):
-        """
-        Return the alias names in this registry.
-        
-        Makes GroupPortRegistry compatible with PortCollection behavior
-        for methods like IterToDataFrame that call node.outputs.keys().
-        """
         return list(self._aliases.keys())
 
     def __repr__(self) -> str:
@@ -208,19 +195,6 @@ class NodeGroup:
 
         wf.prep = [wf.load, wf.clean, wf.encode]
 
-    The underlying ``GroupNode`` is produced by
-    :meth:`~graph.Graph.group_nodes` and lives in ``wf._graph``.
-    ``NodeGroup`` wraps it and adds:
-
-    * Named port aliases via :class:`GroupPortRegistry`
-      (``wf.prep.inputs.raw = ...``)
-    * Pythonic inspection API
-      (``internal_edges``, ``outgoing_edges``, ``__iter__``, etc.)
-    * ``copy()`` → :class:`WorkflowGroup` for reuse in other workflows
-
-    All structural queries delegate to the wrapped ``GroupNode`` and its
-    subgraph — no duplicate logic.
-
     Parameters
     ----------
     label : str
@@ -233,8 +207,8 @@ class NodeGroup:
 
     def __init__(self, label: str, group_node, graph):
         self.label = label
-        self._group_node = group_node  # the GroupNode in the graph
-        self._graph = graph  # top-level workflow graph
+        self._group_node = group_node
+        self._graph = graph
         self.inputs = GroupPortRegistry("inputs", self)
         self.outputs = GroupPortRegistry("outputs", self)
 
@@ -242,42 +216,22 @@ class NodeGroup:
 
     @property
     def node_labels(self) -> list[str]:
-        """Labels of nodes inside this group (subgraph-internal labels)."""
         return list(self._group_node.subgraph.nodes.keys())
 
-    # ── Edge inspection — delegated to top-level graph ────────────────── #
-
-    def _edge_endpoints(self, edge) -> tuple[str, str]:
-        src = getattr(edge, "source", getattr(edge, "src", None))
-        tgt = getattr(edge, "target", getattr(edge, "tgt", None))
-        return src, tgt
+    # ── Edge inspection ───────────────────────────────────────────────── #
 
     @property
     def internal_edges(self) -> list:
-        """
-        Edges where both endpoints are inside this group.
-
-        Reads from the GroupNode's subgraph edge list — the authoritative
-        source after Graph.group_nodes() moved them there.
-        """
         return list(self._group_node.subgraph.edges)
 
     @property
     def incoming_edges(self) -> list:
-        """
-        Top-level edges that enter the GroupNode from outside.
-        These are edges in the parent graph whose target is this group.
-        """
         return [
             e for e in self._graph.edges if getattr(e, "target", None) == self.label
         ]
 
     @property
     def outgoing_edges(self) -> list:
-        """
-        Top-level edges that leave the GroupNode to outside nodes.
-        These are edges in the parent graph whose source is this group.
-        """
         return [
             e for e in self._graph.edges if getattr(e, "source", None) == self.label
         ]
@@ -293,19 +247,9 @@ class NodeGroup:
 
     @property
     def interface(self) -> dict:
-        """
-        Full declared interface: named aliases + auto-exposed boundary ports.
-
-        Returns
-        -------
-        dict with keys 'inputs' and 'outputs', each mapping
-        port_name → (internal_node_label, internal_port_label).
-        """
-        # Named aliases declared by the user
         named_inputs = {a: (p.node.label, p.label) for a, p in self.inputs}
         named_outputs = {a: (p.node.label, p.label) for a, p in self.outputs}
 
-        # Auto-exposed boundary ports from Graph.group_nodes()
         auto_inputs: dict[str, tuple] = {}
         for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
             auto_inputs[gport] = (bp.internal_node_label, bp.internal_port_name)
@@ -327,48 +271,20 @@ class NodeGroup:
             "outputs": {**auto_outputs, **named_outputs},
         }
 
-    # ── Port access — forward to GroupNode ports ──────────────────────── #
+    # ── Port access ───────────────────────────────────────────────────── #
 
     def get_input_port(self, name: str):
-        """Return the GroupNode input port named *name*."""
         return self._group_node.inputs.ports.get(name)
 
     def get_output_port(self, name: str):
-        """Return the GroupNode output port named *name*."""
         return self._group_node.outputs.ports.get(name)
 
-    # Add this method to resolve an alias port to the GroupNode boundary port
-    def _resolve_to_boundary_port(
-        self,
-        kind: str,  # "inputs" or "outputs"
-        port: Port,
-    ) -> Port:
-        """
-        Given a child node port, return the corresponding GroupNode
-        boundary port.
-
-        When the user writes::
-
-            wf.grp.outputs.my_alias = wf.child.outputs.port_name
-
-        the alias should ultimately point at the GroupNode's boundary
-        output port (so that downstream wiring via
-        ``wf.grp.outputs.my_alias`` produces a correct top-level edge),
-        not at the child's port directly.
-
-        If the GroupNode boundary port cannot be found (e.g. the group
-        was just created and the alias is being set for the first time
-        before group_nodes() ran), the original child port is returned
-        unchanged.
-        """
+    def _resolve_to_boundary_port(self, kind: str, port: Port) -> Port:
         if self._group_node is None:
             return port
-
         child_node_label = port.node.label
         child_port_label = port.label
-
         if kind == "outputs":
-            # Search _output_boundaries
             for gport, bp in getattr(
                 self._group_node, "_output_boundaries", {}
             ).items():
@@ -377,14 +293,12 @@ class NodeGroup:
                     and bp.internal_port_name == child_port_label
                 ):
                     return self._group_node.outputs.ports[gport]
-            # Search _exposed_output_map
             for gport, (nl, pl) in getattr(
                 self._group_node, "_exposed_output_map", {}
             ).items():
                 if nl == child_node_label and pl == child_port_label:
                     return self._group_node.outputs.ports[gport]
-
-        else:  # inputs
+        else:
             for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
                 if (
                     bp.internal_node_label == child_node_label
@@ -396,33 +310,20 @@ class NodeGroup:
             ).items():
                 if nl == child_node_label and pl == child_port_label:
                     return self._group_node.inputs.ports[gport]
-
-        # Not found — return the child port unchanged
         return port
 
     # ── Subgraph extraction ───────────────────────────────────────────── #
 
     def as_subgraph(self):
-        """
-        Return the GroupNode's internal subgraph directly.
-        No copy — live reference.
-        """
         return self._group_node.subgraph
 
     # ── copy → WorkflowGroup ─────────────────────────────────────────── #
 
     def copy(self, name: Optional[str] = None) -> "WorkflowGroup":
-        """
-        Deep-copy this group into a standalone WorkflowGroup.
-
-        Copies the GroupNode's subgraph nodes and internal edges.
-        Re-binds named port aliases to the copied ports.
-        """
-        import copy as _copy
-        from .graph import Graph
+        from .graph import Graph as _Graph
 
         wg_name = name or self.label
-        new_graph = Graph(label=wg_name)
+        new_graph = _Graph(label=wg_name)
         node_map: dict[str, Node] = {}
 
         for lbl, original in self._group_node.subgraph.nodes.items():
@@ -441,18 +342,15 @@ class NodeGroup:
         for edge in self._group_node.subgraph.edges:
             new_graph.add_edge(_copy.deepcopy(edge))
 
-        wg = WorkflowGroup(
-            name=wg_name,
-            graph=new_graph,
-            node_map=node_map,
-        )
+        wg = WorkflowGroup(name=wg_name, graph=new_graph, node_map=node_map)
 
-        # Re-bind named aliases to copied ports
+        # Re-bind named input aliases
         for alias, original_port in self.inputs:
             node_lbl = original_port.node.label
             port_lbl = original_port.label
             if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
-                wg.inputs._aliases[alias] = node_map[node_lbl].inputs.ports[port_lbl]
+                src_port = node_map[node_lbl].inputs.ports[port_lbl]
+                wg._bind_input_alias(alias, src_port)
             else:
                 logging.warning(
                     "copy: could not rebind input alias '%s' → %s/%s",
@@ -461,11 +359,13 @@ class NodeGroup:
                     port_lbl,
                 )
 
+        # Re-bind named output aliases
         for alias, original_port in self.outputs:
             node_lbl = original_port.node.label
             port_lbl = original_port.label
             if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
-                wg.outputs._aliases[alias] = node_map[node_lbl].outputs.ports[port_lbl]
+                src_port = node_map[node_lbl].outputs.ports[port_lbl]
+                wg._bind_output_alias(alias, src_port)
             else:
                 logging.warning(
                     "copy: could not rebind output alias '%s' → %s/%s",
@@ -474,39 +374,38 @@ class NodeGroup:
                     port_lbl,
                 )
 
-        # Also copy auto-exposed boundary port aliases from GroupNode
-        # so the WorkflowGroup has a complete interface
+        # Copy auto-exposed boundary ports
         for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
             if bp.internal_node_label in node_map:
                 port = node_map[bp.internal_node_label].inputs.ports.get(
                     bp.internal_port_name
                 )
-                if port and gport not in wg.inputs._aliases:
-                    wg.inputs._aliases[gport] = port
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
         for gport, (nl, pl) in getattr(
             self._group_node, "_exposed_input_map", {}
         ).items():
             if nl in node_map:
                 port = node_map[nl].inputs.ports.get(pl)
-                if port and gport not in wg.inputs._aliases:
-                    wg.inputs._aliases[gport] = port
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
         for gport, bp in getattr(self._group_node, "_output_boundaries", {}).items():
             if bp.internal_node_label in node_map:
                 port = node_map[bp.internal_node_label].outputs.ports.get(
                     bp.internal_port_name
                 )
-                if port and gport not in wg.outputs._aliases:
-                    wg.outputs._aliases[gport] = port
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
 
         for gport, (nl, pl) in getattr(
             self._group_node, "_exposed_output_map", {}
         ).items():
             if nl in node_map:
                 port = node_map[nl].outputs.ports.get(pl)
-                if port and gport not in wg.outputs._aliases:
-                    wg.outputs._aliases[gport] = port
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
 
         logging.info(
             "NodeGroup '%s' copied → WorkflowGroup '%s' "
@@ -522,12 +421,10 @@ class NodeGroup:
     # ── Python data model ─────────────────────────────────────────────── #
 
     def __contains__(self, item: Union[str, Node]) -> bool:
-        """``wf.load in wf.grp``  or  ``'load' in wf.grp``."""
         label = item if isinstance(item, str) else item.label
         return label in self._group_node.subgraph.nodes
 
     def __iter__(self):
-        """Iterate over the child Node objects."""
         yield from self._group_node.subgraph.nodes.values()
 
     def __len__(self) -> int:
@@ -542,100 +439,286 @@ class NodeGroup:
 
 
 # =========================================================================== #
-#  WorkflowGroup                                                                #
+#  WorkflowGroup — IS a GroupNode                                              #
 # =========================================================================== #
 
 
-class WorkflowGroup:
+class WorkflowGroup(GroupNode):
     """
-    A self-contained workflow fragment produced by NodeGroup.copy()
-    or WorkflowGroupFactory.
+    A self-contained, reusable workflow fragment that IS a GroupNode.
 
-    Does NOT inherit from Workflow — it is a plain container that
-    Workflow.__setattr__ detects and embeds via _embed_workflow_group.
+    Produced by WorkflowGroupFactory.__call__() and NodeGroup.copy().
 
-    Attributes
-    ----------
-    name : str
-        Human-readable name (used as namespace prefix on embedding).
-    label : str
-        Alias for name; required by GroupPortRegistry.
-    _graph : Graph
-        Internal graph containing the copied nodes and edges.
-    node_labels : list[str]
-        Node labels in this group (required by GroupPortRegistry.validate).
-    inputs : GroupPortRegistry
-        Boundary input port aliases.
-    outputs : GroupPortRegistry
-        Boundary output port aliases.
-    _embedding_node : WeakReference[Node] | None
-        Weak reference to the GroupNode when embedded in a Workflow.
+    Because WorkflowGroup inherits from GroupNode (which inherits from Node):
+
+    * Workflow.__setattr__ handles it via the ``isinstance(value, Node)``
+      branch — no special-casing needed.
+    * graph.run() executes it directly via GroupNode.execute().
+    * All port wiring, edge creation, and GUI rendering work without
+      modification.
+    * _add_node_edge() creates correct edges automatically.
+
+    The GroupPortRegistry (``input_registry`` / ``output_registry``) provides
+    the named-alias API used by WorkflowGroupFactory for alias binding.
+    The actual PortCollections (``self.inputs`` / ``self.outputs``) inherited
+    from Node are what the graph execution engine uses.
     """
 
-    def __init__(self, name: str, graph, node_map: dict[str, Node]):
-        object.__setattr__(self, "name", name)
-        object.__setattr__(self, "label", name)
-        object.__setattr__(self, "_graph", graph)
-        object.__setattr__(self, "node_labels", list(node_map.keys()))
-        object.__setattr__(self, "inputs", GroupPortRegistry("inputs", self))
-        object.__setattr__(self, "outputs", GroupPortRegistry("outputs", self))
-        object.__setattr__(self, "_node_map", node_map)
-        from weakref import ref
-        object.__setattr__(self, "_embedding_node_ref", None)
+    def __init__(
+        self,
+        name: str,
+        graph: "Graph",
+        node_map: dict[str, Node],
+    ):
+        super().__init__(label=name, subgraph=graph)
+
+        self._input_boundaries: dict[str, "BoundaryPort"] = {}
+        self._output_boundaries: dict[str, "BoundaryPort"] = {}
+        self._exposed_input_map: dict[str, tuple] = {}
+        self._exposed_output_map: dict[str, tuple] = {}
+        self._node_map: dict[str, Node] = node_map
+        self._input_registry = GroupPortRegistry("inputs", self)
+        self._output_registry = GroupPortRegistry("outputs", self)
+
+        # Set _module_path so serialisation/deserialisation works correctly.
+        # Graph.__setstate__ uses this to reconstruct nodes via get_node_from_path.
+        # For WorkflowGroup the type is saved as "GroupNode" (ends with "GroupNode")
+        # which triggers the GroupNode branch in __setstate__, not get_node_from_path.
+        self._module_path = f"{self.__class__.__module__}.{self.__class__.__name__}"
+        self._source = None
+
+    # ── node_labels — required by GroupPortRegistry.validate ─────────── #
+
+    @property
+    def node_labels(self) -> list[str]:
+        return list(self.subgraph.nodes.keys())
+
+    # ── Named-alias registries ────────────────────────────────────────── #
+
+    @property
+    def input_registry(self) -> GroupPortRegistry:
+        return self._input_registry
+
+    @property
+    def output_registry(self) -> GroupPortRegistry:
+        return self._output_registry
+
+    # ── Interface summary ─────────────────────────────────────────────── #
 
     @property
     def interface(self) -> dict:
-        """Declared boundary interface."""
         return {
-            "inputs": {a: (p.node.label, p.label) for a, p in self.inputs},
-            "outputs": {a: (p.node.label, p.label) for a, p in self.outputs},
+            "inputs": {a: (p.node.label, p.label) for a, p in self._input_registry},
+            "outputs": {a: (p.node.label, p.label) for a, p in self._output_registry},
         }
 
-    @property
-    def embedding_node(self) -> Optional[Node]:
-        """
-        Return the GroupNode when this WorkflowGroup is embedded in a Workflow.
-        
-        Returns None if the WorkflowGroup is not embedded.
-        """
-        ref = object.__getattribute__(self, "_embedding_node_ref")
-        if ref is not None:
-            return ref()
-        return None
+    # ── Alias binding helpers ─────────────────────────────────────────── #
 
-    def run(self, db=None):
+    def _bind_input_alias(self, alias: str, child_port: Port) -> None:
         """
-        Execute the WorkflowGroup by running its embedding GroupNode.
-        
-        This method makes WorkflowGroup compatible with Node objects for use
-        with IterToDataFrame and other utilities that call node.run().
-        
-        Parameters
-        ----------
-        db : optional
-            Database connection for storing/restoring node outputs.
-        
-        Note
-        ----
-        If the WorkflowGroup is not embedded in a Workflow, this will
-        raise a RuntimeError. You must first embed it: wf.my_group = group_factory(...)
+        Register *alias* as an input boundary port backed by *child_port*.
+
+        Adds to:
+        - self.inputs PortCollection  (used by graph execution engine)
+        - self._input_boundaries      (BoundaryPort metadata)
+        - self._exposed_input_map     (child node/port mapping)
+        - self._input_registry        (named alias API)
         """
-        node = self.embedding_node
-        if node is None:
-            raise RuntimeError(
-                f"WorkflowGroup '{self.name}' is not embedded in a Workflow. "
-                f"Assign it to a workflow attribute first: "
-                f"wf.{self.name} = {self.name}_factory(...)"
-            )
-        return node.run(db=db)
+        from .graph import BoundaryPort
+
+        if alias in self.inputs.ports:
+            # Already registered — just update the registry alias
+            self._input_registry._aliases[alias] = child_port
+            return
+
+        self.inputs.add(
+            alias,
+            port_type=child_port.type,
+            default=child_port.default,
+            value=child_port._value,
+            has_explicit_default=child_port._has_explicit_default,
+        )
+        self.inputs.ports[alias].ready = child_port.ready
+
+        bp = BoundaryPort(
+            group_port_name=alias,
+            internal_node_label=child_port.node.label,
+            internal_port_name=child_port.label,
+            is_input=True,
+        )
+        self._input_boundaries[alias] = bp
+        self._exposed_input_map[alias] = (child_port.node.label, child_port.label)
+        self._input_registry._aliases[alias] = child_port
+
+    def _bind_output_alias(self, alias: str, child_port: Port) -> None:
+        """
+        Register *alias* as an output boundary port backed by *child_port*.
+
+        Adds to:
+        - self.outputs PortCollection (used by graph execution engine)
+        - self._output_boundaries     (BoundaryPort metadata)
+        - self._exposed_output_map    (child node/port mapping)
+        - self._output_registry       (named alias API)
+        """
+        from .graph import BoundaryPort
+
+        if alias in self.outputs.ports:
+            self._output_registry._aliases[alias] = child_port
+            return
+
+        self.outputs.add(
+            alias,
+            port_type=child_port.type,
+            default=child_port.default,
+            value=child_port._value,
+            has_explicit_default=child_port._has_explicit_default,
+        )
+        self.outputs.ports[alias].ready = child_port.ready
+
+        bp = BoundaryPort(
+            group_port_name=alias,
+            internal_node_label=child_port.node.label,
+            internal_port_name=child_port.label,
+            is_input=False,
+        )
+        self._output_boundaries[alias] = bp
+        self._exposed_output_map[alias] = (child_port.node.label, child_port.label)
+        self._output_registry._aliases[alias] = child_port
+
+    # ── Compatibility shim ────────────────────────────────────────────── #
+
+    @property
+    def embedding_node(self) -> "WorkflowGroup":
+        """WorkflowGroup IS the node — return self."""
+        return self
+
+    # ── execute() is inherited from GroupNode ─────────────────────────── #
+    # GroupNode.execute() calls:
+    #   _forward_inputs()          → pushes group input port values to children
+    #   self.subgraph.run()        → executes the internal graph
+    #   _collect_subgraph_outputs() → pulls child output values to group ports
+    # This is exactly what WorkflowGroup needs.
 
     def __repr__(self) -> str:
         return (
-            f"WorkflowGroup('{self.name}', "
+            f"WorkflowGroup('{self.label}', "
             f"nodes={self.node_labels}, "
-            f"inputs={list(self.inputs._aliases)}, "
-            f"outputs={list(self.outputs._aliases)})"
+            f"inputs={list(self.inputs.ports)}, "
+            f"outputs={list(self.outputs.ports)})"
         )
+
+    def copy(self) -> "WorkflowGroup":
+        """
+        Deep-copy this WorkflowGroup, preserving the subgraph and all
+        boundary metadata.  Overrides Node.copy() which uses __new__ and
+        would bypass __init__, leaving self.subgraph unset.
+        """
+        import copy as _copy
+        from .graph import Graph as _Graph, BoundaryPort
+
+        # Build a new internal graph with copied nodes
+        new_graph = _Graph(label=self.subgraph.label)
+        node_map: dict[str, Node] = {}
+
+        for lbl, original in self.subgraph.nodes.items():
+            new_node = _copy.deepcopy(original)
+            new_node.label = lbl
+            new_node._workflow = None
+            new_node.inputs.node = new_node
+            new_node.outputs.node = new_node
+            for port in new_node.inputs.ports.values():
+                port.node = new_node
+            for port in new_node.outputs.ports.values():
+                port.node = new_node
+            new_graph.nodes[lbl] = new_node
+            node_map[lbl] = new_node
+
+        for edge in self.subgraph.edges:
+            new_graph.edges.append(_copy.deepcopy(edge))
+
+        # Create new WorkflowGroup via __init__ (sets subgraph correctly)
+        new_wg = WorkflowGroup(
+            name=self.label,
+            graph=new_graph,
+            node_map=node_map,
+        )
+
+        # Copy boundary metadata
+        new_wg._input_boundaries = {
+            k: BoundaryPort(
+                group_port_name=v.group_port_name,
+                internal_node_label=v.internal_node_label,
+                internal_port_name=v.internal_port_name,
+                is_input=v.is_input,
+            )
+            for k, v in self._input_boundaries.items()
+        }
+        new_wg._output_boundaries = {
+            k: BoundaryPort(
+                group_port_name=v.group_port_name,
+                internal_node_label=v.internal_node_label,
+                internal_port_name=v.internal_port_name,
+                is_input=v.is_input,
+            )
+            for k, v in self._output_boundaries.items()
+        }
+        new_wg._exposed_input_map = dict(self._exposed_input_map)
+        new_wg._exposed_output_map = dict(self._exposed_output_map)
+
+        # Copy input ports with their values
+        for port_name, port in self.inputs.ports.items():
+            if port_name not in new_wg.inputs.ports:
+                new_wg.inputs.add(
+                    port_name,
+                    port_type=port.type,
+                    default=port.default,
+                    value=port._value,
+                    has_explicit_default=port._has_explicit_default,
+                )
+            else:
+                p = new_wg.inputs.ports[port_name]
+                p._value = port._value
+                p.ready = port.ready
+                p._has_explicit_default = port._has_explicit_default
+                p.default = port.default
+
+        # Copy output ports with their values
+        for port_name, port in self.outputs.ports.items():
+            if port_name not in new_wg.outputs.ports:
+                new_wg.outputs.add(
+                    port_name,
+                    port_type=port.type,
+                    default=port.default,
+                    value=port._value,
+                    has_explicit_default=port._has_explicit_default,
+                )
+            else:
+                p = new_wg.outputs.ports[port_name]
+                p._value = port._value
+                p.ready = port.ready
+                p._has_explicit_default = port._has_explicit_default
+                p.default = port.default
+
+        # Rebind registry aliases to copied ports
+        for alias, orig_port in self._input_registry._aliases.items():
+            child_node = node_map.get(orig_port.node.label)
+            if child_node is not None:
+                child_port = child_node.inputs.ports.get(orig_port.label)
+                if child_port is not None:
+                    new_wg._input_registry._aliases[alias] = child_port
+
+        for alias, orig_port in self._output_registry._aliases.items():
+            child_node = node_map.get(orig_port.node.label)
+            if child_node is not None:
+                child_port = child_node.outputs.ports.get(orig_port.label)
+                if child_port is not None:
+                    new_wg._output_registry._aliases[alias] = child_port
+
+        new_wg.parent = self.parent
+        new_wg.expanded = self.expanded
+        new_wg._graph = self._graph
+
+        return new_wg
 
 
 # =========================================================================== #
@@ -646,10 +729,7 @@ class WorkflowGroup:
 class _SentinelPort:
     """
     Placeholder for undeclared inputs inside a @group_node function body.
-
-    Used ONLY for alias discovery.  After WorkflowGroupFactory.__call__
-    finishes alias discovery, _clear_sentinels() replaces every sentinel
-    with the best available default so execution never sees one.
+    Used ONLY for alias discovery during WorkflowGroupFactory.__call__.
     """
 
     is_sentinel: bool = True
@@ -664,7 +744,6 @@ class _SentinelPort:
 
 
 def _is_sentinel(value: Any) -> bool:
-    """Return True when *value* is a _SentinelPort placeholder."""
     return getattr(value, "is_sentinel", False) is True
 
 
@@ -676,9 +755,7 @@ def _is_sentinel(value: Any) -> bool:
 class WorkflowGroupFactory:
     """
     Callable factory produced by @group_node.
-
-    Each call returns a fresh, independent WorkflowGroup.
-    Input aliases may optionally be pre-wired at call time.
+    Each call returns a fresh, independent WorkflowGroup (which IS a GroupNode).
     """
 
     def __init__(
@@ -692,14 +769,12 @@ class WorkflowGroupFactory:
         self.group_name = group_name
         self.input_aliases = input_aliases
         self.output_aliases = output_aliases
-        # Always initialised so __call__ can rely on it existing
         self._sentinel_port_map: dict[str, Port] = {}
         wraps(fn)(self)
 
     # ================================================================== #
     #  __call__                                                            #
     # ================================================================== #
-
 
     def __call__(self, **input_values: Any) -> WorkflowGroup:
         """
@@ -710,9 +785,8 @@ class WorkflowGroupFactory:
         1. _SentinelPort placeholders injected for missing inputs.
         2. fn(**effective) builds the internal workflow.
         3. _clear_sentinels() replaces sentinels; records alias→port map.
-        4. _record_scalar_inputs() records ports that received scalar values
-        directly (no sentinel was used).
-        5. WorkflowGroup assembled; aliases bound; group returned.
+        4. _record_scalar_inputs() records ports that received scalar values.
+        5. WorkflowGroup assembled; aliases bound via _bind_input/output_alias.
         """
         unknown = set(input_values) - set(self.input_aliases)
         if unknown:
@@ -753,9 +827,6 @@ class WorkflowGroupFactory:
         self._clear_sentinels(local_wf)
 
         # ── Step 4b: record ports that received scalar values directly ──────
-        # When a caller passes a scalar (str, int, float…) instead of a
-        # sentinel, _clear_sentinels never sees those ports.
-        # Scan internal ports to find them by value identity/equality.
         self._record_scalar_input_ports(local_wf, input_values)
 
         # ── Step 5: build WorkflowGroup ────────────────────────────────────
@@ -768,23 +839,27 @@ class WorkflowGroupFactory:
 
         # ── Step 6: bind output aliases ────────────────────────────────────
         for alias, retval in zip(self.output_aliases, return_value):
-            wg.outputs._aliases[alias] = self._resolve_port(retval)
+            port = self._resolve_port(retval)
+            wg._bind_output_alias(alias, port)
 
         # ── Step 7: bind input aliases ─────────────────────────────────────
         for alias in self.input_aliases:
             raw = effective[alias]
             port = self._resolve_input_alias(wg, alias, raw)
             if port is not None:
-                wg.inputs._aliases[alias] = port
+                wg._bind_input_alias(alias, port)
 
         logging.info(
             "WorkflowGroupFactory '%s' instantiated: inputs=%s outputs=%s",
             self.group_name,
-            list(wg.inputs._aliases),
-            list(wg.outputs._aliases),
+            list(wg.inputs.ports),
+            list(wg.outputs.ports),
         )
         return wg
 
+    # ================================================================== #
+    #  Input alias resolution                                              #
+    # ================================================================== #
 
     def _resolve_input_alias(
         self,
@@ -792,32 +867,16 @@ class WorkflowGroupFactory:
         alias: str,
         raw: Any,
     ) -> Optional[Port]:
-        """
-        Resolve an input alias to the internal port that receives its value.
-
-        Three cases
-        -----------
-        1. raw is _SentinelPort  → port was recorded by _clear_sentinels
-        2. raw is Port or Node   → port found via edge traversal
-        3. raw is a scalar       → port found via _sentinel_port_map
-                                (recorded by _record_scalar_input_ports)
-                                or by value scan
-        """
         if _is_sentinel(raw):
-            # Case 1: sentinel placeholder — recorded during _clear_sentinels
             return self._sentinel_port_map.get(alias)
 
         if isinstance(raw, Port) or isinstance(raw, Node):
-            # Case 2: Port/Node reference — find via edge traversal
             return self._find_wired_port(wg, raw)
 
-        # Case 3: scalar value — find port that received this value
-        # First check _sentinel_port_map (populated by _record_scalar_input_ports)
         port = self._sentinel_port_map.get(alias)
         if port is not None:
             return port
 
-        # Fallback: scan all internal ports for a matching value
         return self._find_port_by_value(wg, raw)
 
     def _record_scalar_input_ports(
@@ -825,40 +884,23 @@ class WorkflowGroupFactory:
         local_wf,
         input_values: dict[str, Any],
     ) -> None:
-        """
-        For input aliases that were passed as scalar values (not sentinels),
-        find the internal port that received the value and record it in
-        ``self._sentinel_port_map`` so alias binding can locate it.
-
-        Strategy: for each scalar alias value, scan all internal input ports
-        and match by value equality.  To avoid false matches when multiple
-        ports share the same default value, we prefer ports whose name
-        matches the alias name.
-        """
         for alias, value in input_values.items():
-            # Skip Port/Node references — handled by _find_wired_port
             if isinstance(value, Port) or isinstance(value, Node):
                 continue
-            # Skip if already recorded (e.g. was a sentinel that got a default)
             if alias in self._sentinel_port_map:
                 continue
 
-            # Search internal ports for the one that holds this value
             matched: Optional[Port] = None
 
-            # Priority 1: port whose label matches the alias exactly
             for node in local_wf._graph.nodes.values():
                 port = node.inputs.ports.get(alias)
                 if port is not None and port._value == value:
                     matched = port
                     break
 
-            # Priority 2: any port whose value matches
             if matched is None:
                 matched = self._find_port_by_value(
-                    # Use a minimal WorkflowGroup-like object for the scan
-                    _GraphWrapper(local_wf._graph),
-                    value,
+                    _GraphWrapper(local_wf._graph), value
                 )
 
             if matched is not None:
@@ -877,10 +919,6 @@ class WorkflowGroupFactory:
         wg_or_wrapper,
         value: Any,
     ) -> Optional[Port]:
-        """
-        Scan all internal input ports and return the first one whose
-        ``_value`` equals *value*.
-        """
         graph = getattr(wg_or_wrapper, "_graph", None)
         if graph is None:
             return None
@@ -899,17 +937,7 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def _clear_sentinels(self, local_wf) -> None:
-        """
-        Replace every _SentinelPort in the internal workflow's input ports
-        with the best available default value.
-
-        Priority
-        --------
-        a. Port's own declared default  (``port._has_explicit_default``)
-        b. Default from @group_node function signature parameter
-        c. NotData / ready=False        (genuinely required — no default)
-        """
-        self._sentinel_port_map = {}  # reset on each call
+        self._sentinel_port_map = {}
 
         sig = inspect.signature(self._fn)
         fn_defaults: dict[str, Any] = {
@@ -926,24 +954,18 @@ class WorkflowGroupFactory:
                 sentinel = port._value
                 alias = sentinel.alias
 
-                # Record before clearing
                 self._sentinel_port_map[alias] = port
 
                 if port._has_explicit_default and port.default is not None:
-                    # a. Port's own default
                     port._value = port.default
                     port.ready = True
-
                 elif alias in fn_defaults:
-                    # b. Function-signature default
                     fn_default = fn_defaults[alias]
                     port._value = fn_default
                     port.default = fn_default
                     port._has_explicit_default = True
                     port.ready = True
-
                 else:
-                    # c. Genuinely required — no default anywhere
                     port._value = NotData
                     port.ready = False
 
@@ -952,7 +974,6 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def _extract_workflow(self, return_values: list) -> Any:
-        """Recover the internal Workflow instance from return values."""
         for rv in return_values:
             if isinstance(rv, Node):
                 wf = getattr(rv, "_workflow", None)
@@ -966,7 +987,6 @@ class WorkflowGroupFactory:
         return None
 
     def _resolve_port(self, retval: Union[Node, Port]) -> Port:
-        """Resolve a function return value to a single output Port."""
         if isinstance(retval, Port):
             return retval
         if isinstance(retval, Node):
@@ -987,7 +1007,6 @@ class WorkflowGroupFactory:
         wg: WorkflowGroup,
         source: Union[Port, Node],
     ) -> Optional[Port]:
-        """Find the internal port wired from an external source."""
         source_label = source.node.label if isinstance(source, Port) else source.label
         for edge in wg._graph.edges:
             if getattr(edge, "source", None) == source_label:
@@ -1023,13 +1042,6 @@ def group_node(*output_aliases: str, name: Optional[str] = None):
     Decorator: transform a workflow-building function into a reusable
     WorkflowGroupFactory.
 
-    Required vs optional boundary inputs
-    -------------------------------------
-    Parameters **without** a default are *required boundary inputs* and
-    must be supplied (via alias or namespaced node) before ``wf.run()``.
-    Parameters **with** a default are optional — omitting them uses the
-    declared default.
-
     Parameters
     ----------
     *output_aliases : str
@@ -1041,25 +1053,13 @@ def group_node(*output_aliases: str, name: Optional[str] = None):
     --------
     ::
 
-        @group_node("mean_value")
-        def preprocessing(file_path="data.csv"):   # default → optional
-            wf = Workflow("preprocessing")
-            wf.load = LoadNode(path=file_path)
-            wf.sqrt = SqrtNode(data=wf.load.outputs.data)
-            wf.mean = MeanNode(data=wf.sqrt.outputs.result)
-            return wf.mean
+        @group_node("out")
+        def my_group(x=1.0, y=2.0):
+            wf = Workflow("my_group")
+            wf.add = AddNode(a=x, b=y)
+            return wf.add
 
-        wf2.prep  = preprocessing()                # uses default
-        wf2.model = ModelNode(data=wf2.prep.outputs.mean_value)
-        wf2.run()
-
-        @group_node("mean_value")
-        def preprocessing(file_path):              # no default → required
-            ...
-
-        wf3.prep = preprocessing()
-        wf3.prep.inputs.file_path.value = "data.csv"   # must set before run
-        wf3.run()
+        wf.grp = my_group(x=3.0)
     """
 
     def decorator(fn) -> WorkflowGroupFactory:
