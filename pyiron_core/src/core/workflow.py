@@ -171,6 +171,12 @@ class Workflow:
                 self._add_port_edge(value, label, port_label)
             elif isinstance(value, Node):
                 self._add_node_edge(value, node, port_label)
+            elif isinstance(value, WorkflowGroup):
+                # WorkflowGroup is embedded as a GroupNode in the graph
+                # Use the embedded GroupNode for edge creation
+                embedding_node = value.embedding_node
+                if embedding_node is not None:
+                    self._add_node_edge(embedding_node, node, port_label)
 
     def _unique_label(self, label: str) -> str:
         """Return a collision-free label, appending a counter if needed."""
