@@ -173,10 +173,18 @@ class Workflow:
                 self._add_node_edge(value, node, port_label)
             elif isinstance(value, WorkflowGroup):
                 # WorkflowGroup is embedded as a GroupNode in the graph
-                # Use the embedded GroupNode for edge creation
-                embedding_node = value.embedding_node
-                if embedding_node is not None:
-                    self._add_node_edge(embedding_node, node, port_label)
+                # Only create an edge if the port type is Node (for node references)
+                # Don't create an edge if this is a "Node" type parameter that will
+                # be manually executed (like IterToDataFrame.node parameter)
+                if port.type == Node or (isinstance(port.type, type) and issubclass(port.type, Node)):
+                    # Store the WorkflowGroup reference, don't create an edge
+                    # The node will be manually executed by the consumer
+                    pass
+                else:
+                    # For data flow, create an edge from the embedded GroupNode
+                    embedding_node = value.embedding_node
+                    if embedding_node is not None:
+                        self._add_node_edge(embedding_node, node, port_label)
 
     def _unique_label(self, label: str) -> str:
         """Return a collision-free label, appending a counter if needed."""
