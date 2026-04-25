@@ -1026,12 +1026,53 @@ class WorkflowGroupFactory:
             if matched is not None:
                 self._sentinel_port_map[alias] = matched
             else:
+                # Build a list of internal nodes and what value their port
+                # named 'alias' actually holds — helps the user see the mismatch.
+                internal_port_values = {}
+                for node_label, node in local_wf._graph.nodes.items():
+                    port = node.inputs.ports.get(alias)
+                    if port is not None:
+                        internal_port_values[node_label] = port._value
+
+                if internal_port_values:
+                    port_detail = ", ".join(
+                        f"{lbl}.{alias}={v!r}"
+                        for lbl, v in internal_port_values.items()
+                    )
+                    reason = (
+                        f"Internal node(s) have a port named '{alias}' but "
+                        f"with a different value: {port_detail}. "
+                        f"The factory body may use a hardcoded literal instead "
+                        f"of the parameter (e.g. MyNode({alias}={value!r}) "
+                        f"hardcoded rather than MyNode({alias}={alias}))."
+                    )
+                else:
+                    reason = (
+                        f"No internal node has an input port named '{alias}'. "
+                        f"The factory body does not pass '{alias}' to any "
+                        f"internal node constructor."
+                    )
+
                 logging.warning(
-                    "Could not find internal port for scalar input alias "
-                    "'%s' = %r in group '%s'",
+                    "group_node '%s': input alias '%s' = %r was passed by "
+                    "the caller but could not be bound to any internal port.\n"
+                    "  Reason  : %s\n"
+                    "  Effect  : the passed value %r will be ignored and the "
+                    "factory default (if any) will be used instead.\n"
+                    "  Fix     : ensure the factory body forwards the parameter, "
+                    "e.g.:\n"
+                    "              inner_wf.MyNode = MyNode(%s=%s, ...)\n"
+                    "            instead of:\n"
+                    "              inner_wf.MyNode = MyNode(%s=%r, ...)",
+                    self.group_name,
                     alias,
                     value,
-                    self.group_name,
+                    reason,
+                    value,
+                    alias,
+                    alias,
+                    alias,
+                    value,
                 )
 
     def _find_port_by_value(
