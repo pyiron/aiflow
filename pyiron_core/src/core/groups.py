@@ -1072,22 +1072,32 @@ class WorkflowGroupFactory:
                     continue
 
                 sentinel = port._value
-                alias = sentinel.alias
+                alias    = sentinel.alias
 
                 self._sentinel_port_map[alias] = port
 
-                if port._has_explicit_default and port.default is not None:
-                    port._value = port.default
-                    port.ready = True
-                elif alias in fn_defaults:
+                if alias in fn_defaults:
+                    # Priority 1: factory function default — this is the value
+                    # the user declared on @group_node, e.g. model='GRACE-FS-OAM'.
+                    # It must take precedence over the child node's own default
+                    # (e.g. GRACE.inputs["model"].default = 'GRACE-1L-MP-r6')
+                    # because the factory declaration is the user-facing API.
                     fn_default = fn_defaults[alias]
-                    port._value = fn_default
-                    port.default = fn_default
+                    port._value                = fn_default
+                    port.default               = fn_default
                     port._has_explicit_default = True
-                    port.ready = True
+                    port.ready                 = True
+
+                elif port._has_explicit_default and port.default is not None:
+                    # Priority 2: child node's own default — no factory default
+                    # was declared, so the child port's default is the best value.
+                    port._value = port.default
+                    port.ready  = True
+
                 else:
+                    # No default anywhere — port is genuinely required.
                     port._value = NotData
-                    port.ready = False
+                    port.ready  = False
 
     # ================================================================== #
     #  Private helpers                                                     #
