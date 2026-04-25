@@ -438,8 +438,24 @@ class NodeGroup:
         )
 
 
+def _reconstruct_workflow_group() -> "WorkflowGroup":
+    """
+    Pickle reconstruction helper for WorkflowGroup.
+
+    Returns an uninitialised WorkflowGroup shell; pickle then calls
+    __setstate__ on it to restore the full state.  We cannot use
+    __new__ directly in __reduce__ args because __new__ bypasses
+    __init__ and leaves subgraph unset.
+
+    Instead we return a minimal shell created via object.__new__ —
+    __setstate__ calls WorkflowGroup.__init__ explicitly as its
+    first step.
+    """
+    return object.__new__(WorkflowGroup)
+
+
 # =========================================================================== #
-#  WorkflowGroup — IS a GroupNode                                              #
+#  WorkflowGroup — IS a GroupNode                                             #
 # =========================================================================== #
 
 
@@ -515,30 +531,28 @@ class WorkflowGroup(GroupNode):
     # ── Alias binding helpers ─────────────────────────────────────────── #
 
     def _bind_input_alias(self, alias: str, child_port: Port) -> None:
-        """
-        Register *alias* as an input boundary port backed by *child_port*.
-
-        Adds to:
-        - self.inputs PortCollection  (used by graph execution engine)
-        - self._input_boundaries      (BoundaryPort metadata)
-        - self._exposed_input_map     (child node/port mapping)
-        - self._input_registry        (named alias API)
-        """
         from .graph import BoundaryPort
 
         if alias in self.inputs.ports:
-            # Already registered — just update the registry alias
+            # Port already exists — update value directly
+            p = self.inputs.ports[alias]
+            p._value = child_port._value  # direct assignment — None preserved
+            p.ready = child_port.ready
             self._input_registry._aliases[alias] = child_port
             return
 
+        # Create port WITHOUT passing value through Port.__init__
+        # (Port.__init__ loses None via "value if value is not None else default")
         self.inputs.add(
             alias,
             port_type=child_port.type,
             default=child_port.default,
-            value=child_port._value,
             has_explicit_default=child_port._has_explicit_default,
+            # value intentionally omitted — set directly below
         )
-        self.inputs.ports[alias].ready = child_port.ready
+        p = self.inputs.ports[alias]
+        p._value = child_port._value  # direct assignment — None preserved
+        p.ready = child_port.ready
 
         bp = BoundaryPort(
             group_port_name=alias,
@@ -719,6 +733,112 @@ class WorkflowGroup(GroupNode):
         new_wg._graph = self._graph
 
         return new_wg
+
+    #######################################################################
+    # helpers for pickle serialization
+    #######################################################################
+    def __getstate__(self) -> dict:
+        from .node import _serialise_port  # module-level function
+
+        input_aliases = {
+            alias: (port.node.label, port.label)
+            for alias, port in self._input_registry._aliases.items()
+            if port.node is not None
+        }
+        output_aliases = {
+            alias: (port.node.label, port.label)
+            for alias, port in self._output_registry._aliases.items()
+            if port.node is not None
+        }
+
+        return {
+            "type": "core.groups.WorkflowGroup",
+            "label": self.label,
+            "parent": (
+                self.parent
+                if isinstance(self.parent, str)
+                else getattr(self.parent, "label", None) if self.parent else None
+            ),
+            "expanded": getattr(self, "expanded", False),
+            "input_ports": {
+                name: _serialise_port(port) for name, port in self.inputs.ports.items()
+            },
+            "output_ports": {
+                name: _serialise_port(port) for name, port in self.outputs.ports.items()
+            },
+            "input_boundaries": {
+                gport: bp.to_dict() for gport, bp in self._input_boundaries.items()
+            },
+            "output_boundaries": {
+                gport: bp.to_dict() for gport, bp in self._output_boundaries.items()
+            },
+            "exposed_input_map": {
+                k: list(v) for k, v in self._exposed_input_map.items()
+            },
+            "exposed_output_map": {
+                k: list(v) for k, v in self._exposed_output_map.items()
+            },
+            "input_aliases": input_aliases,
+            "output_aliases": output_aliases,
+            "subgraph": self.subgraph.__getstate__(),
+        }
+
+    def __setstate__(self, state: dict) -> None:
+        from .graph import Graph as _Graph, BoundaryPort
+        from .node import _restore_port_from_dict  # module-level function
+
+        subgraph = _Graph()
+        subgraph.__setstate__(state["subgraph"])
+
+        node_map = dict(subgraph.nodes)
+        WorkflowGroup.__init__(
+            self,
+            name=state["label"],
+            graph=subgraph,
+            node_map=node_map,
+        )
+
+        self.parent = state.get("parent")
+        self.expanded = state.get("expanded", False)
+
+        self._input_boundaries = {
+            gport: BoundaryPort.from_dict(d)
+            for gport, d in state.get("input_boundaries", {}).items()
+        }
+        self._output_boundaries = {
+            gport: BoundaryPort.from_dict(d)
+            for gport, d in state.get("output_boundaries", {}).items()
+        }
+        self._exposed_input_map = {
+            k: tuple(v) for k, v in state.get("exposed_input_map", {}).items()
+        }
+        self._exposed_output_map = {
+            k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
+        }
+
+        for port_name, pdata in state.get("input_ports", {}).items():
+            _restore_port_from_dict(self.inputs, port_name, pdata)
+
+        for port_name, pdata in state.get("output_ports", {}).items():
+            _restore_port_from_dict(self.outputs, port_name, pdata)
+
+        # Rebind registry aliases to reconstructed child ports
+        for alias, (node_lbl, port_lbl) in state.get("input_aliases", {}).items():
+            child_node = subgraph.nodes.get(node_lbl)
+            if child_node is not None:
+                child_port = child_node.inputs.ports.get(port_lbl)
+                if child_port is not None:
+                    self._input_registry._aliases[alias] = child_port
+
+        for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
+            child_node = subgraph.nodes.get(node_lbl)
+            if child_node is not None:
+                child_port = child_node.outputs.ports.get(port_lbl)
+                if child_port is not None:
+                    self._output_registry._aliases[alias] = child_port
+
+    def __reduce__(self):
+        return (_reconstruct_workflow_group, (), self.__getstate__())
 
 
 # =========================================================================== #

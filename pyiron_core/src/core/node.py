@@ -408,6 +408,11 @@ class Node:
         self.label = state.get("label", "")
         self.parent = None
         self.expanded = state.get("expanded", False)
+        # Guard: inputs may not exist if __init__ was bypassed via __new__
+        if not hasattr(self, "inputs"):
+            self.inputs = PortCollection(self)
+            self.outputs = PortCollection(self)
+            self._graph = None
         for inp_name, inp_data in state.get("inputs", {}).items():
             if inp_name in self.inputs:
                 self.inputs[inp_name].value = inp_data["value"]
@@ -418,6 +423,76 @@ class Node:
 # ---------------------------------------------------------------------------
 # GroupNode
 # ---------------------------------------------------------------------------
+
+
+def _reconstruct_group_node() -> "GroupNode":
+    """Pickle reconstruction helper for GroupNode — returns uninitialised shell."""
+    return object.__new__(GroupNode)
+
+
+def _serialise_port(port) -> dict:
+    """
+    Convert a Port to a JSON/pickle-safe dict.
+
+    Always includes 'value' and 'default' keys even when None so that
+    _restore_port_from_dict can distinguish 'explicitly set to None'
+    from 'key absent'.
+    """
+    type_hint = port.type
+    if type_hint is not None and not isinstance(type_hint, str):
+        try:
+            type_hint = f"{type_hint.__module__}.{type_hint.__qualname__}"
+        except AttributeError:
+            type_hint = str(type_hint)
+    value = port._value
+    if not isinstance(value, (str, int, float, bool, type(None))):
+        value = None
+    default = port.default
+    if not isinstance(default, (str, int, float, bool, type(None))):
+        default = None
+    return {
+        "type": type_hint,
+        "value": value,  # always present, may be None
+        "default": default,  # always present, may be None
+        "has_explicit_default": port._has_explicit_default,
+        "ready": port.ready,
+    }
+
+
+def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
+    import importlib as _importlib
+
+    type_hint = pdata.get("type")
+    if isinstance(type_hint, str):
+        try:
+            module_path, _, cls_name = type_hint.rpartition(".")
+            if module_path:
+                mod = _importlib.import_module(module_path)
+                type_hint = getattr(mod, cls_name, type_hint)
+        except Exception:
+            pass
+
+    if port_name not in collection.ports:
+        # Add port WITHOUT value — Port.__init__ loses None
+        collection.add(
+            port_name,
+            port_type=type_hint,
+            default=pdata.get("default"),
+            has_explicit_default=pdata.get("has_explicit_default", False),
+            # value intentionally omitted
+        )
+
+    p = collection.ports[port_name]
+
+    # Set all fields directly — bypasses Port.__init__ None-fallback
+    if "value" in pdata:
+        p._value = pdata["value"]  # None preserved
+    if "default" in pdata:
+        p.default = pdata["default"]
+    p.ready = pdata.get("ready", False)
+    p._has_explicit_default = pdata.get("has_explicit_default", False)
+    if type_hint is not None:
+        p.type = type_hint
 
 
 class GroupNode(Node):
@@ -524,6 +599,83 @@ class GroupNode(Node):
         if child_port:
             group_port._value = child_port._value
             group_port.ready = child_port.ready
+
+    # ------------------------------------------------------------------ #
+    #  Pickle support                                                      #
+    # ------------------------------------------------------------------ #
+
+    def __getstate__(self) -> dict:
+        return {
+            "type": "core.node.GroupNode",
+            "label": self.label,
+            "parent": (
+                self.parent
+                if isinstance(self.parent, str)
+                else getattr(self.parent, "label", None) if self.parent else None
+            ),
+            "expanded": getattr(self, "expanded", False),
+            "input_ports": {
+                name: _serialise_port(port) for name, port in self.inputs.ports.items()
+            },
+            "output_ports": {
+                name: _serialise_port(port) for name, port in self.outputs.ports.items()
+            },
+            "input_boundaries": {
+                gport: bp.to_dict()
+                for gport, bp in getattr(self, "_input_boundaries", {}).items()
+            },
+            "output_boundaries": {
+                gport: bp.to_dict()
+                for gport, bp in getattr(self, "_output_boundaries", {}).items()
+            },
+            "exposed_input_map": {
+                k: list(v) for k, v in getattr(self, "_exposed_input_map", {}).items()
+            },
+            "exposed_output_map": {
+                k: list(v) for k, v in getattr(self, "_exposed_output_map", {}).items()
+            },
+            "subgraph": self.subgraph.__getstate__(),
+        }
+
+    def __setstate__(self, state: dict) -> None:
+        from .graph import Graph as _Graph, BoundaryPort
+
+        # Reconstruct internal subgraph
+        subgraph = _Graph()
+        subgraph.__setstate__(state["subgraph"])
+
+        # Call __init__ explicitly — this is the critical step that sets
+        # self.subgraph, self.inputs, self.outputs
+        GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
+
+        self.parent = state.get("parent")
+        self.expanded = state.get("expanded", False)
+
+        # Restore boundary metadata
+        self._input_boundaries = {
+            gport: BoundaryPort.from_dict(d)
+            for gport, d in state.get("input_boundaries", {}).items()
+        }
+        self._output_boundaries = {
+            gport: BoundaryPort.from_dict(d)
+            for gport, d in state.get("output_boundaries", {}).items()
+        }
+        self._exposed_input_map = {
+            k: tuple(v) for k, v in state.get("exposed_input_map", {}).items()
+        }
+        self._exposed_output_map = {
+            k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
+        }
+
+        # Restore ports using the None-safe helper
+        for port_name, pdata in state.get("input_ports", {}).items():
+            _restore_port_from_dict(self.inputs, port_name, pdata)
+
+        for port_name, pdata in state.get("output_ports", {}).items():
+            _restore_port_from_dict(self.outputs, port_name, pdata)
+
+    def __reduce__(self):
+        return (_reconstruct_group_node, (), self.__getstate__())
 
 
 # ---------------------------------------------------------------------------
@@ -741,7 +893,9 @@ def as_function_node(output_label=None):
             except (OSError, TypeError, SyntaxError):
                 pass
 
-        final_output: list[str] | str = inferred if inferred is not None else output_label
+        final_output: list[str] | str = (
+            inferred if inferred is not None else output_label
+        )
         if final_output is None:
             raise ValueError(
                 "Could not infer output labels — specify output_label explicitly."
@@ -750,7 +904,6 @@ def as_function_node(output_label=None):
             final_output: list[str] | str = (
                 inferred if inferred is not None else output_label
             )
-
 
         class FunctionNodeClass(FunctionNode):
             def __init__(self, *pos_args, label: str | None = None, **kwargs):

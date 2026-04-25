@@ -45,7 +45,8 @@ def _resolve_type(type_spec: Any) -> Any:
     ``Optional[Literal['a', 'b']]``, ``List[int]``, ``Union[str, None]``.
 
     If the string cannot be resolved the original string is returned so that
-    callers can decide to skip strict type validation for unknown external types.
+    callers can decide to skip strict type validation for unknown external
+    types.
 
     Parameters
     ----------
@@ -102,24 +103,12 @@ def _type_check(value: Any, typ: Any) -> bool:
     if isinstance(typ, str):
         resolved = _resolve_type(typ)
         if isinstance(resolved, str):
-            # Unresolvable external type → skip validation
             return True
         typ = resolved
 
     # ── Unwrap Node dataclass wrappers ────────────────────────────────────
-    #
-    # Do NOT import Node from .nodes here — that creates a circular import
-    # (ports ← nodes ← ports).  Instead inspect the attribute directly;
-    # any class produced by as_out_dataclass_node or as_inp_dataclass_node
-    # carries _original_dataclass regardless of its MRO.
-    #
-    #   Before fix:  isinstance(typ, type) and issubclass(typ, Node)
-    #                ↑ requires importing Node → circular
-    #
-    #   After fix:   hasattr check only — no import needed
-    #
     if isinstance(typ, type) and hasattr(typ, "_original_dataclass"):
-        typ = typ._original_dataclass  # e.g. ExtendedData
+        typ = typ._original_dataclass
 
     origin = get_origin(typ)
     args = get_args(typ)
@@ -168,7 +157,8 @@ class Port:
     Ports carry a *value*, an optional *default*, a *type* annotation used
     for validation, a *ready* flag that indicates whether the port has
     received a value from an edge or execution result, and a *connected*
-    flag managed by the :class:`~graph.Graph` when edges are added or removed.
+    flag managed by the :class:`~graph.Graph` when edges are added or
+    removed.
 
     Parameters
     ----------
@@ -181,7 +171,22 @@ class Port:
     default:
         Fallback value used when the port has not been supplied a value.
     value:
-        Initial value; if ``None`` the *default* is used.
+        Initial value.  When ``None`` the *default* is used as the stored
+        ``_value``.  Pass an explicit non-``None`` value to override the
+        default.
+
+        .. note::
+            To store an explicit ``None`` as the port value — rather than
+            falling back to the default — set ``_value`` directly after
+            construction::
+
+                port = Port("x", node, float, default=0.0)
+                port._value = None
+                port.ready  = True
+
+            This is what :meth:`PortCollection.add_with_value` and
+            :meth:`_bind_input_alias` do internally.
+
     has_explicit_default:
         ``True`` when the wrapped function declared a default (including
         ``None``), allowing the executor to distinguish "no default" from
@@ -203,6 +208,9 @@ class Port:
         self.node = node
         self.type = port_type
         self.default = default
+        # None for value means "not provided — use default".
+        # To store an explicit None, set port._value = None directly after
+        # construction (see PortCollection.add_with_value).
         self._value: Any = value if value is not None else default
         self.ready: bool = False
         self._connected: bool = False
@@ -221,7 +229,6 @@ class Port:
     def value(self, new_value: Any) -> None:
         """Validate and store *new_value*, then set :attr:`ready`."""
         new_value = self._coerce(new_value)
-        # Soft type check — log but don't raise (legacy behaviour)
         _type_check(new_value, self.type)
         self._value = new_value
         self.ready = True
@@ -240,11 +247,7 @@ class Port:
         self.value = value
 
     def reset(self) -> "Port":
-        """Reset to default and clear the *ready* flag.
-
-        The *ready* flag tracks whether the port has received a value from
-        an edge or execution — not whether a default exists.
-        """
+        """Reset to default and clear the *ready* flag."""
         self._value = self.default
         self.ready = False
         return self
@@ -277,29 +280,31 @@ class Port:
         if isinstance(v, dict):
             if "__import_path__" in v and "__getstate__" in v:
                 import_path = v["__import_path__"]
-                full_name   = f"{import_path['module']}.{import_path['qualname']}"
-                Cls         = locate(full_name)
+                full_name = f"{import_path['module']}.{import_path['qualname']}"
+                Cls = locate(full_name)
+                state = v["__getstate__"]
 
                 if Cls is not None:
-                    state = v["__getstate__"]
 
-                    # ── pandas DataFrame ──────────────────────────────────────
-                    # pd.DataFrame.__setstate__ expects the internal pandas state
-                    # dict (_mgr, _typ, etc.) produced by pd.DataFrame.__getstate__.
-                    # We must NOT fall through to pd.DataFrame(state) which would
-                    # interpret the state dict as data and produce a garbled result.
+                    # ── pandas DataFrame ──────────────────────────────────
+                    # pd.DataFrame.__setstate__ expects the internal pandas
+                    # state dict (_mgr, _typ, etc.) produced by __getstate__.
+                    # Falling through to pd.DataFrame(state) would interpret
+                    # the storage envelope as row data → garbled output.
                     try:
-                        import pandas as pd
-                        if issubclass(Cls, pd.DataFrame):
-                            obj = pd.DataFrame.__new__(pd.DataFrame)
-                            pd.DataFrame.__setstate__(obj, state)
+                        import pandas as _pd
+
+                        if issubclass(Cls, _pd.DataFrame):
+                            obj = _pd.DataFrame.__new__(_pd.DataFrame)
+                            _pd.DataFrame.__setstate__(obj, state)
                             return obj
                     except Exception:
                         pass
 
-                    # ── Node / dataclass nodes ────────────────────────────────
+                    # ── Node / dataclass nodes ────────────────────────────
                     try:
                         from .node import Node as _Node
+
                         new_object = Cls.__new__(Cls)
                         if (
                             isinstance(new_object, _Node)
@@ -347,7 +352,8 @@ class Port:
             type_repr = str(self.type).replace("typing.", "")
         return (
             f"Port(label='{self.label}', type={type_repr}, "
-            f"value={self.value}, default={self.default}, ready={self.ready})"
+            f"value={self.value}, default={self.default}, "
+            f"ready={self.ready})"
         )
 
 
@@ -385,6 +391,13 @@ class PortCollection:
         has_explicit_default: bool = False,
     ) -> None:
         """Register a new port.
+
+        .. note::
+            Passing ``value=None`` is equivalent to not passing ``value``
+            at all — both cause the port to initialise ``_value`` from
+            *default*.  To store an explicit ``None`` as the port value,
+            use :meth:`add_with_value` or set ``port._value = None``
+            directly after calling ``add``.
 
         Parameters
         ----------
