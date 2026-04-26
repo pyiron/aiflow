@@ -1601,16 +1601,32 @@ class Graph:
             return list(result.values())[0]
         return tuple(result.values())
 
-    def run(self):
-        """Execute the full graph in topological order.
-
-        Before executing each :class:`GroupNode`, its exposed input
-        ports are synced to child ports via :meth:`_sync_exposed_inputs`.
-        After execution, child output values are synced back to the
-        group's exposed output ports via :meth:`_sync_exposed_outputs`.
+    def _is_node_reference_only(self, node: Node) -> bool:
         """
+        Return True if this node is only referenced via 'self' edges —
+        i.e. it is passed as a Node object to another node rather than
+        producing data that flows through output ports.
+
+        Such nodes are executed by their consumer (e.g. IterToDataFrame),
+        not by the top-level graph run loop.
+        """
+        # Check if ALL outgoing edges from this node use sourceHandle="self"
+        outgoing = [e for e in self.edges if e.source == node.label]
+        if not outgoing:
+            return False
+        return all(e.sourceHandle == "self" for e in outgoing)
+
+    def run(self):
         out = None
         for node in self.topological_sort():
+
+            # ── Skip nodes that are consumed by reference (via "self" edges) ──
+            # These nodes are executed by their consumer node (e.g. IterToDataFrame)
+            # not by the top-level run loop. Executing them here would fail because
+            # their inputs are set dynamically by the consumer at runtime.
+            if self._is_node_reference_only(node):
+                continue
+
             # Sync exposed inputs for GroupNodes before execution.
             if isinstance(node, GroupNode):
                 self._sync_exposed_inputs(node)
@@ -1645,21 +1661,13 @@ class Graph:
 
             # Readiness check.
             for port_label, port in node.inputs.ports.items():
-
-                # Ready: has a value from assignment, edge propagation, or __call__
                 if port.ready:
                     continue
-
-                # Node-typed ports carry a node reference, not a data value
                 expected_type = getattr(port, "type", None)
                 if isinstance(expected_type, type) and issubclass(expected_type, Node):
                     continue
-
-                # Port has an explicitly declared default (including None)
                 if port._has_explicit_default:
                     continue
-
-                # All other unready ports are genuinely missing → error
                 raise ValueError(
                     f"Node '{node.label}' has unready input port '{port_label}'"
                 )
@@ -1750,20 +1758,35 @@ class Graph:
     # ------------------------------------------------------------------
 
     def pull_node(self, node_name: str) -> dict:
-        """Execute only the necessary dependencies to compute *node_name*."""
         if node_name not in self.nodes:
             raise ValueError(f"Node '{node_name}' not found")
         deps = self._get_dependency_subgraph(node_name)
+
+        # Include nodes referenced via "self" edges
+        self_refs: set[str] = set()
+        all_nodes = deps | {node_name}
+        for edge in self.edges:
+            if (
+                edge.sourceHandle == "self"
+                and edge.target in all_nodes
+                and edge.source in self.nodes
+            ):
+                self_refs.add(edge.source)
+
         sub = Graph()
         for n in deps:
             node = self.nodes[n]
-            # Use the original node object directly for WorkflowGroup
-            # (avoids Node.copy() which uses __new__ and skips __init__)
             sub.nodes[n] = node
             node._graph = sub
+        for n in self_refs:
+            if n not in sub.nodes:
+                node = self.nodes[n]
+                sub.nodes[n] = node
+                node._graph = sub
+
         added_edges: set[tuple] = set()
         for edge in self.edges:
-            if edge.source in deps and edge.target in deps:
+            if edge.source in sub.nodes and edge.target in sub.nodes:
                 key = (
                     edge.source,
                     edge.sourceHandle,
@@ -1773,7 +1796,9 @@ class Graph:
                 if key not in added_edges:
                     sub.edges.append(edge)
                     added_edges.add(key)
-        sub.run()
+
+        sub.run()  # sub.run() now skips "self"-only nodes automatically
+
         target = sub.nodes[node_name]
         return {
             p.label: p.value for p in target.outputs.ports.values() if p.label != "self"
