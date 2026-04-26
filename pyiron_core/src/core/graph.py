@@ -1950,139 +1950,74 @@ class Graph:
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
+        # Track how each GroupNode/WorkflowGroup was restored:
+        #   new_format — "subgraph" key present; subgraph fully built by
+        #                __setstate__; children already in temp_nodes.
+        #   old_format — no "subgraph" key; children saved flat with "parent"
+        #                field; Pass 2 must populate the subgraph.
+        self_restored_new_format: set[str] = set()
+        self_restored_old_format: set[str] = set()
+
         # ----------------------------------------------------------
         # Pass 1: instantiate all nodes
         # ----------------------------------------------------------
         temp_nodes: dict[str, Node] = {}
+
         for label, nstate in state["nodes"].items():
-            node_type = nstate["type"]
-            if node_type.endswith("GroupNode") or node_type.endswith("WorkflowGroup"):
-                node = GroupNode(label, Graph())
+            node_type = nstate.get("type", "")
 
-                # Restore boundary metadata
-                node._input_boundaries = {
-                    gport: BoundaryPort.from_dict(d)
-                    for gport, d in nstate.get("input_boundaries", {}).items()
-                }
-                node._output_boundaries = {
-                    gport: BoundaryPort.from_dict(d)
-                    for gport, d in nstate.get("output_boundaries", {}).items()
-                }
-                node._exposed_input_map = {
-                    gport: tuple(tup)
-                    for gport, tup in nstate.get("exposed_input_map", {}).items()
-                }
-                node._exposed_output_map = {
-                    gport: tuple(tup)
-                    for gport, tup in nstate.get("exposed_output_map", {}).items()
-                }
+            # ── WorkflowGroup ──────────────────────────────────────────────
+            if node_type.endswith("WorkflowGroup"):
+                from .groups import WorkflowGroup as _WG
+                node = object.__new__(_WG)
+                node.__setstate__(nstate)
+                node._parent_label = nstate.get("parent")
+                node._graph        = self
+                temp_nodes[label]  = node
 
-                # Bug 2 fix: restore the GroupNode's own port objects with
-                # their type hints, defaults, and values.
-                # GroupNode.__init__ creates empty PortCollections; we must
-                # rebuild them from the saved port metadata here.
-                # Input ports
-                for port_name, pdata in nstate.get("group_input_ports", {}).items():
-                    type_hint = pdata.get("type")
-                    if isinstance(type_hint, str):
-                        # Attempt to resolve the saved type string back to a
-                        # real type; fall back to the string if import fails.
-                        try:
-                            module_path, _, cls_name = type_hint.rpartition(".")
-                            if module_path:
-                                import importlib
+                if "subgraph" in nstate:
+                    # New format — subgraph fully built; register children
+                    # in temp_nodes so Pass 5 edge routing can find them.
+                    self_restored_new_format.add(label)
+                    for child_label, child_node in node.subgraph.nodes.items():
+                        child_node._parent_label = label
+                        temp_nodes[child_label]  = child_node
+                else:
+                    # Old format — subgraph empty shell; Pass 2 populates it.
+                    self_restored_old_format.add(label)
 
-                                mod = importlib.import_module(module_path)
-                                type_hint = getattr(mod, cls_name, type_hint)
-                            else:
-                                # Built-in types (e.g. "int", "float")
-                                type_hint = (
-                                    __builtins__.get(type_hint, type_hint)
-                                    if isinstance(__builtins__, dict)
-                                    else getattr(__builtins__, type_hint, type_hint)
-                                )
-                        except Exception:
-                            pass  # keep as string — Port accepts strings
-                    default = pdata.get("default")
-                    value = pdata.get("value")
-                    has_explicit_default = pdata.get(
-                        "has_explicit_default", default is not None
-                    )
-                    if port_name in node.inputs.ports:
-                        # Port already exists (e.g. created by GroupNode.__init__)
-                        p = node.inputs.ports[port_name]
-                        if type_hint is not None:
-                            p.type = type_hint
-                        if has_explicit_default:
-                            p.default = default
-                            p._has_explicit_default = True
-                        if value is not None:
-                            p._value = value
-                        p.ready = pdata.get("ready", False)
-                    else:
-                        node.inputs.add(
-                            port_name,
-                            port_type=type_hint,
-                            default=default,
-                            value=value,
-                            has_explicit_default=has_explicit_default,
-                        )
-                        node.inputs.ports[port_name].ready = pdata.get("ready", False)
+            # ── GroupNode ──────────────────────────────────────────────────
+            elif node_type.endswith("GroupNode"):
+                node = object.__new__(GroupNode)
+                node.__setstate__(nstate)
+                node._parent_label = nstate.get("parent")
+                node._graph        = self
+                temp_nodes[label]  = node
 
-                # Output ports
-                for port_name, pdata in nstate.get("group_output_ports", {}).items():
-                    type_hint = pdata.get("type")
-                    if isinstance(type_hint, str):
-                        try:
-                            module_path, _, cls_name = type_hint.rpartition(".")
-                            if module_path:
-                                import importlib
+                if "subgraph" in nstate:
+                    self_restored_new_format.add(label)
+                    for child_label, child_node in node.subgraph.nodes.items():
+                        child_node._parent_label = label
+                        temp_nodes[child_label]  = child_node
+                else:
+                    self_restored_old_format.add(label)
 
-                                mod = importlib.import_module(module_path)
-                                type_hint = getattr(mod, cls_name, type_hint)
-                            else:
-                                type_hint = (
-                                    __builtins__.get(type_hint, type_hint)
-                                    if isinstance(__builtins__, dict)
-                                    else getattr(__builtins__, type_hint, type_hint)
-                                )
-                        except Exception:
-                            pass
-                    default = pdata.get("default")
-                    value = pdata.get("value")
-                    has_explicit_default = pdata.get(
-                        "has_explicit_default", default is not None
-                    )
-                    if port_name in node.outputs.ports:
-                        p = node.outputs.ports[port_name]
-                        if type_hint is not None:
-                            p.type = type_hint
-                        if has_explicit_default:
-                            p.default = default
-                            p._has_explicit_default = True
-                        if value is not None:
-                            p._value = value
-                        p.ready = pdata.get("ready", False)
-                    else:
-                        node.outputs.add(
-                            port_name,
-                            port_type=type_hint,
-                            default=default,
-                            value=value,
-                            has_explicit_default=has_explicit_default,
-                        )
-                        node.outputs.ports[port_name].ready = pdata.get("ready", False)
-
-            elif nstate["type"].endswith(".Node"):
-                # Bug 3 fix: use the saved label directly.
+            # ── Plain Node ─────────────────────────────────────────────────
+            elif node_type.endswith(".Node"):
                 node = Node(label)
+                for inp_name, inp_data in nstate.get("inputs", {}).items():
+                    if inp_name in node.inputs:
+                        node.inputs[inp_name].value = inp_data["value"]
+                    else:
+                        node.inputs.add(inp_name, None, None, inp_data["value"])
+                if "state"    in nstate: node.state    = nstate["state"]
+                if "expanded" in nstate: node.expanded = nstate["expanded"]
+                node._parent_label = nstate.get("parent")
+                node._graph        = self
+                temp_nodes[label]  = node
+
+            # ── FunctionNode / other importable node ───────────────────────
             else:
-                # Bug 3 fix: instantiate via get_node_from_path but
-                # immediately overwrite the label with the saved one —
-                # and crucially do NOT pass the node through add_node,
-                # which could rename it if a label collision is detected.
-                # We insert directly into temp_nodes (and later into
-                # self.nodes / subgraph.nodes) by the saved label.
                 try:
                     node = get_node_from_path(nstate["type"], graph=self)
                     if node is None:
@@ -2092,71 +2027,89 @@ class Graph:
                         )
                 except Exception:
                     node = Node(label)
-                # Restore the saved label.  get_node_from_path sets
-                # node.label = class name; we need the graph-unique label.
+
+                # Restore the saved label (get_node_from_path uses class name)
                 node.label = nstate["label"]
 
-            # Restore scalar input values saved at serialisation time.
-            # (These are non-connected ports whose values were preserved.)
-            for inp_name, inp_data in nstate.get("inputs", {}).items():
-                if inp_name in node.inputs:
-                    node.inputs[inp_name].value = inp_data["value"]
-                else:
-                    node.inputs.add(inp_name, None, None, inp_data["value"])
+                for inp_name, inp_data in nstate.get("inputs", {}).items():
+                    if inp_name in node.inputs:
+                        node.inputs[inp_name].value = inp_data["value"]
+                    else:
+                        node.inputs.add(inp_name, None, None, inp_data["value"])
 
-            if "state" in nstate:
-                node.state = nstate["state"]
-            if "expanded" in nstate:
-                node.expanded = nstate["expanded"]
+                if "state"    in nstate: node.state    = nstate["state"]
+                if "expanded" in nstate: node.expanded = nstate["expanded"]
 
-            # Stash the parent label for Pass 2; use a private attribute
-            # that is cleaned up at the end of Pass 2.
-            node._parent_label = nstate.get("parent")
-            node._graph = self
-            temp_nodes[label] = node
+                node._parent_label = nstate.get("parent")
+                node._graph        = self
+                temp_nodes[label]  = node
 
         # ----------------------------------------------------------
         # Pass 2: establish parent relationships / build subgraphs
+        #
+        # New-format GroupNodes/WorkflowGroups: subgraph already built;
+        # only clean up _parent_label on their children.
+        # Old-format GroupNodes/WorkflowGroups: subgraph empty; insert
+        # children whose _parent_label matches.
+        # Plain nodes: wire into parent subgraph as before.
         # ----------------------------------------------------------
+
+        # Children of new-format nodes are already placed — skip them
+        # in the parent-wiring loop to avoid double-insertion.
+        already_placed: set[str] = set()
+        for grp_label in self_restored_new_format:
+            grp_node = temp_nodes.get(grp_label)
+            if grp_node is not None and isinstance(grp_node, GroupNode):
+                for child_label in grp_node.subgraph.nodes:
+                    already_placed.add(child_label)
+
         for label, node in temp_nodes.items():
+            if label in already_placed:
+                # Already inside a subgraph — just remove the temporary attr.
+                if hasattr(node, "_parent_label"):
+                    del node._parent_label
+                continue
+
             parent_label = getattr(node, "_parent_label", None)
+
             if parent_label and parent_label in temp_nodes:
                 parent_node = temp_nodes[parent_label]
                 if isinstance(parent_node, GroupNode):
-                    node.parent = parent_label  # always a string
-                    # Insert directly — bypassing add_node to prevent
-                    # label-collision renaming (Bug 3).
-                    parent_node.subgraph.nodes[label] = node
+                    node.parent = parent_label
+                    # For old-format groups the child is not yet in the
+                    # subgraph; insert it.  For new-format groups the child
+                    # IS already there (covered by already_placed above), so
+                    # this branch is only reached for old-format children.
+                    if label not in parent_node.subgraph.nodes:
+                        parent_node.subgraph.nodes[label] = node
                     node._graph = parent_node.subgraph
                 else:
                     node.parent = parent_label
             else:
                 node.parent = None
+
             if hasattr(node, "_parent_label"):
                 del node._parent_label
 
         # ----------------------------------------------------------
-        # Pass 3: populate top-level nodes dict (parentless only)
+        # Pass 3: populate top-level nodes dict
+        # Only nodes that have no parent belong at the top level.
+        # Children (already_placed or placed by Pass 2) are excluded.
         # ----------------------------------------------------------
-        # Bug 1 fix: only nodes whose parent is None (i.e. not children of
-        # any GroupNode) belong in self.nodes.  Children were already
-        # inserted into their parent's subgraph.nodes in Pass 2.
-        # We check the node's parent attribute directly; after Pass 2 any
-        # child has node.parent = "<group_label>" (a non-None string).
         for label, node in temp_nodes.items():
+            if label in already_placed:
+                continue
             if node.parent is None:
-                # Insert directly to avoid add_node's label-collision
-                # renaming, which would corrupt the saved label (Bug 3).
                 self.nodes[label] = node
-                node._graph = self
+                node._graph       = self
 
         # ----------------------------------------------------------
         # Pass 4: ensure all ports referenced by edges exist
         # ----------------------------------------------------------
         for edge_dict in state.get("edges", []):
-            src_label = edge_dict["source"]
+            src_label  = edge_dict["source"]
             src_handle = edge_dict["sourceHandle"]
-            tgt_label = edge_dict["target"]
+            tgt_label  = edge_dict["target"]
             tgt_handle = edge_dict["targetHandle"]
 
             src_node = temp_nodes.get(src_label)
@@ -2173,6 +2126,7 @@ class Graph:
         # Pass 5: route edges to the correct graph level
         # ----------------------------------------------------------
         def _child_to_group(node_label: str) -> str | None:
+            """Return the parent group label if node lives in a subgraph."""
             n = temp_nodes.get(node_label)
             if n is None:
                 return None
@@ -2180,8 +2134,8 @@ class Graph:
             return p if isinstance(p, str) else None
 
         for edge_dict in state.get("edges", []):
-            src = edge_dict["source"]
-            tgt = edge_dict["target"]
+            src        = edge_dict["source"]
+            tgt        = edge_dict["target"]
             src_handle = edge_dict.get("sourceHandle", "")
             tgt_handle = edge_dict.get("targetHandle", "")
 
@@ -2196,13 +2150,11 @@ class Graph:
             )
 
             if src_group is not None and src_group == tgt_group:
-                # Internal edge — both endpoints are children of the same
-                # GroupNode → route to the subgraph.
+                # Internal edge — both endpoints are children of the same group.
                 group_node = temp_nodes[src_group]
                 group_node.subgraph.edges.append(edge)
             else:
-                # Top-level edge (crosses the group boundary or has no
-                # group involvement at all).
+                # Top-level edge (crosses a group boundary or has no group).
                 self.edges.append(edge)
 
         # ----------------------------------------------------------
@@ -2214,16 +2166,17 @@ class Graph:
                 tgt_node = temp_nodes.get(edge.target)
                 if src_node and tgt_node:
                     tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
+                    if tgt_port is None:
+                        continue
                     if edge.sourceHandle == "self":
-                        if tgt_port:
-                            tgt_port._value = src_node
-                            tgt_port.ready = True
-                            tgt_port._connected = True
+                        tgt_port._value     = src_node
+                        tgt_port.ready      = True
+                        tgt_port._connected = True
                     else:
                         src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:
-                            tgt_port._value = src_port
-                            tgt_port.ready = True
+                            tgt_port._value     = src_port
+                            tgt_port.ready      = True
                             tgt_port._connected = True
             for node in graph.nodes.values():
                 if isinstance(node, GroupNode):

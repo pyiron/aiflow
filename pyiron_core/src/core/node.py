@@ -640,18 +640,19 @@ class GroupNode(Node):
     def __setstate__(self, state: dict) -> None:
         from .graph import Graph as _Graph, BoundaryPort
 
-        # Reconstruct internal subgraph
-        subgraph = _Graph()
-        subgraph.__setstate__(state["subgraph"])
+        has_new_format = "subgraph" in state
 
-        # Call __init__ explicitly — this is the critical step that sets
-        # self.subgraph, self.inputs, self.outputs
+        if has_new_format:
+            subgraph = _Graph()
+            subgraph.__setstate__(state["subgraph"])
+        else:
+            subgraph = _Graph()
+
         GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
 
         self.parent = state.get("parent")
         self.expanded = state.get("expanded", False)
 
-        # Restore boundary metadata
         self._input_boundaries = {
             gport: BoundaryPort.from_dict(d)
             for gport, d in state.get("input_boundaries", {}).items()
@@ -667,11 +668,13 @@ class GroupNode(Node):
             k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
         }
 
-        # Restore ports using the None-safe helper
-        for port_name, pdata in state.get("input_ports", {}).items():
+        input_ports_key = "input_ports" if has_new_format else "group_input_ports"
+        output_ports_key = "output_ports" if has_new_format else "group_output_ports"
+
+        for port_name, pdata in state.get(input_ports_key, {}).items():
             _restore_port_from_dict(self.inputs, port_name, pdata)
 
-        for port_name, pdata in state.get("output_ports", {}).items():
+        for port_name, pdata in state.get(output_ports_key, {}).items():
             _restore_port_from_dict(self.outputs, port_name, pdata)
 
     def __reduce__(self):

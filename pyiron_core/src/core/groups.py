@@ -785,12 +785,27 @@ class WorkflowGroup(GroupNode):
 
     def __setstate__(self, state: dict) -> None:
         from .graph import Graph as _Graph, BoundaryPort
-        from .node import _restore_port_from_dict  # module-level function
+        from .node import _restore_port_from_dict
 
-        subgraph = _Graph()
-        subgraph.__setstate__(state["subgraph"])
+        # ── Detect save format ─────────────────────────────────────────────
+        # New format: has "subgraph" key (saved by WorkflowGroup.__getstate__)
+        # Old format: no "subgraph" key (saved by Graph.__getstate__ which
+        #             stores children flat with "parent" field; subgraph is
+        #             reconstructed by Graph.__setstate__ Pass 2)
+        has_new_format = "subgraph" in state
 
-        node_map = dict(subgraph.nodes)
+        if has_new_format:
+            # ── New format: reconstruct subgraph from nested state ─────────
+            subgraph = _Graph()
+            subgraph.__setstate__(state["subgraph"])
+            node_map = dict(subgraph.nodes)
+        else:
+            # ── Old format: subgraph is empty; Graph.__setstate__ Pass 2
+            #    will populate it by inserting children whose parent == label.
+            subgraph = _Graph()
+            node_map  = {}
+
+        # Call __init__ — sets self.subgraph, self.inputs, self.outputs, etc.
         WorkflowGroup.__init__(
             self,
             name=state["label"],
@@ -798,9 +813,10 @@ class WorkflowGroup(GroupNode):
             node_map=node_map,
         )
 
-        self.parent = state.get("parent")
+        self.parent   = state.get("parent")
         self.expanded = state.get("expanded", False)
 
+        # ── Boundary metadata ──────────────────────────────────────────────
         self._input_boundaries = {
             gport: BoundaryPort.from_dict(d)
             for gport, d in state.get("input_boundaries", {}).items()
@@ -810,32 +826,46 @@ class WorkflowGroup(GroupNode):
             for gport, d in state.get("output_boundaries", {}).items()
         }
         self._exposed_input_map = {
-            k: tuple(v) for k, v in state.get("exposed_input_map", {}).items()
+            k: tuple(v)
+            for k, v in state.get("exposed_input_map", {}).items()
         }
         self._exposed_output_map = {
-            k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
+            k: tuple(v)
+            for k, v in state.get("exposed_output_map", {}).items()
         }
 
-        for port_name, pdata in state.get("input_ports", {}).items():
+        # ── Port restoration ───────────────────────────────────────────────
+        # New format uses "input_ports"/"output_ports"
+        # Old format uses "group_input_ports"/"group_output_ports"
+        input_ports_key  = "input_ports"  if has_new_format else "group_input_ports"
+        output_ports_key = "output_ports" if has_new_format else "group_output_ports"
+
+        for port_name, pdata in state.get(input_ports_key, {}).items():
             _restore_port_from_dict(self.inputs, port_name, pdata)
 
-        for port_name, pdata in state.get("output_ports", {}).items():
+        for port_name, pdata in state.get(output_ports_key, {}).items():
             _restore_port_from_dict(self.outputs, port_name, pdata)
 
-        # Rebind registry aliases to reconstructed child ports
-        for alias, (node_lbl, port_lbl) in state.get("input_aliases", {}).items():
-            child_node = subgraph.nodes.get(node_lbl)
-            if child_node is not None:
-                child_port = child_node.inputs.ports.get(port_lbl)
-                if child_port is not None:
-                    self._input_registry._aliases[alias] = child_port
+        # ── Registry aliases ───────────────────────────────────────────────
+        # Only restorable in new format (old format has no alias serialisation)
+        if has_new_format:
+            for alias, (node_lbl, port_lbl) in state.get(
+                "input_aliases", {}
+            ).items():
+                child_node = subgraph.nodes.get(node_lbl)
+                if child_node is not None:
+                    child_port = child_node.inputs.ports.get(port_lbl)
+                    if child_port is not None:
+                        self._input_registry._aliases[alias] = child_port
 
-        for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
-            child_node = subgraph.nodes.get(node_lbl)
-            if child_node is not None:
-                child_port = child_node.outputs.ports.get(port_lbl)
-                if child_port is not None:
-                    self._output_registry._aliases[alias] = child_port
+            for alias, (node_lbl, port_lbl) in state.get(
+                "output_aliases", {}
+            ).items():
+                child_node = subgraph.nodes.get(node_lbl)
+                if child_node is not None:
+                    child_port = child_node.outputs.ports.get(port_lbl)
+                    if child_port is not None:
+                        self._output_registry._aliases[alias] = child_port
 
     def __reduce__(self):
         return (_reconstruct_workflow_group, (), self.__getstate__())
