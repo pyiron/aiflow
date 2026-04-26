@@ -1,6 +1,7 @@
 import hashlib
 import json
 import pathlib
+import warnings
 from collections.abc import Iterable
 from typing import Any
 
@@ -18,89 +19,301 @@ from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
 
-
-# The storage locations are defined in ``core.config`` via the ``paths``
-# dataclass.  Importing ``core.gui`` introduces many heavy GUI‑related
-# dependencies (IPython, ipywidgets, etc.) which may not be available in the
-# test environment.  Previously we attempted to import ``core.gui`` and fell
-# back to a hard‑coded default when the import failed.  This caused the
-# ``PYIRON_CORE_ROOT`` constant to be set to ``~/pyiron_data`` during the
-# fallback, ignoring the configuration that the test deliberately patches via
-# ``Path.home``.  As a result the test ``test_storage_directories_created``
-# observed a mismatch between the expected temporary directory and the actual
-# value from ``node_mod.PYIRON_CORE_ROOT``.
-
-# To make the behaviour deterministic and respect the configuration file we
-# import ``core.config`` directly – it is lightweight and always available.
-# ``core.config`` already ensures that the paths are initialised on import and
-# that the corresponding directories exist.  By using the ``paths`` object we
-# guarantee that the same values are used throughout the library, regardless of
-# whether the optional GUI layer is present.
-
 from core.config import paths as _cfg_paths
 
-# ``PYIRON_CORE_ROOT`` and ``DATA_STORAGE`` are ``pathlib.Path`` objects in the
-# ``paths`` dataclass, but the code later expects them to be ``pathlib.Path``
-# instances, so we keep the type unchanged.
 PYIRON_CORE_ROOT = _cfg_paths.PYIRON_CORE_ROOT
-DATA_STORAGE = _cfg_paths.DATA_STORAGE
+DATA_STORAGE     = _cfg_paths.DATA_STORAGE
 
-# Ensure that the storage directories exist (both when using the config and when falling back).
 pathlib.Path(PYIRON_CORE_ROOT).mkdir(parents=True, exist_ok=True)
 pathlib.Path(DATA_STORAGE).mkdir(parents=True, exist_ok=True)
 
+
+# ---------------------------------------------------------------------------
+# Storage warning helper
+# ---------------------------------------------------------------------------
+
+def _warn_skip_port(
+    node_label: str,
+    port_name:  str,
+    value:      Any,
+    stage:      str,
+    exc:        Exception,
+) -> None:
+    """
+    Emit a structured warning when a port value cannot be serialised or
+    pickled during storage.
+
+    Parameters
+    ----------
+    node_label : str
+        Label of the node that owns the port.
+    port_name : str
+        Name of the output port that failed.
+    value : Any
+        The value that could not be stored.
+    stage : str
+        ``"serialise"`` or ``"pickle"`` — which step failed.
+    exc : Exception
+        The exception that was raised.
+    """
+    value_type   = type(value).__qualname__
+    value_module = getattr(type(value), "__module__", "unknown")
+    exc_str      = str(exc)
+
+    # ── Detect the common h5io _UserObject case ───────────────────────
+    is_userobj = (
+        "_UserObject"                    in value_type
+        or "_recreate_base_user_object"  in exc_str
+        or "Can't get local object"      in exc_str
+    )
+
+    if is_userobj:
+        hint = (
+            "The value is an h5io '_UserObject' proxy — an object that "
+            "was loaded from an HDF5 file and wrapped in a non-picklable "
+            "local class.\n"
+            "  Fix: call .copy() or reconstruct the object before "
+            "passing it to a node with store=True, e.g.:\n"
+            "    atoms.copy()   # for ASE Atoms\n"
+            "    df.copy()      # for pandas DataFrame\n"
+            "    list(array)    # for numpy arrays"
+        )
+    else:
+        hint = (
+            f"The value type '{value_module}.{value_type}' is not "
+            "picklable.\n"
+            "  Common causes:\n"
+            "    - Local / lambda functions (defined inside another "
+            "function)\n"
+            "    - Objects loaded via h5io or similar lazy-loading "
+            "libraries\n"
+            "    - Open file handles or network connections\n"
+            "    - C-extension objects without __reduce__ support\n"
+            "  Fix: convert the output to a picklable type before "
+            "returning it from the node, or set store=False."
+        )
+
+    warnings.warn(
+        f"\nstore_node_outputs: skipping output port '{port_name}' of "
+        f"node '{node_label}' — {stage} step failed.\n"
+        f"  Value type : {value_module}.{value_type}\n"
+        f"  Error      : {type(exc).__name__}: {exc}\n"
+        f"  {hint}\n"
+        f"  A None placeholder has been written to the store so that "
+        f"other ports can still be restored.",
+        stacklevel=3,
+    )
+
+class StorageSkippedWarning(UserWarning):
+    """
+    Raised (as a warning) when a node output port cannot be stored.
+
+    Using a dedicated subclass allows callers (e.g. Node.run) to catch
+    storage warnings specifically without swallowing all UserWarnings.
+    """
+    pass    
+
+
+# ---------------------------------------------------------------------------
+# store_node_outputs
+# ---------------------------------------------------------------------------
 
 def store_node_outputs(
     node: Node,
     storage_path: str | pathlib.Path = DATA_STORAGE,
 ) -> str:
-    """
-    Store a node's outputs into an HDF5 file.
+    import pickle as _pickle
 
-    Args:
-        node (Node): The node whose outputs should be stored.
-
-    Returns:
-        str: The file path where the node's outputs are stored.
-
-    Raises:
-        ValueError: If any output of the node is NotData.
-    """
     node_hash = get_hash(node)
     if isinstance(storage_path, str):
         storage_path = pathlib.Path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
-
     storage_path.mkdir(parents=True, exist_ok=True)
 
-    with HDF5Storage(str(output_path), "w") as storage:
-        for k, v in node.outputs.items():
-            is_default_check = v.value == v.default
-            if isinstance(is_default_check, Iterable):
-                if hasattr(is_default_check, "all"):
-                    # special handling for pandas Dataframe needed
-                    is_default_check_all = is_default_check.all()
-                    if hasattr(is_default_check_all, "all"):
-                        # special handling for pandas DataFrame (returns Series!)
-                        is_default_check_all = is_default_check_all.all()
-                    if is_default_check_all:
-                        continue
-                elif all(is_default_check):
-                    continue
-            elif is_default_check:
-                continue
+    stored:  list[str] = []
+    skipped: list[str] = []
 
-            if v.value is NotData:
-                raise ValueError(f"Output '{k}' has no value.")
-            try:
-                storage[k] = pickle_dump(serialize_obj(v.value))
-            except Exception as e:
-                raise ValueError(
-                    f"Failed to store output '{k}' of node '{node.label}': {e}"
-                ) from e
+    # ── Serialise all ports in memory BEFORE touching the filesystem ───
+    # This ensures that either all ports are stored or no file is written.
+    serialised_ports: dict[str, Any] = {}
+
+    for k, v in node.outputs.items():
+
+        # ── Skip ports whose value equals the default ──────────────────
+        is_default_check = v.value == v.default
+        if isinstance(is_default_check, Iterable):
+            if hasattr(is_default_check, "all"):
+                is_default_check_all = is_default_check.all()
+                if hasattr(is_default_check_all, "all"):
+                    is_default_check_all = is_default_check_all.all()
+                if is_default_check_all:
+                    skipped.append(k)
+                    continue
+            elif all(is_default_check):
+                skipped.append(k)
+                continue
+        elif is_default_check:
+            skipped.append(k)
+            continue
+
+        # ── Reject NotData ─────────────────────────────────────────────
+        if v.value is NotData:
+            raise ValueError(
+                f"store_node_outputs: output port '{k}' of node "
+                f"'{node.label}' holds NotData — the node has not "
+                f"been executed yet."
+            )
+
+        value = v.value
+
+        # ── Attempt serialisation ──────────────────────────────────────
+        try:
+            serialised = serialize_obj(value)
+        except Exception as exc:
+            msg = _build_skip_message(
+                node_label=node.label,
+                port_name=k,
+                value=value,
+                stage="serialise",
+                exc=exc,
+            )
+            raise StorageSkippedWarning(msg) from exc
+
+        # ── Attempt pickle encoding ────────────────────────────────────
+        try:
+            serialised_ports[k] = pickle_dump(serialised)
+            stored.append(k)
+        except Exception as exc:
+            msg = _build_skip_message(
+                node_label=node.label,
+                port_name=k,
+                value=value,
+                stage="pickle",
+                exc=exc,
+            )
+            raise StorageSkippedWarning(msg) from exc
+
+    # ── Guard: nothing to store ────────────────────────────────────────
+    storable = [k for k in node.outputs.keys() if k != "self"]
+    if storable and not stored:
+        raise ValueError(
+            f"store_node_outputs: ALL output ports of node "
+            f"'{node.label}' failed to pickle.\n"
+            f"  Fix: ensure the node returns picklable values, or set "
+            f"store=False on nodes whose outputs cannot be pickled."
+        )
+
+    # ── Write to disk only when ALL ports serialised successfully ──────
+    # Opening the file here (after all serialisation succeeded) ensures
+    # no partial file is left on disk when serialisation fails.
+    with HDF5Storage(str(output_path), "w") as storage:
+        for k, data in serialised_ports.items():
+            storage[k] = data
+
     return str(output_path)
 
+
+def _build_skip_message(
+    node_label: str,
+    port_name:  str,
+    value:      Any,
+    stage:      str,
+    exc:        Exception,
+) -> str:
+    """
+    Build a human-readable message for a storage skip event.
+
+    Parameters
+    ----------
+    node_label : str
+    port_name  : str
+    value      : Any
+    stage      : str   ``"serialise"`` or ``"pickle"``
+    exc        : Exception
+
+    Returns
+    -------
+    str
+    """
+    value_type   = type(value).__qualname__
+    value_module = getattr(type(value), "__module__", "unknown")
+    exc_str      = str(exc)
+
+    is_userobj = (
+        "_UserObject"                   in value_type
+        or "_recreate_base_user_object" in exc_str
+        or "Can't get local object"     in exc_str
+    )
+
+    import pandas as _pd
+    is_dataframe = isinstance(value, _pd.DataFrame)
+
+    if is_dataframe:
+        # Identify which columns are non-picklable
+        import pickle as _pickle
+        bad_cols = []
+        for col in value.columns:
+            try:
+                sample = value[col].dropna()
+                if not sample.empty:
+                    _pickle.dumps(sample.iloc[0])
+            except Exception:
+                bad_cols.append(col)
+
+        if bad_cols:
+            hint = (
+                f"The DataFrame contains non-picklable column(s): "
+                f"{bad_cols}.\n"
+                f"  These columns likely contain objects loaded via "
+                f"h5io (e.g. ASE Atoms wrapped in a _UserObject proxy) "
+                f"that cannot be pickled.\n"
+                f"  Fix: convert the objects to a picklable form before "
+                f"they reach this node, e.g.:\n"
+                f"    atoms.copy()  # unwraps h5io proxy → plain Atoms\n"
+                f"  Or exclude the column from the DataFrame before "
+                f"returning it."
+            )
+        else:
+            hint = (
+                f"The DataFrame could not be pickled.\n"
+                f"  Error: {type(exc).__name__}: {exc}"
+            )
+
+    elif is_userobj:
+        hint = (
+            f"The value is an h5io '_UserObject' proxy — an object "
+            f"loaded from HDF5 and wrapped in a non-picklable local "
+            f"class.\n"
+            f"  Fix: call .copy() to unwrap the proxy before passing "
+            f"the value to a node with store=True:\n"
+            f"    atoms.copy()   # ASE Atoms\n"
+            f"    df.copy()      # pandas DataFrame\n"
+            f"    list(array)    # numpy array"
+        )
+    else:
+        hint = (
+            f"The value type '{value_module}.{value_type}' is not "
+            f"picklable.\n"
+            f"  Common causes: local/lambda functions, h5io proxy "
+            f"objects, open file handles, C-extension objects without "
+            f"__reduce__.\n"
+            f"  Fix: convert the output to a picklable type, or set "
+            f"store=False."
+        )
+
+    return (
+        f"store_node_outputs: cannot store output port '{port_name}' "
+        f"of node '{node_label}' — {stage} failed.\n"
+        f"  Value type : {value_module}.{value_type}\n"
+        f"  Error      : {type(exc).__name__}: {exc}\n"
+        f"  {hint}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# restore_node_outputs
+# ---------------------------------------------------------------------------
 
 def restore_node_outputs(
     node: Node,
@@ -115,14 +328,14 @@ def restore_node_outputs(
     Returns:
         bool: True if the outputs were restored, False if not.
     """
-
     node_hash = get_hash(node)
     if isinstance(storage_path, str):
         storage_path = pathlib.Path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
     print(
-        f"Restoring node outputs  {node_hash} {node.label} {pathlib.Path(output_path).exists()}"
+        f"Restoring node outputs  {node_hash} {node.label} "
+        f"{pathlib.Path(output_path).exists()}"
     )
     with HDF5Storage(str(output_path), "r") as storage:
         for k, v in storage.items():
@@ -132,11 +345,22 @@ def restore_node_outputs(
     return True
 
 
+# ---------------------------------------------------------------------------
+# recreate_node
+# ---------------------------------------------------------------------------
+
 def recreate_node(
-    module: str, qualname: str, version: str, init_args: dict[str, Any]
+    module: str,
+    qualname: str,
+    version: str,
+    init_args: dict[str, Any],
 ) -> Node:
     return recreate_obj(module, qualname, version, init_args)
 
+
+# ---------------------------------------------------------------------------
+# node_to_jsongroup
+# ---------------------------------------------------------------------------
 
 def node_to_jsongroup(node: Node) -> JSONGroup:
     module, qualname, version = get_type(node)
@@ -157,12 +381,17 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     return json_group
 
 
+# ---------------------------------------------------------------------------
+# get_hash
+# ---------------------------------------------------------------------------
+
 def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
     """
     Calculate the hash of a given node or JSONGroup.
 
     Args:
-        obj_to_be_hashed (Node | JSONGroup): the object whose hash should be calculated.
+        obj_to_be_hashed (Node | JSONGroup): the object whose hash should
+            be calculated.
 
     Returns:
         str: the SHA-256 hash of the object.
@@ -176,45 +405,46 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
 
     hasher = hashlib.sha256()
     hasher.update(jsonified_dict.encode("utf-8"))
-    hash_value = hasher.hexdigest()
+    return hasher.hexdigest()
 
-    return hash_value
 
+# ---------------------------------------------------------------------------
+# node_inputs_to_jsongroup
+# ---------------------------------------------------------------------------
 
 def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
-    # TODO: check for input labels that should not be hashed such as “store", "_db", etc.
+    # TODO: check for input labels that should not be hashed such as
+    #       "store", "_db", etc.
     def resolve_connections(value: Any) -> Any:
-        # Return the raw value if the port is not connected.
         if not value.connected:
             return value.value
-        # Standard connection: the port has a `connections` list populated by Graph.add_edge.
         if hasattr(value, "connections") and value.connections:
             conn = value.connections[0]
             return get_hash(conn.owner) + "@" + conn.label
-        # Fallback for ports that were connected via a regular edge but
-        # lost the `connections` attribute (e.g., after deserialization).
-        # In this case `value._value` holds the source Port. Use its owner node
-        # and its label to build the hash reference.
         if hasattr(value._value, "node") and hasattr(value._value, "label"):
             src_port = value._value
             return get_hash(src_port.node) + "@" + src_port.label
-        # Self‑connection (sourceHandle == "self"): the port's internal `_value`
-        # holds the source node itself. Treat the label as "self".
         return get_hash(value._value) + "@self"
 
     output = {k: resolve_connections(v) for k, v in node.inputs.items()}
-
     json_group = JSONGroup({})
     json_group.update(output)
-
     return json_group
 
+
+# ---------------------------------------------------------------------------
+# node_outputs_to_dict
+# ---------------------------------------------------------------------------
 
 def node_outputs_to_dict(node: Node) -> JSONGroup:
     output = JSONGroup({})
     output.update({k: v.value for k, v in node.outputs.items()})
     return output
 
+
+# ---------------------------------------------------------------------------
+# store_node_in_database
+# ---------------------------------------------------------------------------
 
 def store_node_in_database(
     db: InstanceDatabase,
@@ -225,23 +455,25 @@ def store_node_in_database(
     """
     Store a node in a database.
 
-    This function stores all the information that is required to restore a node from the
-    database. This includes the node's class, its inputs, its connected inputs and its
-    outputs.
+    This function stores all the information that is required to restore a
+    node from the database. This includes the node's class, its inputs, its
+    connected inputs and its outputs.
 
     Args:
         db (InstanceDatabase): The database to store the node in.
         node (Node): The node to store.
-        store_outputs (bool): Whether to store the outputs of the node as well.
-        store_input_nodes_recursively (bool): Whether to store all the nodes that are
-            connected to the inputs of the node recursively.
+        store_outputs (bool): Whether to store the outputs of the node.
+        store_input_nodes_recursively (bool): Whether to store all the nodes
+            that are connected to the inputs of the node recursively.
 
     Returns:
         str: The hash of the stored node.
     """
     if store_input_nodes_recursively:
         connected_nodes = [
-            input.connections[0].owner for input in node.inputs if input.connected
+            input.connections[0].owner
+            for input in node.inputs
+            if input.connected
         ]
         for connected_node in connected_nodes:
             store_node_in_database(
@@ -252,13 +484,15 @@ def store_node_in_database(
             )
 
     node_jsongroup = node_to_jsongroup(node)
-    node_hash = get_hash(node_jsongroup)
-    node_dict = node_jsongroup.data
-    output_path = None
+    node_hash      = get_hash(node_jsongroup)
+    node_dict      = node_jsongroup.data
+    output_path    = None
+
     if store_outputs:
         if "store" in node.inputs.keys():
             if node.inputs.store.value:
                 output_path = store_node_outputs(node)
+
     if hasattr(node, "_hash_parent"):
         node_dict["node"]["master_hash"] = node._hash_parent
     else:
@@ -288,16 +522,22 @@ def store_node_in_database(
     return node_hash
 
 
+# ---------------------------------------------------------------------------
+# restore_node_from_database
+# ---------------------------------------------------------------------------
+
 def restore_node_from_database(
-    db: InstanceDatabase, node_hash: str, parent: Graph | None = None
+    db: InstanceDatabase,
+    node_hash: str,
+    parent: Graph | None = None,
 ) -> Node:
     """
     Restore a node from the database.
 
     The node is reconstructed from the database by calling recreate_node and
-    adding it to the given parent workflow. The node's inputs are then restored
-    either by connecting them to other nodes in the workflow or by setting their
-    values directly.
+    adding it to the given parent workflow. The node's inputs are then
+    restored either by connecting them to other nodes in the workflow or by
+    setting their values directly.
 
     Args:
         db (InstanceDatabase): The InstanceDatabase instance to read from.
@@ -308,17 +548,18 @@ def restore_node_from_database(
         Node: The restored node.
 
     Raises:
-        RuntimeError: If the node with the given hash is not found in the database.
+        RuntimeError: If the node with the given hash is not found in the
+            database.
     """
-    # restore node
     db_result = db.read(node_hash)
     if db_result is None:
-        raise RuntimeError(f"Node with hash {node_hash} not found in database.")
+        raise RuntimeError(
+            f"Node with hash {node_hash} not found in database."
+        )
 
     def generate_random_string(length: int = 20) -> str:
         import random
         import string
-
         letters = string.ascii_letters + string.digits
         return "".join(random.choice(letters) for i in range(length))
 
@@ -326,9 +567,7 @@ def restore_node_from_database(
         module=db_result.module,
         qualname=db_result.qualname,
         version=db_result.version,
-        init_args={
-            "label": db_result.qualname
-        },  # TODO: make sure that this is unique (use graph tool to generate a unique label)
+        init_args={"label": db_result.qualname},
     )
 
     if parent is None:
@@ -337,11 +576,12 @@ def restore_node_from_database(
     parent += node
 
     restored_inputs = JSONGroup(db_result.inputs)
-    # restore inputs
     for k, v in restored_inputs.items():
         if k in db_result.connected_inputs:
             input_hash, input_label = v.split("@")
-            input_node, parent = restore_node_from_database(db, input_hash, parent)
+            input_node, parent = restore_node_from_database(
+                db, input_hash, parent
+            )
             parent += Edge(
                 target=node.label,
                 targetHandle=k,

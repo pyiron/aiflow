@@ -119,12 +119,44 @@ class PyironFlowWidget:
             ]
         )
         self._log_diagnostics()
+        self._attach_log_handler()
         self._refresh_tree_data()
         self._push_app_state()
 
     # -----------------------------------------------------------------------
     # Diagnostics
     # -----------------------------------------------------------------------
+
+    def _attach_log_handler(self):
+        """
+        Attach a logging.Handler that routes WARNING+ records to the GUI
+        log panel (log_data traitlet).
+
+        Only attaches once per widget instance.
+        """
+        import logging
+
+        if getattr(self, "_log_handler_attached", False):
+            return
+
+        widget_ref = self  # avoid circular reference via closure
+
+        class _GUILogHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord):
+                try:
+                    level = record.levelname.lower()   # "warning", "error", etc.
+                    msg   = self.format(record)
+                    widget_ref._add_log_entry(level, msg)
+                except Exception:
+                    pass  # never let the handler crash the node
+
+        handler = _GUILogHandler(level=logging.WARNING)
+        handler.setFormatter(
+            logging.Formatter("%(name)s: %(message)s")
+        )
+        logging.getLogger().addHandler(handler)
+        self._log_handler_attached = True
+        self._gui_log_handler      = handler  # keep reference to allow removal    
 
     def _log_diagnostics(self):
         """Startup diagnostics → log_data traitlet only."""
