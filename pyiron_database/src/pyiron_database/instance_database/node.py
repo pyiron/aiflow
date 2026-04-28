@@ -14,7 +14,7 @@ from pyiron_database.obj_reconstruction.util import (
     recreate_obj,
     serialize_obj,
 )
-from core.node import NotData, Node
+from core.node import NotData, Node, GroupNode
 from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
@@ -378,6 +378,24 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
             },
         }
     )
+    
+    # NEW: Add group structure information for GroupNodes
+    if isinstance(node, GroupNode):
+        group_data = {
+            "internal_node_hashes": [
+                get_hash(n) for n in node.subgraph.nodes.values()
+            ],
+            "input_boundaries": {
+                k: v.to_dict() 
+                for k, v in getattr(node, "_input_boundaries", {}).items()
+            },
+            "output_boundaries": {
+                k: v.to_dict() 
+                for k, v in getattr(node, "_output_boundaries", {}).items()
+            },
+        }
+        json_group["group_structure"] = group_data
+    
     return json_group
 
 
@@ -408,6 +426,100 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
     return hasher.hexdigest()
 
 
+def get_hash_of_group_output(group_node: Node) -> str:
+    """
+    Get a representative hash for a WorkflowGroup by hashing its internal structure.
+    
+    This function treats a GroupNode/WorkflowGroup as a virtual boundary and computes
+    a hash based on:
+    - The group's input ports (using upstream node hashes for connected ports)
+    - The hashes of all nodes in the subgraph
+    - The group's output port mappings and boundary information
+    
+    This ensures any change to the internal structure or inputs propagates to the 
+    group's hash, making the hash stable and deterministic for the same inputs and 
+    internal structure.
+
+    Args:
+        group_node (Node): A GroupNode or WorkflowGroup instance.
+
+    Returns:
+        str: The SHA-256 hash of the group's internal structure and interface.
+    """
+    # Import GroupNode here to avoid circular imports
+    from core.node import GroupNode
+    
+    if not isinstance(group_node, GroupNode):
+        # If not a group, return the standard node hash
+        return get_hash(group_node)
+    
+    # Collect all internal node hashes
+    internal_hashes = [
+        get_hash(node) 
+        for node in group_node.subgraph.nodes.values()
+    ]
+    
+    # Sort hashes to ensure deterministic ordering
+    internal_hashes_sorted = sorted(internal_hashes)
+    
+    # Collect input port information
+    input_ports_data = {}
+    for k, v in group_node.inputs.items():
+        if v.connected:
+            # For connected ports, use upstream node hash
+            if hasattr(v, "connections") and v.connections:
+                conn = v.connections[0]
+                owner = conn.owner
+                # Recursively get hash of upstream node
+                if isinstance(owner, GroupNode):
+                    input_ports_data[k] = get_hash_of_group_output(owner) + "@" + conn.label
+                else:
+                    input_ports_data[k] = get_hash(owner) + "@" + conn.label
+            else:
+                # Fallback for other connection patterns
+                input_ports_data[k] = get_hash(v._value) + "@self"
+        else:
+            # For unconnected ports, use the value
+            input_ports_data[k] = str(v.value)
+    
+    # Collect boundary port information
+    input_boundaries = {
+        name: bp.to_dict()
+        for name, bp in getattr(group_node, "_input_boundaries", {}).items()
+    }
+    output_boundaries = {
+        name: bp.to_dict()
+        for name, bp in getattr(group_node, "_output_boundaries", {}).items()
+    }
+    
+    # Collect exposed port mappings
+    exposed_input_map = {
+        k: list(v) 
+        for k, v in getattr(group_node, "_exposed_input_map", {}).items()
+    }
+    exposed_output_map = {
+        k: list(v)
+        for k, v in getattr(group_node, "_exposed_output_map", {}).items()
+    }
+    
+    # Create a stable representation
+    group_data = {
+        "label": group_node.label,
+        "internal_hashes": internal_hashes_sorted,
+        "input_ports": input_ports_data,
+        "output_ports": [o for o, _ in group_node.outputs.items()],
+        "input_boundaries": input_boundaries,
+        "output_boundaries": output_boundaries,
+        "exposed_input_map": exposed_input_map,
+        "exposed_output_map": exposed_output_map,
+    }
+    
+    jsonified = json.dumps(group_data, sort_keys=True)
+    hasher = hashlib.sha256()
+    hasher.update(jsonified.encode("utf-8"))
+    return hasher.hexdigest()
+
+
 # ---------------------------------------------------------------------------
 # node_inputs_to_jsongroup
 # ---------------------------------------------------------------------------
@@ -420,10 +532,19 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             return value.value
         if hasattr(value, "connections") and value.connections:
             conn = value.connections[0]
-            return get_hash(conn.owner) + "@" + conn.label
+            owner = conn.owner
+            # NEW: Use get_hash_of_group_output for GroupNodes
+            if isinstance(owner, GroupNode):
+                return get_hash_of_group_output(owner) + "@" + conn.label
+            else:
+                return get_hash(owner) + "@" + conn.label
         if hasattr(value._value, "node") and hasattr(value._value, "label"):
             src_port = value._value
-            return get_hash(src_port.node) + "@" + src_port.label
+            # NEW: Handle GroupNode case for direct port references
+            if isinstance(src_port.node, GroupNode):
+                return get_hash_of_group_output(src_port.node) + "@" + src_port.label
+            else:
+                return get_hash(src_port.node) + "@" + src_port.label
         return get_hash(value._value) + "@self"
 
     output = {k: resolve_connections(v) for k, v in node.inputs.items()}
