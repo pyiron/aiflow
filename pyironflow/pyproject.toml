@@ -9,7 +9,7 @@ build-backend = "hatchling.build"
 name = "pyironflow"
 description = "pyiron visual programming interface"
 authors = [
-    { name = "Joerg Neugebauer", email = "neugebauer@mpie.de" },
+    { name = "Joerg Neugebauer", email = "neugebauer@mpi-susmat.de" },
 ]
 requires-python = ">3.9"
 dependencies = [
