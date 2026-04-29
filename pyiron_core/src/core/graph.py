@@ -1,7 +1,11 @@
+# BSD 3-Clause License
+# 
+# Copyright (c) 2025, Jörg Neugebauer
+# All rights reserved.
+
 """
 Graph container and grouping logic for the graph system.
 """
-
 from .node import Node, GroupNode, Port, get_node_from_path, NotData
 from types import SimpleNamespace
 from .edge import Edge

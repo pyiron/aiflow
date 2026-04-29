@@ -1,3 +1,8 @@
+# BSD 3-Clause License
+# 
+# Copyright (c) 2025, Jörg Neugebauer
+# All rights reserved.
+
 from __future__ import annotations
 
 import contextlib
