@@ -15,6 +15,7 @@ from pyiron_database.obj_reconstruction.util import (
     serialize_obj,
 )
 from core.node import NotData, Node, GroupNode
+from core.ports import Port
 from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
@@ -453,6 +454,11 @@ def get_hash_of_group_output(group_node: Node) -> str:
         # If not a group, return the standard node hash
         return get_hash(group_node)
     
+    # Guard: Ensure subgraph exists and has nodes
+    if not hasattr(group_node, 'subgraph') or not hasattr(group_node.subgraph, 'nodes'):
+        # Fall back to standard node hashing if subgraph is not properly initialized
+        return get_hash(group_node)
+    
     # Collect all internal node hashes
     internal_hashes = [
         get_hash(node) 
@@ -529,23 +535,95 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
     #       "store", "_db", etc.
     def resolve_connections(value: Any) -> Any:
         if not value.connected:
-            return value.value
+            # Check if the value is a Node (node edge) vs regular data (data edge)
+            if isinstance(value._value, Node):
+                # Direct node assignment during construction (node edge)
+                if isinstance(value._value, GroupNode):
+                    return get_hash_of_group_output(value._value) + "@" + "self"
+                else:
+                    return get_hash(value._value) + "@" + "self"
+            return value.value  # Normal data value
         if hasattr(value, "connections") and value.connections:
             conn = value.connections[0]
             owner = conn.owner
-            # NEW: Use get_hash_of_group_output for GroupNodes
+            # Use node label + port label instead of recursive get_hash
+            # This avoids the recursion issue where connected nodes might have
+            # non-serializable inputs while still creating a unique identifier
             if isinstance(owner, GroupNode):
+                # For GroupNodes, we still need to hash the output properly
+                # because the exposed output port might vary
                 return get_hash_of_group_output(owner) + "@" + conn.label
             else:
-                return get_hash(owner) + "@" + conn.label
-        if hasattr(value._value, "node") and hasattr(value._value, "label"):
+                # For regular nodes, use label instead of recursive get_hash
+                # The label + port_label combination is unique enough for our purposes
+                import hashlib as _hashlib
+                identifier = f"{owner.label}:{conn.label}"
+                hash_obj = _hashlib.sha256(identifier.encode('utf-8'))
+                return hash_obj.hexdigest()
+        # Check if _value is a Port reference (not actual data that was pulled)
+        if isinstance(value._value, Port) and hasattr(value._value, "node") and hasattr(value._value, "label"):
             src_port = value._value
             # NEW: Handle GroupNode case for direct port references
             if isinstance(src_port.node, GroupNode):
                 return get_hash_of_group_output(src_port.node) + "@" + src_port.label
             else:
-                return get_hash(src_port.node) + "@" + src_port.label
-        return get_hash(value._value) + "@self"
+                # Use label instead of recursive get_hash to avoid recursion
+                import hashlib as _hashlib
+                identifier = f"{src_port.node.label}:{src_port.label}"
+                hash_obj = _hashlib.sha256(identifier.encode('utf-8'))
+                return hash_obj.hexdigest()
+        # Last resort: look up connection from graph edges
+        # This handles the case where port._value contains actual data (post-execution)
+        # but we still need to hash based on the connection
+        if node._graph:
+            for edge in node._graph.edges:
+                if edge.target == node.label and edge.targetHandle == value.label:
+                    src_label = edge.source
+                    src_handle = edge.sourceHandle
+                    src_node = node._graph.nodes.get(src_label)
+                    if src_node:
+                        if src_handle == "self":
+                            # Node edge
+                            if isinstance(src_node, GroupNode):
+                                return get_hash_of_group_output(src_node) + "@" + "self"
+                            else:
+                                import hashlib as _hashlib
+                                identifier = f"{src_node.label}:self"
+                                hash_obj = _hashlib.sha256(identifier.encode('utf-8'))
+                                return hash_obj.hexdigest()
+                        else:
+                            # Port edge
+                            if isinstance(src_node, GroupNode):
+                                return get_hash_of_group_output(src_node) + "@" + src_handle
+                            else:
+                                import hashlib as _hashlib
+                                identifier = f"{src_node.label}:{src_handle}"
+                                hash_obj = _hashlib.sha256(identifier.encode('utf-8'))
+                                return hash_obj.hexdigest()
+        # FIXED: Add type check before handling non-Node values
+        if isinstance(value._value, Node):
+            return get_hash(value._value) + "@self"
+        else:
+            # This case should never occur in a properly structured workflow.
+            # Lists, arrays, dataframes, etc. should always be connected inputs
+            # from upstream nodes, not direct (non-node) input values.
+            # Log a warning to alert users to this unexpected situation.
+            value_type = type(value._value).__qualname__
+            value_module = getattr(type(value._value), "__module__", "unknown")
+            warnings.warn(
+                f"\nnode_inputs_to_jsongroup: Unexpected non-Node input value detected.\n"
+                f"  Node label : {node.label}\n"
+                f"  Value type : {value_module}.{value_type}\n"
+                f"  This should not happen in a properly structured workflow.\n"
+                f"  Complex data (lists, arrays, dataframes) should be connected from\n"
+                f"  upstream nodes, not set as direct input values.\n"
+                f"  Hashing the string representation as a fallback.",
+                stacklevel=3,
+            )
+            # Fallback: hash the string representation
+            import hashlib as _hashlib
+            hash_obj = _hashlib.sha256(str(value._value).encode('utf-8'))
+            return hash_obj.hexdigest() + "@self"
 
     output = {k: resolve_connections(v) for k, v in node.inputs.items()}
     json_group = JSONGroup({})

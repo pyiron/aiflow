@@ -2184,6 +2184,26 @@ class Graph:
 
         _sync_ports(self)
 
+        # ----------------------------------------------------------
+        # Pass 7: ensure all ports have _connected attribute initialized
+        # Fix for AttributeError when hashing deserialized nodes:
+        # Unconnected ports never get _connected set in Pass 6, causing
+        # failures in node_to_jsongroup() which accesses port.connected
+        # ----------------------------------------------------------
+        def _ensure_connected_flag(graph: "Graph"):
+            for node in graph.nodes.values():
+                for port in node.inputs.ports.values():
+                    if not hasattr(port, '_connected'):
+                        port._connected = False
+                for port in node.outputs.ports.values():
+                    if not hasattr(port, '_connected'):
+                        port._connected = False
+            for node in graph.nodes.values():
+                if isinstance(node, GroupNode):
+                    _ensure_connected_flag(node.subgraph)
+
+        _ensure_connected_flag(self)
+
     # ------------------------------------------------------------------
     # Persistence
     # ------------------------------------------------------------------

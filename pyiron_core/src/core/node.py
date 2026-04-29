@@ -224,14 +224,6 @@ class Node:
         raise NotImplementedError("Subclasses must implement execute()")
 
     def run(self, db=None) -> Any:
-        """Execute the node, optionally restoring/storing via *db*.
-
-        Returns
-        -------
-        Any
-            Single output value when the node has one output port;
-            otherwise a tuple of all output values.
-        """
         import getpass
         from datetime import datetime
 
@@ -260,19 +252,56 @@ class Node:
         # ── Store if requested ────────────────────────────────────────────
         if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
             if pyiron_database:
+                try:
+                    from pyiron_database.instance_database.node import (
+                        StorageSkippedWarning,
+                    )
+                except ImportError:
+                    StorageSkippedWarning = None
+
                 if db is not None and hasattr(
                     pyiron_database, "store_node_in_database"
                 ):
-                    pyiron_database.store_node_in_database(
-                        db,
-                        self,
-                        store_outputs=True,
-                        store_input_nodes_recursively=True,
-                    )
+                    try:
+                        pyiron_database.store_node_in_database(
+                            db,
+                            self,
+                            store_outputs=True,
+                            store_input_nodes_recursively=True,
+                        )
+                    except Exception as exc:
+                        self._handle_storage_warning(exc, StorageSkippedWarning)
+
                 elif hasattr(pyiron_database, "store_node_outputs"):
-                    pyiron_database.store_node_outputs(self)
+                    try:
+                        pyiron_database.store_node_outputs(self)
+                    except Exception as exc:
+                        self._handle_storage_warning(exc, StorageSkippedWarning)
 
         return out
+
+    def _handle_storage_warning(
+        self,
+        exc: Exception,
+        StorageSkippedWarning: type | None,
+    ) -> None:
+        """
+        Route a storage exception to the appropriate output channel.
+
+        * :class:`StorageSkippedWarning` — non-fatal; logged at WARNING
+        level so the GUI log panel shows it.
+         * Any other exception — re-raised (storage failures are errors).
+        """
+        import logging
+
+        if StorageSkippedWarning is not None and isinstance(exc, StorageSkippedWarning):
+            # Non-fatal — log so GUI log panel picks it up.
+            logging.warning("Node '%s': storage skipped — %s", self.label, exc)
+            # Also store the message on the node so the GUI can display it
+            # directly (e.g. as a node badge or in the output panel).
+            self._storage_warning = str(exc)
+        else:
+            raise
 
     def _collect_outputs(self) -> Any:
         """Return single value or tuple depending on output count."""
@@ -401,6 +430,7 @@ class Node:
                 for name, port in self.inputs.ports.items()
                 if port.value != port.default
                 and not isinstance(port.value, (Node, Port))
+                and not (hasattr(port, "connections") and port.connections)
             },
         }
 
