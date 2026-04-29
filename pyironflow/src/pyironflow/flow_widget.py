@@ -58,11 +58,13 @@ class PyironFlowWidget:
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
         if wf is None:
-            graph = Graph("Workflow")
+            graph = Graph("Workflow", db=db)
         elif isinstance(wf, Workflow):
             graph = wf._graph.copy()
+            graph._db = db  # Override db if needed
         elif isinstance(wf, Graph):
             graph = wf.copy()
+            graph._db = db  # Override db if needed
         else:
             raise ValueError("wf must be a Workflow or Graph object")
 

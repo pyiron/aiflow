@@ -257,7 +257,7 @@ class NodesDict(dict):
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
 
-    def __init__(self, label="", force_module_reload=None):
+    def __init__(self, label="", force_module_reload=None, db=None):
         self.label = label
         self.nodes = NodesDict()  # label -> Node
         self.edges = EdgeCollection()  # list of Edge objects
@@ -267,6 +267,10 @@ class Graph:
         # - True : always reload modules when loading nodes
         # - False: never reload modules (use cached imports)
         self.force_module_reload = force_module_reload
+
+        # Database connection for hash-based node storage
+        # Automatically passed to nodes during execution
+        self._db = db
 
     # ------------------------------------------------------------------
     # Properties
@@ -549,7 +553,7 @@ class Graph:
         # ----------------------------------------------------------
         # 2. Build the subgraph — remove children from top-level
         # ----------------------------------------------------------
-        subgraph = Graph(force_module_reload=self.force_module_reload)
+        subgraph = Graph(force_module_reload=self.force_module_reload, db=self._db)
         for name in node_names:
             # Pop from the top-level dict (single residency).
             node = self.nodes.pop(name)
@@ -1383,7 +1387,7 @@ class Graph:
     # ------------------------------------------------------------------
 
     def copy(self):
-        new_graph = Graph(force_module_reload=self.force_module_reload)
+        new_graph = Graph(force_module_reload=self.force_module_reload, db=self._db)
         new_graph.label = self.label
         new_graph.edges = self.edges.copy()
         new_graph.nodes = self.nodes.copy()
@@ -1672,7 +1676,7 @@ class Graph:
                     f"Node '{node.label}' has unready input port '{port_label}'"
                 )
 
-            out = node.run()
+            out = node.run(db=self._db)
 
             # Sync exposed outputs for GroupNodes after execution.
             if isinstance(node, GroupNode):
@@ -1773,7 +1777,8 @@ class Graph:
             ):
                 self_refs.add(edge.source)
 
-        sub = Graph()
+        sub = Graph(db=self._db)
+
         for n in deps:
             node = self.nodes[n]
             sub.nodes[n] = node
@@ -1940,6 +1945,7 @@ class Graph:
         return {
             "label": self.label,
             "force_module_reload": self.force_module_reload,
+            "_db": self._db,
             "nodes": nodes_state,
             "edges": unique_edges,
         }
@@ -1947,6 +1953,7 @@ class Graph:
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
         self.force_module_reload = state.get("force_module_reload")
+        self._db = state.get("_db")
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
@@ -1969,11 +1976,12 @@ class Graph:
             # ── WorkflowGroup ──────────────────────────────────────────────
             if node_type.endswith("WorkflowGroup"):
                 from .groups import WorkflowGroup as _WG
+
                 node = object.__new__(_WG)
                 node.__setstate__(nstate)
                 node._parent_label = nstate.get("parent")
-                node._graph        = self
-                temp_nodes[label]  = node
+                node._graph = self
+                temp_nodes[label] = node
 
                 if "subgraph" in nstate:
                     # New format — subgraph fully built; register children
@@ -1981,7 +1989,7 @@ class Graph:
                     self_restored_new_format.add(label)
                     for child_label, child_node in node.subgraph.nodes.items():
                         child_node._parent_label = label
-                        temp_nodes[child_label]  = child_node
+                        temp_nodes[child_label] = child_node
                 else:
                     # Old format — subgraph empty shell; Pass 2 populates it.
                     self_restored_old_format.add(label)
@@ -1991,14 +1999,14 @@ class Graph:
                 node = object.__new__(GroupNode)
                 node.__setstate__(nstate)
                 node._parent_label = nstate.get("parent")
-                node._graph        = self
-                temp_nodes[label]  = node
+                node._graph = self
+                temp_nodes[label] = node
 
                 if "subgraph" in nstate:
                     self_restored_new_format.add(label)
                     for child_label, child_node in node.subgraph.nodes.items():
                         child_node._parent_label = label
-                        temp_nodes[child_label]  = child_node
+                        temp_nodes[child_label] = child_node
                 else:
                     self_restored_old_format.add(label)
 
@@ -2010,11 +2018,13 @@ class Graph:
                         node.inputs[inp_name].value = inp_data["value"]
                     else:
                         node.inputs.add(inp_name, None, None, inp_data["value"])
-                if "state"    in nstate: node.state    = nstate["state"]
-                if "expanded" in nstate: node.expanded = nstate["expanded"]
+                if "state" in nstate:
+                    node.state = nstate["state"]
+                if "expanded" in nstate:
+                    node.expanded = nstate["expanded"]
                 node._parent_label = nstate.get("parent")
-                node._graph        = self
-                temp_nodes[label]  = node
+                node._graph = self
+                temp_nodes[label] = node
 
             # ── FunctionNode / other importable node ───────────────────────
             else:
@@ -2037,12 +2047,14 @@ class Graph:
                     else:
                         node.inputs.add(inp_name, None, None, inp_data["value"])
 
-                if "state"    in nstate: node.state    = nstate["state"]
-                if "expanded" in nstate: node.expanded = nstate["expanded"]
+                if "state" in nstate:
+                    node.state = nstate["state"]
+                if "expanded" in nstate:
+                    node.expanded = nstate["expanded"]
 
                 node._parent_label = nstate.get("parent")
-                node._graph        = self
-                temp_nodes[label]  = node
+                node._graph = self
+                temp_nodes[label] = node
 
         # ----------------------------------------------------------
         # Pass 2: establish parent relationships / build subgraphs
@@ -2101,15 +2113,15 @@ class Graph:
                 continue
             if node.parent is None:
                 self.nodes[label] = node
-                node._graph       = self
+                node._graph = self
 
         # ----------------------------------------------------------
         # Pass 4: ensure all ports referenced by edges exist
         # ----------------------------------------------------------
         for edge_dict in state.get("edges", []):
-            src_label  = edge_dict["source"]
+            src_label = edge_dict["source"]
             src_handle = edge_dict["sourceHandle"]
-            tgt_label  = edge_dict["target"]
+            tgt_label = edge_dict["target"]
             tgt_handle = edge_dict["targetHandle"]
 
             src_node = temp_nodes.get(src_label)
@@ -2134,8 +2146,8 @@ class Graph:
             return p if isinstance(p, str) else None
 
         for edge_dict in state.get("edges", []):
-            src        = edge_dict["source"]
-            tgt        = edge_dict["target"]
+            src = edge_dict["source"]
+            tgt = edge_dict["target"]
             src_handle = edge_dict.get("sourceHandle", "")
             tgt_handle = edge_dict.get("targetHandle", "")
 
@@ -2169,14 +2181,14 @@ class Graph:
                     if tgt_port is None:
                         continue
                     if edge.sourceHandle == "self":
-                        tgt_port._value     = src_node
-                        tgt_port.ready      = True
+                        tgt_port._value = src_node
+                        tgt_port.ready = True
                         tgt_port._connected = True
                     else:
                         src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:
-                            tgt_port._value     = src_port
-                            tgt_port.ready      = True
+                            tgt_port._value = src_port
+                            tgt_port.ready = True
                             tgt_port._connected = True
             for node in graph.nodes.values():
                 if isinstance(node, GroupNode):
@@ -2193,10 +2205,10 @@ class Graph:
         def _ensure_connected_flag(graph: "Graph"):
             for node in graph.nodes.values():
                 for port in node.inputs.ports.values():
-                    if not hasattr(port, '_connected'):
+                    if not hasattr(port, "_connected"):
                         port._connected = False
                 for port in node.outputs.ports.values():
-                    if not hasattr(port, '_connected'):
+                    if not hasattr(port, "_connected"):
                         port._connected = False
             for node in graph.nodes.values():
                 if isinstance(node, GroupNode):

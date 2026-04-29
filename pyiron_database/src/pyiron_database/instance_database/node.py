@@ -672,7 +672,7 @@ def store_node_in_database(
         connected_nodes = [
             input.connections[0].owner
             for input in node.inputs
-            if input.connected
+            if input.connected and hasattr(input, "connections") and input.connections
         ]
         for connected_node in connected_nodes:
             store_node_in_database(

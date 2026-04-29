@@ -77,7 +77,7 @@ class PyironFlow:
                 sys.path = [abs_parent] + sys.path
 
         if wf_list is None:
-            wf_list = [Graph(label="Workflow")]
+            wf_list = [Graph(label="Workflow", db=db)]
 
         # Single shared ReactFlowWidget
         self._shared_flow_widget = ReactFlowWidget(
@@ -223,7 +223,7 @@ class PyironFlow:
 
     def add_tab(self):
         label = f"Workflow_{len(self.wf_widgets)}"
-        new_wf = Graph(label=label, force_module_reload=self.force_module_reload)
+        new_wf = Graph(label=label, force_module_reload=self.force_module_reload, db=self.db)
         w = PyironFlowWidget(
             wf=new_wf,
             gui_layout=self.gui_layout,
@@ -266,6 +266,7 @@ class PyironFlow:
             default = Graph(
                 label="Workflow",
                 force_module_reload=self.force_module_reload,
+                db=self.db,
             )
             w = PyironFlowWidget(
                 wf=default,
