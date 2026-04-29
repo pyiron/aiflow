@@ -849,6 +849,30 @@ class PyironFlowWidget:
                     workflow_code_to_graph_and_run,
                 )
 
+                # Clear output and show running message with spinning icon
+                self.flow_widget.output_data = ""
+                self.flow_widget.output_mime = "[]"
+                self._hide_ipy_output()
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/html",
+                            "data": (
+                                '<div style="display: flex; align-items: center; gap: 10px;">'
+                                '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                                '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                                '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                                '</svg>'
+                                '<span>Workflow executing...</span>'
+                                '</div>'
+                            ),
+                            "metadata": {"running": True},
+                        }
+                    ]
+                )
+                
+                start_time = time.time()
+                
                 try:
                     graph, run_result, stdout_output = workflow_code_to_graph_and_run(
                         code,
@@ -869,6 +893,8 @@ class PyironFlowWidget:
                     )
                     return
 
+                execution_time = time.time() - start_time
+                
                 self._add_log_entry(
                     "info",
                     f"runWorkflowCode(graph): "
@@ -897,6 +923,18 @@ class PyironFlowWidget:
                         parts.extend(result_parts)
 
                 if parts:
+                    # Add execution time to the last text part or prepend a new one
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if parts and parts[-1].get("mime_type") == "text/plain":
+                        parts[-1]["data"] += exec_time_str
+                    else:
+                        parts.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": exec_time_str,
+                                "metadata": {},
+                            }
+                        )
                     self._set_mime_output(parts)
                     self._hide_ipy_output()
                 else:
@@ -908,7 +946,8 @@ class PyironFlowWidget:
                                     f"✓ Workflow '{graph.label}' executed.\n"
                                     f"  Nodes : {len(graph.nodes)}\n"
                                     f"  Edges : {len(graph.edges)}\n"
-                                    f"  Result: {run_result!r}"
+                                    f"  Result: {run_result!r}\n"
+                                    f"⏱️ Execution time: {execution_time:.2f}s"
                                 ),
                                 "metadata": {},
                             }
@@ -917,6 +956,30 @@ class PyironFlowWidget:
                     self._hide_ipy_output()
 
             else:  # script mode
+                # Clear output and show running message with spinning icon
+                self.flow_widget.output_data = ""
+                self.flow_widget.output_mime = "[]"
+                self._hide_ipy_output()
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/html",
+                            "data": (
+                                '<div style="display: flex; align-items: center; gap: 10px;">'
+                                '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                                '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                                '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                                '</svg>'
+                                '<span>Script executing...</span>'
+                                '</div>'
+                            ),
+                            "metadata": {"running": True},
+                        }
+                    ]
+                )
+                
+                start_time = time.time()
+                
                 namespace: dict = {}
                 buf = io.StringIO()
                 try:
@@ -937,6 +1000,8 @@ class PyironFlowWidget:
                     )
                     return
 
+                execution_time = time.time() - start_time
+                
                 stdout_output = buf.getvalue()
                 result = namespace.get("result") or namespace.get("out")
 
@@ -959,6 +1024,18 @@ class PyironFlowWidget:
                     parts.extend(result_parts)
 
                 if parts:
+                    # Add execution time to the last text part or prepend a new one
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if parts and parts[-1].get("mime_type") == "text/plain":
+                        parts[-1]["data"] += exec_time_str
+                    else:
+                        parts.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": exec_time_str,
+                                "metadata": {},
+                            }
+                        )
                     self._set_mime_output(parts)
                     self._hide_ipy_output()
                 else:
@@ -966,7 +1043,7 @@ class PyironFlowWidget:
                         [
                             {
                                 "mime_type": "text/plain",
-                                "data": "✓ Script executed. No output captured.",
+                                "data": f"✓ Script executed. No output captured.\n⏱️ Execution time: {execution_time:.2f}s",
                                 "metadata": {},
                             }
                         ]
@@ -1613,7 +1690,31 @@ class PyironFlowWidget:
             self._hide_ipy_output()
 
         elif command == "run":
+            # Clear output and show running message with spinning icon
+            self.flow_widget.output_data = ""
+            self.flow_widget.output_mime = "[]"
+            self._hide_ipy_output()
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": (
+                            f'<div style="display: flex; align-items: center; gap: 10px;">'
+                            '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                            '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                            '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                            '</svg>'
+                            f'<span>Running node \'{node.label}\'...</span>'
+                            '</div>'
+                        ),
+                        "metadata": {"running": True},
+                    }
+                ]
+            )
+            
             self._add_log_entry("info", f"Running: {node.label}")
+            start_time = time.time()
+            
             try:
                 out_dict = self.graph.pull_node(node.label)
                 out = (
@@ -1621,6 +1722,9 @@ class PyironFlowWidget:
                     if len(out_dict) > 1
                     else list(out_dict.values())[0]
                 )
+                
+                execution_time = time.time() - start_time
+                
                 self._add_log_entry(
                     "info",
                     f"'{node.label}' returned: {type(out).__name__}",
@@ -1632,8 +1736,34 @@ class PyironFlowWidget:
                     self._show_widget_in_ipy_output(out)
                 else:
                     self._capture_and_display(lambda: out)
+                    
+                # Try to add execution time to existing output
+                try:
+                    current_output = (
+                        json.loads(self.flow_widget.output_mime) 
+                        if self.flow_widget.output_mime and self.flow_widget.output_mime != "[]"
+                        else []
+                    )
+                    if current_output and current_output[-1].get("mime_type") == "text/plain":
+                        current_output[-1]["data"] += f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                        self._set_mime_output(current_output)
+                    else:
+                        current_output.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": f"⏱️ Execution time: {execution_time:.2f}s",
+                                "metadata": {},
+                            }
+                        )
+                        self._set_mime_output(current_output)
+                except Exception:
+                    # If we can't modify the output, just log it
+                    self._add_log_entry("info", f"⏱️ Execution time: {execution_time:.2f}s")
 
-                self._add_log_entry("info", f"'{node.label}' completed.")
+                self._add_log_entry(
+                    "info", 
+                    f"'{node.label}' completed in {execution_time:.2f}s"
+                )
 
             except Exception as e:
                 tb = traceback.format_exc()
