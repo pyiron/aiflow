@@ -292,7 +292,24 @@ class GraphExecutor:
             if plan["store"]:
                 pyiron_database = self._get_pyiron_database()
                 if pyiron_database is not None:
-                    pyiron_database.store_node_outputs(node)
+                    pyiron_database.store_node_outputs(node, verbose=verbose)
+            
+            # Store node metadata in database if provided
+            if db is not None:
+                pyiron_database = self._get_pyiron_database()
+                if pyiron_database is not None:
+                    try:
+                        node_hash = pyiron_database.store_node_in_database(
+                            db, node, 
+                            store_outputs=plan["store"],
+                            store_input_nodes_recursively=True
+                        )
+                        if verbose:
+                            stored_outputs_text = "with outputs" if plan["store"] else "metadata only"
+                            print(f"  [DB] Stored: {node.label} (hash: {node_hash[:8]}...) - {stored_outputs_text}")
+                    except Exception as e:
+                        if verbose:
+                            print(f"  [DB] Warning: Failed to store {node.label} in database: {e}")
     
     def _execute_parallel(
         self,
@@ -338,21 +355,40 @@ class GraphExecutor:
             # Wait for completion and handle errors
             for future in as_completed(futures):
                 plan = futures[future]
+                node = plan["node"]
                 try:
                     future.result()
                     if plan["store"]:
                         pyiron_database = self._get_pyiron_database()
                         if pyiron_database is not None:
-                            pyiron_database.store_node_outputs(node)
+                            pyiron_database.store_node_outputs(node, verbose=verbose)
                 except Exception as e:
-                    self.logger.error(f"Node {plan['node'].label} failed: {e}")
+                    self.logger.error(f"Node {node.label} failed: {e}")
                     raise RuntimeError(
-                        f"Node {plan['node'].label} failed: {e}"
+                        f"Node {node.label} failed: {e}"
                     ) from e
             
             # Wire outputs from all nodes at this level (executed + restored)
             for plan in level_plans:
                 self._propagate_outputs(plan["node"])
+                
+                # Store node metadata in database if provided (for executed nodes only)
+                if db is not None and plan["should_execute"]:
+                    pyiron_database = self._get_pyiron_database()
+                    if pyiron_database is not None:
+                        try:
+                            node = plan["node"]
+                            node_hash = pyiron_database.store_node_in_database(
+                                db, node, 
+                                store_outputs=plan["store"],
+                                store_input_nodes_recursively=True
+                            )
+                            if verbose:
+                                stored_outputs_text = "with outputs" if plan["store"] else "metadata only"
+                                print(f"  [DB] Stored: {node.label} (hash: {node_hash[:8]}...) - {stored_outputs_text}")
+                        except Exception as e:
+                            if verbose:
+                                print(f"  [DB] Warning: Failed to store {plan['node'].label} in database: {e}")
     
     def _execute_remote(self, executor: RemoteGraphExecutor, verbose: bool):
         """

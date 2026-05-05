@@ -751,7 +751,7 @@ class WorkflowGroup(GroupNode):
             if port.node is not None
         }
 
-        return {
+        state = {
             "type": "core.groups.WorkflowGroup",
             "label": self.label,
             "parent": (
@@ -778,10 +778,25 @@ class WorkflowGroup(GroupNode):
             "exposed_output_map": {
                 k: list(v) for k, v in self._exposed_output_map.items()
             },
-            "input_aliases": input_aliases,
-            "output_aliases": output_aliases,
+            "input_aliases": {
+                alias: (port.node.label, port.label)
+                for alias, port in self._input_registry._aliases.items()
+                if port.node is not None
+            },
+            "output_aliases": {
+                alias: (port.node.label, port.label)
+                for alias, port in self._output_registry._aliases.items()
+                if port.node is not None
+            },
             "subgraph": self.subgraph.__getstate__(),
+            # Factory metadata for DB reconstruction
+            "factory_name": getattr(self, "_factory_name", None),
+            "factory_module": getattr(self, "_factory_module", None),
+            "factory_version": getattr(self, "_factory_version", None),
+            "factory_source": getattr(self, "_factory_source", None),
+            "factory_inputs": getattr(self, "_factory_inputs", {}),
         }
+        return state
 
     def __setstate__(self, state: dict) -> None:
         from .graph import Graph as _Graph, BoundaryPort
@@ -803,7 +818,7 @@ class WorkflowGroup(GroupNode):
             # ── Old format: subgraph is empty; Graph.__setstate__ Pass 2
             #    will populate it by inserting children whose parent == label.
             subgraph = _Graph()
-            node_map  = {}
+            node_map = {}
 
         # Call __init__ — sets self.subgraph, self.inputs, self.outputs, etc.
         WorkflowGroup.__init__(
@@ -813,7 +828,7 @@ class WorkflowGroup(GroupNode):
             node_map=node_map,
         )
 
-        self.parent   = state.get("parent")
+        self.parent = state.get("parent")
         self.expanded = state.get("expanded", False)
 
         # ── Boundary metadata ──────────────────────────────────────────────
@@ -826,18 +841,16 @@ class WorkflowGroup(GroupNode):
             for gport, d in state.get("output_boundaries", {}).items()
         }
         self._exposed_input_map = {
-            k: tuple(v)
-            for k, v in state.get("exposed_input_map", {}).items()
+            k: tuple(v) for k, v in state.get("exposed_input_map", {}).items()
         }
         self._exposed_output_map = {
-            k: tuple(v)
-            for k, v in state.get("exposed_output_map", {}).items()
+            k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
         }
 
         # ── Port restoration ───────────────────────────────────────────────
         # New format uses "input_ports"/"output_ports"
         # Old format uses "group_input_ports"/"group_output_ports"
-        input_ports_key  = "input_ports"  if has_new_format else "group_input_ports"
+        input_ports_key = "input_ports" if has_new_format else "group_input_ports"
         output_ports_key = "output_ports" if has_new_format else "group_output_ports"
 
         for port_name, pdata in state.get(input_ports_key, {}).items():
@@ -849,23 +862,25 @@ class WorkflowGroup(GroupNode):
         # ── Registry aliases ───────────────────────────────────────────────
         # Only restorable in new format (old format has no alias serialisation)
         if has_new_format:
-            for alias, (node_lbl, port_lbl) in state.get(
-                "input_aliases", {}
-            ).items():
+            for alias, (node_lbl, port_lbl) in state.get("input_aliases", {}).items():
                 child_node = subgraph.nodes.get(node_lbl)
                 if child_node is not None:
                     child_port = child_node.inputs.ports.get(port_lbl)
                     if child_port is not None:
                         self._input_registry._aliases[alias] = child_port
 
-            for alias, (node_lbl, port_lbl) in state.get(
-                "output_aliases", {}
-            ).items():
+            for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
                 child_node = subgraph.nodes.get(node_lbl)
                 if child_node is not None:
                     child_port = child_node.outputs.ports.get(port_lbl)
                     if child_port is not None:
                         self._output_registry._aliases[alias] = child_port
+        # ── Restore factory metadata ───────────────────────────────────
+        self._factory_name = state.get("factory_name")
+        self._factory_module = state.get("factory_module")
+        self._factory_version = state.get("factory_version")
+        self._factory_source = state.get("factory_source")
+        self._factory_inputs = state.get("factory_inputs", {})
 
     def __reduce__(self):
         return (_reconstruct_workflow_group, (), self.__getstate__())
@@ -1005,6 +1020,34 @@ class WorkflowGroupFactory:
             list(wg.inputs.ports),
             list(wg.outputs.ports),
         )
+
+        # ── Stamp factory metadata for DB hash computation ────────────
+        import hashlib as _hashlib
+        import inspect as _inspect
+
+        wg._factory_name = self.group_name
+        wg._factory_module = self._fn.__module__
+        try:
+            _src = _inspect.getsource(self._fn)
+            wg._factory_source = _src
+            wg._factory_version = _hashlib.sha256(_src.encode()).hexdigest()[:16]
+        except (OSError, TypeError):
+            wg._factory_source = None
+            wg._factory_version = "source_unavailable"
+
+        # Exact scalar inputs passed by caller (used in DB inputs field)
+        wg._factory_inputs = {
+            alias: (
+                input_values[alias]
+                if alias in input_values
+                else (
+                    wg.inputs.ports[alias]._value if alias in wg.inputs.ports else None
+                )
+            )
+            for alias in self.input_aliases
+            if alias != "store"
+        }
+
         return wg
 
     # ================================================================== #
@@ -1143,7 +1186,7 @@ class WorkflowGroupFactory:
                     continue
 
                 sentinel = port._value
-                alias    = sentinel.alias
+                alias = sentinel.alias
 
                 self._sentinel_port_map[alias] = port
 
@@ -1154,21 +1197,21 @@ class WorkflowGroupFactory:
                     # (e.g. GRACE.inputs["model"].default = 'GRACE-1L-MP-r6')
                     # because the factory declaration is the user-facing API.
                     fn_default = fn_defaults[alias]
-                    port._value                = fn_default
-                    port.default               = fn_default
+                    port._value = fn_default
+                    port.default = fn_default
                     port._has_explicit_default = True
-                    port.ready                 = True
+                    port.ready = True
 
                 elif port._has_explicit_default and port.default is not None:
                     # Priority 2: child node's own default — no factory default
                     # was declared, so the child port's default is the best value.
                     port._value = port.default
-                    port.ready  = True
+                    port.ready = True
 
                 else:
                     # No default anywhere — port is genuinely required.
                     port._value = NotData
-                    port.ready  = False
+                    port.ready = False
 
     # ================================================================== #
     #  Private helpers                                                     #

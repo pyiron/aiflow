@@ -46,7 +46,20 @@ __all__ = [
 # Import helper
 # ---------------------------------------------------------------------------
 
-# nodes.py
+
+def _node_wants_storage(node: "Node") -> bool:
+    """
+    Return True if this node has opted into hash-based storage.
+    A node opts in by having an input port named 'store' with value True.
+    Nodes without a 'store' port never interact with the database.
+    The 'store' port is intentionally excluded from hash computation so
+    that toggling store=True never invalidates existing cached results.
+    """
+    store_port = node.inputs.ports.get("store")
+    if store_port is None:
+        return False
+    val = store_port._value
+    return val is True or val == "True"
 
 
 def get_node_from_path(
@@ -232,15 +245,16 @@ class Node:
         except ImportError:
             pyiron_database = None
 
-        # ── Attempt restore ───────────────────────────────────────────────
-        if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
-            if pyiron_database and hasattr(pyiron_database, "restore_node_outputs"):
-                try:
-                    restored = pyiron_database.restore_node_outputs(self)
-                    if restored:
-                        return self._collect_outputs()
-                except (FileNotFoundError, Exception):
-                    pass
+        wants_storage = _node_wants_storage(self)
+
+        # ── Attempt restore (only if store=True AND outputs were stored) ──
+        if wants_storage and pyiron_database is not None and db is not None:
+            try:
+                restored = pyiron_database.restore_node_outputs(self, db)
+                if restored:
+                    return self._collect_outputs()
+            except Exception:
+                pass
 
         # ── Execute ───────────────────────────────────────────────────────
         self._start_time = datetime.now()
@@ -249,34 +263,9 @@ class Node:
         self._execution_time = (datetime.now() - self._start_time).total_seconds()
         self._user = getpass.getuser()
 
-        # ── Store if requested ────────────────────────────────────────────
-        if "store" in self.inputs.ports and getattr(self.inputs.store, "value", False):
-            if pyiron_database:
-                try:
-                    from pyiron_database.instance_database.node import (
-                        StorageSkippedWarning,
-                    )
-                except ImportError:
-                    StorageSkippedWarning = None
-
-                if db is not None and hasattr(
-                    pyiron_database, "store_node_in_database"
-                ):
-                    try:
-                        pyiron_database.store_node_in_database(
-                            db,
-                            self,
-                            store_outputs=True,
-                            store_input_nodes_recursively=True,
-                        )
-                    except Exception as exc:
-                        self._handle_storage_warning(exc, StorageSkippedWarning)
-
-                elif hasattr(pyiron_database, "store_node_outputs"):
-                    try:
-                        pyiron_database.store_node_outputs(self)
-                    except Exception as exc:
-                        self._handle_storage_warning(exc, StorageSkippedWarning)
+        # Storage is now handled entirely by Graph.run() which has access
+        # to the full graph needed for upstream hash resolution.
+        # Node.run() no longer calls store directly.
 
         return out
 
@@ -629,6 +618,96 @@ class GroupNode(Node):
         if child_port:
             group_port._value = child_port._value
             group_port.ready = child_port.ready
+
+    def _get_pyiron_database(self):
+        """Lazy import of pyiron_database with fallback to None."""
+        try:
+            import pyiron_database
+
+            return pyiron_database
+        except ImportError:
+            return None
+
+    def _node_wants_storage(self) -> bool:
+        """Delegate to module-level helper."""
+        return _node_wants_storage(self)
+
+    def _compute_subgraph_hash(self) -> str:
+        """
+        Stable hash of internal subgraph structure only.
+        Independent of exposed input values — changes only when
+        the factory body (wiring, node types, hardcoded defaults) changes.
+        """
+        import hashlib, json
+
+        # Build set of exposed (variable) child ports to exclude
+        # from hardcoded defaults — they are captured in factory_inputs
+        exposed_child_ports = set(self._exposed_input_map.values())
+
+        structural = {
+            "nodes": {
+                label: getattr(
+                    n,
+                    "_module_path",
+                    f"{n.__class__.__module__}.{n.__class__.__name__}",
+                )
+                for label, n in self.subgraph.nodes.items()
+            },
+            "edges": sorted(
+                [
+                    (e.source, e.sourceHandle, e.target, e.targetHandle)
+                    for e in self.subgraph.edges
+                ]
+            ),
+            # Non-exposed hardcoded child defaults only
+            "child_defaults": {
+                label: {
+                    pname: port._value
+                    for pname, port in n.inputs.ports.items()
+                    if not port._connected
+                    and (label, pname) not in exposed_child_ports
+                    and isinstance(port._value, (str, int, float, bool, type(None)))
+                }
+                for label, n in self.subgraph.nodes.items()
+            },
+        }
+        canonical = json.dumps(structural, sort_keys=True, default=str)
+        return hashlib.sha256(canonical.encode()).hexdigest()
+
+    def get_canonical_hash(self, graph: "Graph") -> str:
+        """
+        Compute the instance hash for this WorkflowGroup.
+        Incorporates subgraph_hash (structure) + exposed inputs + upstream hashes.
+        """
+        import hashlib, json
+
+        subgraph_hash = self._compute_subgraph_hash()
+
+        inputs = {}
+        for pname, port in self.inputs.ports.items():
+            if pname == "store":
+                continue
+            if port._connected:
+                upstream = _resolve_upstream_node(self, pname, graph)
+                if upstream is not None:
+                    inputs[pname] = {
+                        "type": "upstream_hash",
+                        "hash": _get_node_hash(upstream, graph),
+                    }
+            elif isinstance(port._value, (str, int, float, bool, type(None))):
+                inputs[pname] = {
+                    "type": "value",
+                    "value": port._value,
+                }
+
+        hash_dict = {
+            "qualname": getattr(self, "_factory_name", "WorkflowGroup"),
+            "module": "core.groups",
+            "version": subgraph_hash,
+            "inputs": inputs,
+        }
+        canonical = json.dumps(hash_dict, sort_keys=True, default=str)
+        return hashlib.sha256(canonical.encode()).hexdigest()
 
     # ------------------------------------------------------------------ #
     #  Pickle support                                                      #

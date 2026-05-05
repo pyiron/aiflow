@@ -1949,7 +1949,7 @@ class Graph:
         return {
             "label": self.label,
             "force_module_reload": self.force_module_reload,
-            "_db": self._db,
+            # "_db": self._db,
             "nodes": nodes_state,
             "edges": unique_edges,
         }
@@ -1957,7 +1957,7 @@ class Graph:
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
         self.force_module_reload = state.get("force_module_reload")
-        self._db = state.get("_db")
+        # self._db = state.get("_db")
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
@@ -2242,10 +2242,12 @@ class Graph:
         cls,
         path: str,
         force_module_reload: bool | None = None,
+        db = None
     ) -> "Graph":
         """Load a graph from the JSON file at *path*."""
         with open(path, "r", encoding="utf-8") as f:
             state = json.load(f)
         graph = cls(force_module_reload=force_module_reload)
         graph.__setstate__(state)
+        graph._db = db
         return graph

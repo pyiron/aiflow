@@ -1,5 +1,5 @@
 # BSD 3-Clause License
-# 
+#
 # Copyright (c) 2025, Jörg Neugebauer
 # All rights reserved.
 
@@ -62,18 +62,6 @@ class PyironFlowWidget:
     ):
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
-        if wf is None:
-            graph = Graph("Workflow", db=db)
-        elif isinstance(wf, Workflow):
-            graph = wf._graph.copy()
-            graph._db = db  # Override db if needed
-        elif isinstance(wf, Graph):
-            graph = wf.copy()
-            graph._db = db  # Override db if needed
-        else:
-            raise ValueError("wf must be a Workflow or Graph object")
-
-        self.graph = graph
         self.main_widget = main_widget
         self.db = db
         self.workflow_path = workflow_path
@@ -81,10 +69,20 @@ class PyironFlowWidget:
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
-
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
+
+        if wf is None:
+            self.graph = Graph("Workflow", db=db)
+        elif isinstance(wf, Workflow):
+            self.graph = wf._graph.copy()
+        elif isinstance(wf, Graph):
+            self.graph = wf.copy()
+        elif isinstance(wf, str):
+            self._cmd_load_workflow(wf)
+        else:
+            raise ValueError("wf must be a Workflow or Graph object")
 
         # ----------------------------------------------------------------
         # ipywidgets.Output fallback panel
@@ -151,19 +149,17 @@ class PyironFlowWidget:
         class _GUILogHandler(logging.Handler):
             def emit(self, record: logging.LogRecord):
                 try:
-                    level = record.levelname.lower()   # "warning", "error", etc.
-                    msg   = self.format(record)
+                    level = record.levelname.lower()  # "warning", "error", etc.
+                    msg = self.format(record)
                     widget_ref._add_log_entry(level, msg)
                 except Exception:
                     pass  # never let the handler crash the node
 
         handler = _GUILogHandler(level=logging.WARNING)
-        handler.setFormatter(
-            logging.Formatter("%(name)s: %(message)s")
-        )
+        handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
         logging.getLogger().addHandler(handler)
         self._log_handler_attached = True
-        self._gui_log_handler      = handler  # keep reference to allow removal    
+        self._gui_log_handler = handler  # keep reference to allow removal
 
     def _log_diagnostics(self):
         """Startup diagnostics → log_data traitlet only."""
@@ -866,20 +862,20 @@ class PyironFlowWidget:
                             "mime_type": "text/html",
                             "data": (
                                 '<div style="display: flex; align-items: center; gap: 10px;">'
-                                '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                                "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
                                 '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
                                 '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
-                                '</svg>'
-                                '<span>Workflow executing...</span>'
-                                '</div>'
+                                "</svg>"
+                                "<span>Workflow executing...</span>"
+                                "</div>"
                             ),
                             "metadata": {"running": True},
                         }
                     ]
                 )
-                
+
                 start_time = time.time()
-                
+
                 try:
                     graph, run_result, stdout_output = workflow_code_to_graph_and_run(
                         code,
@@ -901,7 +897,7 @@ class PyironFlowWidget:
                     return
 
                 execution_time = time.time() - start_time
-                
+
                 self._add_log_entry(
                     "info",
                     f"runWorkflowCode(graph): "
@@ -973,20 +969,20 @@ class PyironFlowWidget:
                             "mime_type": "text/html",
                             "data": (
                                 '<div style="display: flex; align-items: center; gap: 10px;">'
-                                '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                                "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
                                 '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
                                 '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
-                                '</svg>'
-                                '<span>Script executing...</span>'
-                                '</div>'
+                                "</svg>"
+                                "<span>Script executing...</span>"
+                                "</div>"
                             ),
                             "metadata": {"running": True},
                         }
                     ]
                 )
-                
+
                 start_time = time.time()
-                
+
                 namespace: dict = {}
                 buf = io.StringIO()
                 try:
@@ -1008,7 +1004,7 @@ class PyironFlowWidget:
                     return
 
                 execution_time = time.time() - start_time
-                
+
                 stdout_output = buf.getvalue()
                 result = namespace.get("result") or namespace.get("out")
 
@@ -1707,21 +1703,21 @@ class PyironFlowWidget:
                         "mime_type": "text/html",
                         "data": (
                             f'<div style="display: flex; align-items: center; gap: 10px;">'
-                            '<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>'
+                            "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
                             '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
                             '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
-                            '</svg>'
-                            f'<span>Running node \'{node.label}\'...</span>'
-                            '</div>'
+                            "</svg>"
+                            f"<span>Running node '{node.label}'...</span>"
+                            "</div>"
                         ),
                         "metadata": {"running": True},
                     }
                 ]
             )
-            
+
             self._add_log_entry("info", f"Running: {node.label}")
             start_time = time.time()
-            
+
             try:
                 out_dict = self.graph.pull_node(node.label)
                 out = (
@@ -1729,9 +1725,9 @@ class PyironFlowWidget:
                     if len(out_dict) > 1
                     else list(out_dict.values())[0]
                 )
-                
+
                 execution_time = time.time() - start_time
-                
+
                 self._add_log_entry(
                     "info",
                     f"'{node.label}' returned: {type(out).__name__}",
@@ -1743,16 +1739,22 @@ class PyironFlowWidget:
                     self._show_widget_in_ipy_output(out)
                 else:
                     self._capture_and_display(lambda: out)
-                    
+
                 # Try to add execution time to existing output
                 try:
                     current_output = (
-                        json.loads(self.flow_widget.output_mime) 
-                        if self.flow_widget.output_mime and self.flow_widget.output_mime != "[]"
+                        json.loads(self.flow_widget.output_mime)
+                        if self.flow_widget.output_mime
+                        and self.flow_widget.output_mime != "[]"
                         else []
                     )
-                    if current_output and current_output[-1].get("mime_type") == "text/plain":
-                        current_output[-1]["data"] += f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if (
+                        current_output
+                        and current_output[-1].get("mime_type") == "text/plain"
+                    ):
+                        current_output[-1][
+                            "data"
+                        ] += f"\n\n⏱️ Execution time: {execution_time:.2f}s"
                         self._set_mime_output(current_output)
                     else:
                         current_output.append(
@@ -1765,11 +1767,12 @@ class PyironFlowWidget:
                         self._set_mime_output(current_output)
                 except Exception:
                     # If we can't modify the output, just log it
-                    self._add_log_entry("info", f"⏱️ Execution time: {execution_time:.2f}s")
+                    self._add_log_entry(
+                        "info", f"⏱️ Execution time: {execution_time:.2f}s"
+                    )
 
                 self._add_log_entry(
-                    "info", 
-                    f"'{node.label}' completed in {execution_time:.2f}s"
+                    "info", f"'{node.label}' completed in {execution_time:.2f}s"
                 )
 
             except Exception as e:
@@ -1818,7 +1821,7 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = Graph.load(
-                    str(p), force_module_reload=self._force_reload()
+                    str(p), force_module_reload=self._force_reload(), db=self.db
                 )
                 self._add_log_entry("info", f"Restored ← {p}")
             except Exception as e:
@@ -1834,12 +1837,13 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = Graph.load(
-                    str(p), force_module_reload=self._force_reload()
+                    str(p), force_module_reload=self._force_reload(), db=self.db
                 )
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()
             except Exception as e:
+                print("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", traceback.format_exc()[:600])
         else:
