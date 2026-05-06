@@ -1954,28 +1954,8 @@ class PyironFlowWidget:
                 self._add_log_entry("error", f"AI handler not found: {e}")
                 return
 
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            handle(self)
-        response = buf.getvalue()
-        if response.strip():
-            try:
-                msgs = (
-                    json.loads(self.flow_widget.ai_data)
-                    if self.flow_widget.ai_data
-                    else []
-                )
-                msgs.append(
-                    {
-                        "id": str(datetime.datetime.now().timestamp()),
-                        "role": "assistant",
-                        "content": response,
-                        "timestamp": datetime.datetime.now().isoformat(),
-                    }
-                )
-                self.flow_widget.ai_data = json.dumps(msgs)
-            except Exception as e:
-                self._add_log_entry("error", f"AI write: {e}")
+        # Call handle_ai_send with the prompt parameter
+        handle(self, message)
 
     def _cmd_get_module_functions(self, module_path: str):
         try:

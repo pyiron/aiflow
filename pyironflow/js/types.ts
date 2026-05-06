@@ -222,10 +222,19 @@ export interface LogEntry {
 export interface ChatMessage {
   /** Unique string ID (typically String(Date.now())) */
   id: string;
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   content: string;
   /** ISO-8601 timestamp string */
   timestamp: string;
+  
+  /** LLM reasoning content (optional, for assistant messages) */
+  reasoning?: string;
+  
+  /** Debug information (optional, shown when debug mode is enabled) */
+  debugInfo?: string;
+  
+  /** Whether this message's reasoning/debug section is expanded */
+  isExpanded?: boolean;
 }
 
 // ---------------------------------------------------------------------------

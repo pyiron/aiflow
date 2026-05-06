@@ -23,6 +23,7 @@ export default function AIChat({
   disabled = false,
 }: AIChatProps) {
   const [input, setInput] = useState("");
+  const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Auto-scroll to bottom when messages change
@@ -46,6 +47,18 @@ export default function AIChat({
     }
   };
 
+  const toggleExpand = (messageId: string) => {
+    setExpandedMessages((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
+  };
+
   const getTimeString = (timestamp: string): string => {
     try {
       const date = new Date(timestamp);
@@ -53,6 +66,14 @@ export default function AIChat({
     } catch {
       return "";
     }
+  };
+
+  const hasReasoning = (message: ChatMessage): boolean => {
+    return message.role === "assistant" && !!message.reasoning && message.reasoning.trim().length > 0;
+  };
+
+  const hasDebugInfo = (message: ChatMessage): boolean => {
+    return message.role === "assistant" && !!message.debugInfo && message.debugInfo.trim().length > 0;
   };
 
   return (
@@ -138,33 +159,157 @@ export default function AIChat({
                   }),
                 }}
               >
-                <div
-                  className="message-content"
-                  style={{
-                    padding: "8px 12px",
-                    borderRadius: "8px",
-                    maxWidth: "80%",
-                    ...(message.role === "user" ? {
-                      background: "#007bff",
-                      color: "#ffffff",
-                    } : {
-                      background: "#f0f0f0",
-                      color: "#212529",
-                    }),
-                  }}
-                >
-                  {message.content}
-                </div>
-                <span
-                  className="message-time"
-                  style={{
-                    fontSize: "10px",
-                    color: "#6c757d",
-                    marginTop: "2px",
-                  }}
-                >
-                  {getTimeString(message.timestamp)}
-                </span>
+                {message.role === "system" ? (
+                  // System message styling
+                  <div style={{
+                    padding: "6px 10px",
+                    background: "#f0f0f0",
+                    color: "#666",
+                    fontSize: "12px",
+                    fontStyle: "italic",
+                    borderRadius: "4px",
+                    maxWidth: "100%",
+                    textAlign: "center",
+                  }}>
+                    {message.content}
+                  </div>
+                ) : (
+                  // User and assistant messages
+                  <>
+                    <div
+                      className="message-content"
+                      style={{
+                        padding: "8px 12px",
+                        borderRadius: "8px",
+                        maxWidth: "80%",
+                        ...(message.role === "user" ? {
+                          background: "#007bff",
+                          color: "#ffffff",
+                        } : {
+                          background: "#f0f0f0",
+                          color: "#212529",
+                        }),
+                      }}
+                    >
+                      {message.content}
+                    </div>
+                    
+                    {/* Expandable Reasoning Section */}
+                    {hasReasoning(message) && (
+                      <div style={{ width: "80%", marginTop: "4px" }}>
+                        <button
+                          onClick={() => toggleExpand(message.id || String(index))}
+                          style={{
+                            padding: "4px 8px",
+                            background: "#e9ecef",
+                            border: "1px solid #ced4da",
+                            borderRadius: "4px",
+                            cursor: "pointer",
+                            fontSize: "11px",
+                            color: "#495057",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          }}
+                          onMouseOver={(e) => {
+                            e.currentTarget.style.background = "#dee2e6";
+                          }}
+                          onMouseOut={(e) => {
+                            e.currentTarget.style.background = "#e9ecef";
+                          }}
+                        >
+                          🧠 {expandedMessages.has(message.id || String(index)) ? "Hide Reasoning" : "Show Reasoning"}
+                        </button>
+                        {expandedMessages.has(message.id || String(index)) && message.reasoning && (
+                          <div style={{
+                            marginTop: "8px",
+                            padding: "8px",
+                            background: "#f8f9fa",
+                            border: "1px solid #e9ecef",
+                            borderRadius: "4px",
+                            fontSize: "12px",
+                            fontFamily: "'Courier New', monospace",
+                            whiteSpace: "pre-wrap",
+                            wordBreak: "break-word",
+                          }}>
+                            <div style={{
+                              fontWeight: "600",
+                              marginBottom: "4px",
+                              fontSize: "11px",
+                              color: "#6c757d",
+                            }}>
+                              LLM Reasoning:
+                            </div>
+                            {message.reasoning}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    
+                    {/* Expandable Debug Info Section */}
+                    {hasDebugInfo(message) && (
+                      <div style={{ width: "80%", marginTop: "4px" }}>
+                        <button
+                          onClick={() => toggleExpand(`${message.id || String(index)}-debug`)}
+                          style={{
+                            padding: "4px 8px",
+                            background: "#fff3cd",
+                            border: "1px solid #ffeaa7",
+                            borderRadius: "4px",
+                            cursor: "pointer",
+                            fontSize: "11px",
+                            color: "#856404",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "4px",
+                          }}
+                          onMouseOver={(e) => {
+                            e.currentTarget.style.background = "#ffeeba";
+                          }}
+                          onMouseOut={(e) => {
+                            e.currentTarget.style.background = "#fff3cd";
+                          }}
+                        >
+                          🔧 {expandedMessages.has(`${message.id || String(index)}-debug`) ? "Hide Debug" : "Show Debug"}
+                        </button>
+                        {expandedMessages.has(`${message.id || String(index)}-debug`) && message.debugInfo && (
+                          <div style={{
+                            marginTop: "8px",
+                            padding: "8px",
+                            background: "#fffbeb",
+                            border: "1px solid #fed7aa",
+                            borderRadius: "4px",
+                            fontSize: "11px",
+                            fontFamily: "'Courier New', monospace",
+                            whiteSpace: "pre-wrap",
+                            wordBreak: "break-word",
+                            color: "#92400e",
+                          }}>
+                            <div style={{
+                              fontWeight: "600",
+                              marginBottom: "4px",
+                              fontSize: "11px",
+                            }}>
+                              Debug Information:
+                            </div>
+                            {message.debugInfo}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    
+                    <span
+                      className="message-time"
+                      style={{
+                        fontSize: "10px",
+                        color: "#6c757d",
+                        marginTop: "2px",
+                      }}
+                    >
+                      {getTimeString(message.timestamp)}
+                    </span>
+                  </>
+                )}
               </div>
             ))}
             <div ref={messagesEndRef} />
