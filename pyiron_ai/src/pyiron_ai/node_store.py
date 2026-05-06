@@ -22,6 +22,7 @@ from typing import Any, Callable, List, Optional, Union, get_type_hints, Literal
 import textwrap
 import keyring
 import pathlib
+import time
 
 from dataclasses import dataclass
 import json
@@ -390,7 +391,7 @@ def _walk_directory(root_dir: Path, debug: bool = False) -> List[Callable]:
         sys.path.insert(0, root_str)
 
     for py_file in root_dir.rglob("*.py"):
-        # Skip hidden files and typical “private” modules (e.g. __init__.py)
+        # Skip hidden files and typical "private" modules (e.g. __init__.py)
         if py_file.name.startswith("_"):
             continue
 
@@ -692,6 +693,7 @@ def get_node_catalog_collection(
     dedicated AI storage directory.
     """
     # Resolve the catalog path – if a relative path is provided, place it in AI_STORAGE.
+    import pathlib
     json_path_obj = Path(json_path)
     if not json_path_obj.is_absolute():
         json_path_obj = pathlib.Path(paths.AI_STORAGE) / json_path_obj
@@ -771,7 +773,7 @@ def _openai_generate(
     api_key: Optional[str] = API_KEY,
     api_base: Optional[str] = "https://chat-ai.academiccloud.de/v1",
     debug: bool = False,
-) -> str:
+) -> tuple[str, Optional[str]]:
     """
     Generate text using an OpenAI‑compatible provider (OpenAI ≥ 1.0 SDK).
 
@@ -790,9 +792,9 @@ def _openai_generate(
 
     Returns
     -------
-    str
-        The generated text.  Raises ``RuntimeError`` if the text cannot be
-        located.
+    tuple[str, Optional[str]]
+        (content, reasoning) where reasoning is None if not available.
+        Raises ``RuntimeError`` if no text cannot be located.
     """
     # ------------------------------------------------------------------
     # 1️⃣  Import the new SDK (lazy import for a nicer error message)
@@ -822,46 +824,45 @@ def _openai_generate(
     messages = [{"role": "user", "content": prompt}]
 
     # ------------------------------------------------------------------
-    # 4️⃣  Helper to pull the text out of a response object
+    # 4️⃣  Helper to pull both content and reasoning from a response object
     # ------------------------------------------------------------------
-    def _extract_text_from_choice(choice: Any) -> Optional[str]:
+    def _extract_content_and_reasoning(choice: Any) -> tuple[Optional[str], Optional[str]]:
         """
-        Try the known locations in order of preference.
-        Returns ``None`` if nothing is found.
+        Extract both content and reasoning from a choice object.
+        Returns (content, reasoning) tuple.
         """
-        # 1️⃣  chat‑style: message.content
+        content = None
+        reasoning = None
+        
+        # Extract chat-style: message.content
         try:
             content = choice.message.content
-            if content:
-                return content
         except Exception:
             pass
 
-        # 2️⃣  provider‑specific: reasoning / reasoning_content
+        # Extract provider-specific: reasoning / reasoning_content
         try:
             # ``choice.message`` may be a pydantic model or a dict‑like object.
             msg = choice.message
             # attribute access first
             reasoning = getattr(msg, "reasoning", None) or getattr(msg, "reasoning_content", None)
-            if reasoning:
-                return reasoning
-            # fallback to dict‑style access
-            if isinstance(msg, dict):
+            if reasoning is None and isinstance(msg, dict):
+                # fallback to dict-style access
                 for key in ("reasoning", "reasoning_content"):
                     if msg.get(key):
-                        return msg[key]
+                        reasoning = msg.get(key)
+                        break
         except Exception:
             pass
 
-        # 3️⃣  classic completion endpoint: text
-        try:
-            text = choice.text
-            if text:
-                return text
-        except Exception:
-            pass
+        # Fallback to classic completion endpoint: text
+        if content is None and reasoning is None:
+            try:
+                content = choice.text
+            except Exception:
+                pass
 
-        return None
+        return content, reasoning
 
     # ------------------------------------------------------------------
     # 5️⃣  Streaming path
@@ -891,7 +892,7 @@ def _openai_generate(
                 # The actual text (or reasoning) lives in ``delta.content`` or
                 # ``delta.reasoning``.
                 # We reuse the same extraction helper on the delta object.
-                part = _extract_text_from_choice(delta)
+                part, _ = _extract_content_and_reasoning(delta)
                 if part:
                     generated_parts.append(part)
             except Exception as exc:  # pragma: no cover
@@ -899,7 +900,7 @@ def _openai_generate(
                     f"Unexpected streaming chunk format: {json.dumps(chunk.model_dump(), ensure_ascii=False)}"
                 ) from exc
 
-        return "".join(generated_parts)
+        return "".join(generated_parts), None
 
     # ------------------------------------------------------------------
     # 6️⃣  Non‑streaming path
@@ -924,12 +925,12 @@ def _openai_generate(
     except Exception as exc:  # pragma: no cover
         raise RuntimeError("Response does not contain a `choices` array.") from exc
 
-    text = _extract_text_from_choice(first_choice)
-    if text is not None:
-        return text
+    content, reasoning = _extract_content_and_reasoning(first_choice)
+    if content is not None:
+        return content, reasoning
 
     # ------------------------------------------------------------------
-    # 7️⃣  If we get here we really don’t know where the text lives.
+    # 7️⃣  If we get here we really don't know where the text lives.
     # ------------------------------------------------------------------
     raise RuntimeError(
         "Could not locate generated text in the provider's response. "
@@ -1008,7 +1009,8 @@ def ask_llm_for_nodes(
 ) -> str:
     """Return the raw description string produced by the LLM."""
     prompt = _PROMPTS["ask_llm_for_nodes"].format(task_description=task_description)
-    raw = _openai_generate(model=model, prompt=prompt, max_tokens=max_tokens).strip()
+    raw, _ = _openai_generate(model=model, prompt=prompt, max_tokens=max_tokens)
+    raw = raw.strip()
     print("LLM raw response:", raw)
     return raw
 
@@ -1077,10 +1079,11 @@ import re
 
 @dataclass
 class GenOutput:
-    raw: Optional[str] = None    # raw LLM output   
-    workflow: Any = None         # pyiron workflow
-    gui: Any = None              # gui widget
-    prompt: Optional[str] = ""   # input prompt to LLM
+    raw: Optional[str] = None         # raw LLM output
+    reasoning: Optional[str] = None   # LLM reasoning process
+    workflow: Any = None              # pyiron workflow
+    gui: Any = None                   # gui widget
+    prompt: Optional[str] = ""        # input prompt to LLM
 
 
 def extract_code(text):
@@ -1119,9 +1122,10 @@ def generate_workflow(
         return out
 
     # Generate the workflow using the LLM
-    out.raw = _openai_generate(
+    out.raw, out.reasoning = _openai_generate(
         model=model, prompt=prompt, max_tokens=max_tokens, temperature=temperature
-    ).strip()
+    )
+    out.raw = out.raw.strip()
 
     local_ns: dict = {}
     if debug:
@@ -1139,61 +1143,125 @@ def generate_workflow(
     out.wf = local_ns["wf"]
 
     if as_gui:
-        from core import PyironFlow
+        from pyironflow import PyironFlow
 
-        out.gui = PyironFlow([out.wf]).gui
+        out.gui = PyironFlow([out.wf])
         return out
 
     return out
 
-def handle_ai_send(widget):
+
+
+def _add_ai_message(widget, role: str, content: str, 
+                     reasoning: str = None, debug_info: str = None):
+    """Add a message to the AI chat window."""
+    from datetime import datetime
+    import json
+    
+    # Parse the JSON string to get the list
+    try:
+        ai_list = json.loads(widget.flow_widget.ai_data) if widget.flow_widget.ai_data else []
+    except json.JSONDecodeError:
+        ai_list = []
+    
+    message = {
+        "id": str(datetime.now().timestamp()),
+        "role": role,
+        "content": content,
+        "timestamp": datetime.now().isoformat(),
+    }
+    
+    if reasoning:
+        message["reasoning"] = reasoning
+    
+    if debug_info:
+        message["debugInfo"] = debug_info
+    
+    # Append the new message and convert back to JSON string
+    updated_list = ai_list + [message]
+    widget.flow_widget.ai_data = json.dumps(updated_list)
+
+
+def handle_ai_send(widget, prompt: str):
     """Delegate AI handling from the GUI to this module."""
-    # Clear the AI output window
-    widget.ai_output.clear_output()
-    if widget.node_collection is None:
-        import chromadb
+    # Use widget's logging system for status messages
+    widget._add_log_entry("info", f"[AI] User prompt: {prompt}")
+    widget._add_log_entry("info", "[AI] Generating workflow...")
+    
+    # Add user prompt to AI chat window
+    _add_ai_message(widget, "user", prompt)
+    
+    # Add system message about generation starting
+    _add_ai_message(widget, "system", "Generating workflow...")
+    
+    # Create node collection (always create fresh to avoid issues)
+    import chromadb
 
-        client = chromadb.Client()
-        widget.node_collection = get_node_catalog_collection(
-            "pyiron_node_catalog.json", chroma_client=client
-        )
-
-    prompt = widget.ai_input.value
-
-    # Display prompt and indicate processing (content persists across sends)
-    with widget.ai_output:
-        print("\n---")
-        print(f"User prompt: {prompt}")
-        print("Generating answer...")
+    client = chromadb.Client()
+    node_collection = get_node_catalog_collection(
+        "pyiron_node_catalog.json", chroma_client=client
+    )
 
     # Record start time and generate workflow
     start_time = time.time()
-    with widget.ai_output:
-        out = generate_workflow(collection=widget.node_collection, task=prompt, max_tokens=30000, debug=True)
+    debug_mode = True  # Set to True to include debug info
+    out = generate_workflow(
+        collection=node_collection, 
+        task=prompt, 
+        max_tokens=30000, 
+        debug=debug_mode
+    )
     elapsed = time.time() - start_time
 
-    # Show answer with runtime (does not clear previous messages)
-    with widget.ai_output:
-        print(f"AI answer (took {elapsed:.2f}s): {getattr(out, 'raw', out)}")
-
+    # Log runtime
+    widget._add_log_entry("info", f"[AI] Generation completed in {elapsed:.2f}s")
+    
+    # Create the assistant response with reasoning and optional debug info
+    assistant_msg = out.raw if out.raw else "Failed to generate workflow"
+    
+    # Prepare debug info if debug mode was enabled
+    debug_info = None
+    if debug_mode:
+        debug_parts = []
+        if out.reasoning and out.reasoning.strip():
+            debug_parts.append(f"LLM Reasoning: {out.reasoning}")
+        if hasattr(out, 'error') and out.error:
+            debug_parts.append(f"Error: {out.error}")
+        debug_info = "\n".join(debug_parts) if debug_parts else None
+    
+    # Add system message about completion
+    _add_ai_message(widget, "system", f"Generation completed in {elapsed:.2f}s")
+    
+    # Add assistant response with reasoning
+    _add_ai_message(widget, "assistant", assistant_msg, 
+                    reasoning=out.reasoning, debug_info=debug_info)
+    
     # If AI generated a workflow, load it into the current tab
     if hasattr(out, "wf") and out.wf is not None:
         # Replace current graph with the generated workflow
+        from core import Graph, Workflow
+        
         if isinstance(out.wf, Workflow):
             widget.graph = out.wf._graph.copy()
         elif isinstance(out.wf, Graph):
             widget.graph = out.wf.copy()
         else:
             widget.graph = out.wf
-        # Update tab title to reflect the new workflow label (if available)
-        new_label = getattr(out.wf, "label", getattr(widget.graph, "label", None))
-        if new_label is not None:
-            widget.main_widget.tab_widget.set_title(
-                widget.main_widget.tab_widget.selected_index, new_label
-            )
+        
+        # Update the main_widget's graph if it exists
+        if widget.main_widget is not None:
+            widget.main_widget.graph = widget.graph
+            widget.main_widget._broadcast_app_state()
+        
+        widget._add_log_entry("info", f"[AI] Workflow loaded: {widget.graph.label}")
+        # Add system message about workflow loaded
+        _add_ai_message(widget, "system", f"Workflow loaded: {widget.graph.label}")
+        
         # Refresh the GUI to reflect the new workflow
         widget.update_gui(export_data=True, sleep_time=0.5)
+    else:
+        widget._add_log_entry("warning", "[AI] No workflow generated")
+        _add_ai_message(widget, "system", "No workflow generated")
 
-    with widget.ai_output:
-        if out.error is not None:
-            print("Invalid code - workflow creation failed:", out.error)
+    if out.error is not None:
+        widget._add_log_entry("error", f"[AI] Workflow creation failed: {out.error}")
