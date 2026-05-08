@@ -1733,7 +1733,23 @@ class PyironFlowWidget:
                     f"'{node.label}' returned: {type(out).__name__}",
                 )
 
-                if _is_ipywidget(out):
+                # Special handling for Graph objects - add as new tab
+                if isinstance(out, Graph):
+                    if self.main_widget:
+                        # Create new tab with the returned Graph
+                        import copy
+                        main_gui = self.main_widget
+                        main_gui.add_tab()
+                        # Replace the new tab's graph with the returned one
+                        main_gui.wf_widgets[-1].graph = out.copy()
+                        main_gui.wf_widgets[-1].graph.force_module_reload = self.force_module_reload
+                        main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+                        self._add_log_entry("info", f"Graph added as new tab: {out.label}")
+                    else:
+                        # Fallback: just update current graph
+                        self.graph = out.copy()
+                        self.update_gui()
+                elif _is_ipywidget(out):
                     self.flow_widget.output_mime = "[]"
                     self.flow_widget.output_data = ""
                     self._show_widget_in_ipy_output(out)
@@ -2229,4 +2245,3 @@ class PyironFlowWidget:
             )
             return
 
-        self.update_gui()
