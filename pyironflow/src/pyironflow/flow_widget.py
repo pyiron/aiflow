@@ -1743,7 +1743,13 @@ class PyironFlowWidget:
                         # Replace the new tab's graph with the returned one
                         main_gui.wf_widgets[-1].graph = out.copy()
                         main_gui.wf_widgets[-1].graph.force_module_reload = self.main_widget.force_module_reload
+                        # Clear any running state from output
+                        self.flow_widget.output_mime = "[]"
+                        self.flow_widget.output_data = ""
+                        self._hide_ipy_output()
+                        # Update GUI and broadcast the new graph label
                         main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+                        main_gui._broadcast_app_state()
                         self._add_log_entry("info", f"Graph added as new tab: {out.label}")
                     else:
                         # Fallback: just update current graph
