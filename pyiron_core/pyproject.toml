@@ -8,8 +8,9 @@ build-backend = "hatchling.build"
 name = "core"
 description = "pyiron core"
 authors = [
-    { name = "Joerg Neugebauer", email = "neugebauer@mpi-susmat.de" },
+    { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
 ]
+copyright = "© 2025 Jörg Neugebauer"
 requires-python = ">3.9"
 dependencies = [
     "numpy",

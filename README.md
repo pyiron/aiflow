@@ -1,3 +1,5 @@
+Copyright © 2025 Jörg Neugebauer
+
 # PyIron AI Flow - Graph Workflow System
 
 ## Project Structure

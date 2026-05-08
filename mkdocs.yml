@@ -1,6 +1,7 @@
 site_name: PyIron AI Flow
 site_description: A graph-based workflow system for scientific computing
-site_author: PyIron Team
+site_author: Jörg Neugebauer
+copyright: Copyright © 2025 Jörg Neugebauer
 repo_url: https://github.com/JNmpi/pyiron_aiflow
 repo_name: pyiron_aiflow
 

@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "npm run build -- --sourcemap=inline --watch",
-    "build": "esbuild js/widget.tsx --minify --format=esm --bundle --outdir=src/pyironflow/static --loader:.ttf=dataurl --loader:.woff=dataurl --loader:.woff2=dataurl --loader:.eot=dataurl --loader:.svg=dataurl --loader:.png=dataurl",
+    "build": "esbuild js/widget.tsx --minify --format=esm --bundle --outdir=src/pyironflow/static --loader:.ttf=dataurl --loader:.woff=dataurl --loader:.woff2=dataurl --loader:.eot=dataurl --loader:.svg=dataurl --loader:.png=dataurl --loader:.jpg=dataurl",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage"

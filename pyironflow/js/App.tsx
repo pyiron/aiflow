@@ -67,6 +67,7 @@ import {
   GLOBAL_CSS,
   ERROR_CARD_STYLE,
 } from "./theme";
+import logoImage from "./og-logo-281c44f14f2114ed3fe50e666618ff96341055a2f8ce31aa0fd70471a30ca9ed.jpg";
 
 // ---------------------------------------------------------------------------
 // resolveCustomNode
@@ -1491,6 +1492,17 @@ function AppInner({ model, dbg }: AppProps) {
               overflow: "hidden",
             }}
           >
+            <img
+              src={logoImage}
+              alt="Logo"
+              style={{
+                height: `${CHROME.tabBarHeight - 10}px`,
+                width: "auto",
+                objectFit: "contain",
+                marginRight: "8px",
+                flexShrink: 0,
+              }}
+            />
             <WorkflowNameInput
               placeholder={workflowPlaceholder}
               onCommit={handleWorkflowCommit}
