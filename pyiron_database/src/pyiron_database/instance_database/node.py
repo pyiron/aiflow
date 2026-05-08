@@ -423,7 +423,7 @@ def restore_node_from_database(
     if parent is None:
         parent = Graph()
 
-    parent += node
+    parent.add_node(node)
 
     restored_inputs = JSONGroup(db_result.inputs)
     # restore inputs
@@ -431,14 +431,15 @@ def restore_node_from_database(
         if k in db_result.connected_inputs:
             input_hash, input_label = v.split("@")
             input_node, parent = restore_node_from_database(db, input_hash, parent)
-            parent += Edge(
+            parent.add_edge(Edge(
                 target=node.label,
                 targetHandle=k,
                 source=input_node.label,
                 sourceHandle=input_label,
-            )
+            ))
         else:
-            node.inputs[k] = v
+            # Use setattr since PortCollection doesn't support __setitem__
+            setattr(node.inputs, k, v)
 
     if verbose:
         print(f"  [DB] ✓ Restored: {db_result.qualname}")
