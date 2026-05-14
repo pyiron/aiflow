@@ -316,10 +316,21 @@ class Node:
         return self.run()
 
     def pull(self) -> Any:
-        """Pull-based execution. Returns same format as run()."""
+        """Pull-based execution. Returns same format as run().
+        
+        When called as a standalone calculator (e.g. from MapCalculatorOnStructures),
+        this node must execute unconditionally even if the top-level graph 
+        classifies it as reference-only. The force_execute flag overrides
+        the _is_node_reference_only skip for this specific node label.
+        """
         if self._graph is None:
-            return self.execute()
-        result = self._graph.pull_node(self.label)
+            self.execute()
+            outputs = list(self.outputs.ports.values())
+            if len(outputs) == 1:
+                return outputs[0].value
+            return {p.label: p.value for p in outputs if p.label != "self"}
+        
+        result = self._graph.pull_node(self.label, force_execute=self.label)
         if len(result) == 1:
             return list(result.values())[0]
         return tuple(result.values())

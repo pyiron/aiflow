@@ -1,11 +1,12 @@
 # BSD 3-Clause License
-# 
+#
 # Copyright (c) 2025, Jörg Neugebauer
 # All rights reserved.
 
 """
 Graph container and grouping logic for the graph system.
 """
+
 from .node import Node, GroupNode, Port, get_node_from_path, NotData
 from types import SimpleNamespace
 from .edge import Edge
@@ -15,7 +16,6 @@ from dataclasses import dataclass, field
 import pandas as pd
 import json
 import numpy as np
-
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -1601,14 +1601,6 @@ class Graph:
             raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
 
-    def pull(self) -> Any:
-        """Execute the graph and return the output of the last node."""
-        last_node = self.topological_sort()[-1]
-        result = self.pull_node(last_node.label)
-        if len(result) == 1:
-            return list(result.values())[0]
-        return tuple(result.values())
-
     def _is_node_reference_only(self, node: Node) -> bool:
         """
         Return True if this node is only referenced via 'self' edges —
@@ -1624,48 +1616,154 @@ class Graph:
             return False
         return all(e.sourceHandle == "self" for e in outgoing)
 
-    def run(self):
-        out = None
-        for node in self.topological_sort():
+    def _collect_deps(self, node_name: str) -> set[str]:
+        # Correct as-is: follows self-edges to include reference-only
+        # nodes in the dependency set. They will be skipped by
+        # _execute_nodes via _is_node_reference_only(), but their
+        # own dependencies (e.g. GRACE) will still be executed.
+        visited: set[str] = set()
+        stack = [node_name]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for edge in self.edges:
+                if edge.target == cur and edge.source in self.nodes:
+                    stack.append(edge.source)
+        return visited
 
-            # ── Skip nodes that are consumed by reference (via "self" edges) ──
-            # These nodes are executed by their consumer node (e.g. IterToDataFrame)
-            # not by the top-level run loop. Executing them here would fail because
-            # their inputs are set dynamically by the consumer at runtime.
-            if self._is_node_reference_only(node):
+    def _resolve_port_value(self, port: "Port") -> Any:
+        """
+        Resolve the actual value from a port, dereferencing Port object
+        references that were stored by add_edge() at construction time.
+
+        At graph construction time add_edge() stores a Port object reference
+        in the target input port's _value field so that the GUI can display
+        connectivity. When _execute_nodes() wires ports before execution it
+        must dereference these Port references to obtain the real computed
+        value rather than the Port object itself (which would serialise to
+        a string and cause AttributeError downstream).
+
+        Parameters
+        ----------
+        port:
+            The output Port whose value should be resolved.
+
+        Returns
+        -------
+        Any
+            The actual value, with all Port-object indirections removed.
+        """
+        val = port._value
+        depth = 0
+        max_depth = 100
+        while isinstance(val, Port):
+            depth += 1
+            if depth > max_depth:
+                raise RuntimeError(
+                    f"Circular Port reference detected after {max_depth} "
+                    f"dereferences on port '{port.label}'"
+                )
+            val = val._value
+        return val
+
+    def _execute_nodes(
+        self,
+        node_subset: set[str] | None = None,
+        force_execute: str | None = None,
+    ) -> Any:
+        """
+        Parameters
+        ----------
+        node_subset:
+            Set of node labels to include. None means all nodes.
+        force_execute:
+            Node label that must always execute regardless of
+            _is_node_reference_only(). None means standard behaviour.
+        """
+        ordered = self.topological_sort()
+        if node_subset is not None:
+            ordered = [n for n in ordered if n.label in node_subset]
+
+        out = None
+
+        for node in ordered:
+            # Reference-only nodes are passed as Node objects to their
+            # consumers and must not be executed independently —
+            # UNLESS this is the specific node being force-pulled
+            # (i.e. it's acting as a standalone calculator).
+            if node.label != force_execute and self._is_node_reference_only(node):
                 continue
 
             # Sync exposed inputs for GroupNodes before execution.
             if isinstance(node, GroupNode):
                 self._sync_exposed_inputs(node)
 
-            # Pre-execution wiring.
-            for edge in self.edges:
-                if edge.target == node.label:
-                    src_node = self.nodes.get(edge.source)
-                    if src_node is None:
-                        continue
-                    tgt_port = node.inputs.ports.get(edge.targetHandle)
-                    if tgt_port is None:
-                        continue
-                    if edge.sourceHandle == "self":
-                        expected_type = tgt_port.type
-                        if isinstance(expected_type, str):
-                            try:
-                                from .node import _resolve_type
+            # # DEBUG — inspect all input port values before wiring.
+            # print(f"\n=== Executing node: {node.label} ===")
+            # print(f"  [before wiring]")
+            # for port_label, port in node.inputs.ports.items():
+            #     val = port._value
+            #     print(
+            #         f"  input '{port_label}': type={type(val).__name__!r}, "
+            #         f"value={val!r}, ready={port.ready}, "
+            #         f"connected={port._connected}"
+            #     )
+            #     if isinstance(val, Port):
+            #         print(
+            #             f"    → Port._value: type={type(val._value).__name__!r}, "
+            #             f"value={val._value!r}"
+            #         )
 
-                                expected_type = _resolve_type(expected_type)
-                            except Exception:
-                                expected_type = None
-                        if isinstance(expected_type, type) and issubclass(
-                            expected_type, Node
-                        ):
-                            tgt_port.value = src_node
-                            tgt_port.ready = True
-                        continue
-                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                    if src_port is not None:
-                        tgt_port.set_value(src_port.value)
+            # Pre-execution wiring: feed input ports from source output ports.
+            for edge in self.edges:
+                if edge.target != node.label:
+                    continue
+                src_node = self.nodes.get(edge.source)
+                if src_node is None:
+                    continue
+                tgt_port = node.inputs.ports.get(edge.targetHandle)
+                if tgt_port is None:
+                    continue
+
+                if edge.sourceHandle == "self":
+                    expected_type = tgt_port.type
+                    if isinstance(expected_type, str):
+                        try:
+                            from .node import _resolve_type
+
+                            expected_type = _resolve_type(expected_type)
+                        except Exception:
+                            expected_type = None
+                    if isinstance(expected_type, type) and issubclass(
+                        expected_type, Node
+                    ):
+                        tgt_port.value = src_node
+                        tgt_port.ready = True
+                    continue
+
+                src_port = src_node.outputs.ports.get(edge.sourceHandle)
+                if src_port is not None:
+                    # Dereference Port object references stored by add_edge()
+                    # to obtain the real computed value.
+                    resolved = self._resolve_port_value(src_port)
+                    # # DEBUG
+                    # print(
+                    #     f"  wiring {edge.source}.{edge.sourceHandle} → "
+                    #     f"{node.label}.{edge.targetHandle}: "
+                    #     f"type={type(resolved).__name__!r}, value={resolved!r}"
+                    # )
+                    tgt_port.set_value(resolved)
+
+            # # DEBUG — inspect all input port values after wiring.
+            # print(f"  [after wiring]")
+            # for port_label, port in node.inputs.ports.items():
+            #     val = port._value
+            #     print(
+            #         f"  input '{port_label}': type={type(val).__name__!r}, "
+            #         f"value={val!r}, ready={port.ready}"
+            #     )
 
             # Readiness check.
             for port_label, port in node.inputs.ports.items():
@@ -1677,44 +1775,108 @@ class Graph:
                 if port._has_explicit_default:
                     continue
                 raise ValueError(
-                    f"Node '{node.label}' has unready input port '{port_label}'"
+                    f"Node '{node.label}' has unready input " f"port '{port_label}'"
                 )
 
+            # Execute.
             out = node.run(db=self._db)
+
+            # # DEBUG — inspect all output port values after execution.
+            # print(f"  [after execution]")
+            # for port_label, port in node.outputs.ports.items():
+            #     val = port._value
+            #     print(
+            #         f"  output '{port_label}': type={type(val).__name__!r}, "
+            #         f"value={val!r}, ready={port.ready}"
+            #     )
 
             # Sync exposed outputs for GroupNodes after execution.
             if isinstance(node, GroupNode):
                 self._sync_exposed_outputs(node)
 
-            # Post-execution propagation.
+            # Post-execution propagation: push output values to downstream ports.
             for edge in self.edges:
-                if edge.source == node.label:
-                    target_node = self.nodes.get(edge.target)
-                    if target_node is None:
-                        continue
-                    target_port = target_node.inputs.ports.get(edge.targetHandle)
-                    if target_port is None:
-                        continue
-                    if edge.sourceHandle == "self":
-                        expected_type = target_port.type
-                        if isinstance(expected_type, str):
-                            try:
-                                from .node import _resolve_type
+                if edge.source != node.label:
+                    continue
+                target_node = self.nodes.get(edge.target)
+                if target_node is None:
+                    continue
+                target_port = target_node.inputs.ports.get(edge.targetHandle)
+                if target_port is None:
+                    continue
 
-                                expected_type = _resolve_type(expected_type)
-                            except Exception:
-                                expected_type = None
-                        if isinstance(expected_type, type) and issubclass(
-                            expected_type, Node
-                        ):
-                            target_port.value = node
-                            target_port.ready = True
-                        continue
-                    source_port = node.outputs.ports.get(edge.sourceHandle)
-                    if source_port is not None:
-                        target_port.set_value(source_port.value)
+                if edge.sourceHandle == "self":
+                    expected_type = target_port.type
+                    if isinstance(expected_type, str):
+                        try:
+                            from .node import _resolve_type
+
+                            expected_type = _resolve_type(expected_type)
+                        except Exception:
+                            expected_type = None
+                    if isinstance(expected_type, type) and issubclass(
+                        expected_type, Node
+                    ):
+                        target_port.value = node
+                        target_port.ready = True
+                    continue
+
+                source_port = node.outputs.ports.get(edge.sourceHandle)
+                if source_port is not None:
+                    # Dereference Port object references stored by add_edge()
+                    # to obtain the real computed value.
+                    resolved = self._resolve_port_value(source_port)
+                    # # DEBUG
+                    # print(
+                    #     f"  propagating {node.label}.{edge.sourceHandle} → "
+                    #     f"{edge.target}.{edge.targetHandle}: "
+                    #     f"type={type(resolved).__name__!r}, value={resolved!r}"
+                    # )
+                    target_port.set_value(resolved)
 
         return out
+
+    def run(self) -> Any:
+        """Execute all nodes in topological order."""
+        return self._execute_nodes(node_subset=None)
+
+    def pull(self) -> Any:
+        """Execute the graph and return the output of the last node."""
+        last_node = self.topological_sort()[-1]
+        result = self.pull_node(last_node.label)
+        if len(result) == 1:
+            return list(result.values())[0]
+        return tuple(result.values())
+
+    def pull_node(self, node_name: str, force_execute: str | None = None) -> dict:
+        """
+        Execute only the nodes required to compute node_name.
+
+        Parameters
+        ----------
+        node_name:
+            Label of the target node whose outputs should be computed.
+        force_execute:
+            If provided, this node label is always executed even if
+            _is_node_reference_only() would normally skip it. Used when
+            a node calls pull() on itself as a standalone calculator from
+            inside another node's execution (e.g. MapCalculatorOnStructures).
+
+        Returns
+        -------
+        dict
+            Mapping of output port label to computed value.
+        """
+        if node_name not in self.nodes:
+            raise ValueError(f"Node '{node_name}' not found")
+
+        deps = self._collect_deps(node_name)
+        self._execute_nodes(node_subset=deps, force_execute=force_execute)
+
+        target = self.nodes[node_name]
+        return {
+            p.label: p.value for p in target.outputs.ports.values() if p.label != "self"
+        }
 
     # ------------------------------------------------------------------
     # Validation
@@ -1760,74 +1922,6 @@ class Graph:
                     f"in inputs of node '{edge.target}'"
                 )
         return (len(errors) == 0, errors)
-
-    # ------------------------------------------------------------------
-    # Dependency-limited execution
-    # ------------------------------------------------------------------
-
-    def pull_node(self, node_name: str) -> dict:
-        if node_name not in self.nodes:
-            raise ValueError(f"Node '{node_name}' not found")
-        deps = self._get_dependency_subgraph(node_name)
-
-        # Include nodes referenced via "self" edges
-        self_refs: set[str] = set()
-        all_nodes = deps | {node_name}
-        for edge in self.edges:
-            if (
-                edge.sourceHandle == "self"
-                and edge.target in all_nodes
-                and edge.source in self.nodes
-            ):
-                self_refs.add(edge.source)
-
-        sub = Graph(db=self._db)
-
-        for n in deps:
-            node = self.nodes[n]
-            sub.nodes[n] = node
-            node._graph = sub
-        for n in self_refs:
-            if n not in sub.nodes:
-                node = self.nodes[n]
-                sub.nodes[n] = node
-                node._graph = sub
-
-        added_edges: set[tuple] = set()
-        for edge in self.edges:
-            if edge.source in sub.nodes and edge.target in sub.nodes:
-                key = (
-                    edge.source,
-                    edge.sourceHandle,
-                    edge.target,
-                    edge.targetHandle,
-                )
-                if key not in added_edges:
-                    sub.edges.append(edge)
-                    added_edges.add(key)
-
-        sub.run()  # sub.run() now skips "self"-only nodes automatically
-
-        target = sub.nodes[node_name]
-        return {
-            p.label: p.value for p in target.outputs.ports.values() if p.label != "self"
-        }
-
-    def _get_dependency_subgraph(self, node_name: str) -> set:
-        """Return the set of all ancestor nodes needed for *node_name*."""
-        visited: set[str] = set()
-        stack = [node_name]
-        while stack:
-            cur = stack.pop()
-            if cur not in visited:
-                visited.add(cur)
-                for edge in self.edges:
-                    if (
-                        edge.target == cur
-                        and edge.sourceHandle != "self"  # ← restore this guard
-                    ):
-                        stack.append(edge.source)
-        return visited
 
     # ------------------------------------------------------------------
     # Serialisation
@@ -2239,10 +2333,7 @@ class Graph:
 
     @classmethod
     def load(
-        cls,
-        path: str,
-        force_module_reload: bool | None = None,
-        db = None
+        cls, path: str, force_module_reload: bool | None = None, db=None
     ) -> "Graph":
         """Load a graph from the JSON file at *path*."""
         with open(path, "r", encoding="utf-8") as f:
