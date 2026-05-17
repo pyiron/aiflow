@@ -2296,7 +2296,8 @@ class Graph:
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
         self.force_module_reload = state.get("force_module_reload")
-        # self._db = state.get("_db")
+        # Database connection not stored in pickle; must be set explicitly after unpickling
+        self._db = None
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 

@@ -42,6 +42,25 @@ logger = logging.getLogger(__name__)
 
 from core.config import paths as _cfg_paths
 
+
+# =========================================================================== #
+#  Exception Classes                                                           #
+# =========================================================================== #
+
+
+class StorageSkippedWarning(UserWarning, Exception):
+    """
+    Warning raised when node output storage is skipped.
+    
+    This occurs when output values cannot be pickled (e.g., contain
+    non-picklable objects like file handles, database connections, etc.).
+    When raised, no HDF5 file is written to disk.
+    
+    The exception is both a UserWarning (for silent catching) and an
+    Exception (for explicit raising and testing).
+    """
+    pass
+
 # ``PYIRON_CORE_ROOT`` and ``DATA_STORAGE`` are ``pathlib.Path`` objects in the
 # ``paths`` dataclass, but the code later expects them to be ``pathlib.Path``
 # instances, so we keep the type unchanged.
@@ -84,39 +103,53 @@ def store_node_outputs(
         logger.info(f"[HDF5] Storing outputs for '{node.label}' to {output_path}")
         print(f"  [HDF5] Storing: {node.label} → {output_path.name}")
 
-    with HDF5Storage(str(output_path), "w") as storage:
-        for k, v in node.outputs.items():
-            is_default_check = v.value == v.default
-            if isinstance(is_default_check, Iterable):
-                if hasattr(is_default_check, "all"):
-                    # special handling for pandas Dataframe needed
-                    is_default_check_all = is_default_check.all()
-                    if hasattr(is_default_check_all, "all"):
-                        # special handling for pandas DataFrame (returns Series!)
-                        is_default_check_all = is_default_check_all.all()
-                    if is_default_check_all:
+    # Write to a temporary file first, then rename if successful
+    # This ensures no partial file is left on disk if pickling fails
+    temp_path = output_path.with_suffix('.tmp')
+    
+    try:
+        with HDF5Storage(str(temp_path), "w") as storage:
+            for k, v in node.outputs.items():
+                is_default_check = v.value == v.default
+                if isinstance(is_default_check, Iterable):
+                    if hasattr(is_default_check, "all"):
+                        # special handling for pandas Dataframe needed
+                        is_default_check_all = is_default_check.all()
+                        if hasattr(is_default_check_all, "all"):
+                            # special handling for pandas DataFrame (returns Series!)
+                            is_default_check_all = is_default_check_all.all()
+                        if is_default_check_all:
+                            continue
+                    elif all(is_default_check):
                         continue
-                elif all(is_default_check):
+                elif is_default_check:
                     continue
-            elif is_default_check:
-                continue
 
-            if v.value is NotData:
-                raise ValueError(f"Output '{k}' has no value.")
-            try:
-                storage[k] = pickle_dump(serialize_obj(v.value))
-                if verbose:
-                    print(f"    → Saved output: {k} (type: {type(v.value).__name__})")
-            except Exception as e:
-                raise ValueError(
-                    f"Failed to store output '{k}' of node '{node.label}': {e}"
-                ) from e
-    
-    if verbose:
-        logger.info(f"[HDF5] Successfully stored outputs for '{node.label}'")
-        print(f"  [HDF5] ✓ Stored: {node.label}")
-    
-    return str(output_path)
+                if v.value is NotData:
+                    raise ValueError(f"Output '{k}' has no value.")
+                try:
+                    storage[k] = pickle_dump(serialize_obj(v.value))
+                    if verbose:
+                        print(f"    → Saved output: {k} (type: {type(v.value).__name__})")
+                except Exception as e:
+                    raise StorageSkippedWarning(
+                        f"Failed to pickle output '{k}' of node '{node.label}': {e}. "
+                        f"Fix: make output values picklable or set store=False"
+                    ) from e
+        
+        # Rename temporary file to final path (atomic operation)
+        temp_path.replace(output_path)
+        
+        if verbose:
+            logger.info(f"[HDF5] Successfully stored outputs for '{node.label}'")
+            print(f"  [HDF5] ✓ Stored: {node.label}")
+        
+        return str(output_path)
+    except Exception:
+        # If any error occurs, delete the temporary file
+        if temp_path.exists():
+            temp_path.unlink()
+        raise
 
 
 def restore_node_outputs(
