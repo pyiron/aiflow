@@ -1719,7 +1719,8 @@ class PyironFlowWidget:
             start_time = time.time()
 
             try:
-                out_dict = self.graph.pull_node(node.label)
+                # Pass _add_log_entry as logger for storage diagnostics
+                out_dict = self.graph.pull_node(node.label, logger=self._add_log_entry)
                 out = (
                     tuple(p for p in out_dict.values())
                     if len(out_dict) > 1

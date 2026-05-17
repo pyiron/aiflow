@@ -1668,10 +1668,195 @@ class Graph:
             val = val._value
         return val
 
+    def _handle_node_storage(
+        self,
+        node: Node,
+        db=None,
+        before_execution: bool = True,
+        verbose: bool = False,
+        logger=None,
+    ) -> bool:
+        """
+        Handle hash-based storage for a node (both file and database).
+
+        This method manages both restoration (before execution) and storage
+        (after execution) of node outputs using two mechanisms:
+        1. Database storage (when db parameter is provided)
+        2. File-based storage (HDF5 files in pyiron_database.DATA_STORAGE)
+
+        Parameters
+        ----------
+        node : Node
+            The node to handle storage for
+        db : optional
+            Database connection for node storage
+        before_execution : bool
+            If True, attempt to restore from storage.
+            If False, store outputs after execution.
+        verbose : bool
+            Print storage activity for debugging
+        logger : optional
+            A callback function for logging messages: logger(level, message)
+            If None, uses print() for logging (backward compatible).
+
+        Returns
+        -------
+        bool
+            True if restoration was successful (before_execution=True) or
+            if storage was attempted (before_execution=False).
+            False if restoration failed and execution should proceed.
+        """
+
+        def log(level: str, message: str):
+            """Helper to log messages using either callback or print()."""
+            if logger is not None:
+                logger("info", message)
+            else:
+                # Fallback to print for non-GUI usage
+                print(f"[Storage] {message}")
+
+        # Import pyiron_database lazily
+        try:
+            import pyiron_database
+        except ImportError:
+            try:
+                import pyiron_core.pyiron_database.api as pyiron_database
+            except ImportError:
+                log(
+                    "info",
+                    f"pyiron_database not available - skipping storage for {node.label}",
+                )
+                return False
+
+        # Check if this node wants storage
+        has_store_port = "store" in node.inputs.ports
+        store_value = (
+            getattr(node.inputs.store, "value", False) if has_store_port else False
+        )
+        wants_storage = has_store_port and store_value
+
+        log("info", f"Node: {node.label}")
+        log("info", f"  Has 'store' input: {has_store_port}")
+        log("info", f"  Store value: {store_value}")
+        log("info", f"  Wants storage: {wants_storage}")
+
+        if not wants_storage:
+            return False
+
+        # Get store path (same as executor)
+        if not hasattr(pyiron_database, "DATA_STORAGE"):
+            try:
+                from .config import paths
+
+                pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
+            except (ImportError, AttributeError):
+                pass
+
+        store_path = getattr(pyiron_database, "DATA_STORAGE", None)
+        log("info", f"  Store path: {store_path}")
+
+        if before_execution:
+            # ==================== RESTORE FROM STORAGE ====================
+            log("info", "RESTORE mode (before execution)")
+
+            # Try database first (if db is provided)
+            if db is not None:
+                log("info", f"Trying database restoration (db={db is not None})")
+                try:
+                    node_hash = pyiron_database.get_hash(node)
+                    log("info", f"Node hash: {node_hash[:16]}...")
+                    restored = pyiron_database.restore_node_outputs(node, db=db)
+                    log("info", f"DB restore returned: {restored}")
+                    if restored:
+                        log("info", f"✓ ✓ Restored from DATABASE: {node.label}")
+                        return True
+                except Exception as e:
+                    log("info", f"✗ DB restore FAILED: {e}")
+                    import traceback
+
+                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+
+            # Try file-based storage
+            if store_path is not None:
+                log("info", "Trying file-based restoration")
+                try:
+                    node_hash = pyiron_database.get_hash(node)
+                    output_path = store_path / f"{node_hash}.hdf5"
+                    log("info", f"Output path: {output_path}")
+                    log("info", f"File exists: {output_path.exists()}")
+
+                    if output_path.exists():
+                        log("info", "Restoring from file...")
+                        pyiron_database.restore_node_outputs(
+                            node, store_path, verbose=True
+                        )
+                        log("info", f"✓ ✓ Restored from FILE: {node.label}")
+                        return True
+                    else:
+                        log("info", "File not found, will execute node")
+                except Exception as e:
+                    log("info", f"✗ File restore FAILED: {e}")
+                    import traceback
+
+                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+            else:
+                log("info", "No store_path available for file-based restoration")
+
+            # No successful restoration, execution needed
+            log("info", f"→ → EXECUTING: {node.label} (no stored outputs found)")
+            return False
+
+        else:
+            # ==================== STORE AFTER EXECUTION ====================
+            log("info", "STORE mode (after execution)")
+
+            # Store to database (if db is provided)
+            if db is not None:
+                log("info", f"Trying database storage (db={db is not None})")
+                try:
+                    node_hash = pyiron_database.store_node_in_database(
+                        db, node, store_outputs=True, store_input_nodes_recursively=True
+                    )
+                    log(
+                        "info",
+                        f"✓ ✓ Stored to DATABASE: {node.label} (hash: {node_hash[:16]}...)",
+                    )
+                except Exception as e:
+                    log("info", f"✗ DB store FAILED: {e}")
+                    import traceback
+
+                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+            else:
+                log("info", "No db connection provided, skipping database storage")
+
+            # Store to file
+            if store_path is not None:
+                log("info", "Trying file-based storage")
+                try:
+                    node_hash = pyiron_database.get_hash(node)
+                    output_path = store_path / f"{node_hash}.hdf5"
+                    log("info", f"Output path: {output_path}")
+                    log("info", "Storing to file...")
+                    pyiron_database.store_node_outputs(node, verbose=True)
+                    log(
+                        "info",
+                        f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
+                    )
+                except Exception as e:
+                    log("info", f"✗ File store FAILED: {e}")
+                    import traceback
+
+                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+            else:
+                log("info", "No store_path available for file-based storage")
+
+            return True
+
     def _execute_nodes(
         self,
         node_subset: set[str] | None = None,
         force_execute: str | None = None,
+        logger=None,
     ) -> Any:
         """
         Parameters
@@ -1681,6 +1866,9 @@ class Graph:
         force_execute:
             Node label that must always execute regardless of
             _is_node_reference_only(). None means standard behaviour.
+        logger : optional
+            A callback function for logging messages: logger(level, message)
+            Passed to _handle_node_storage for GUI integration.
         """
         ordered = self.topological_sort()
         if node_subset is not None:
@@ -1699,6 +1887,51 @@ class Graph:
             # Sync exposed inputs for GroupNodes before execution.
             if isinstance(node, GroupNode):
                 self._sync_exposed_inputs(node)
+
+            # ==================== ATTEMPT RESTORE FROM STORAGE ====================
+            restored_from_storage = self._handle_node_storage(
+                node, db=self._db, before_execution=True, logger=logger
+            )
+
+            if restored_from_storage:
+                # Node outputs were restored, skip execution but still propagate
+                # Sync exposed outputs for GroupNodes after restoration
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_outputs(node)
+
+                # Post-restore propagation: push output values to downstream ports
+                for edge in self.edges:
+                    if edge.source != node.label:
+                        continue
+                    target_node = self.nodes.get(edge.target)
+                    if target_node is None:
+                        continue
+                    target_port = target_node.inputs.ports.get(edge.targetHandle)
+                    if target_port is None:
+                        continue
+
+                    if edge.sourceHandle == "self":
+                        expected_type = target_port.type
+                        if isinstance(expected_type, str):
+                            try:
+                                from .node import _resolve_type
+
+                                expected_type = _resolve_type(expected_type)
+                            except Exception:
+                                expected_type = None
+                        if isinstance(expected_type, type) and issubclass(
+                            expected_type, Node
+                        ):
+                            target_port.value = node
+                            target_port.ready = True
+                        continue
+
+                    source_port = node.outputs.ports.get(edge.sourceHandle)
+                    if source_port is not None:
+                        target_port.set_value(source_port.value)
+
+                # Continue to next node
+                continue
 
             # # DEBUG — inspect all input port values before wiring.
             # print(f"\n=== Executing node: {node.label} ===")
@@ -1781,6 +2014,11 @@ class Graph:
             # Execute.
             out = node.run(db=self._db)
 
+            # ==================== STORE OUTPUTS AFTER EXECUTION ====================
+            self._handle_node_storage(
+                node, db=self._db, before_execution=False, logger=logger
+            )
+
             # # DEBUG — inspect all output port values after execution.
             # print(f"  [after execution]")
             # for port_label, port in node.outputs.ports.items():
@@ -1848,7 +2086,9 @@ class Graph:
             return list(result.values())[0]
         return tuple(result.values())
 
-    def pull_node(self, node_name: str, force_execute: str | None = None) -> dict:
+    def pull_node(
+        self, node_name: str, force_execute: str | None = None, logger=None
+    ) -> dict:
         """
         Execute only the nodes required to compute node_name.
 
@@ -1861,6 +2101,9 @@ class Graph:
             _is_node_reference_only() would normally skip it. Used when
             a node calls pull() on itself as a standalone calculator from
             inside another node's execution (e.g. MapCalculatorOnStructures).
+        logger : optional
+            A callback function for logging messages: logger(level, message)
+            Passed to _execute_nodes for GUI integration.
 
         Returns
         -------
@@ -1871,7 +2114,9 @@ class Graph:
             raise ValueError(f"Node '{node_name}' not found")
 
         deps = self._collect_deps(node_name)
-        self._execute_nodes(node_subset=deps, force_execute=force_execute)
+        self._execute_nodes(
+            node_subset=deps, force_execute=force_execute, logger=logger
+        )
 
         target = self.nodes[node_name]
         return {
@@ -2288,6 +2533,10 @@ class Graph:
                             tgt_port._value = src_port
                             tgt_port.ready = True
                             tgt_port._connected = True
+                            tgt_port.connections = [
+                                SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                            ]
+
             for node in graph.nodes.values():
                 if isinstance(node, GroupNode):
                     _sync_ports(node.subgraph)

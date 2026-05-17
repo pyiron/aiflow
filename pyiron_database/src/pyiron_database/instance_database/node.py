@@ -235,10 +235,20 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         # and its label to build the hash reference.
         if hasattr(value._value, "node") and hasattr(value._value, "label"):
             src_port = value._value
-            return get_hash(src_port.node) + "@" + src_port.label
+            # FIX: Check if src_port.node is actually a Node instance before hashing
+            if isinstance(src_port.node, Node):
+                return get_hash(src_port.node) + "@" + src_port.label
         # Self‑connection (sourceHandle == "self"): the port's internal `_value`
         # holds the source node itself. Treat the label as "self".
-        return get_hash(value._value) + "@self"
+        # FIX: Check if value._value is actually a Node before hashing
+        if isinstance(value._value, Node):
+            return get_hash(value._value) + "@self"
+        
+        # FIX: For other cases (numpy arrays, dataframes, etc.),
+        # don't try to hash the object directly. Instead return it as-is
+        # and let JSON serialization handle it. If it's not JSON-serializable,
+        # we'll catch that error and provide a better message.
+        return value._value
 
     output = {}
     for k, v in node.inputs.items():
@@ -251,8 +261,22 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             output[k] = resolve_connections(v)
         # For unconnected inputs, only include if value differs from default
         elif hasattr(v, 'value') and hasattr(v, 'default'):
-            # Check if value differs from default
-            is_different = v.value != v.default
+            # FIX: Handle numpy arrays and other array-like objects properly
+            # Comparing arrays with != returns an array of booleans, not a single boolean
+            import numpy as np
+            
+            # Special handling for numpy arrays
+            if isinstance(v.value, np.ndarray) or isinstance(v.default, np.ndarray):
+                # For numpy arrays, we need to use np.array_equal for comparison
+                if isinstance(v.value, np.ndarray) and isinstance(v.default, np.ndarray):
+                    is_different = not np.array_equal(v.value, v.default)
+                else:
+                    # One is array, one is not => definitely different
+                    is_different = True
+            else:
+                # Standard comparison for other types
+                is_different = v.value != v.default
+            
             # Handle special cases (None, empty collections, etc.)
             if is_different or not hasattr(v, '_has_explicit_default') or v._has_explicit_default:
                 output[k] = resolve_connections(v)
