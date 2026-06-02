@@ -49,10 +49,26 @@ def recreate_obj(
 
 
 def serialize_obj(obj: Any) -> dict[str, Any]:
+    from dataclasses import is_dataclass, asdict
+    
+    # Handle dataclasses - convert to dict before pickling
+    if is_dataclass(obj):
+        module, qualname, version = get_type(obj)
+        print("dataclass serialization")
+        return {
+            "__import_path__": {
+                "module": module,
+                "qualname": qualname,
+                "version": version,
+            },
+            "__dataclass__": asdict(obj),
+        }
+    
+    # Handle objects with custom __getstate__
     module, qualname, version = get_type(obj)
     if hasattr(obj, "__getstate__") and obj.__getstate__() is not None:
         if isinstance(obj.__getstate__(), dict):
-            print("serialization needed")
+            print("serialization needed (__getstate__)")
             return {
                 "__import_path__": {
                     "module": module,
@@ -75,6 +91,7 @@ def deserialize_obj(serialized_obj: dict[str, Any]) -> Any:
     Returns:
     Any: The deserialized object.
     """
+    from dataclasses import is_dataclass
     from types import FunctionType as function
 
     if isinstance(serialized_obj, dict):
@@ -86,7 +103,14 @@ def deserialize_obj(serialized_obj: dict[str, Any]) -> Any:
         version = import_path["version"]
 
         recreated_type = recreate_type(module, qualname, version)
-        # check whether this is a as_out_dataclass_node (should be simplified by providing a tag for the class)
+        
+        # Handle dataclass deserialization
+        if "__dataclass__" in serialized_obj:
+            print("dataclass deserialization")
+            if is_dataclass(recreated_type):
+                return recreated_type(**serialized_obj["__dataclass__"])
+        
+        # Handle function node deserialization
         if isinstance(recreated_type, function):
             obj = recreated_type()
             if hasattr(obj, "dataclass"):
@@ -94,9 +118,11 @@ def deserialize_obj(serialized_obj: dict[str, Any]) -> Any:
             print("return recreated node object")
             return recreated_type(**serialized_obj["__getstate__"])
 
-        new_obj = recreated_type()
-        new_obj.__setstate__(serialized_obj["__getstate__"])
-        return new_obj
+        # Handle objects with __setstate__
+        if "__getstate__" in serialized_obj:
+            new_obj = recreated_type()
+            new_obj.__setstate__(serialized_obj["__getstate__"])
+            return new_obj
 
     else:
         return serialized_obj

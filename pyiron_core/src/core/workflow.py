@@ -89,11 +89,13 @@ class Workflow:
             "get_node_groups",
             "add_node",
             "remove_node",
+            "db",
+            "storage_path",
         ]
     )
 
-    def __init__(self, name: str):
-        super().__setattr__("_graph", Graph(label=name))
+    def __init__(self, name: str, db=None, storage_path=None):
+        super().__setattr__("_graph", Graph(label=name, db=db, storage_path=storage_path))
         super().__setattr__("_groups", {})
         super().__setattr__("_protected_names", set(self._PROTECTED))
         self.name = name
@@ -160,6 +162,8 @@ class Workflow:
             node._graph = self._graph
             for child in node.subgraph.nodes.values():
                 child.parent = label
+                # child._workflow = None         
+                # child._graph = node.subgraph  
         else:
             self._graph.add_node(node)
 
@@ -357,6 +361,26 @@ class Workflow:
         """Read-only copy of the group registry."""
         return dict(self._groups)
 
+    @property
+    def db(self):
+        """Get the database connection."""
+        return self._graph._db
+
+    @db.setter
+    def db(self, value):
+        """Set the database connection."""
+        self._graph._db = value
+
+    @property
+    def storage_path(self):
+        """Get the storage path for HDF5 files."""
+        return self._graph._storage_path
+
+    @storage_path.setter
+    def storage_path(self, value):
+        """Set the storage path for HDF5 files."""
+        self._graph._storage_path = value
+
     def get_node_groups(
         self,
         node: Union[str, Node],
@@ -380,11 +404,30 @@ class Workflow:
         """
         Execute the workflow.
 
+        Parameters
+        ----------
+        db : optional
+            Database connection for node storage and retrieval.
+            If None, uses the database passed to __init__ (if any).
+        executor : optional
+            Execution backend (e.g., MPIExecutor for parallel execution).
+        store_path : str or Path, optional
+            Storage path for HDF5 files.
+            If None, uses storage_path from __init__ or global default.
+        global_store : bool, optional
+            Enable global storage mode.
+        verbose : bool
+            Print detailed execution information.
+
         Backends
         --------
         Basic     Sequential topological execution (backward-compatible).
         Enhanced  Activated by executor / store_path / global_store / verbose.
         """
+        # Use instance database if not provided
+        if db is None:
+            db = self._graph._db
+
         executor_node = None
 
         if executor is None and hasattr(self, "executor"):
@@ -443,8 +486,15 @@ class Workflow:
 
     def copy(self) -> "Workflow":
         """Return an independent deep copy of the workflow."""
-        new_wf        = Workflow(self.name)
+        new_wf = Workflow(
+            self.name,
+            db=self._graph._db,
+            storage_path=self._graph._storage_path
+        )
         new_wf._graph = self._graph.copy()
+        # Preserve _db and _storage_path on the copied graph
+        new_wf._graph._db = self._graph._db
+        new_wf._graph._storage_path = self._graph._storage_path
         for label, node in new_wf._graph.nodes.items():
             super(Workflow, new_wf).__setattr__(label, node)
             node._workflow = new_wf

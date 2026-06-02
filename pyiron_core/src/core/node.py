@@ -317,9 +317,9 @@ class Node:
 
     def pull(self) -> Any:
         """Pull-based execution. Returns same format as run().
-        
+
         When called as a standalone calculator (e.g. from MapCalculatorOnStructures),
-        this node must execute unconditionally even if the top-level graph 
+        this node must execute unconditionally even if the top-level graph
         classifies it as reference-only. The force_execute flag overrides
         the _is_node_reference_only skip for this specific node label.
         """
@@ -329,7 +329,7 @@ class Node:
             if len(outputs) == 1:
                 return outputs[0].value
             return {p.label: p.value for p in outputs if p.label != "self"}
-        
+
         result = self._graph.pull_node(self.label, force_execute=self.label)
         if len(result) == 1:
             return list(result.values())[0]
@@ -547,8 +547,36 @@ class GroupNode(Node):
     def execute(self) -> None:
         """Forward inputs → run subgraph → collect outputs."""
         self._forward_inputs()
+        self._unmark_boundary_connected()
         self.subgraph.run()
         self._collect_subgraph_outputs()
+
+    def _unmark_boundary_connected(self) -> None:
+        """Set _injected=True on all boundary-target child ports.
+
+        After _forward_inputs() has injected group-surface values into child
+        ports, those ports must not be re-wired by Graph._execute_nodes()
+        from their original edge sources.
+        """
+        for bp in getattr(self, "_input_boundaries", {}).values():
+            child_node = self.subgraph.nodes.get(bp.internal_node_label)
+            if child_node is None:
+                continue
+            child_port = child_node.inputs.ports.get(bp.internal_port_name)
+            if child_port is not None:
+                child_port._connected = False
+                child_port._injected = True
+
+        for gport_name, (child_label, child_port_name) in getattr(
+            self, "_exposed_input_map", {}
+        ).items():
+            child_node = self.subgraph.nodes.get(child_label)
+            if child_node is None:
+                continue
+            child_port = child_node.inputs.ports.get(child_port_name)
+            if child_port is not None:
+                child_port._connected = False
+                child_port._injected = True
 
     # ------------------------------------------------------------------ #
     #  Private helpers                                                     #
@@ -558,7 +586,6 @@ class GroupNode(Node):
         """Push GroupNode input values into the subgraph."""
         exposed = getattr(self, "_exposed_input_map", {})
 
-        # Edge-wired boundary inputs
         for gport_name, bp in getattr(self, "_input_boundaries", {}).items():
             if gport_name in exposed:
                 continue
@@ -569,7 +596,6 @@ class GroupNode(Node):
                 bp.internal_port_name,
             )
 
-        # Exposed unconnected inputs
         for gport_name, (child_label, child_port_name) in exposed.items():
             self._push_value(
                 self.inputs.ports.get(gport_name),
@@ -582,7 +608,6 @@ class GroupNode(Node):
         """Pull subgraph output values back onto GroupNode ports."""
         exposed_out = getattr(self, "_exposed_output_map", {})
 
-        # Edge-wired boundary outputs
         for gport_name, bp in getattr(self, "_output_boundaries", {}).items():
             if gport_name in exposed_out:
                 continue
@@ -593,7 +618,6 @@ class GroupNode(Node):
                 bp.internal_port_name,
             )
 
-        # Exposed output ports
         for gport_name, (child_label, child_port_name) in exposed_out.items():
             self._pull_value(
                 self.outputs.ports.get(gport_name),
@@ -612,9 +636,13 @@ class GroupNode(Node):
         if group_port is None or child_node is None:
             return
         child_port = getattr(child_node, collection).ports.get(port_name)
-        if child_port and (group_port.ready or group_port._has_explicit_default):
+        if child_port is None:
+            return
+        if group_port.ready or group_port._has_explicit_default:
             child_port._value = group_port._value
             child_port.ready = group_port.ready
+            child_port._connected = False
+            child_port._injected = True
 
     @staticmethod
     def _pull_value(
@@ -631,37 +659,33 @@ class GroupNode(Node):
             group_port.ready = child_port.ready
 
     def _get_pyiron_database(self):
-        """Lazy import of pyiron_database with fallback to None."""
         try:
             import pyiron_database
-
             return pyiron_database
         except ImportError:
             return None
 
     def _node_wants_storage(self) -> bool:
-        """Delegate to module-level helper."""
         return _node_wants_storage(self)
 
     def _compute_subgraph_hash(self) -> str:
-        """
-        Stable hash of internal subgraph structure only.
-        Independent of exposed input values — changes only when
-        the factory body (wiring, node types, hardcoded defaults) changes.
-        """
         import hashlib, json
 
-        # Build set of exposed (variable) child ports to exclude
-        # from hardcoded defaults — they are captured in factory_inputs
         exposed_child_ports = set(self._exposed_input_map.values())
+
+        def _node_identity(n):
+            base = getattr(
+                n,
+                "_module_path",
+                f"{n.__class__.__module__}.{n.__class__.__name__}",
+            )
+            if isinstance(n, GroupNode) and hasattr(n, "_compute_subgraph_hash"):
+                return f"{base}::{n._compute_subgraph_hash()}"
+            return base
 
         structural = {
             "nodes": {
-                label: getattr(
-                    n,
-                    "_module_path",
-                    f"{n.__class__.__module__}.{n.__class__.__name__}",
-                )
+                label: _node_identity(n)
                 for label, n in self.subgraph.nodes.items()
             },
             "edges": sorted(
@@ -670,7 +694,6 @@ class GroupNode(Node):
                     for e in self.subgraph.edges
                 ]
             ),
-            # Non-exposed hardcoded child defaults only
             "child_defaults": {
                 label: {
                     pname: port._value
@@ -686,10 +709,6 @@ class GroupNode(Node):
         return hashlib.sha256(canonical.encode()).hexdigest()
 
     def get_canonical_hash(self, graph: "Graph") -> str:
-        """
-        Compute the instance hash for this WorkflowGroup.
-        Incorporates subgraph_hash (structure) + exposed inputs + upstream hashes.
-        """
         import hashlib, json
 
         subgraph_hash = self._compute_subgraph_hash()
@@ -735,10 +754,12 @@ class GroupNode(Node):
             ),
             "expanded": getattr(self, "expanded", False),
             "input_ports": {
-                name: _serialise_port(port) for name, port in self.inputs.ports.items()
+                name: _serialise_port(port)
+                for name, port in self.inputs.ports.items()
             },
             "output_ports": {
-                name: _serialise_port(port) for name, port in self.outputs.ports.items()
+                name: _serialise_port(port)
+                for name, port in self.outputs.ports.items()
             },
             "input_boundaries": {
                 gport: bp.to_dict()
@@ -749,10 +770,12 @@ class GroupNode(Node):
                 for gport, bp in getattr(self, "_output_boundaries", {}).items()
             },
             "exposed_input_map": {
-                k: list(v) for k, v in getattr(self, "_exposed_input_map", {}).items()
+                k: list(v)
+                for k, v in getattr(self, "_exposed_input_map", {}).items()
             },
             "exposed_output_map": {
-                k: list(v) for k, v in getattr(self, "_exposed_output_map", {}).items()
+                k: list(v)
+                for k, v in getattr(self, "_exposed_output_map", {}).items()
             },
             "subgraph": self.subgraph.__getstate__(),
         }

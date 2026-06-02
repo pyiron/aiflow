@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pathlib
+
 try:
     from sqlalchemy import (
         Column,
@@ -21,7 +23,13 @@ from .InstanceDatabase import InstanceDatabase
 
 
 class PostgreSQLInstanceDatabase(InstanceDatabase):
-    def __init__(self, connection_string: str, echo: bool = False) -> None:
+    def __init__(
+        self,
+        connection_string: str,
+        table_name: str = "nodes",
+        storage_path: str | None = None,
+        echo: bool = False
+    ) -> None:
         if FAILED_IMPORT is not None:
             raise ImportError(
                 f"{type(self)} requires '{FAILED_IMPORT}' to be installed."
@@ -29,7 +37,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
         self.metadata = MetaData()
         self.table = Table(
-            "nodes",
+            table_name,
             self.metadata,
             Column("hash", String, primary_key=True),
             Column("qualname", String, nullable=True),
@@ -51,8 +59,48 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
         self.engine = create_engine(connection_string, echo=echo)
 
+        # Set up storage path for HDF5 files
+        # Import here to avoid circular dependency
+        try:
+            from core.config import paths as _cfg_paths
+            base_storage = _cfg_paths.DATA_STORAGE
+        except ImportError:
+            base_storage = pathlib.Path.home() / "pyiron_core_data" / ".storage"
+        
+        base_storage = pathlib.Path(base_storage)
+        
+        # Determine storage subdirectory
+        if storage_path is None:
+            # Default: use table name as subdirectory
+            storage_subdir = table_name
+        else:
+            # Use provided storage path
+            storage_subdir = storage_path
+        
+        self.storage_path = base_storage / storage_subdir
+        # Create the storage directory
+        self.storage_path.mkdir(parents=True, exist_ok=True)
+
     def init(self) -> None:
         self.metadata.create_all(self.engine)
+
+    def cleanup_storage(self) -> None:
+        """Remove all HDF5 files in the storage directory.
+        
+        This method deletes all .hdf5 files in the storage directory
+        associated with this database instance. It does not delete
+        the directory itself, only the files within it.
+        
+        Note:
+            This is separate from drop() to give users explicit control
+            over when to delete the stored files.
+        """
+        if not self.storage_path.exists():
+            return
+        
+        # Remove all .hdf5 files
+        for hdf5_file in self.storage_path.glob("*.hdf5"):
+            hdf5_file.unlink()
 
     def drop(self) -> None:
         self.metadata.drop_all(self.engine)

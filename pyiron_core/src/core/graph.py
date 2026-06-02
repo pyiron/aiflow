@@ -261,7 +261,7 @@ class NodesDict(dict):
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
 
-    def __init__(self, label="", force_module_reload=None, db=None):
+    def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
         self.label = label
         self.nodes = NodesDict()  # label -> Node
         self.edges = EdgeCollection()  # list of Edge objects
@@ -275,6 +275,13 @@ class Graph:
         # Database connection for hash-based node storage
         # Automatically passed to nodes during execution
         self._db = db
+
+        # Storage path for HDF5 files (optional, independent from db)
+        # Priority when resolving store path:
+        # 1. Database's storage_path (if db has it)
+        # 2. Graph's storage_path (if set)
+        # 3. Global DATA_STORAGE (fallback)
+        self._storage_path = storage_path
 
     # ------------------------------------------------------------------
     # Properties
@@ -1063,14 +1070,37 @@ class Graph:
         # ----------------------------------------------------------
         # 4. Rewire edges that referenced the GroupNode
         # ----------------------------------------------------------
-        # Edges that correspond to *exposed unconnected ports* have no
-        # matching external edge — they are represented purely by the
-        # _exposed_input_map/_exposed_output_map and the values already
-        # flushed in step 2.  Only edges in edges_to_group that have a
-        # matching BoundaryPort entry are rewired here.
         rewired: list[Edge] = []
         for edge in edges_to_group:
             if edge.source == group_name:
+                # ── "self" output edges ────────────────────────────────
+                # A "self" sourceHandle means the GroupNode itself was
+                # passed as a Node object to a downstream node.
+                # After ungrouping the downstream port should reference
+                # the topologically-last child node directly.
+                if edge.sourceHandle == "self":
+                    # Identify the sink node of the subgraph (last in
+                    # topological order) — that is the node the
+                    # downstream consumer was actually interested in.
+                    try:
+                        subgraph_order = group_node.subgraph.topological_sort()
+                        sink_node = subgraph_order[-1] if subgraph_order else None
+                    except ValueError:
+                        nodes_list = list(group_node.subgraph.nodes.values())
+                        sink_node = nodes_list[-1] if nodes_list else None
+
+                    if sink_node is not None:
+                        rewired.append(
+                            Edge(
+                                sink_node.label,
+                                "self",
+                                edge.target,
+                                edge.targetHandle,
+                            )
+                        )
+                    # else: no child nodes — drop the edge silently
+                    continue
+
                 bp = group_node._output_boundaries.get(edge.sourceHandle)
                 if bp is None:
                     raise ValueError(
@@ -1113,6 +1143,20 @@ class Graph:
             child_node._graph = self
             self.nodes[label] = child_node
             restored_labels.append(label)
+            
+        # ----------------------------------------------------------
+        # 5b. Fix up target port values for rewired "self" edges
+        # ----------------------------------------------------------
+        for edge in rewired:
+            if edge.sourceHandle == "self":
+                src_node = self.nodes.get(edge.source)
+                tgt_node = self.nodes.get(edge.target)
+                if src_node is not None and tgt_node is not None:
+                    tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
+                    if tgt_port is not None:
+                        tgt_port._value = src_node
+                        tgt_port.ready = True
+                        tgt_port._connected = True            
 
         # ----------------------------------------------------------
         # 6. Restore internal edges from the subgraph
@@ -1715,18 +1759,9 @@ class Graph:
                 # Fallback to print for non-GUI usage
                 print(f"[Storage] {message}")
 
-        # Import pyiron_database lazily
-        try:
-            import pyiron_database
-        except ImportError:
-            try:
-                import pyiron_core.pyiron_database.api as pyiron_database
-            except ImportError:
-                log(
-                    "info",
-                    f"pyiron_database not available - skipping storage for {node.label}",
-                )
-                return False
+
+        import pyiron_database
+
 
         # Check if this node wants storage
         has_store_port = "store" in node.inputs.ports
@@ -1743,17 +1778,27 @@ class Graph:
         if not wants_storage:
             return False
 
-        # Get store path (same as executor)
-        if not hasattr(pyiron_database, "DATA_STORAGE"):
-            try:
-                from .config import paths
+        # Get store path - priority order:
+        # 1. Database's storage_path (if db has it)
+        # 2. Graph's storage_path (if set)
+        # 3. Global DATA_STORAGE (fallback)
+        if db is not None and hasattr(db, "storage_path"):
+            store_path = db.storage_path
+            log("info", f"  Store path (from db): {store_path}")
+        elif self._storage_path is not None:
+            store_path = self._storage_path
+            log("info", f"  Store path (from graph): {store_path}")
+        else:
+            # Fallback to global DATA_STORAGE
+            if not hasattr(pyiron_database, "DATA_STORAGE"):
+                try:
+                    from .config import paths
 
-                pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
-            except (ImportError, AttributeError):
-                pass
-
-        store_path = getattr(pyiron_database, "DATA_STORAGE", None)
-        log("info", f"  Store path: {store_path}")
+                    pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
+                except (ImportError, AttributeError):
+                    pass
+            store_path = getattr(pyiron_database, "DATA_STORAGE", None)
+            log("info", f"  Store path (global): {store_path}")
 
         if before_execution:
             # ==================== RESTORE FROM STORAGE ====================
@@ -1763,13 +1808,26 @@ class Graph:
             if db is not None:
                 log("info", f"Trying database restoration (db={db is not None})")
                 try:
-                    node_hash = pyiron_database.get_hash(node)
-                    log("info", f"Node hash: {node_hash[:16]}...")
-                    restored = pyiron_database.restore_node_outputs(node, db=db)
-                    log("info", f"DB restore returned: {restored}")
-                    if restored:
-                        log("info", f"✓ ✓ Restored from DATABASE: {node.label}")
-                        return True
+                    node_hash = pyiron_database.get_hash(node, debug=verbose, ext_logger=logger)
+                    log("info", f"Node hash({node.label}): {node_hash[:16]}...")
+                    
+                    # Check if node exists in database
+                    db_result = db.read(node_hash)
+                    if db_result is not None:
+                        log("info", f"DB restore returned: True")
+                        if db_result.output_path is not None:
+                            # Restore from file stored in database record
+                            restored = pyiron_database.restore_node_outputs(
+                                node, db_result.output_path, verbose=verbose
+                            )
+                            if restored:
+                                log("info", f"✓ ✓ Restored from DATABASE (via file): {node.label}")
+                                return True
+                        else:
+                            # Node exists in DB but no output file - metadata only
+                            log("info", f"✗ DB restore: Node found but no output file")
+                    else:
+                        log("info", f"DB restore returned: False (node not found)")
                 except Exception as e:
                     log("info", f"✗ DB restore FAILED: {e}")
                     import traceback
@@ -1811,11 +1869,13 @@ class Graph:
             log("info", "STORE mode (after execution)")
 
             # Store to database (if db is provided)
+            # Note: This handles BOTH database storage AND file storage (when store_outputs=True)
             if db is not None:
                 log("info", f"Trying database storage (db={db is not None})")
                 try:
                     node_hash = pyiron_database.store_node_in_database(
-                        db, node, store_outputs=True, store_input_nodes_recursively=True
+                        db, node, store_outputs=True, store_input_nodes_recursively=True,
+                        storage_path=store_path
                     )
                     log(
                         "info",
@@ -1827,28 +1887,27 @@ class Graph:
 
                     log("info", f"Traceback: {traceback.format_exc()[:200]}")
             else:
-                log("info", "No db connection provided, skipping database storage")
+                # No database - try file-only storage
+                log("info", "No db connection provided, trying file-only storage")
+                if store_path is not None:
+                    log("info", "Trying file-based storage")
+                    try:
+                        node_hash = pyiron_database.get_hash(node)
+                        output_path = store_path / f"{node_hash}.hdf5"
+                        log("info", f"Output path: {output_path}")
+                        log("info", "Storing to file...")
+                        pyiron_database.store_node_outputs(node, store_path, verbose=True)
+                        log(
+                            "info",
+                            f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
+                        )
+                    except Exception as e:
+                        log("info", f"✗ File store FAILED: {e}")
+                        import traceback
 
-            # Store to file
-            if store_path is not None:
-                log("info", "Trying file-based storage")
-                try:
-                    node_hash = pyiron_database.get_hash(node)
-                    output_path = store_path / f"{node_hash}.hdf5"
-                    log("info", f"Output path: {output_path}")
-                    log("info", "Storing to file...")
-                    pyiron_database.store_node_outputs(node, verbose=True)
-                    log(
-                        "info",
-                        f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
-                    )
-                except Exception as e:
-                    log("info", f"✗ File store FAILED: {e}")
-                    import traceback
-
-                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
-            else:
-                log("info", "No store_path available for file-based storage")
+                        log("info", f"Traceback: {traceback.format_exc()[:200]}")
+                else:
+                    log("info", "No store_path available, skipping storage entirely")
 
             return True
 
@@ -2285,10 +2344,13 @@ class Graph:
                 unique_edges.append(e_dict)
                 seen.add(key)
 
+        if not hasattr(self, "_db"):
+            self._db = None        
+
         return {
             "label": self.label,
             "force_module_reload": self.force_module_reload,
-            # "_db": self._db,
+            "_db": self._db,
             "nodes": nodes_state,
             "edges": unique_edges,
         }

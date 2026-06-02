@@ -101,7 +101,7 @@ def store_node_outputs(
 
     if verbose:
         logger.info(f"[HDF5] Storing outputs for '{node.label}' to {output_path}")
-        print(f"  [HDF5] Storing: {node.label} → {output_path.name}")
+        print(f"  [HDF5] Storing: {node.label} → {output_path}")
 
     # Write to a temporary file first, then rename if successful
     # This ensures no partial file is left on disk if pickling fails
@@ -179,6 +179,13 @@ def restore_node_outputs(
         logger.info(f"[HDF5] Restoring outputs for '{node.label}' from {output_path}")
         print(f"  [HDF5] Restoring: {node.label} (hash: {node_hash[:16]}...)")
 
+    # Check if file exists before attempting to open it
+    if not output_path.exists():
+        if verbose:
+            logger.warning(f"[HDF5] File not found: {output_path}")
+            print(f"  [HDF5] ✗ File not found: {node.label}")
+        return False
+
     with HDF5Storage(str(output_path), "r") as storage:
         for k, v in storage.items():
             node.outputs[k]._value = deserialize_obj(
@@ -229,12 +236,13 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     return json_group
 
 
-def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
+def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger=None) -> str:
     """
     Calculate the hash of a given node or JSONGroup.
 
     Args:
         obj_to_be_hashed (Node | JSONGroup): the object whose hash should be calculated.
+        debug (bool): Print debug logging.
 
     Returns:
         str: the SHA-256 hash of the object.
@@ -246,9 +254,20 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup) -> str:
     )
     jsonified_dict = json.dumps(node_jsongroup.data, sort_keys=True)
 
+    if debug:
+        obj_type = "JSONGroup" if isinstance(obj_to_be_hashed, JSONGroup) else f"Node ({type(obj_to_be_hashed).__name__})"
+        json_preview = jsonified_dict[:100] + "..." if len(jsonified_dict) > 100 else jsonified_dict
+        ext_logger.info(f"[HASH] Computing hash for {obj_type}")
+        print(f"  [HASH] Computing hash for {obj_type}")
+        print(f"    JSON preview: {json_preview}")
+
     hasher = hashlib.sha256()
     hasher.update(jsonified_dict.encode("utf-8"))
     hash_value = hasher.hexdigest()
+
+    if debug:
+        logger.info(f"[HASH] Hash computed: {hash_value[:16]}...")
+        print(f"  [HASH] ✓ Hash: {hash_value[:16]}...")
 
     return hash_value
 
@@ -331,6 +350,7 @@ def store_node_in_database(
     node: Node,
     store_outputs: bool = False,
     store_input_nodes_recursively: bool = False,
+    storage_path: str | pathlib.Path = None,
     verbose: bool = False,
 ) -> str:
     """
@@ -346,6 +366,8 @@ def store_node_in_database(
         store_outputs (bool): Whether to store the outputs of the node as well.
         store_input_nodes_recursively (bool): Whether to store all the nodes that are
             connected to the inputs of the node recursively.
+        storage_path (str | pathlib.Path, optional): Path for storing output files.
+            If None, uses the global DATA_STORAGE.
         verbose (bool): Print debug logging.
 
     Returns:
@@ -381,6 +403,7 @@ def store_node_in_database(
                 connected_node,
                 store_outputs=store_outputs,
                 store_input_nodes_recursively=store_input_nodes_recursively,
+                storage_path=storage_path,
                 verbose=verbose,
             )
 
@@ -391,7 +414,7 @@ def store_node_in_database(
     if store_outputs:
         if "store" in node.inputs.keys():
             if node.inputs.store.value:
-                output_path = store_node_outputs(node, verbose=verbose)
+                output_path = store_node_outputs(node, storage_path=storage_path, verbose=verbose)
     if hasattr(node, "_hash_parent"):
         node_dict["node"]["master_hash"] = node._hash_parent
     else:

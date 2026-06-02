@@ -215,6 +215,7 @@ class Port:
         self.ready: bool = False
         self._connected: bool = False
         self._has_explicit_default: bool = has_explicit_default
+        self._injected: bool = False 
 
     # ------------------------------------------------------------------ #
     #  Value property                                                      #

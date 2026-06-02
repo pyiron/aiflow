@@ -20,14 +20,14 @@ from core import Workflow
 # ── Arithmetic nodes ──────────────────────────────────────────────────────────
 
 
-@as_function_node("result")
-def Add(x: float = 0.0, y: float = 0.0) -> float:
+@as_function_node
+def Add(x: float = 0.0, y: float = 0.0, store=False) -> float:
     result = x + y
     return result
 
 
-@as_function_node("result")
-def Mul(x: float = 1.0, y: float = 1.0) -> float:
+@as_function_node
+def Mul(x: float = 1.0, y: float = 1.0, store=False) -> float:
     result = x * y
     return result
 
