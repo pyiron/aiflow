@@ -1143,7 +1143,7 @@ class Graph:
             child_node._graph = self
             self.nodes[label] = child_node
             restored_labels.append(label)
-            
+
         # ----------------------------------------------------------
         # 5b. Fix up target port values for rewired "self" edges
         # ----------------------------------------------------------
@@ -1156,7 +1156,7 @@ class Graph:
                     if tgt_port is not None:
                         tgt_port._value = src_node
                         tgt_port.ready = True
-                        tgt_port._connected = True            
+                        tgt_port._connected = True
 
         # ----------------------------------------------------------
         # 6. Restore internal edges from the subgraph
@@ -1751,17 +1751,23 @@ class Graph:
             False if restoration failed and execution should proceed.
         """
 
-        def log(level: str, message: str):
-            """Helper to log messages using either callback or print()."""
+        def log(level, message):
             if logger is not None:
                 logger("info", message)
             else:
-                # Fallback to print for non-GUI usage
                 print(f"[Storage] {message}")
 
+        has_store_port = "store" in node.inputs.ports
+        store_value = (
+            getattr(node.inputs.store, "value", False) if has_store_port else False
+        )
+        wants_storage = has_store_port and store_value
 
+        if not wants_storage:
+            return False
+
+        # Only import when actually needed
         import pyiron_database
-
 
         # Check if this node wants storage
         has_store_port = "store" in node.inputs.ports
@@ -1808,9 +1814,11 @@ class Graph:
             if db is not None:
                 log("info", f"Trying database restoration (db={db is not None})")
                 try:
-                    node_hash = pyiron_database.get_hash(node, debug=verbose, ext_logger=logger)
+                    node_hash = pyiron_database.get_hash(
+                        node, debug=verbose, ext_logger=logger
+                    )
                     log("info", f"Node hash({node.label}): {node_hash[:16]}...")
-                    
+
                     # Check if node exists in database
                     db_result = db.read(node_hash)
                     if db_result is not None:
@@ -1821,7 +1829,10 @@ class Graph:
                                 node, db_result.output_path, verbose=verbose
                             )
                             if restored:
-                                log("info", f"✓ ✓ Restored from DATABASE (via file): {node.label}")
+                                log(
+                                    "info",
+                                    f"✓ ✓ Restored from DATABASE (via file): {node.label}",
+                                )
                                 return True
                         else:
                             # Node exists in DB but no output file - metadata only
@@ -1874,8 +1885,11 @@ class Graph:
                 log("info", f"Trying database storage (db={db is not None})")
                 try:
                     node_hash = pyiron_database.store_node_in_database(
-                        db, node, store_outputs=True, store_input_nodes_recursively=True,
-                        storage_path=store_path
+                        db,
+                        node,
+                        store_outputs=True,
+                        store_input_nodes_recursively=True,
+                        storage_path=store_path,
                     )
                     log(
                         "info",
@@ -1896,7 +1910,9 @@ class Graph:
                         output_path = store_path / f"{node_hash}.hdf5"
                         log("info", f"Output path: {output_path}")
                         log("info", "Storing to file...")
-                        pyiron_database.store_node_outputs(node, store_path, verbose=True)
+                        pyiron_database.store_node_outputs(
+                            node, store_path, verbose=True
+                        )
                         log(
                             "info",
                             f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
@@ -2019,6 +2035,10 @@ class Graph:
                 if tgt_port is None:
                     continue
 
+                # Respect injected values from GroupNode._forward_inputs
+                if getattr(tgt_port, "_injected", False):
+                    continue
+
                 if edge.sourceHandle == "self":
                     expected_type = tgt_port.type
                     if isinstance(expected_type, str):
@@ -2034,6 +2054,11 @@ class Graph:
                         tgt_port.value = src_node
                         tgt_port.ready = True
                     continue
+                else:
+                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
+                    if src_port is not None:
+                        resolved = self._resolve_port_value(src_port)
+                        tgt_port.set_value(resolved)
 
                 src_port = src_node.outputs.ports.get(edge.sourceHandle)
                 if src_port is not None:
@@ -2345,7 +2370,7 @@ class Graph:
                 seen.add(key)
 
         if not hasattr(self, "_db"):
-            self._db = None        
+            self._db = None
 
         return {
             "label": self.label,
