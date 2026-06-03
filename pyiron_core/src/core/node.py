@@ -539,10 +539,33 @@ class GroupNode(Node):
     """
 
     def __init__(self, label: str, subgraph: "Graph", parent=None):
+        from .groups import GroupPortRegistry
+        from .graph import BoundaryPort
+
         super().__init__(label, parent)
         self.subgraph = subgraph
+
+        # Boundary metadata (was already here)
+        self._input_boundaries: dict[str, BoundaryPort] = {}
+        self._output_boundaries: dict[str, BoundaryPort] = {}
+        self._exposed_input_map: dict[str, tuple] = {}
+        self._exposed_output_map: dict[str, tuple] = {}
+
+        # Registry (moved from WorkflowGroup)
+        self._input_registry = GroupPortRegistry("inputs", self)
+        self._output_registry = GroupPortRegistry("outputs", self)
+
+        # Factory metadata (moved from WorkflowGroup)
+        self._factory_name: str | None = None
+        self._factory_module: str | None = None
+        self._factory_source: str | None = None
+        self._factory_version: str | None = None
+        self._factory_inputs: dict = {}
+
+        self._module_path = f"{self.__class__.__module__}.{self.__class__.__name__}"
+
         for node in subgraph.nodes.values():
-            node.parent = self
+            node.parent = label  # ← string, not object reference
 
     def execute(self) -> None:
         """Forward inputs → run subgraph → collect outputs."""
@@ -906,6 +929,27 @@ class GroupNode(Node):
         new_node._graph = self._graph
         new_node.expanded = self.expanded
         return new_node
+
+    def _resolve_to_boundary_port(self, kind: str, port: Port) -> Port:
+        """Find the group surface port corresponding to a child port."""
+        boundaries = (
+            self._output_boundaries if kind == "outputs" else self._input_boundaries
+        )
+        exposed = (
+            self._exposed_output_map if kind == "outputs" else self._exposed_input_map
+        )
+        ports = self.outputs if kind == "outputs" else self.inputs
+
+        for gport, bp in boundaries.items():
+            if (
+                bp.internal_node_label == port.node.label
+                and bp.internal_port_name == port.label
+            ):
+                return ports.ports[gport]
+        for gport, (nl, pl) in exposed.items():
+            if nl == port.node.label and pl == port.label:
+                return ports.ports[gport]
+        return port
 
 
 # ---------------------------------------------------------------------------

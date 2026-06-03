@@ -214,7 +214,8 @@ class PyironFlowWidget:
         entries.append(
             _e(
                 "info",
-                f"backend_api   : " f"{getattr(backend_api, '__file__', 'unknown')}",
+                f"backend_api   : "
+                f"{getattr(backend_api, '__file__', 'unknown')}",
             )
         )
         entries.append(_e("info", f"  get_file_tree available: {has_fn}"))
@@ -431,16 +432,11 @@ class PyironFlowWidget:
         After saving a node source file, immediately reload its function
         list and inject it into the current tree_data so the new node
         appears without requiring the user to click the file again.
-
-        Uses resolved absolute paths for comparison to handle any
-        relative-vs-absolute mismatch between the saved path and the
-        paths stored in tree_data.
         """
         try:
             target = str(pathlib.Path(file_path).resolve())
             nodes_root = pathlib.Path(self.nodes_path).resolve()
 
-            # Compute fully-qualified module name for correct importPaths
             try:
                 rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
                 fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
@@ -453,7 +449,6 @@ class PyironFlowWidget:
             for f in functions:
                 if f.get("error"):
                     continue
-                # Prefer the backend-generated import_path; fall back to fqn
                 raw_import = f.get("import_path", "")
                 import_path = raw_import if raw_import else f"{fqn}.{f['name']}"
                 function_nodes.append(
@@ -500,7 +495,6 @@ class PyironFlowWidget:
                     f"'{file_path}' not found in tree",
                 )
 
-            # Single atomic update — only one traitlet assignment
             self.flow_widget.tree_data = json.dumps(current_tree)
             self._add_log_entry(
                 "info",
@@ -599,7 +593,6 @@ class PyironFlowWidget:
             elif command == "saveWorkflowName":
                 self.graph.label = payload
                 self._add_log_entry("info", f"Workflow renamed to '{payload}'")
-                # _push_app_state must be called to update the tab label in the frontend
                 if self.main_widget is not None:
                     self.main_widget._broadcast_app_state()
                 else:
@@ -852,7 +845,6 @@ class PyironFlowWidget:
                     workflow_code_to_graph_and_run,
                 )
 
-                # Clear output and show running message with spinning icon
                 self.flow_widget.output_data = ""
                 self.flow_widget.output_mime = "[]"
                 self._hide_ipy_output()
@@ -926,9 +918,8 @@ class PyironFlowWidget:
                         parts.extend(result_parts)
 
                 if parts:
-                    # Add execution time to the last text part or prepend a new one
                     exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                    if parts and parts[-1].get("mime_type") == "text/plain":
+                    if parts[-1].get("mime_type") == "text/plain":
                         parts[-1]["data"] += exec_time_str
                     else:
                         parts.append(
@@ -959,7 +950,6 @@ class PyironFlowWidget:
                     self._hide_ipy_output()
 
             else:  # script mode
-                # Clear output and show running message with spinning icon
                 self.flow_widget.output_data = ""
                 self.flow_widget.output_mime = "[]"
                 self._hide_ipy_output()
@@ -1027,9 +1017,8 @@ class PyironFlowWidget:
                     parts.extend(result_parts)
 
                 if parts:
-                    # Add execution time to the last text part or prepend a new one
                     exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                    if parts and parts[-1].get("mime_type") == "text/plain":
+                    if parts[-1].get("mime_type") == "text/plain":
                         parts[-1]["data"] += exec_time_str
                     else:
                         parts.append(
@@ -1046,7 +1035,10 @@ class PyironFlowWidget:
                         [
                             {
                                 "mime_type": "text/plain",
-                                "data": f"✓ Script executed. No output captured.\n⏱️ Execution time: {execution_time:.2f}s",
+                                "data": (
+                                    f"✓ Script executed. No output captured.\n"
+                                    f"⏱️ Execution time: {execution_time:.2f}s"
+                                ),
                                 "metadata": {},
                             }
                         ]
@@ -1086,10 +1078,6 @@ class PyironFlowWidget:
         self.flow_widget.output_data = json.dumps({"validate_result": result})
 
     def _cmd_show_node_error(self, payload: str):
-        """
-        Display a node's error details in the output panel.
-        Called when the user clicks '⚠ details' on a broken node in the tree.
-        """
         try:
             opts = json.loads(payload)
             name = opts.get("name", "unknown")
@@ -1118,10 +1106,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"showNodeError: {e}")
 
     def _cmd_save_node_source(self, payload: str):
-        """
-        Write an edited or new node function to a .py file, hot-reload it
-        under its fully-qualified module name, and refresh the tree.
-        """
         try:
             opts = json.loads(payload)
             code = opts["code"]
@@ -1136,15 +1120,10 @@ class PyironFlowWidget:
                 )
                 return
 
-            # Write the file
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.write_text(code, encoding="utf-8")
             self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
 
-            # ── Compute fully-qualified module name ──────────────────────
-            # e.g. /path/to/pyiron_nodes/test.py → "pyiron_nodes.test"
-            # nodes_root is e.g. /path/to/pyiron_nodes
-            # nodes_root.parent is /path/to  (the importable root)
             try:
                 rel = file_path.resolve().relative_to(nodes_root.parent)
                 fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
@@ -1153,7 +1132,6 @@ class PyironFlowWidget:
 
             self._add_log_entry("info", f"saveNodeSource: fqn='{fqn}'")
 
-            # ── Hot-reload under the fully-qualified name ────────────────
             import importlib
             import importlib.util
 
@@ -1175,7 +1153,6 @@ class PyironFlowWidget:
                         )
                         module = None
 
-                # Also register under the bare stem as a fallback
                 if module is not None:
                     sys.modules[file_path.stem] = module
 
@@ -1185,7 +1162,6 @@ class PyironFlowWidget:
                     f"saveNodeSource: hot-reload failed: {reload_err}",
                 )
 
-            # ── Optionally add the node to the current graph ─────────────
             if add_to_g and node_name:
                 import_path = f"{fqn}.{node_name}"
                 self._add_log_entry(
@@ -1194,11 +1170,6 @@ class PyironFlowWidget:
                 )
                 self.add_node(import_path, node_name)
 
-            # ── Single atomic tree update: refresh + inject functions ────
-            # _refresh_tree_data() sets tree_data once.
-            # _reload_file_functions_in_tree() reads that value, enriches
-            # it, and sets tree_data a second time.  Because ipywidgets
-            # batches traitlet changes, only the final value is sent to JS.
             self._refresh_tree_data()
             self._reload_file_functions_in_tree(str(file_path))
 
@@ -1207,7 +1178,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", traceback.format_exc()[:600])
 
     def _cmd_new_node_template(self, payload: str):
-        """Return a blank node template (+ Node button in OutputPanel)."""
         try:
             opts = json.loads(payload) if payload.strip() else {}
             file_path = opts.get("file_path", "")
@@ -1242,21 +1212,14 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"newNodeTemplate: {e}")
 
     def _cmd_new_node_in_file(self, payload: str):
-        """
-        Open the OutputPanel node editor pre-filled with the FULL existing
-        file content + a new function template appended at the bottom.
-        The file path is locked to the selected module.
-        """
         try:
             opts = json.loads(payload)
             file_path = opts.get("file_path", "")
 
-            # Read existing file content (if any) and append the new template
             existing_code = ""
             if file_path and pathlib.Path(file_path).is_file():
                 existing_code = pathlib.Path(file_path).read_text(encoding="utf-8")
 
-            # Build the new function template
             new_func_template = (
                 "\n\n"
                 "@as_function_node\n"
@@ -1268,18 +1231,15 @@ class PyironFlowWidget:
                 "    return result\n"
             )
 
-            # If file is empty or new, add the import header too
             if not existing_code.strip():
                 full_code = "from core import as_function_node\n" + new_func_template
             elif "as_function_node" not in existing_code:
-                # Import missing — add it after any existing imports
                 full_code = (
                     existing_code.rstrip()
                     + "\nfrom core import as_function_node\n"
                     + new_func_template
                 )
             else:
-                # Just append the new function
                 full_code = existing_code.rstrip() + new_func_template
 
             self._set_mime_output(
@@ -1300,7 +1260,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"newNodeInFile: {e}")
 
     def _cmd_edit_module_file(self, payload: str):
-        """Open an entire .py module in the OutputPanel node editor."""
         try:
             opts = json.loads(payload)
             file_path = pathlib.Path(opts["file_path"])
@@ -1326,18 +1285,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"editModuleFile: {e}")
 
     def _cmd_delete_node_from_file(self, payload: str):
-        """
-        Remove a specific function definition from a .py file.
-
-        Uses the AST to locate the function by name and removes its source
-        lines (including any decorators immediately above it).  The file is
-        rewritten without the deleted function.
-
-        Payload JSON keys
-        -----------------
-        file_path : str  — absolute path to the .py file
-        node_name : str  — name of the function to remove
-        """
         import ast
 
         try:
@@ -1372,7 +1319,6 @@ class PyironFlowWidget:
                 )
                 return
 
-            # Find the target function definition
             target_node = None
             for ast_node in ast.walk(tree):
                 if (
@@ -1390,34 +1336,22 @@ class PyironFlowWidget:
                 )
                 return
 
-            # Determine the first line to remove.
-            # ast_node.lineno is 1-based and points to the 'def' line.
-            # We need to also remove decorator lines that precede it.
-            # ast_node.decorator_list contains the decorators; the first
-            # decorator's lineno gives the true start of the block.
             if target_node.decorator_list:
-                first_line = target_node.decorator_list[0].lineno  # 1-based
+                first_line = target_node.decorator_list[0].lineno
             else:
-                first_line = target_node.lineno  # 1-based
+                first_line = target_node.lineno
 
-            # Scan upward from first_line to consume any blank lines or
-            # comment lines that are logically part of the function block
-            # (e.g. a separator comment like "# ── my_node ──")
-            start_idx = first_line - 1  # convert to 0-based
+            start_idx = first_line - 1
 
-            # Also consume blank lines immediately above the block
             while start_idx > 0 and source_lines[start_idx - 1].strip() == "":
                 start_idx -= 1
 
-            # The last line of the function body
-            end_line = target_node.end_lineno  # 1-based, inclusive
-            end_idx = end_line  # 0-based exclusive = end_line
+            end_line = target_node.end_lineno
+            end_idx = end_line
 
-            # Remove the lines
             new_lines = source_lines[:start_idx] + source_lines[end_idx:]
             new_source = "".join(new_lines)
 
-            # Write back
             file_path.write_text(new_source, encoding="utf-8")
             self._add_log_entry(
                 "info",
@@ -1425,7 +1359,6 @@ class PyironFlowWidget:
                 f"'{file_path.name}' (lines {first_line}–{end_line})",
             )
 
-            # Hot-reload the module so the deleted function is gone from memory
             try:
                 nodes_root = pathlib.Path(self.nodes_path).resolve()
                 rel = file_path.resolve().relative_to(nodes_root.parent)
@@ -1445,7 +1378,6 @@ class PyironFlowWidget:
                     f"{reload_err}",
                 )
 
-            # Refresh tree and inject updated function list
             self._refresh_tree_data()
             self._reload_file_functions_in_tree(str(file_path))
 
@@ -1454,7 +1386,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", traceback.format_exc()[:600])
 
     def _cmd_create_node_directory(self, payload: str):
-        """Create a new subdirectory inside nodes_path."""
         try:
             opts = json.loads(payload)
             parent = pathlib.Path(opts["parent_path"])
@@ -1483,7 +1414,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"createNodeDirectory: {e}")
 
     def _cmd_create_node_module(self, payload: str):
-        """Create a new .py module inside a directory."""
         try:
             opts = json.loads(payload)
             dir_path = pathlib.Path(opts["dir_path"])
@@ -1537,7 +1467,6 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"dropNode failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
-            # Show the error in the output panel so the user sees it
             self._set_mime_output(
                 [
                     {
@@ -1549,7 +1478,6 @@ class PyironFlowWidget:
             )
 
     def _cmd_delete_tree_item(self, payload: str):
-        """Delete a file or directory (with safety checks)."""
         try:
             import shutil
 
@@ -1573,7 +1501,6 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"deleteTreeItem: {e}")
 
     def _cmd_rename_tree_item(self, payload: str):
-        """Rename a file or directory."""
         try:
             opts = json.loads(payload)
             old_path = pathlib.Path(opts["old_path"])
@@ -1647,7 +1574,7 @@ class PyironFlowWidget:
                         mp = getattr(
                             cn,
                             "_module_path",
-                            f"{cn.__class__.__module__}." f"{cn.__class__.__name__}",
+                            f"{cn.__class__.__module__}.{cn.__class__.__name__}",
                         )
                         lines.append(f"#   {cl}  ({mp})")
                     lines += ["#", "# Internal edges:"]
@@ -1659,7 +1586,7 @@ class PyironFlowWidget:
                     code = "\n".join(lines)
                     self._add_log_entry(
                         "warning",
-                        f"graph_to_workflow_code failed for " f"'{node.label}': {e}",
+                        f"graph_to_workflow_code failed for '{node.label}': {e}",
                     )
             else:
                 code = f"# {node._module_path}\n{node._source}"
@@ -1693,7 +1620,6 @@ class PyironFlowWidget:
             self._hide_ipy_output()
 
         elif command == "run":
-            # Clear output and show running message with spinning icon
             self.flow_widget.output_data = ""
             self.flow_widget.output_mime = "[]"
             self._hide_ipy_output()
@@ -1719,7 +1645,6 @@ class PyironFlowWidget:
             start_time = time.time()
 
             try:
-                # Pass _add_log_entry as logger for storage diagnostics
                 out_dict = self.graph.pull_node(node.label, logger=self._add_log_entry)
                 out = (
                     tuple(p for p in out_dict.values())
@@ -1734,28 +1659,26 @@ class PyironFlowWidget:
                     f"'{node.label}' returned: {type(out).__name__}",
                 )
 
-                # Special handling for Graph objects - add as new tab
                 if isinstance(out, Graph):
                     if self.main_widget:
-                        # Create new tab with the returned Graph
-                        import copy
                         main_gui = self.main_widget
                         main_gui.add_tab()
-                        # Replace the new tab's graph with the returned one
                         main_gui.wf_widgets[-1].graph = out.copy()
-                        main_gui.wf_widgets[-1].graph.force_module_reload = self.main_widget.force_module_reload
-                        # Update main_gui.graph to point to the new graph
+                        main_gui.wf_widgets[-1].graph.force_module_reload = (
+                            self.main_widget.force_module_reload
+                        )
                         main_gui.graph = main_gui.wf_widgets[-1].graph
-                        # Clear any running state from output
                         self.flow_widget.output_mime = "[]"
                         self.flow_widget.output_data = ""
                         self._hide_ipy_output()
-                        # Update GUI and broadcast the new graph label
-                        main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+                        main_gui.wf_widgets[-1].update_gui(
+                            export_data=True, sleep_time=0
+                        )
                         main_gui._broadcast_app_state()
-                        self._add_log_entry("info", f"Graph added as new tab: {out.label}")
+                        self._add_log_entry(
+                            "info", f"Graph added as new tab: {out.label}"
+                        )
                     else:
-                        # Fallback: just update current graph
                         self.graph = out.copy()
                         self.update_gui()
                 elif _is_ipywidget(out):
@@ -1765,7 +1688,6 @@ class PyironFlowWidget:
                 else:
                     self._capture_and_display(lambda: out)
 
-                # Try to add execution time to existing output
                 try:
                     current_output = (
                         json.loads(self.flow_widget.output_mime)
@@ -1773,25 +1695,22 @@ class PyironFlowWidget:
                         and self.flow_widget.output_mime != "[]"
                         else []
                     )
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
                     if (
                         current_output
                         and current_output[-1].get("mime_type") == "text/plain"
                     ):
-                        current_output[-1][
-                            "data"
-                        ] += f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                        self._set_mime_output(current_output)
+                        current_output[-1]["data"] += exec_time_str
                     else:
                         current_output.append(
                             {
                                 "mime_type": "text/plain",
-                                "data": f"⏱️ Execution time: {execution_time:.2f}s",
+                                "data": exec_time_str,
                                 "metadata": {},
                             }
                         )
-                        self._set_mime_output(current_output)
+                    self._set_mime_output(current_output)
                 except Exception:
-                    # If we can't modify the output, just log it
                     self._add_log_entry(
                         "info", f"⏱️ Execution time: {execution_time:.2f}s"
                     )
@@ -1802,7 +1721,7 @@ class PyironFlowWidget:
 
             except Exception as e:
                 tb = traceback.format_exc()
-                msg = f"Error running '{node.label}': " f"{type(e).__name__}: {e}"
+                msg = f"Error running '{node.label}': {type(e).__name__}: {e}"
                 self._add_log_entry("error", msg)
                 for line in tb.splitlines():
                     self._add_log_entry("error", line)
@@ -1868,7 +1787,6 @@ class PyironFlowWidget:
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()
             except Exception as e:
-                print("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", traceback.format_exc()[:600])
         else:
@@ -1979,7 +1897,6 @@ class PyironFlowWidget:
                 self._add_log_entry("error", f"AI handler not found: {e}")
                 return
 
-        # Call handle_ai_send with the prompt parameter
         handle(self, message)
 
     def _cmd_get_module_functions(self, module_path: str):
@@ -2107,7 +2024,6 @@ class PyironFlowWidget:
                                 f"sys.modules['{module_name}']",
                             )
                         except Exception as e:
-                            # Surface instantiation errors to the user
                             msg = f"Cannot instantiate node '{func_name}': {e}"
                             self._add_log_entry("error", msg)
                             self._set_mime_output(
@@ -2166,63 +2082,27 @@ class PyironFlowWidget:
             )
             return
 
-        # Handle WorkflowGroup
-        try:
-            from core.groups import WorkflowGroup
-
-            is_wg = isinstance(node, WorkflowGroup)
-        except ImportError:
-            is_wg = False
-
-        if is_wg:
+        # GroupNode (includes factory-produced groups via WorkflowGroup alias):
+        # already fully self-contained — register directly, preserving the
+        # subgraph, boundary metadata, and ports that were built by the factory.
+        if isinstance(node, GroupNode):
             try:
-                wg = node
-                wg_graph = wg._graph
-
-                child_labels: list[str] = []
-                for child_label, child_node in wg_graph.nodes.items():
-                    unique_label = child_label
-                    counter = 1
-                    while unique_label in self.graph.nodes:
-                        unique_label = f"{child_label}_{counter}"
-                        counter += 1
-                    child_node.label = unique_label
-                    child_node._graph = self.graph
-                    child_node.parent = None
-                    self.graph.nodes[unique_label] = child_node
-                    child_labels.append(unique_label)
-
-                label_map = {
-                    orig: new
-                    for orig, new in zip(list(wg_graph.nodes.keys()), child_labels)
-                }
-                for edge in wg_graph.edges:
-                    from core import Edge as _Edge
-
-                    new_edge = _Edge(
-                        source=label_map.get(edge.source, edge.source),
-                        sourceHandle=edge.sourceHandle,
-                        target=label_map.get(edge.target, edge.target),
-                        targetHandle=edge.targetHandle,
-                    )
-                    try:
-                        self.graph.edges.append(new_edge)
-                    except Exception:
-                        pass
-
-                group_name = label
+                unique_label = label
                 counter = 1
-                while group_name in self.graph.nodes:
-                    group_name = f"{label}_{counter}"
+                while unique_label in self.graph.nodes:
+                    unique_label = f"{label}_{counter}"
                     counter += 1
 
-                self.graph.group_nodes(child_labels, group_name=group_name)
-                self._add_log_entry("info", f"GroupNode '{group_name}' added.")
-                self.update_gui()
-                return
+                node.label = unique_label
+                self.graph.nodes[unique_label] = node
+                node._graph = self.graph
+                for child in node.subgraph.nodes.values():
+                    child.parent = unique_label
 
+                self._add_log_entry("info", f"GroupNode '{unique_label}' added.")
+                self.update_gui()
             except Exception as e:
-                msg = f"WorkflowGroup conversion failed for '{label}':\n{e}"
+                msg = f"Error adding GroupNode '{label}':\n{e}"
                 self._add_log_entry("error", msg)
                 self._set_mime_output(
                     [
@@ -2233,7 +2113,7 @@ class PyironFlowWidget:
                         }
                     ]
                 )
-                return
+            return
 
         # Standard Node
         try:

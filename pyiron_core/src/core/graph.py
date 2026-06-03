@@ -2405,10 +2405,10 @@ class Graph:
             node_type = nstate.get("type", "")
 
             # ── WorkflowGroup ──────────────────────────────────────────────
-            if node_type.endswith("WorkflowGroup"):
-                from .groups import WorkflowGroup as _WG
-
-                node = object.__new__(_WG)
+            if node_type.endswith(
+                ("GroupNode", "WorkflowGroup")
+            ):  # WorkflowGroup for legacy files
+                node = object.__new__(GroupNode)
                 node.__setstate__(nstate)
                 node._parent_label = nstate.get("parent")
                 node._graph = self
@@ -2423,22 +2423,6 @@ class Graph:
                         temp_nodes[child_label] = child_node
                 else:
                     # Old format — subgraph empty shell; Pass 2 populates it.
-                    self_restored_old_format.add(label)
-
-            # ── GroupNode ──────────────────────────────────────────────────
-            elif node_type.endswith("GroupNode"):
-                node = object.__new__(GroupNode)
-                node.__setstate__(nstate)
-                node._parent_label = nstate.get("parent")
-                node._graph = self
-                temp_nodes[label] = node
-
-                if "subgraph" in nstate:
-                    self_restored_new_format.add(label)
-                    for child_label, child_node in node.subgraph.nodes.items():
-                        child_node._parent_label = label
-                        temp_nodes[child_label] = child_node
-                else:
                     self_restored_old_format.add(label)
 
             # ── Plain Node ─────────────────────────────────────────────────

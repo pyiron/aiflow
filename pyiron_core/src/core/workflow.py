@@ -38,12 +38,8 @@ from pathlib import Path
 from typing import Optional, Union
 
 from .graph import Graph, Edge
-from .node import Node, Port
-from .groups import (
-    NodeGroup,
-    WorkflowGroup,
-    _is_sentinel,
-)
+from .node import Node, Port, GroupNode
+from .groups import NodeGroup
 from .ports import NotData
 
 
@@ -95,7 +91,9 @@ class Workflow:
     )
 
     def __init__(self, name: str, db=None, storage_path=None):
-        super().__setattr__("_graph", Graph(label=name, db=db, storage_path=storage_path))
+        super().__setattr__(
+            "_graph", Graph(label=name, db=db, storage_path=storage_path)
+        )
         super().__setattr__("_groups", {})
         super().__setattr__("_protected_names", set(self._PROTECTED))
         self.name = name
@@ -143,27 +141,21 @@ class Workflow:
         else:
             super().__delattr__(label)
 
-    # ================================================================== #
-    #  Node management                                                     #
-    # ================================================================== #
-
     def _add_node(self, label: str, node: Node) -> None:
-        label      = self._unique_label(label)
+        label = self._unique_label(label)
         node.label = label
         node._workflow = self
 
-        if isinstance(node, WorkflowGroup):
-            # WorkflowGroup is a fully self-contained GroupNode.
-            # Its subgraph, boundary metadata, and ports are already built
-            # by WorkflowGroupFactory.  We register it directly — bypassing
+        if isinstance(node, GroupNode):
+            # GroupNode (including factory-produced groups) is fully
+            # self-contained: its subgraph, boundary metadata, and ports
+            # are already built.  Register it directly — bypassing
             # Graph.add_node's label-collision rename — and fix up child
             # parent references to use the (possibly suffixed) label.
             self._graph.nodes[label] = node
             node._graph = self._graph
             for child in node.subgraph.nodes.values():
                 child.parent = label
-                # child._workflow = None         
-                # child._graph = node.subgraph  
         else:
             self._graph.add_node(node)
 
@@ -174,7 +166,7 @@ class Workflow:
 
             if port.type == "Node" and isinstance(value, str):
                 if value in self._graph.nodes:
-                    value      = self._graph.nodes[value]
+                    value = self._graph.nodes[value]
                     port.value = value
                 else:
                     raise ValueError(
@@ -192,7 +184,9 @@ class Workflow:
                     logging.warning(
                         "_add_node: port '%s.%s' references node '%s' "
                         "which is not yet in the graph — skipping edge.",
-                        label, port_label, value.label,
+                        label,
+                        port_label,
+                        value.label,
                     )
 
     def _unique_label(self, label: str) -> str:
@@ -206,7 +200,7 @@ class Workflow:
             base, counter = label, 1
         candidate = f"{base}_{counter}"
         while candidate in self._graph.nodes:
-            counter  += 1
+            counter += 1
             candidate = f"{base}_{counter}"
         return candidate
 
@@ -276,9 +270,7 @@ class Workflow:
     def _is_node_typed_port(self, node: Node, input_label: str) -> bool:
         port = node.inputs.ports.get(input_label)
         if port is None:
-            raise ValueError(
-                f"Input port '{input_label}' not found on '{node.label}'."
-            )
+            raise ValueError(f"Input port '{input_label}' not found on '{node.label}'.")
         if isinstance(port.type, str):
             return port.type == "Node"
         if isinstance(port.type, type) and issubclass(port.type, Node):
@@ -440,7 +432,7 @@ class Workflow:
                     for _, port in executor_node.inputs.ports.items():
                         if not port.ready and port.default is not None:
                             port._value = port.default
-                            port.ready  = True
+                            port.ready = True
                     executor_node.run(db=db)
                     executor = list(executor_node.outputs.values())[0].value
                     if verbose:
@@ -487,9 +479,7 @@ class Workflow:
     def copy(self) -> "Workflow":
         """Return an independent deep copy of the workflow."""
         new_wf = Workflow(
-            self.name,
-            db=self._graph._db,
-            storage_path=self._graph._storage_path
+            self.name, db=self._graph._db, storage_path=self._graph._storage_path
         )
         new_wf._graph = self._graph.copy()
         # Preserve _db and _storage_path on the copied graph
