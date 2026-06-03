@@ -632,7 +632,31 @@ class GroupNode(Node):
         Optional parent label (string) or GroupNode.
     """
 
-    def __init__(self, label: str, subgraph: "Graph", parent=None):
+    def __init__(
+        self,
+        label: str = "",
+        subgraph: "Graph | None" = None,
+        parent=None,
+        # Legacy WorkflowGroup.__init__ kwargs accepted for database
+        # reconstruction compatibility — pyiron_database calls
+        # recreate_obj(GroupNode, **init_args) where init_args was recorded
+        # from WorkflowGroup.__init__(name, graph, node_map).
+        name: str | None = None,
+        graph: "Graph | None" = None,
+        node_map: dict | None = None,
+    ):
+        # Reconcile old WorkflowGroup parameter names with new ones.
+        # Priority: explicit label > name kwarg > empty string.
+        if not label and name:
+            label = name
+        # Reconcile subgraph: explicit subgraph > graph kwarg > empty Graph.
+        if subgraph is None:
+            if graph is not None:
+                subgraph = graph
+            else:
+                from .graph import Graph as _Graph
+                subgraph = _Graph()
+
         super().__init__(label, parent)
         self.subgraph = subgraph
 
@@ -643,9 +667,7 @@ class GroupNode(Node):
         self._exposed_output_map: dict[str, tuple] = {}
 
         # Registry — lazy import to avoid circular dependency
-        # (groups.py imports GroupNode from node.py)
         from .groups import GroupPortRegistry
-
         self._input_registry = GroupPortRegistry("inputs", self)
         self._output_registry = GroupPortRegistry("outputs", self)
 
@@ -656,10 +678,12 @@ class GroupNode(Node):
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
 
-        self._module_path = f"{self.__class__.__module__}.{self.__class__.__name__}"
+        self._module_path = (
+            f"{self.__class__.__module__}.{self.__class__.__name__}"
+        )
 
         for node in subgraph.nodes.values():
-            node.parent = label  # string label, not object reference
+            node.parent = label
 
     # ------------------------------------------------------------------ #
     #  Properties                                                          #
