@@ -252,8 +252,9 @@ const PortRow: React.FC<PortRowProps> = ({
                   value={editValue || null}
                   options={isLiteral ? (options as string[]) : []}
                   onChange={(v, commit = false) => {
+                    // Convert null to empty string for display, but keep null for value
                     setEditValue(v ?? "");
-                    if (commit) push(v ?? "");
+                    if (commit) push(v);  // Don't convert null to empty string
                   }}
                   highlighted={inputHighlighted}
                   showCheckbox={optional}
@@ -624,28 +625,49 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
 NodeComponent.displayName = "CustomNode";
 export default NodeComponent;
 
-// ---------------------------------------------------------------------------
-// Utilities
-// ---------------------------------------------------------------------------
-export function unwrapOptionalType(typeStr: string): string {
-  let c = typeStr.replace(/['"]/g, "").trim();
-  if (c.toLowerCase().startsWith("optional["))
-    c = c.substring("optional[".length, c.length - 1).trim();
-  return c.toLowerCase();
-}
+  // ---------------------------------------------------------------------------
+  // Utilities
+  // ---------------------------------------------------------------------------
+  export function unwrapOptionalType(typeStr: string): string {
+    let c = typeStr.replace(/['"]/g, "").trim();
+    
+    // Handle Optional[…]
+    if (c.toLowerCase().startsWith("optional["))
+      c = c.substring("optional[".length, c.length - 1).trim();
+    
+    // Handle pipe syntax unions - return the preferred type
+    if (c.includes("|")) {
+      const parts = c.split("|").map((s) => s.trim().replace(/^['"]|['"]$/g, ""));
+      const nonNone = parts.filter((p) => {
+        const pLower = p.toLowerCase();
+        return pLower !== "none" && !pLower.includes("nonetype");
+      });
+      if (nonNone.length > 0) {
+        // Convert all types to lowercase for comparison
+        const types = nonNone.map(t => t.toLowerCase());
+        // Prefer "float" if it's in the union (to handle int | float correctly)
+        return types.includes("float") ? "float" : types[0];
+      }
+      return "none";
+    }
+    
+    return c.toLowerCase();
+  }
 
-export function convertInput(
-  value: unknown,
-  inpType: string,
-): { value: unknown; error?: boolean } {
-  const base = unwrapOptionalType(inpType);
-  if (base === "int") {
-    const i = parseInt(String(value), 10);
-    return isNaN(i) ? { value, error: true } : { value: i };
+  export function convertInput(
+    value: unknown,
+    inpType: string,
+  ): { value: unknown; error?: boolean } {
+    const base = unwrapOptionalType(inpType);
+    
+    // Handle int | float unions - prefer float to handle both cases
+    if (base === "int") {
+      const i = parseInt(String(value), 10);
+      return isNaN(i) ? { value, error: true } : { value: i };
+    }
+    if (base === "float") {
+      const f = parseFloat(String(value));
+      return isNaN(f) ? { value, error: true } : { value: f };
+    }
+    return { value };
   }
-  if (base === "float") {
-    const f = parseFloat(String(value));
-    return isNaN(f) ? { value, error: true } : { value: f };
-  }
-  return { value };
-}
