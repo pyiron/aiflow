@@ -1,0 +1,36 @@
+[build-system]
+requires = [
+    "hatchling==1.28.0",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyiron_ai"
+description = "artificial intelligence based nodestore for pyiron"
+authors = [
+    { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
+]
+copyright = "© 2025 Jörg Neugebauer"
+requires-python = ">3.9"
+dependencies = [
+    "keyring",
+    "pyiron_nodes",
+    "openai",
+    "requests",
+]
+version = "0.0.1"
+
+[tool.hatch.build]
+include = [
+    "src/pyiron_ai"
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/pyiron_ai"
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/pyiron_ai"
+]

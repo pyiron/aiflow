@@ -1,0 +1,2137 @@
+# BSD 3-Clause License
+#
+# Copyright (c) 2025, Jörg Neugebauer
+# All rights reserved.
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import io
+import json
+import pathlib
+import re
+import sys
+import threading
+import time
+import traceback
+import uuid
+from typing import Optional, Union, List
+
+import ipywidgets as ipyw
+import pygments
+import pygments.lexers
+import pygments.formatters
+
+from core import Edge, GroupNode, Node, get_node_from_path, Graph, Workflow
+from core.config import paths
+from pyironflow.reactflow import ReactFlowWidget
+from pyironflow import backend_api
+from pyironflow.gui_config import GUILayout
+
+from .gui_utilities import (
+    NotData,
+    _nodes_to_gui,
+    _edges_to_gui,
+    validate_gui_consistency,
+    _is_ipywidget,
+    _capture_rich_output,
+    _try_widget_repr,
+)
+
+
+class PyironFlowWidget:
+    """
+    Manages a single workflow tab.
+
+    OUTPUT POLICY
+    -------------
+    All user-visible messages MUST go through self._add_log_entry().
+    Direct print() calls are FORBIDDEN — they appear above the widget.
+    """
+
+    def __init__(
+        self,
+        workflow_path: str,
+        nodes_path: str,
+        wf: Optional[Union[Workflow, Graph]] = None,
+        gui_layout: GUILayout | None = None,
+        main_widget: Optional["PyironFlow"] = None,
+        db=None,
+        flow_widget: ReactFlowWidget = None,
+    ):
+        gui_layout = GUILayout() if gui_layout is None else gui_layout
+
+        self.main_widget = main_widget
+        self.db = db
+        self.workflow_path = workflow_path
+        self.nodes_path = nodes_path
+        self._counter = 0
+        self._selected_nodes: List[str] = []
+        self.tab_id = str(uuid.uuid4())
+        if flow_widget is None:
+            raise ValueError("flow_widget must be provided — pass the shared instance.")
+        self.flow_widget = flow_widget
+
+        if wf is None:
+            self.graph = Graph("Workflow", db=db)
+        elif isinstance(wf, Workflow):
+            self.graph = wf._graph.copy()
+        elif isinstance(wf, Graph):
+            self.graph = wf.copy()
+        elif isinstance(wf, str):
+            self._cmd_load_workflow(wf)
+        else:
+            raise ValueError("wf must be a Workflow or Graph object")
+
+        # ----------------------------------------------------------------
+        # ipywidgets.Output fallback panel
+        # ----------------------------------------------------------------
+        self.ipy_output = ipyw.Output(
+            layout=ipyw.Layout(
+                width="0px",
+                height="0px",
+                min_width="0px",
+                min_height="0px",
+                visibility="hidden",
+                overflow="auto",
+                border="none",
+            )
+        )
+
+    # -----------------------------------------------------------------------
+    # Initialisation
+    # -----------------------------------------------------------------------
+
+    def initialize(self):
+        """Push all initial data to the frontend."""
+        self.flow_widget.output_data = ""
+        self.flow_widget.output_mime = "[]"
+        self.flow_widget.log_data = json.dumps([])
+        self.flow_widget.settings_data = json.dumps({})
+        self.flow_widget.ai_data = json.dumps(
+            [
+                {
+                    "id": str(datetime.datetime.now().timestamp()),
+                    "role": "assistant",
+                    "content": (
+                        "Hello! I'm your AI workflow assistant. "
+                        "Ask me anything about building or optimising "
+                        "your workflows."
+                    ),
+                    "timestamp": datetime.datetime.now().isoformat(),
+                }
+            ]
+        )
+        self._log_diagnostics()
+        self._attach_log_handler()
+        self._refresh_tree_data()
+        self._push_app_state()
+
+    # -----------------------------------------------------------------------
+    # Diagnostics
+    # -----------------------------------------------------------------------
+
+    def _attach_log_handler(self):
+        """
+        Attach a logging.Handler that routes WARNING+ records to the GUI
+        log panel (log_data traitlet).
+
+        Only attaches once per widget instance.
+        """
+        import logging
+
+        if getattr(self, "_log_handler_attached", False):
+            return
+
+        widget_ref = self  # avoid circular reference via closure
+
+        class _GUILogHandler(logging.Handler):
+            def emit(self, record: logging.LogRecord):
+                try:
+                    level = record.levelname.lower()  # "warning", "error", etc.
+                    msg = self.format(record)
+                    widget_ref._add_log_entry(level, msg)
+                except Exception:
+                    pass  # never let the handler crash the node
+
+        handler = _GUILogHandler(level=logging.WARNING)
+        handler.setFormatter(logging.Formatter("%(name)s: %(message)s"))
+        logging.getLogger().addHandler(handler)
+        self._log_handler_attached = True
+        self._gui_log_handler = handler  # keep reference to allow removal
+
+    def _log_diagnostics(self):
+        """Startup diagnostics → log_data traitlet only."""
+        wp = pathlib.Path(self.workflow_path)
+        np_ = pathlib.Path(self.nodes_path)
+
+        def _e(level, msg):
+            return {
+                "timestamp": datetime.datetime.now().isoformat(),
+                "level": level,
+                "message": msg,
+            }
+
+        entries = []
+        entries.append(_e("info", "─── PyironFlow startup diagnostics ───"))
+        entries.append(_e("info", f"workflow_path : {wp.resolve()}"))
+        entries.append(_e("info", f"  exists      : {wp.exists()}"))
+        entries.append(_e("info", f"  is_dir      : {wp.is_dir()}"))
+
+        if wp.is_dir():
+            json_files = list(wp.glob("*.json"))
+            entries.append(_e("info", f"  .json files : {len(json_files)}"))
+            for f in json_files[:5]:
+                entries.append(_e("info", f"    {f.name}"))
+            if len(json_files) > 5:
+                entries.append(_e("info", f"    ... and {len(json_files) - 5} more"))
+        else:
+            entries.append(
+                _e("warning", "  ⚠ workflow_path does not exist or is not a directory")
+            )
+
+        entries.append(_e("info", f"nodes_path    : {np_.resolve()}"))
+        entries.append(_e("info", f"  exists      : {np_.exists()}"))
+        entries.append(_e("info", f"  is_dir      : {np_.is_dir()}"))
+
+        if np_.is_dir():
+            py_files = list(np_.rglob("*.py"))
+            entries.append(_e("info", f"  .py files   : {len(py_files)}"))
+            for f in py_files[:5]:
+                try:
+                    entries.append(_e("info", f"    {f.relative_to(np_)}"))
+                except ValueError:
+                    entries.append(_e("info", f"    {f.name}"))
+            if len(py_files) > 5:
+                entries.append(_e("info", f"    ... and {len(py_files) - 5} more"))
+        else:
+            entries.append(
+                _e("warning", "  ⚠ nodes_path does not exist or is not a directory")
+            )
+
+        has_fn = hasattr(backend_api, "get_file_tree")
+        entries.append(
+            _e(
+                "info",
+                f"backend_api   : "
+                f"{getattr(backend_api, '__file__', 'unknown')}",
+            )
+        )
+        entries.append(_e("info", f"  get_file_tree available: {has_fn}"))
+        if not has_fn:
+            entries.append(
+                _e("warning", "  ⚠ get_file_tree missing — tree will use fallback")
+            )
+
+        self.flow_widget.log_data = json.dumps(entries)
+
+    # -----------------------------------------------------------------------
+    # Log / output helpers
+    # -----------------------------------------------------------------------
+
+    def _add_log_entry(self, level: str, message: str):
+        """Append to log_data traitlet."""
+        try:
+            existing = (
+                json.loads(self.flow_widget.log_data)
+                if self.flow_widget.log_data
+                else []
+            )
+            existing.append(
+                {
+                    "timestamp": datetime.datetime.now().isoformat(),
+                    "level": level,
+                    "message": message,
+                }
+            )
+            self.flow_widget.log_data = json.dumps(existing)
+        except Exception as e:
+            print(
+                f"[PyironFlow log error] {e}: {message}",
+                file=sys.stderr,
+            )
+
+    def _set_mime_output(self, parts: list):
+        """
+        Push MIME bundles to output_mime traitlet.
+
+        A ``run_id`` timestamp is injected into the first part's metadata
+        so that React's useEffect always sees a changed value even when
+        two consecutive runs produce identical output.
+        """
+        import time as _time
+
+        if parts:
+            first = dict(parts[0])
+            meta = dict(first.get("metadata") or {})
+            meta["run_id"] = _time.time()
+            first["metadata"] = meta
+            parts = [first] + list(parts[1:])
+
+        self.flow_widget.output_mime = json.dumps(parts)
+        text_parts = [p["data"] for p in parts if p.get("mime_type") == "text/plain"]
+        if text_parts:
+            self.flow_widget.output_data = "\n".join(text_parts)
+
+    def _show_widget_in_ipy_output(self, widget):
+        """Display an interactive widget in the ipywidgets.Output panel."""
+        self.ipy_output.layout.visibility = "visible"
+        self.ipy_output.layout.width = "100%"
+        self.ipy_output.layout.min_width = "400px"
+        self.ipy_output.layout.height = "400px"
+        self.ipy_output.layout.min_height = "400px"
+        self.ipy_output.layout.border = "1px solid #e2e8f0"
+        self.ipy_output.clear_output(wait=True)
+        with self.ipy_output:
+            from IPython.display import display as ipy_display
+
+            ipy_display(widget)
+
+    def _hide_ipy_output(self):
+        """Collapse the ipywidgets.Output fallback panel."""
+        self.ipy_output.clear_output(wait=True)
+        self.ipy_output.layout.visibility = "hidden"
+        self.ipy_output.layout.width = "0px"
+        self.ipy_output.layout.min_width = "0px"
+        self.ipy_output.layout.height = "0px"
+        self.ipy_output.layout.min_height = "0px"
+        self.ipy_output.layout.border = "none"
+
+    def _capture_and_display(self, callable_fn):
+        """Run callable_fn(), capture output, push to traitlets."""
+        try:
+            parts, result = _capture_rich_output(callable_fn)
+
+            self._add_log_entry(
+                "info",
+                f"[output] captured {len(parts)} MIME part(s): "
+                + (", ".join(p["mime_type"] for p in parts) if parts else "none"),
+            )
+
+            if parts:
+                self._set_mime_output(parts)
+                self._hide_ipy_output()
+
+            elif result is not None and _is_ipywidget(result):
+                self.flow_widget.output_mime = "[]"
+                self.flow_widget.output_data = ""
+                self._show_widget_in_ipy_output(result)
+                self._add_log_entry(
+                    "info",
+                    f"[output] widget ({type(result).__name__}) "
+                    "displayed in ipywidgets.Output panel.",
+                )
+
+            else:
+                self.flow_widget.output_mime = "[]"
+                self.flow_widget.output_data = ""
+                self._hide_ipy_output()
+                self._add_log_entry(
+                    "warning",
+                    "[output] no MIME output captured.",
+                )
+
+        except Exception as e:
+            msg = f"Output capture error: {e}"
+            self._add_log_entry("error", msg)
+            self._add_log_entry("error", traceback.format_exc()[:800])
+            self._hide_ipy_output()
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": f"{msg}\n{traceback.format_exc()}",
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+
+    # -----------------------------------------------------------------------
+    # App state
+    # -----------------------------------------------------------------------
+
+    def _push_app_state(self):
+        if self.main_widget is None:
+            state = {
+                "tabs": [{"id": self.tab_id, "label": self.graph.label}],
+                "activeTabIndex": 0,
+            }
+        else:
+            state = {
+                "tabs": [
+                    {"id": w.tab_id, "label": w.graph.label}
+                    for w in self.main_widget.wf_widgets
+                ],
+                "activeTabIndex": self.main_widget.active_tab_index,
+            }
+        self.flow_widget.app_state = json.dumps(state)
+
+    # -----------------------------------------------------------------------
+    # Tree data
+    # -----------------------------------------------------------------------
+
+    def _refresh_tree_data(self):
+        """Rebuild tree_data from filesystem."""
+        workflow_tree: list = []
+        node_tree: list = []
+
+        wp = pathlib.Path(self.workflow_path)
+        np_ = pathlib.Path(self.nodes_path)
+
+        if wp.exists() and wp.is_dir():
+            if hasattr(backend_api, "get_file_tree"):
+                try:
+                    workflow_tree = backend_api.get_file_tree(
+                        str(wp), extensions=[".json"]
+                    )
+                except Exception as e:
+                    self._add_log_entry("error", f"[tree] get_file_tree(workflow): {e}")
+                    workflow_tree = self._manual_file_tree(wp, [".json"])
+            else:
+                workflow_tree = self._manual_file_tree(wp, [".json"])
+        else:
+            self._add_log_entry(
+                "warning",
+                f"[tree] workflow_path missing: {wp.resolve()}",
+            )
+
+        if np_.exists() and np_.is_dir():
+            if hasattr(backend_api, "get_file_tree"):
+                try:
+                    node_tree = backend_api.get_file_tree(str(np_), extensions=[".py"])
+                except Exception as e:
+                    self._add_log_entry("error", f"[tree] get_file_tree(nodes): {e}")
+                    node_tree = self._manual_file_tree(np_, [".py"])
+            else:
+                node_tree = self._manual_file_tree(np_, [".py"])
+        else:
+            self._add_log_entry(
+                "warning",
+                f"[tree] nodes_path missing: {np_.resolve()}",
+            )
+
+        combined = [
+            {
+                "name": "Workflows",
+                "path": str(wp.resolve()),
+                "type": "directory",
+                "children": workflow_tree,
+            },
+            {
+                "name": "Nodes",
+                "path": str(np_.resolve()),
+                "type": "directory",
+                "children": node_tree,
+            },
+        ]
+        self.flow_widget.tree_data = json.dumps(combined)
+
+    def _reload_file_functions_in_tree(self, file_path: str):
+        """
+        After saving a node source file, immediately reload its function
+        list and inject it into the current tree_data so the new node
+        appears without requiring the user to click the file again.
+        """
+        try:
+            target = str(pathlib.Path(file_path).resolve())
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+
+            try:
+                rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
+                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
+            except ValueError:
+                fqn = pathlib.Path(file_path).stem
+
+            functions = backend_api.list_module_functions(file_path, self.nodes_path)
+
+            function_nodes = []
+            for f in functions:
+                if f.get("error"):
+                    continue
+                raw_import = f.get("import_path", "")
+                import_path = raw_import if raw_import else f"{fqn}.{f['name']}"
+                function_nodes.append(
+                    {
+                        "name": f["name"],
+                        "path": file_path,
+                        "type": "function",
+                        "nodeType": f.get("type", "function"),
+                        "importPath": import_path,
+                        "decorator": f.get("decorator", ""),
+                    }
+                )
+
+            if not function_nodes:
+                self._add_log_entry(
+                    "warning",
+                    f"_reload_file_functions_in_tree: no functions in "
+                    f"'{pathlib.Path(file_path).name}'",
+                )
+                return
+
+            current_tree = (
+                json.loads(self.flow_widget.tree_data)
+                if self.flow_widget.tree_data
+                else []
+            )
+
+            def _inject(nodes) -> bool:
+                for node in nodes:
+                    node_resolved = str(pathlib.Path(node.get("path", "")).resolve())
+                    if node_resolved == target and node.get("type") == "file":
+                        node["functions"] = function_nodes
+                        node["expanded"] = True
+                        return True
+                    if "children" in node and _inject(node["children"]):
+                        return True
+                return False
+
+            found = _inject(current_tree)
+            if not found:
+                self._add_log_entry(
+                    "warning",
+                    f"_reload_file_functions_in_tree: "
+                    f"'{file_path}' not found in tree",
+                )
+
+            self.flow_widget.tree_data = json.dumps(current_tree)
+            self._add_log_entry(
+                "info",
+                f"Tree updated: {len(function_nodes)} function(s) in "
+                f"{pathlib.Path(file_path).name}",
+            )
+
+        except Exception as e:
+            self._add_log_entry(
+                "warning",
+                f"_reload_file_functions_in_tree: {e}",
+            )
+
+    @staticmethod
+    def _manual_file_tree(
+        root: pathlib.Path,
+        extensions: List[str],
+        max_depth: int = 4,
+        _depth: int = 0,
+    ) -> list:
+        if _depth > max_depth:
+            return []
+        items = []
+        try:
+            entries = sorted(root.iterdir(), key=lambda p: (p.is_file(), p.name))
+        except PermissionError:
+            return []
+        for entry in entries:
+            if entry.name.startswith((".", "__")):
+                continue
+            if entry.is_dir():
+                children = PyironFlowWidget._manual_file_tree(
+                    entry, extensions, max_depth, _depth + 1
+                )
+                if children:
+                    items.append(
+                        {
+                            "name": entry.name,
+                            "path": str(entry.resolve()),
+                            "type": "directory",
+                            "children": children,
+                        }
+                    )
+            elif entry.is_file() and entry.suffix in extensions:
+                if entry.stem.startswith("_"):
+                    continue
+                items.append(
+                    {
+                        "name": entry.stem,
+                        "path": str(entry.resolve()),
+                        "type": "file",
+                    }
+                )
+        return items
+
+    # -----------------------------------------------------------------------
+    # Edge parsing
+    # -----------------------------------------------------------------------
+
+    def _parse_edge_string(self, s: str) -> Edge:
+        src, tgt = s.split(">")
+        src, src_h = src.split("/")
+        tgt, tgt_h = tgt.split("/")
+        return Edge(
+            source=src.strip(),
+            target=tgt.strip(),
+            sourceHandle=src_h.strip(),
+            targetHandle=tgt_h.strip(),
+        )
+
+    # -----------------------------------------------------------------------
+    # Command dispatcher
+    # -----------------------------------------------------------------------
+
+    def dispatch_command(self, command: str, payload: str):
+        """Route commands to handlers."""
+        self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
+
+        try:
+            if command == "refreshGraphView":
+                self.update_gui()
+
+            elif command == "refreshTree":
+                self._refresh_tree_data()
+
+            elif command == "saveFlow":
+                self._cmd_save_flow()
+            elif command == "restoreFlow":
+                self._cmd_restore_flow()
+            elif command == "loadWorkflow":
+                self._cmd_load_workflow(payload)
+            elif command == "loadWorkflowFile:":
+                self._cmd_load_workflow(payload)
+            elif command == "clearFlow":
+                self._cmd_clear_flow()
+            elif command == "saveWorkflowName":
+                self.graph.label = payload
+                self._add_log_entry("info", f"Workflow renamed to '{payload}'")
+                if self.main_widget is not None:
+                    self.main_widget._broadcast_app_state()
+                else:
+                    self._push_app_state()
+                self.update_gui()
+            elif command == "renameNode":
+                try:
+                    d = json.loads(payload)
+                    self.graph.rename_node(d["oldLabel"], d["newLabel"])
+                    self.update_gui()
+                except Exception as e:
+                    self._add_log_entry("error", f"renameNode: {e}")
+
+            elif command == "selected_nodes":
+                self._selected_nodes = [
+                    s.strip() for s in payload.split(",") if s.strip()
+                ]
+
+            elif command == "groupSelectedNodes":
+                real_nodes = [n for n in self._selected_nodes if "::" not in n]
+                self._add_log_entry(
+                    "info",
+                    f"groupSelectedNodes: raw={self._selected_nodes} "
+                    f"filtered={real_nodes}",
+                )
+                if real_nodes:
+                    try:
+                        self.graph.group_nodes(real_nodes)
+                    except Exception as e:
+                        self._add_log_entry("error", f"group_nodes: {e}")
+                self.update_gui()
+
+            elif command == "add_node":
+                self.add_node(payload, payload)
+
+            elif command == "get_module_functions":
+                self._cmd_get_module_functions(payload)
+
+            elif command == "add_edge":
+                try:
+                    self.graph.add_edge(self._parse_edge_string(payload))
+                    self.update_gui()
+                except Exception as e:
+                    self._add_log_entry("error", f"add_edge: {e}")
+
+            elif command == "delete_node":
+                try:
+                    if "::" in payload:
+                        self._add_log_entry(
+                            "info",
+                            f"delete_node: ignoring proxy id '{payload}'",
+                        )
+                    else:
+                        self.graph.remove_node(payload)
+                        self.update_gui()
+                except Exception as e:
+                    self._add_log_entry("error", f"delete_node: {e}")
+
+            elif command == "delete_edge":
+                try:
+                    self.graph.remove_edge(self._parse_edge_string(payload))
+                    self.update_gui()
+                except Exception as e:
+                    self._add_log_entry("error", f"delete_edge: {e}")
+
+            elif command == "change_node_value":
+                try:
+                    d = json.loads(payload)
+                    self.graph.change_node_input(
+                        node_label=d["label"],
+                        input_port_label=d["handle"],
+                        value=d["value"],
+                    )
+                except Exception as e:
+                    self._add_log_entry("error", f"change_node_value: {e}")
+
+            elif command == "convert_to_code":
+                self._cmd_convert_to_code()
+
+            elif command == "regenerate_code_with_options":
+                self._cmd_regenerate_code_with_options(payload)
+
+            # ── Code editor commands ──────────────────────────────────
+            elif command == "applyWorkflowCode":
+                self._cmd_apply_workflow_code(payload)
+
+            elif command == "runWorkflowCode":
+                self._cmd_run_workflow_code(payload)
+
+            elif command == "validateCode":
+                self._cmd_validate_code(payload)
+
+            elif command == "dropNode":
+                self._cmd_drop_node(payload)
+
+            elif command == "showNodeError":
+                self._cmd_show_node_error(payload)
+
+            elif command == "saveNodeSource":
+                self._cmd_save_node_source(payload)
+
+            elif command == "newNodeTemplate":
+                self._cmd_new_node_template(payload)
+
+            elif command == "newNodeInFile":
+                self._cmd_new_node_in_file(payload)
+
+            elif command == "editModuleFile":
+                self._cmd_edit_module_file(payload)
+
+            elif command == "deleteNodeFromFile":
+                self._cmd_delete_node_from_file(payload)
+
+            elif command == "createNodeDirectory":
+                self._cmd_create_node_directory(payload)
+
+            elif command == "createNodeModule":
+                self._cmd_create_node_module(payload)
+
+            elif command == "deleteTreeItem":
+                self._cmd_delete_tree_item(payload)
+
+            elif command == "renameTreeItem":
+                self._cmd_rename_tree_item(payload)
+
+            elif command == "editNodeSource":
+                if payload in self.graph.nodes:
+                    self._dispatch_node_command("source", payload)
+                else:
+                    from core.graph_utils import _find_node_and_graph
+
+                    found, _ = _find_node_and_graph(self.graph, payload)
+                    if found:
+                        self._dispatch_node_command("source", payload)
+                    else:
+                        self._add_log_entry(
+                            "warning",
+                            f"editNodeSource: '{payload}' not found",
+                        )
+
+            # ── Panel helpers ─────────────────────────────────────────
+            elif command == "clearOutput":
+                self.flow_widget.output_data = ""
+                self.flow_widget.output_mime = "[]"
+                self._hide_ipy_output()
+            elif command == "clearLog":
+                self.flow_widget.log_data = json.dumps([])
+            elif command == "clearAI":
+                self.flow_widget.ai_data = json.dumps([])
+
+            elif command == "ai_send":
+                self._cmd_ai_send(payload)
+
+            elif command == "getSettings":
+                self._cmd_get_settings()
+
+            elif command == "updateSettings":
+                self._cmd_update_settings(payload)
+
+            else:
+                from core.graph_utils import _find_node_and_graph
+
+                found_node, _ = _find_node_and_graph(self.graph, payload)
+                if found_node is not None:
+                    self._dispatch_node_command(command, payload)
+                else:
+                    self._add_log_entry(
+                        "warning",
+                        f"Unhandled: '{command}' / '{payload[:60]}'",
+                    )
+
+        except Exception as e:
+            self._add_log_entry("error", f"Command '{command}' failed: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
+
+    # -----------------------------------------------------------------------
+    # Settings commands
+    # -----------------------------------------------------------------------
+
+    def _cmd_get_settings(self):
+        if self.main_widget is None:
+            return
+        try:
+            settings = self.main_widget.get_settings()
+            self.flow_widget.settings_data = json.dumps(settings.to_dict())
+        except Exception as e:
+            self._add_log_entry("error", f"Failed to get settings: {e}")
+
+    def _cmd_update_settings(self, payload: str):
+        if self.main_widget is None:
+            return
+        try:
+            from .settings_manager import ControlSettings
+
+            settings = ControlSettings.from_dict(json.loads(payload))
+            self.main_widget.update_settings(settings)
+        except Exception as e:
+            self._add_log_entry("error", f"Failed to update settings: {e}")
+
+    # -----------------------------------------------------------------------
+    # Code editor command implementations
+    # -----------------------------------------------------------------------
+
+    def _cmd_apply_workflow_code(self, code: str):
+        try:
+            from core.workflow_to_graph import workflow_code_to_graph
+
+            new_graph = workflow_code_to_graph(
+                code,
+                force_module_reload=self._force_reload(),
+            )
+            new_graph.label = self.graph.label
+            self.graph = new_graph
+            if self.main_widget is not None:
+                self.main_widget.graph = new_graph
+                self.main_widget._broadcast_app_state()
+
+            self._add_log_entry("info", "Workflow code applied successfully.")
+            self.flow_widget.output_mime = "[]"
+            self.flow_widget.output_data = ""
+            self.update_gui()
+
+        except Exception as e:
+            tb = traceback.format_exc()
+            msg = f"applyWorkflowCode failed: {e}"
+            self._add_log_entry("error", msg)
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": f"Parse error: {e}\n\n{tb}",
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+
+    def _cmd_run_workflow_code(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            code = opts.get("code", "")
+            mode = opts.get("mode", "graph")
+
+            if not code.strip():
+                self._add_log_entry("warning", "runWorkflowCode: empty code")
+                return
+
+            if mode == "graph":
+                from core.workflow_to_graph import (
+                    workflow_code_to_graph,
+                    workflow_code_to_graph_and_run,
+                )
+
+                self.flow_widget.output_data = ""
+                self.flow_widget.output_mime = "[]"
+                self._hide_ipy_output()
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/html",
+                            "data": (
+                                '<div style="display: flex; align-items: center; gap: 10px;">'
+                                "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
+                                '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                                '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                                "</svg>"
+                                "<span>Workflow executing...</span>"
+                                "</div>"
+                            ),
+                            "metadata": {"running": True},
+                        }
+                    ]
+                )
+
+                start_time = time.time()
+
+                try:
+                    graph, run_result, stdout_output = workflow_code_to_graph_and_run(
+                        code,
+                        force_module_reload=self._force_reload(),
+                    )
+                except Exception as e:
+                    tb = traceback.format_exc()
+                    msg = f"Execution failed: {e}"
+                    self._add_log_entry("error", msg)
+                    self._set_mime_output(
+                        [
+                            {
+                                "mime_type": "text/plain",
+                                "data": f"{msg}\n\n{tb}",
+                                "metadata": {"error": True},
+                            }
+                        ]
+                    )
+                    return
+
+                execution_time = time.time() - start_time
+
+                self._add_log_entry(
+                    "info",
+                    f"runWorkflowCode(graph): "
+                    f"{len(graph.nodes)} nodes, "
+                    f"result type={type(run_result).__name__}",
+                )
+
+                parts = []
+                if stdout_output.strip():
+                    parts.append(
+                        {
+                            "mime_type": "text/plain",
+                            "data": stdout_output,
+                            "metadata": {},
+                        }
+                    )
+
+                if run_result is not None:
+                    if _is_ipywidget(run_result):
+                        if parts:
+                            self._set_mime_output(parts)
+                        self._show_widget_in_ipy_output(run_result)
+                        return
+                    else:
+                        result_parts, _ = _capture_rich_output(lambda: run_result)
+                        parts.extend(result_parts)
+
+                if parts:
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if parts[-1].get("mime_type") == "text/plain":
+                        parts[-1]["data"] += exec_time_str
+                    else:
+                        parts.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": exec_time_str,
+                                "metadata": {},
+                            }
+                        )
+                    self._set_mime_output(parts)
+                    self._hide_ipy_output()
+                else:
+                    self._set_mime_output(
+                        [
+                            {
+                                "mime_type": "text/plain",
+                                "data": (
+                                    f"✓ Workflow '{graph.label}' executed.\n"
+                                    f"  Nodes : {len(graph.nodes)}\n"
+                                    f"  Edges : {len(graph.edges)}\n"
+                                    f"  Result: {run_result!r}\n"
+                                    f"⏱️ Execution time: {execution_time:.2f}s"
+                                ),
+                                "metadata": {},
+                            }
+                        ]
+                    )
+                    self._hide_ipy_output()
+
+            else:  # script mode
+                self.flow_widget.output_data = ""
+                self.flow_widget.output_mime = "[]"
+                self._hide_ipy_output()
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/html",
+                            "data": (
+                                '<div style="display: flex; align-items: center; gap: 10px;">'
+                                "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
+                                '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                                '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                                "</svg>"
+                                "<span>Script executing...</span>"
+                                "</div>"
+                            ),
+                            "metadata": {"running": True},
+                        }
+                    ]
+                )
+
+                start_time = time.time()
+
+                namespace: dict = {}
+                buf = io.StringIO()
+                try:
+                    with contextlib.redirect_stdout(buf):
+                        exec(code, namespace)  # noqa: S102
+                except Exception as e:
+                    tb = traceback.format_exc()
+                    msg = f"Script execution failed: {e}"
+                    self._add_log_entry("error", msg)
+                    self._set_mime_output(
+                        [
+                            {
+                                "mime_type": "text/plain",
+                                "data": f"{msg}\n\n{tb}",
+                                "metadata": {"error": True},
+                            }
+                        ]
+                    )
+                    return
+
+                execution_time = time.time() - start_time
+
+                stdout_output = buf.getvalue()
+                result = namespace.get("result") or namespace.get("out")
+
+                parts = []
+                if stdout_output.strip():
+                    parts.append(
+                        {
+                            "mime_type": "text/plain",
+                            "data": stdout_output,
+                            "metadata": {},
+                        }
+                    )
+                if result is not None:
+                    if _is_ipywidget(result):
+                        if parts:
+                            self._set_mime_output(parts)
+                        self._show_widget_in_ipy_output(result)
+                        return
+                    result_parts, _ = _capture_rich_output(lambda: result)
+                    parts.extend(result_parts)
+
+                if parts:
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if parts[-1].get("mime_type") == "text/plain":
+                        parts[-1]["data"] += exec_time_str
+                    else:
+                        parts.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": exec_time_str,
+                                "metadata": {},
+                            }
+                        )
+                    self._set_mime_output(parts)
+                    self._hide_ipy_output()
+                else:
+                    self._set_mime_output(
+                        [
+                            {
+                                "mime_type": "text/plain",
+                                "data": (
+                                    f"✓ Script executed. No output captured.\n"
+                                    f"⏱️ Execution time: {execution_time:.2f}s"
+                                ),
+                                "metadata": {},
+                            }
+                        ]
+                    )
+                    self._hide_ipy_output()
+
+        except Exception as e:
+            tb = traceback.format_exc()
+            msg = f"runWorkflowCode failed: {e}"
+            self._add_log_entry("error", msg)
+            self._hide_ipy_output()
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": f"{msg}\n\n{tb}",
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+
+    def _cmd_validate_code(self, code: str):
+        try:
+            from core.workflow_to_graph import workflow_code_to_graph
+
+            workflow_code_to_graph(code)
+            result = {"valid": True, "error": None}
+        except SyntaxError as e:
+            result = {
+                "valid": False,
+                "error": f"SyntaxError on line {e.lineno}: {e.msg}",
+                "lineno": e.lineno,
+            }
+        except Exception as e:
+            result = {"valid": False, "error": str(e)}
+
+        self.flow_widget.output_data = json.dumps({"validate_result": result})
+
+    def _cmd_show_node_error(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            name = opts.get("name", "unknown")
+            path = opts.get("path", "")
+            error = opts.get("error", "Unknown error")
+
+            msg = (
+                f"Node: {name}\n"
+                f"File: {path}\n"
+                f"\nError:\n{error}\n"
+                f"\nFix: Rename the parameter(s) listed above in your "
+                f"function definition to avoid reserved names (label, name)."
+            )
+
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+            self._add_log_entry("info", f"showNodeError: {name} — {error}")
+        except Exception as e:
+            self._add_log_entry("error", f"showNodeError: {e}")
+
+    def _cmd_save_node_source(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            code = opts["code"]
+            file_path = pathlib.Path(opts["file_path"])
+            node_name = opts.get("node_name", "")
+            add_to_g = opts.get("add_to_graph", False)
+
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not file_path.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error", f"saveNodeSource: '{file_path}' is outside nodes_path"
+                )
+                return
+
+            file_path.parent.mkdir(parents=True, exist_ok=True)
+            file_path.write_text(code, encoding="utf-8")
+            self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
+
+            try:
+                rel = file_path.resolve().relative_to(nodes_root.parent)
+                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
+            except ValueError:
+                fqn = file_path.stem
+
+            self._add_log_entry("info", f"saveNodeSource: fqn='{fqn}'")
+
+            import importlib
+            import importlib.util
+
+            try:
+                if fqn in sys.modules:
+                    module = importlib.reload(sys.modules[fqn])
+                    self._add_log_entry("info", f"saveNodeSource: reloaded '{fqn}'")
+                else:
+                    spec = importlib.util.spec_from_file_location(fqn, file_path)
+                    if spec and spec.loader:
+                        module = importlib.util.module_from_spec(spec)
+                        sys.modules[fqn] = module
+                        spec.loader.exec_module(module)
+                        self._add_log_entry("info", f"saveNodeSource: loaded '{fqn}'")
+                    else:
+                        self._add_log_entry(
+                            "warning",
+                            "saveNodeSource: could not create module spec",
+                        )
+                        module = None
+
+                if module is not None:
+                    sys.modules[file_path.stem] = module
+
+            except Exception as reload_err:
+                self._add_log_entry(
+                    "error",
+                    f"saveNodeSource: hot-reload failed: {reload_err}",
+                )
+
+            if add_to_g and node_name:
+                import_path = f"{fqn}.{node_name}"
+                self._add_log_entry(
+                    "info",
+                    f"saveNodeSource: adding node '{import_path}'",
+                )
+                self.add_node(import_path, node_name)
+
+            self._refresh_tree_data()
+            self._reload_file_functions_in_tree(str(file_path))
+
+        except Exception as e:
+            self._add_log_entry("error", f"saveNodeSource: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
+
+    def _cmd_new_node_template(self, payload: str):
+        try:
+            opts = json.loads(payload) if payload.strip() else {}
+            file_path = opts.get("file_path", "")
+
+            template = (
+                "from core import as_function_node\n"
+                "\n"
+                "\n"
+                "@as_function_node\n"
+                "def my_new_node(x: float, y: float) -> float:\n"
+                '    """\n'
+                "    Describe what this node does.\n"
+                '    """\n'
+                "    result = x + y\n"
+                "    return result\n"
+            )
+
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": template,
+                        "metadata": {
+                            "editor_mode": "node",
+                            "file_path": file_path,
+                            "locked_path": bool(file_path),
+                        },
+                    }
+                ]
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"newNodeTemplate: {e}")
+
+    def _cmd_new_node_in_file(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            file_path = opts.get("file_path", "")
+
+            existing_code = ""
+            if file_path and pathlib.Path(file_path).is_file():
+                existing_code = pathlib.Path(file_path).read_text(encoding="utf-8")
+
+            new_func_template = (
+                "\n\n"
+                "@as_function_node\n"
+                "def my_new_node(x: float, y: float) -> float:\n"
+                '    """\n'
+                "    Describe what this node does.\n"
+                '    """\n'
+                "    result = x + y\n"
+                "    return result\n"
+            )
+
+            if not existing_code.strip():
+                full_code = "from core import as_function_node\n" + new_func_template
+            elif "as_function_node" not in existing_code:
+                full_code = (
+                    existing_code.rstrip()
+                    + "\nfrom core import as_function_node\n"
+                    + new_func_template
+                )
+            else:
+                full_code = existing_code.rstrip() + new_func_template
+
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": full_code,
+                        "metadata": {
+                            "editor_mode": "node",
+                            "file_path": file_path,
+                            "locked_path": True,
+                        },
+                    }
+                ]
+            )
+            self._add_log_entry("info", f"newNodeInFile: {file_path}")
+        except Exception as e:
+            self._add_log_entry("error", f"newNodeInFile: {e}")
+
+    def _cmd_edit_module_file(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            file_path = pathlib.Path(opts["file_path"])
+            if not file_path.is_file():
+                self._add_log_entry("error", f"editModuleFile: '{file_path}' not found")
+                return
+            code = file_path.read_text(encoding="utf-8")
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": code,
+                        "metadata": {
+                            "editor_mode": "node",
+                            "file_path": str(file_path),
+                            "locked_path": True,
+                        },
+                    }
+                ]
+            )
+            self._add_log_entry("info", f"editModuleFile: {file_path.name}")
+        except Exception as e:
+            self._add_log_entry("error", f"editModuleFile: {e}")
+
+    def _cmd_delete_node_from_file(self, payload: str):
+        import ast
+
+        try:
+            opts = json.loads(payload)
+            file_path = pathlib.Path(opts["file_path"])
+            node_name = opts["node_name"]
+
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not file_path.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error",
+                    f"deleteNodeFromFile: '{file_path}' is outside nodes_path",
+                )
+                return
+
+            if not file_path.is_file():
+                self._add_log_entry(
+                    "error",
+                    f"deleteNodeFromFile: '{file_path}' not found",
+                )
+                return
+
+            source_code = file_path.read_text(encoding="utf-8")
+            source_lines = source_code.splitlines(keepends=True)
+
+            try:
+                tree = ast.parse(source_code)
+            except SyntaxError as e:
+                self._add_log_entry(
+                    "error",
+                    f"deleteNodeFromFile: syntax error in '{file_path.name}': {e}",
+                )
+                return
+
+            target_node = None
+            for ast_node in ast.walk(tree):
+                if (
+                    isinstance(ast_node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and ast_node.name == node_name
+                ):
+                    target_node = ast_node
+                    break
+
+            if target_node is None:
+                self._add_log_entry(
+                    "error",
+                    f"deleteNodeFromFile: function '{node_name}' not found "
+                    f"in '{file_path.name}'",
+                )
+                return
+
+            if target_node.decorator_list:
+                first_line = target_node.decorator_list[0].lineno
+            else:
+                first_line = target_node.lineno
+
+            start_idx = first_line - 1
+
+            while start_idx > 0 and source_lines[start_idx - 1].strip() == "":
+                start_idx -= 1
+
+            end_line = target_node.end_lineno
+            end_idx = end_line
+
+            new_lines = source_lines[:start_idx] + source_lines[end_idx:]
+            new_source = "".join(new_lines)
+
+            file_path.write_text(new_source, encoding="utf-8")
+            self._add_log_entry(
+                "info",
+                f"deleteNodeFromFile: removed '{node_name}' from "
+                f"'{file_path.name}' (lines {first_line}–{end_line})",
+            )
+
+            try:
+                nodes_root = pathlib.Path(self.nodes_path).resolve()
+                rel = file_path.resolve().relative_to(nodes_root.parent)
+                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
+                import importlib
+
+                if fqn in sys.modules:
+                    importlib.reload(sys.modules[fqn])
+                    self._add_log_entry(
+                        "info",
+                        f"deleteNodeFromFile: reloaded module '{fqn}'",
+                    )
+            except Exception as reload_err:
+                self._add_log_entry(
+                    "warning",
+                    f"deleteNodeFromFile: reload failed (non-critical): "
+                    f"{reload_err}",
+                )
+
+            self._refresh_tree_data()
+            self._reload_file_functions_in_tree(str(file_path))
+
+        except Exception as e:
+            self._add_log_entry("error", f"deleteNodeFromFile: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
+
+    def _cmd_create_node_directory(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            parent = pathlib.Path(opts["parent_path"])
+            name = opts["name"].strip()
+            if not name:
+                self._add_log_entry("warning", "createNodeDirectory: empty name")
+                return
+            new_dir = parent / name
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not parent.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error",
+                    f"createNodeDirectory: '{parent}' is outside nodes_path",
+                )
+                return
+            new_dir.mkdir(parents=True, exist_ok=True)
+            init = new_dir / "__init__.py"
+            if not init.exists():
+                init.write_text(
+                    f'"""\n{name} — node package.\n"""\n',
+                    encoding="utf-8",
+                )
+            self._add_log_entry("info", f"Created directory: {new_dir}")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"createNodeDirectory: {e}")
+
+    def _cmd_create_node_module(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            dir_path = pathlib.Path(opts["dir_path"])
+            name = opts["name"].strip().removesuffix(".py")
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not dir_path.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error",
+                    f"createNodeModule: '{dir_path}' is outside nodes_path",
+                )
+                return
+            file_path = dir_path / f"{name}.py"
+            if file_path.exists():
+                self._add_log_entry(
+                    "warning",
+                    f"createNodeModule: '{file_path.name}' already exists",
+                )
+                return
+            file_path.write_text(
+                f'"""\n{name} — node functions.\n"""\n'
+                f"from core import as_function_node\n",
+                encoding="utf-8",
+            )
+            self._add_log_entry("info", f"Created module: {file_path}")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"createNodeModule: {e}")
+
+    def _cmd_drop_node(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            import_path = opts.get("import_path", "")
+            name = opts.get("name", "")
+            x = float(opts.get("x", 100))
+            y = float(opts.get("y", 100))
+
+            if not import_path or not name:
+                self._add_log_entry("warning", "dropNode: missing import_path or name")
+                return
+
+            self._add_log_entry(
+                "info", f"dropNode: {import_path}:{name} at ({x:.0f},{y:.0f})"
+            )
+
+            if not hasattr(self.graph, "_drop_positions"):
+                self.graph._drop_positions = {}
+            self.graph._drop_positions[name] = {"x": x, "y": y}
+
+            self.add_node(f"{import_path}:{name}", name)
+
+        except Exception as e:
+            self._add_log_entry("error", f"dropNode failed: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:400])
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": f"Cannot add node '{opts.get('name', '?')}'\n\n{e}",
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+
+    def _cmd_delete_tree_item(self, payload: str):
+        try:
+            import shutil
+
+            opts = json.loads(payload)
+            path = pathlib.Path(opts["path"])
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not path.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error",
+                    f"deleteTreeItem: '{path}' is outside nodes_path — refused",
+                )
+                return
+            if path.is_dir():
+                shutil.rmtree(path)
+                self._add_log_entry("info", f"Deleted directory: {path.name}")
+            elif path.is_file():
+                path.unlink()
+                self._add_log_entry("info", f"Deleted file: {path.name}")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"deleteTreeItem: {e}")
+
+    def _cmd_rename_tree_item(self, payload: str):
+        try:
+            opts = json.loads(payload)
+            old_path = pathlib.Path(opts["old_path"])
+            new_name = opts["new_name"].strip()
+            nodes_root = pathlib.Path(self.nodes_path).resolve()
+            if not old_path.resolve().is_relative_to(nodes_root):
+                self._add_log_entry(
+                    "error",
+                    f"renameTreeItem: '{old_path}' is outside nodes_path",
+                )
+                return
+            new_path = old_path.parent / new_name
+            old_path.rename(new_path)
+            self._add_log_entry("info", f"Renamed '{old_path.name}' → '{new_name}'")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"renameTreeItem: {e}")
+
+    # -----------------------------------------------------------------------
+    # Helpers
+    # -----------------------------------------------------------------------
+
+    def _force_reload(self) -> bool | None:
+        return getattr(self.main_widget, "force_module_reload", None)
+
+    # -----------------------------------------------------------------------
+    # Per-node commands
+    # -----------------------------------------------------------------------
+
+    def _dispatch_node_command(self, command: str, node_name: str):
+        from core.graph_utils import _find_node_and_graph
+
+        target_node, _ = _find_node_and_graph(self.graph, node_name)
+
+        if target_node is None:
+            self._add_log_entry(
+                "error",
+                f"_dispatch_node_command: '{node_name}' not found",
+            )
+            return
+
+        node = self.graph.nodes.get(node_name) or target_node
+
+        if command == "source":
+            if isinstance(node, GroupNode):
+                try:
+                    from core.graph_to_workflow import graph_to_workflow_code
+
+                    code = graph_to_workflow_code(
+                        node.subgraph, workflow_name=node.label
+                    )
+                    self._add_log_entry(
+                        "info",
+                        f"Generated source for GroupNode '{node.label}'.",
+                    )
+                except Exception as e:
+                    lines = [f"# GroupNode: {node.label}", "#", "# Input ports:"]
+                    for pn, bp in getattr(node, "_input_boundaries", {}).items():
+                        lines.append(
+                            f"#   {pn}  →  "
+                            f"{bp.internal_node_label}.{bp.internal_port_name}"
+                        )
+                    lines += ["#", "# Output ports:"]
+                    for pn, bp in getattr(node, "_output_boundaries", {}).items():
+                        lines.append(
+                            f"#   {pn}  ←  "
+                            f"{bp.internal_node_label}.{bp.internal_port_name}"
+                        )
+                    lines += ["#", "# Child nodes:"]
+                    for cl, cn in node.subgraph.nodes.items():
+                        mp = getattr(
+                            cn,
+                            "_module_path",
+                            f"{cn.__class__.__module__}.{cn.__class__.__name__}",
+                        )
+                        lines.append(f"#   {cl}  ({mp})")
+                    lines += ["#", "# Internal edges:"]
+                    for edge in node.subgraph.edges:
+                        lines.append(
+                            f"#   {edge.source}.{edge.sourceHandle}"
+                            f"  →  {edge.target}.{edge.targetHandle}"
+                        )
+                    code = "\n".join(lines)
+                    self._add_log_entry(
+                        "warning",
+                        f"graph_to_workflow_code failed for '{node.label}': {e}",
+                    )
+            else:
+                code = f"# {node._module_path}\n{node._source}"
+
+            highlighted = pygments.highlight(
+                code,
+                pygments.lexers.PythonLexer(),
+                pygments.formatters.HtmlFormatter(
+                    style="friendly",
+                    noclasses=True,
+                    prestyles=(
+                        "margin:0;padding:10px;font-size:12px;"
+                        "font-family:'JetBrains Mono','Fira Code',"
+                        "monospace;border-radius:6px;overflow-x:auto;"
+                    ),
+                ),
+            )
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": highlighted,
+                        "metadata": {
+                            "source_node": node_name,
+                            "is_group": isinstance(node, GroupNode),
+                            "module_path": getattr(node, "_module_path", ""),
+                        },
+                    }
+                ]
+            )
+            self._hide_ipy_output()
+
+        elif command == "run":
+            self.flow_widget.output_data = ""
+            self.flow_widget.output_mime = "[]"
+            self._hide_ipy_output()
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": (
+                            f'<div style="display: flex; align-items: center; gap: 10px;">'
+                            "<style>@keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }</style>"
+                            '<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="animation: spin 1s linear infinite;">'
+                            '<circle cx="12" cy="12" r="10" stroke="#3b82f6" stroke-width="3" fill="none" stroke-dasharray="50 15"/>'
+                            "</svg>"
+                            f"<span>Running node '{node.label}'...</span>"
+                            "</div>"
+                        ),
+                        "metadata": {"running": True},
+                    }
+                ]
+            )
+
+            self._add_log_entry("info", f"Running: {node.label}")
+            start_time = time.time()
+
+            try:
+                out_dict = self.graph.pull_node(node.label, logger=self._add_log_entry)
+                out = (
+                    tuple(p for p in out_dict.values())
+                    if len(out_dict) > 1
+                    else list(out_dict.values())[0]
+                )
+
+                execution_time = time.time() - start_time
+
+                self._add_log_entry(
+                    "info",
+                    f"'{node.label}' returned: {type(out).__name__}",
+                )
+
+                if isinstance(out, Graph):
+                    if self.main_widget:
+                        main_gui = self.main_widget
+                        main_gui.add_tab()
+                        main_gui.wf_widgets[-1].graph = out.copy()
+                        main_gui.wf_widgets[-1].graph.force_module_reload = (
+                            self.main_widget.force_module_reload
+                        )
+                        main_gui.graph = main_gui.wf_widgets[-1].graph
+                        self.flow_widget.output_mime = "[]"
+                        self.flow_widget.output_data = ""
+                        self._hide_ipy_output()
+                        main_gui.wf_widgets[-1].update_gui(
+                            export_data=True, sleep_time=0
+                        )
+                        main_gui._broadcast_app_state()
+                        self._add_log_entry(
+                            "info", f"Graph added as new tab: {out.label}"
+                        )
+                    else:
+                        self.graph = out.copy()
+                        self.update_gui()
+                elif _is_ipywidget(out):
+                    self.flow_widget.output_mime = "[]"
+                    self.flow_widget.output_data = ""
+                    self._show_widget_in_ipy_output(out)
+                else:
+                    self._capture_and_display(lambda: out)
+
+                try:
+                    current_output = (
+                        json.loads(self.flow_widget.output_mime)
+                        if self.flow_widget.output_mime
+                        and self.flow_widget.output_mime != "[]"
+                        else []
+                    )
+                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                    if (
+                        current_output
+                        and current_output[-1].get("mime_type") == "text/plain"
+                    ):
+                        current_output[-1]["data"] += exec_time_str
+                    else:
+                        current_output.append(
+                            {
+                                "mime_type": "text/plain",
+                                "data": exec_time_str,
+                                "metadata": {},
+                            }
+                        )
+                    self._set_mime_output(current_output)
+                except Exception:
+                    self._add_log_entry(
+                        "info", f"⏱️ Execution time: {execution_time:.2f}s"
+                    )
+
+                self._add_log_entry(
+                    "info", f"'{node.label}' completed in {execution_time:.2f}s"
+                )
+
+            except Exception as e:
+                tb = traceback.format_exc()
+                msg = f"Error running '{node.label}': {type(e).__name__}: {e}"
+                self._add_log_entry("error", msg)
+                for line in tb.splitlines():
+                    self._add_log_entry("error", line)
+                self._hide_ipy_output()
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/plain",
+                            "data": f"{msg}\n{tb}",
+                            "metadata": {"error": True},
+                        }
+                    ]
+                )
+
+        elif command in ("expand", "collapse"):
+            if target_node.expanded:
+                self.graph.collapse(node_name)
+            else:
+                self.graph.expand(node_name)
+            self.update_gui()
+
+        elif command == "ungroup":
+            self.graph.ungroup_node(node_name)
+            self.update_gui()
+
+    # -----------------------------------------------------------------------
+    # Standard command implementations
+    # -----------------------------------------------------------------------
+
+    def _cmd_save_flow(self):
+        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+        try:
+            self.graph.save(str(p))
+            self._add_log_entry("info", f"Saved → {p}")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"Save failed: {e}")
+
+    def _cmd_restore_flow(self):
+        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+        if p.is_file():
+            try:
+                self.graph = Graph.load(
+                    str(p), force_module_reload=self._force_reload(), db=self.db
+                )
+                self._add_log_entry("info", f"Restored ← {p}")
+            except Exception as e:
+                self._add_log_entry("error", f"Restore failed: {e}")
+        else:
+            self._add_log_entry("warning", f"No file at {p}")
+        self.update_gui()
+
+    def _cmd_load_workflow(self, filename: str):
+        p = pathlib.Path(self.workflow_path) / filename
+        if not p.is_file():
+            p = pathlib.Path(self.workflow_path) / f"{filename}.json"
+        if p.is_file():
+            try:
+                self.graph = Graph.load(
+                    str(p), force_module_reload=self._force_reload(), db=self.db
+                )
+                self._add_log_entry("info", f"[load] loaded: {p.name}")
+                if self.main_widget:
+                    self.main_widget._broadcast_app_state()
+            except Exception as e:
+                self._add_log_entry("error", f"[load] failed for {p.name}: {e}")
+                self._add_log_entry("error", traceback.format_exc()[:600])
+        else:
+            self._add_log_entry("warning", f"[load] not found: {p}")
+        self.update_gui()
+
+    def _cmd_clear_flow(self):
+        self.graph = Graph(label=self.graph.label)
+        if self.main_widget:
+            self.main_widget._broadcast_app_state()
+        self.update_gui()
+
+    def _cmd_convert_to_code(self):
+        try:
+            from core.graph_to_workflow import graph_to_workflow_code
+
+            code = graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
+            highlighted = pygments.highlight(
+                code,
+                pygments.lexers.PythonLexer(),
+                pygments.formatters.HtmlFormatter(
+                    style="friendly",
+                    noclasses=True,
+                    prestyles=(
+                        "margin:0;padding:10px;font-size:12px;"
+                        "font-family:'JetBrains Mono','Fira Code',"
+                        "monospace;border-radius:6px;overflow-x:auto;"
+                    ),
+                ),
+            )
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": highlighted,
+                        "metadata": {},
+                    }
+                ]
+            )
+            self._hide_ipy_output()
+            self._add_log_entry("info", "Converted to Python code.")
+        except Exception as e:
+            self._add_log_entry("error", f"convert_to_code: {e}")
+
+    def _cmd_regenerate_code_with_options(self, payload: str):
+        try:
+            from core.graph_to_workflow import graph_to_workflow_code
+
+            options = json.loads(payload)
+            group_style = options.get("groupStyle", "decorator")
+            inline_local = options.get("inlineLocalNodes", True)
+
+            code = graph_to_workflow_code(
+                self.graph,
+                workflow_name=self.graph.label,
+                group_style=group_style,
+                inline_local_nodes=inline_local,
+            )
+            highlighted = pygments.highlight(
+                code,
+                pygments.lexers.PythonLexer(),
+                pygments.formatters.HtmlFormatter(
+                    style="friendly",
+                    noclasses=True,
+                    prestyles=(
+                        "margin:0;padding:10px;font-size:12px;"
+                        "font-family:'JetBrains Mono','Fira Code',"
+                        "monospace;border-radius:6px;overflow-x:auto;"
+                    ),
+                ),
+            )
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/html",
+                        "data": highlighted,
+                        "metadata": {},
+                    }
+                ]
+            )
+            self._hide_ipy_output()
+            self._add_log_entry(
+                "info",
+                f"Code regenerated: group_style={group_style}, "
+                f"inline_local_nodes={inline_local}",
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"regenerate_code_with_options: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
+
+    def _cmd_ai_send(self, message: str):
+        try:
+            mp = pathlib.Path(paths.AI_STORAGE) / "node_store.py"
+            if mp.is_file():
+                import importlib.util
+
+                spec = importlib.util.spec_from_file_location("node_store_ai", mp)
+                mod = importlib.util.module_from_spec(spec)
+                sys.modules["node_store_ai"] = mod
+                spec.loader.exec_module(mod)
+                handle = getattr(mod, "handle_ai_send")
+            else:
+                from pyiron_ai.node_store import handle_ai_send as handle
+        except Exception:
+            try:
+                from pyiron_ai.node_store import handle_ai_send as handle
+            except Exception as e:
+                self._add_log_entry("error", f"AI handler not found: {e}")
+                return
+
+        handle(self, message)
+
+    def _cmd_get_module_functions(self, module_path: str):
+        try:
+            functions = backend_api.list_module_functions(module_path, self.nodes_path)
+            has_error = any(f.get("error") for f in functions)
+
+            function_nodes = []
+            for func in functions:
+                if func.get("error"):
+                    function_nodes.append(
+                        {
+                            "name": func["name"],
+                            "path": module_path,
+                            "type": "function",
+                            "nodeType": "error",
+                            "error": func["error"],
+                        }
+                    )
+                else:
+                    function_nodes.append(
+                        {
+                            "name": func["name"],
+                            "path": module_path,
+                            "type": "function",
+                            "nodeType": func["type"],
+                            "importPath": func["import_path"],
+                            "decorator": func["decorator"],
+                        }
+                    )
+
+            current_tree = (
+                json.loads(self.flow_widget.tree_data)
+                if self.flow_widget.tree_data
+                else []
+            )
+
+            def _update(nodes):
+                for node in nodes:
+                    if node.get("path") == module_path and node.get("type") == "file":
+                        node["functions"] = function_nodes
+                        node["expanded"] = True
+                        if has_error:
+                            node["hasError"] = True
+                        return True
+                    if "children" in node:
+                        if _update(node["children"]):
+                            return True
+                return False
+
+            if _update(current_tree):
+                self.flow_widget.tree_data = json.dumps(current_tree)
+        except Exception as e:
+            self._add_log_entry(
+                "error",
+                f"get_module_functions for {module_path}: {e}",
+            )
+            self._add_log_entry("error", traceback.format_exc()[:600])
+
+    # -----------------------------------------------------------------------
+    # GUI update
+    # -----------------------------------------------------------------------
+
+    def update_gui(self, export_data=True, sleep_time=0.2):
+        data = {
+            "nodes": _nodes_to_gui(self.graph),
+            "edges": _edges_to_gui(self.graph),
+            "date": str(self._counter),
+        }
+        self._counter += 1
+
+        errors = validate_gui_consistency(self.graph)
+        if errors:
+            for err in errors:
+                self._add_log_entry("warning", f"GUI: {err}")
+            return data
+
+        time.sleep(sleep_time)
+        if export_data:
+            self.flow_widget.mydata = json.dumps(data)
+            self._push_app_state()
+        return data
+
+    def update_graph_view(self, sleep_time=0.2):
+        if not hasattr(self, "_thread") or not self._thread.is_alive():
+            self._thread = threading.Thread(
+                target=self.update_gui,
+                kwargs={"export_data": True, "sleep_time": sleep_time},
+            )
+            self._thread.start()
+
+    # -----------------------------------------------------------------------
+    # Add node
+    # -----------------------------------------------------------------------
+
+    def add_node(self, node_path: str, label: str):
+        debug = getattr(self.main_widget, "debug", False)
+        node = None
+
+        if ":" in node_path:
+            node_path, label = node_path.split(":", 1)
+
+        # Strategy 1: standard import via get_node_from_path
+        try:
+            node = get_node_from_path(
+                node_path, log=None, graph=self.graph, debug=debug
+            )
+        except Exception:
+            node = None
+
+        # Strategy 2: look up in sys.modules
+        if node is None:
+            parts = node_path.rsplit(".", 1)
+            if len(parts) == 2:
+                module_name, func_name = parts
+                module = sys.modules.get(module_name)
+                if module is not None:
+                    candidate = getattr(module, func_name, None)
+                    if candidate is not None:
+                        try:
+                            node = candidate()
+                            self._add_log_entry(
+                                "info",
+                                f"add_node: loaded '{func_name}' from "
+                                f"sys.modules['{module_name}']",
+                            )
+                        except Exception as e:
+                            msg = f"Cannot instantiate node '{func_name}': {e}"
+                            self._add_log_entry("error", msg)
+                            self._set_mime_output(
+                                [
+                                    {
+                                        "mime_type": "text/plain",
+                                        "data": msg,
+                                        "metadata": {"error": True},
+                                    }
+                                ]
+                            )
+                            return
+
+        # Strategy 3: importlib.import_module
+        if node is None:
+            try:
+                import importlib
+
+                force = getattr(self.graph, "force_module_reload", False) or False
+                module_name, _, func_name = node_path.rpartition(".")
+                if force and module_name in sys.modules:
+                    module = importlib.reload(sys.modules[module_name])
+                else:
+                    module = importlib.import_module(module_name)
+                candidate = getattr(module, func_name, None) or getattr(
+                    module, func_name.capitalize(), None
+                )
+                if candidate is None:
+                    raise ImportError(f"'{func_name}' not found in '{module_name}'")
+                node = candidate() if isinstance(candidate, type) else candidate
+            except Exception as e:
+                msg = f"Failed to load node '{node_path}':\n{e}"
+                self._add_log_entry("error", msg)
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/plain",
+                            "data": msg,
+                            "metadata": {"error": True},
+                        }
+                    ]
+                )
+                return
+
+        if node is None:
+            msg = f"Could not load node '{node_path}'"
+            self._add_log_entry("error", msg)
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+            return
+
+        # GroupNode (includes factory-produced groups via WorkflowGroup alias):
+        # already fully self-contained — register directly, preserving the
+        # subgraph, boundary metadata, and ports that were built by the factory.
+        if isinstance(node, GroupNode):
+            try:
+                unique_label = label
+                counter = 1
+                while unique_label in self.graph.nodes:
+                    unique_label = f"{label}_{counter}"
+                    counter += 1
+
+                node.label = unique_label
+                self.graph.nodes[unique_label] = node
+                node._graph = self.graph
+                for child in node.subgraph.nodes.values():
+                    child.parent = unique_label
+
+                self._add_log_entry("info", f"GroupNode '{unique_label}' added.")
+                self.update_gui()
+            except Exception as e:
+                msg = f"Error adding GroupNode '{label}':\n{e}"
+                self._add_log_entry("error", msg)
+                self._set_mime_output(
+                    [
+                        {
+                            "mime_type": "text/plain",
+                            "data": msg,
+                            "metadata": {"error": True},
+                        }
+                    ]
+                )
+            return
+
+        # Standard Node
+        try:
+            node.label = label
+            self.graph.add_node(node)
+            self._add_log_entry("info", f"Node '{label}' added.")
+        except Exception as e:
+            msg = f"Error adding node '{label}':\n{e}"
+            self._add_log_entry("error", msg)
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/plain",
+                        "data": msg,
+                        "metadata": {"error": True},
+                    }
+                ]
+            )
+            return
+
+        self.update_gui()

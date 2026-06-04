@@ -1,3 +1,5 @@
+Copyright © 2025 Jörg Neugebauer
+
 # PyIron AI Flow - Graph Workflow System
 
 ## Project Structure
@@ -20,6 +22,11 @@
 ### Tests
 - `tests/unit/core/`: Unit tests for core functionality
 - `tests/integration/`: Integration tests for workflow execution
+
+## Installation 
+```
+pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyiron_nodes ./pyironflow
+```
 
 ## Backward Compatibility
 

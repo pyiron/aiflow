@@ -1,0 +1,37 @@
+[build-system]
+requires = [
+    "hatchling==1.28.0",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyiron_database"
+description = "pyiron database"
+authors = [
+    { name = "Jörg Neugebauer", email = "neugebauer@mpie.de" },
+]
+copyright = "© 2025 Jörg Neugebauer"
+requires-python = ">3.9"
+version = "0.0.1"
+dependencies = [
+    "h5py",
+]
+
+[project.optional-dependencies]
+neo4j = ["neo4j"]
+sqlalchemy = ["sqlalchemy"]
+
+[tool.hatch.build]
+include = [
+    "src/pyiron_database"
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/pyiron_database"
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/pyiron_database"
+]

@@ -11,7 +11,7 @@ def reload_modules():
     This forces the configuration loading logic to run.
     """
     for mod in [
-        "src.core.gui",
+        "core.config",
         "pyiron_database.instance_database.node",
     ]:
         if mod in sys.modules:
@@ -33,7 +33,7 @@ def test_storage_directories_created(monkeypatch, tmp_path):
 
     # Reload the modules to trigger configuration loading.
     reload_modules()
-    import src.core.gui  # noqa: F401  (triggers creation of the config file)
+    import core.config  # noqa: F401  (triggers creation of the config file)
     import pyiron_database.instance_database.node as node_mod  # noqa: F401
 
     # Expected paths based on the configuration (or defaults).
@@ -41,7 +41,7 @@ def test_storage_directories_created(monkeypatch, tmp_path):
     expected_workflow = expected_root / "workflows"
     expected_storage = expected_root / ".storage"
 
-    # The GUI module should have created the directories.
+    # The config module should have created the directories.
     for p in (expected_root, expected_workflow, expected_storage):
         assert p.is_dir(), f"Directory {p} was not created"
 

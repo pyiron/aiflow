@@ -1,0 +1,51 @@
+[build-system]
+requires = [
+    "hatchling==1.28.0",
+    "hatch-jupyter-builder>=0.5.0"
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "pyironflow"
+description = "pyiron visual programming interface"
+authors = [
+    { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
+]
+copyright = "© 2025 Jörg Neugebauer"
+requires-python = ">3.9"
+dependencies = [
+    "anywidget",
+    "traitlets",
+    "ipython",
+    "ipywidgets",
+    "ipytree",
+]
+version = "0.0.1"
+
+[tool.hatch.build]
+include = [
+    "src/pyironflow"
+]
+
+[tool.hatch.build.hooks.jupyter-builder]
+build-function = "hatch_jupyter_builder.npm_builder"
+ensured-targets = [
+    "src/pyironflow/static/widget.js",
+    "src/pyironflow/static/widget.css"
+]
+skip-if-exists = ["src/pyironflow/static/widget.js"]
+dependencies = ["hatch-jupyter-builder>=0.5.0"]
+
+[tool.hatch.build.hooks.jupyter-builder.build-kwargs]
+npm = "npm"
+build_cmd = "build"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/pyironflow"
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/pyironflow"
+]

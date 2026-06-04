@@ -1,0 +1,40 @@
+[build-system]
+requires = [
+    "hatchling==1.28.0",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "core"
+description = "pyiron core"
+authors = [
+    { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
+]
+copyright = "© 2025 Jörg Neugebauer"
+requires-python = ">3.9"
+dependencies = [
+    "numpy",
+    "pandas",
+    "ipython",
+    "pyironflow",
+    "pygments",
+    "ipywidgets",
+    "chromadb",
+    "pyiron_database",
+]
+version = "0.0.1"
+
+[tool.hatch.build]
+include = [
+    "src/core"
+]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "src/core"
+]
+
+[tool.hatch.build.targets.wheel]
+packages = [
+    "src/core"
+]

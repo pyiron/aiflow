@@ -2,7 +2,7 @@ import dataclasses
 
 import pytest
 
-from src.core.node import Node, as_out_dataclass_node
+from core.node import Node, as_out_dataclass_node
 
 
 @dataclasses.dataclass

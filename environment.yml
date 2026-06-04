@@ -27,6 +27,7 @@ dependencies:
 - matgl =2.0.6
 - matplotlib =3.10.8
 - nglview =3.1.4
+- nodejs
 - pandas =2.2.3
 - phonopy =2.43.2
 - pint =0.24.4

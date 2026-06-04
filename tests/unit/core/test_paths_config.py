@@ -6,19 +6,19 @@ import sys
 import pytest
 
 
-def reload_gui_module():
+def reload_config_module():
     """
     Remove the module from ``sys.modules`` and import it again.
     This forces the module‑level code (including the configuration loading) to run.
     """
-    if "src.core.gui" in sys.modules:
-        del sys.modules["src.core.gui"]
-    return importlib.import_module("src.core.gui")
+    if "core.config" in sys.modules:
+        del sys.modules["core.config"]
+    return importlib.import_module("core.config")
 
 
 def test_default_config_creation(monkeypatch, tmp_path):
     """
-    When no configuration file exists, importing ``src.core.gui`` should create a
+    When no configuration file exists, importing ``core.config`` should create a
     ``.pyiron_aiflow_config.json`` file in the user's home directory (patched to ``tmp_path``)
     and leave the default path values untouched.
     """
@@ -30,7 +30,7 @@ def test_default_config_creation(monkeypatch, tmp_path):
     if config_file.is_file():
         config_file.unlink()
 
-    gui = reload_gui_module()
+    config = reload_config_module()
 
     # The configuration file must have been created.
     assert config_file.is_file(), "Configuration file was not created"
@@ -46,14 +46,14 @@ def test_default_config_creation(monkeypatch, tmp_path):
     assert data["DATA_STORAGE"] == expected_storage
 
     # The ``paths`` dataclass should reflect the same default values.
-    assert gui.paths.PYIRON_CORE_ROOT == pathlib.Path(expected_root)
-    assert gui.paths.WORKFLOW_STORAGE == pathlib.Path(expected_workflow)
-    assert gui.paths.DATA_STORAGE == pathlib.Path(expected_storage)
+    assert config.paths.PYIRON_CORE_ROOT == pathlib.Path(expected_root)
+    assert config.paths.WORKFLOW_STORAGE == pathlib.Path(expected_workflow)
+    assert config.paths.DATA_STORAGE == pathlib.Path(expected_storage)
 
 
 def test_load_custom_config(monkeypatch, tmp_path):
     """
-    If a configuration file already exists, importing ``src.core.gui`` must read the
+    If a configuration file already exists, importing ``core.config`` must read the
     stored values and overwrite the defaults.
     """
     # Patch ``Path.home()`` to the temporary directory.
@@ -76,12 +76,12 @@ def test_load_custom_config(monkeypatch, tmp_path):
     config_file.write_text(json.dumps(custom_config, indent=2))
 
     # Reload the module – it should now read the custom values.
-    gui = reload_gui_module()
+    config = reload_config_module()
 
     # Verify that the ``paths`` dataclass reflects the custom configuration.
-    assert gui.paths.PYIRON_CORE_ROOT == custom_root
-    assert gui.paths.WORKFLOW_STORAGE == custom_workflow
-    assert gui.paths.DATA_STORAGE == custom_storage
+    assert config.paths.PYIRON_CORE_ROOT == custom_root
+    assert config.paths.WORKFLOW_STORAGE == custom_workflow
+    assert config.paths.DATA_STORAGE == custom_storage
 
     # Also ensure the file on disk was not altered by the import (i.e., values stay the same).
     data = json.loads(config_file.read_text())
