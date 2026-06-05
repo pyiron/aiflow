@@ -178,6 +178,8 @@ export interface TreeNode {
   errorMessage?: string;
   /** Error details from backend */
   error?: string;
+  /** "workflow" when this file node is a saved workflow (set by Python tree builder) */
+  fileType?: string;
 }
 
 export interface FunctionNode {

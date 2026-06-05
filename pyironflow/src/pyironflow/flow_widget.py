@@ -371,11 +371,21 @@ class PyironFlowWidget:
     # Tree data
     # -----------------------------------------------------------------------
 
+    @staticmethod
+    def _tag_workflow_nodes(nodes: list) -> None:
+        """Recursively mark every file node in the Workflows tree as a workflow."""
+        for node in nodes:
+            if node.get("type") == "file":
+                node["fileType"] = "workflow"
+            elif node.get("type") == "directory":
+                FlowWidget._tag_workflow_nodes(node.get("children", []))
+
     def _refresh_tree_data(self):
         """Rebuild tree_data from filesystem."""
         workflow_tree: list = []
         node_tree: list = []
 
+        _WORKFLOW_EXTS = [".json", ".py"]
         wp = pathlib.Path(self.workflow_path)
         np_ = pathlib.Path(self.nodes_path)
 
@@ -383,13 +393,14 @@ class PyironFlowWidget:
             if hasattr(backend_api, "get_file_tree"):
                 try:
                     workflow_tree = backend_api.get_file_tree(
-                        str(wp), extensions=[".json"]
+                        str(wp), extensions=_WORKFLOW_EXTS
                     )
                 except Exception as e:
                     self._add_log_entry("error", f"[tree] get_file_tree(workflow): {e}")
-                    workflow_tree = self._manual_file_tree(wp, [".json"])
+                    workflow_tree = self._manual_file_tree(wp, _WORKFLOW_EXTS)
             else:
-                workflow_tree = self._manual_file_tree(wp, [".json"])
+                workflow_tree = self._manual_file_tree(wp, _WORKFLOW_EXTS)
+            self._tag_workflow_nodes(workflow_tree)
         else:
             self._add_log_entry(
                 "warning",

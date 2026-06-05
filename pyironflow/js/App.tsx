@@ -749,6 +749,8 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
 // AppInner
 // ---------------------------------------------------------------------------
 function AppInner({ model, dbg }: AppProps) {
+  const { fitView } = useReactFlow();
+
   // ── Graph state ────────────────────────────────────────────────────
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
@@ -958,6 +960,7 @@ function AppInner({ model, dbg }: AppProps) {
           dbg.log("info", `ELK done: ${layouted.length} nodes`);
           setNodes([...layouted, ...safeDropped]);
           setEdges(safeEdges);
+          setTimeout(() => fitView({ padding: 0.1 }), 100);
         })
         .catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
@@ -971,9 +974,10 @@ function AppInner({ model, dbg }: AppProps) {
           if (!mountedRef.current) return;
           setNodes([...safeLayout, ...safeDropped]);
           setEdges(safeEdges);
+          setTimeout(() => fitView({ padding: 0.1 }), 100);
         });
     },
-    [dbg],
+    [dbg, fitView],
   );
 
   // ── Model listeners ────────────────────────────────────────────────
@@ -1289,7 +1293,7 @@ function AppInner({ model, dbg }: AppProps) {
         if (node.importPath)
           sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
-        if (node.path.endsWith(".json"))
+        if (node.path.endsWith(".json") || node.fileType === "workflow")
           sendCommand("loadWorkflowFile:", node.name);
         else if (node.path.endsWith(".py"))
           sendCommand("get_module_functions", node.path);
