@@ -1,0 +1,352 @@
+"""
+tests/unit/core/test_graph_to_workflow.py
+─────────────────────────────────────────
+Tests for ``core.graph_to_workflow.graph_to_workflow_code``.
+
+Covers:
+- Generated code compiles and executes.
+- Workflow → Graph → source → exec round-trips preserve node values.
+- ``group_style="decorator"`` places each group's leaf-node imports
+  inside the function body (recent change).
+- File-level imports in decorator mode are non-recursive (recent change).
+- File header uses ``from core import group_node`` (recent change).
+- ``group_style="list"`` retains its prior behavior.
+- A ``@group_node`` function body extracted from generated decorator-mode
+  output executes standalone.
+- Local ``@as_function_node`` source placement (top-level vs. in-group)
+  follows the documented split.
+"""
+
+from __future__ import annotations
+
+import textwrap
+import unittest
+
+from core import Workflow
+from core.graph_to_workflow import graph_to_workflow_code
+
+from fixtures.nodes import (
+    Add,
+    Mul,
+    Mean,
+    AddGroup,
+    MulAddGroup,
+)
+
+
+# =========================================================================== #
+#  Shared helpers                                                               #
+# =========================================================================== #
+
+
+def regenerate(graph, **kwargs):
+    """Generate source from *graph*, exec it, return (code, namespace)."""
+    code = graph_to_workflow_code(graph, **kwargs)
+    ns: dict = {}
+    exec(compile(code, "<generated>", "exec"), ns)
+    return code, ns
+
+
+# =========================================================================== #
+#  1. Compile + exec sanity                                                     #
+# =========================================================================== #
+
+
+class TestCompileAndExec(unittest.TestCase):
+
+    def _build_simple(self):
+        wf = Workflow("simple")
+        wf.add = Add(x=1.0, y=2.0)
+        wf.mul = Mul(x=wf.add, y=3.0)
+        return wf
+
+    def test_list_mode_parses_and_runs(self):
+        wf = self._build_simple()
+        code, ns = regenerate(wf._graph, workflow_name="simple", group_style="list")
+        self.assertIn("wf", ns)
+        regenerated = ns["wf"]
+        self.assertEqual(
+            set(regenerated._graph.nodes.keys()),
+            set(wf._graph.nodes.keys()),
+        )
+        self.assertEqual(
+            len(regenerated._graph.edges), len(wf._graph.edges)
+        )
+
+    def test_decorator_mode_parses_and_runs(self):
+        wf = self._build_simple()
+        code, ns = regenerate(
+            wf._graph, workflow_name="simple", group_style="decorator"
+        )
+        self.assertIn("wf", ns)
+        self.assertEqual(
+            set(ns["wf"]._graph.nodes.keys()),
+            set(wf._graph.nodes.keys()),
+        )
+
+
+# =========================================================================== #
+#  2. Round-trip equivalence (run → compare output values)                      #
+# =========================================================================== #
+
+
+class TestRoundtripEquivalence(unittest.TestCase):
+
+    def test_no_group_roundtrip_preserves_outputs(self):
+        wf = Workflow("compute")
+        wf.add = Add(x=1.0, y=2.0)
+        wf.mul = Mul(x=wf.add, y=4.0)
+        wf.run()
+        original_mul = wf.mul.outputs["result"].value
+
+        _, ns = regenerate(wf._graph, workflow_name="compute", group_style="list")
+        regenerated = ns["wf"]
+        regenerated.run()
+        self.assertEqual(regenerated.mul.outputs["result"].value, original_mul)
+
+    def test_group_roundtrip_decorator_mode(self):
+        wf = Workflow("grp_demo")
+        wf.grp = AddGroup(x=3.0, y=4.0)
+        wf.run()
+        original_sum = wf.grp.outputs["sum"].value
+
+        _, ns = regenerate(
+            wf._graph, workflow_name="grp_demo", group_style="decorator"
+        )
+        regenerated = ns["wf"]
+        regenerated.run()
+        self.assertEqual(regenerated.grp.outputs["sum"].value, original_sum)
+
+
+# =========================================================================== #
+#  3. Decorator-mode import placement (core of the recent change)               #
+# =========================================================================== #
+
+
+def _split_file_header(code: str) -> tuple[str, str]:
+    """
+    Split *code* at the line ``wf = Workflow(...)``. Returns ``(header, rest)``.
+    The header contains everything above that line (file-level imports plus
+    all @group_node function definitions); the rest contains the top-level
+    workflow assembly.
+    """
+    marker_idx = None
+    for i, line in enumerate(code.splitlines()):
+        if line.startswith("wf = Workflow("):
+            marker_idx = i
+            break
+    if marker_idx is None:
+        raise AssertionError("Could not find 'wf = Workflow(' in generated code")
+    lines = code.splitlines()
+    return "\n".join(lines[:marker_idx]), "\n".join(lines[marker_idx:])
+
+
+def _extract_group_function_block(code: str, group_label: str) -> str:
+    """
+    Return the source of the @group_node decorator + ``def {group_label}(...)``
+    function body. Stops at the first blank line *after* the function ends
+    (heuristic: first line that is not indented and not ``@group_node`` /
+    ``def {group_label}``).
+    """
+    lines = code.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if line.startswith(f"def {group_label}("):
+            # back up to find the @group_node decorator line above
+            j = i - 1
+            while j >= 0 and lines[j].startswith("@group_node"):
+                start = j
+                j -= 1
+            if start is None:
+                start = i
+            break
+    if start is None:
+        raise AssertionError(f"Could not find def {group_label}( in code")
+    end = start + 1
+    while end < len(lines):
+        ln = lines[end]
+        if ln == "" or ln.startswith(" ") or ln.startswith("@group_node") or ln.startswith(f"def {group_label}"):
+            end += 1
+            continue
+        break
+    return "\n".join(lines[start:end])
+
+
+class TestDecoratorModeImports(unittest.TestCase):
+
+    def test_group_only_leaf_import_lives_inside_function_body(self):
+        # Add is used only inside AddGroup. It must NOT appear at file level
+        # and MUST appear inside the AddGroup function body.
+        wf = Workflow("grp_only")
+        wf.grp = AddGroup(x=1.0, y=2.0)
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="grp_only", group_style="decorator"
+        )
+        header, _ = _split_file_header(code)
+        # Find just the file-level imports (top of header up to first blank line)
+        file_imports = []
+        for line in header.splitlines():
+            if line.startswith("from ") or line.startswith("import "):
+                file_imports.append(line)
+            elif line.strip() == "":
+                # stop after first blank line (end of file-level import block)
+                if file_imports:
+                    break
+        file_import_text = "\n".join(file_imports)
+
+        self.assertNotIn("import Add", file_import_text)
+
+        body = _extract_group_function_block(code, "grp")
+        self.assertIn("import Add", body)
+        self.assertIn("from core import Workflow", body)
+
+    def test_file_header_uses_core_import_for_group_node(self):
+        wf = Workflow("hdr")
+        wf.grp = AddGroup(x=1.0, y=2.0)
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="hdr", group_style="decorator"
+        )
+        self.assertIn("from core import group_node", code)
+        self.assertNotIn("from core.groups import group_node", code)
+
+    def test_leaf_used_both_top_level_and_in_group_appears_in_both(self):
+        # Add is used at top level AND inside AddGroup → expect imports
+        # at both scopes (intentional duplication for portability).
+        wf = Workflow("dual")
+        wf.top_add = Add(x=10.0, y=20.0)
+        wf.grp = AddGroup(x=1.0, y=2.0)
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="dual", group_style="decorator"
+        )
+
+        # Top-level: Add should appear in the file-level header
+        header, _ = _split_file_header(code)
+        first_block = []
+        for line in header.splitlines():
+            if line.startswith("from ") or line.startswith("import "):
+                first_block.append(line)
+            elif line.strip() == "":
+                if first_block:
+                    break
+        self.assertTrue(
+            any("import Add" in ln for ln in first_block),
+            "Expected 'import Add' in file-level imports when used at top level",
+        )
+
+        # And in-group: Add should also appear in the group body
+        body = _extract_group_function_block(code, "grp")
+        self.assertIn("import Add", body)
+
+    def test_multi_output_group_emits_body_imports(self):
+        wf = Workflow("multi")
+        wf.grp = MulAddGroup(x=2.0, y=3.0, z=1.0)
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="multi", group_style="decorator"
+        )
+        body = _extract_group_function_block(code, "grp")
+        # Both Add and Mul live in the same fixtures.nodes module, so the
+        # generator emits them on a single combined import line. Use regex
+        # to tolerate either ordering and the combined form.
+        self.assertRegex(body, r"from \S+ import [^\n]*\bAdd\b")
+        self.assertRegex(body, r"from \S+ import [^\n]*\bMul\b")
+        self.assertIn("from core import Workflow", body)
+
+
+# =========================================================================== #
+#  4. List-mode regression guard                                                #
+# =========================================================================== #
+
+
+class TestListModeUnchanged(unittest.TestCase):
+
+    def test_list_mode_imports_at_file_level_and_no_function_def(self):
+        wf = Workflow("lst")
+        wf.grp = AddGroup(x=1.0, y=2.0)
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="lst", group_style="list"
+        )
+        self.assertIn("import Add", code)
+        # No @group_node factory function in list mode
+        self.assertNotIn("@group_node", code)
+        self.assertNotIn("def grp(", code)
+        # List-mode does not import group_node at all
+        self.assertNotIn("from core import group_node", code)
+
+
+# =========================================================================== #
+#  5. Portability — extracted group block executes standalone                   #
+# =========================================================================== #
+
+
+class TestPortabilityOfGroupBody(unittest.TestCase):
+
+    def test_extracted_group_function_runs_in_empty_namespace(self):
+        wf = Workflow("portable")
+        wf.grp = AddGroup(x=5.0, y=6.0)
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="portable", group_style="decorator"
+        )
+        block = _extract_group_function_block(code, "grp")
+
+        # Sanity: the extracted block is non-trivial and self-imports
+        self.assertIn("import Add", block)
+        self.assertIn("from core import Workflow", block)
+
+        # Exec the block in a fresh namespace that knows only `group_node`
+        # (the decorator name itself must be resolvable — that's the only
+        # name the extracted block references but does not import).
+        from core import group_node
+        ns: dict = {"group_node": group_node}
+        exec(compile(block, "<extracted>", "exec"), ns)
+        self.assertIn("grp", ns)
+        factory = ns["grp"]
+        # Invoke the factory standalone and confirm it produces a usable group
+        produced = factory(x=7.0, y=8.0)
+        # The factory returns a WorkflowGroup-like object; structural check:
+        self.assertTrue(hasattr(produced, "outputs"))
+
+
+# =========================================================================== #
+#  6. Local @as_function_node source placement                                  #
+# =========================================================================== #
+
+
+class TestLocalNodeSourcesPlacement(unittest.TestCase):
+    """
+    Pytest imports test modules under their dotted name (not ``__main__``),
+    so any ``@as_function_node`` defined here would be importable rather than
+    treated as a local source. To exercise the local-node code path we force
+    the instance's ``_module_path`` to ``__main__.<class_name>`` after
+    construction — this is exactly the shape a notebook-defined node has.
+    """
+
+    def test_top_level_local_source_at_file_scope(self):
+        from core.node import as_function_node
+
+        @as_function_node("doubled")
+        def _Doubler(x: float = 0.0) -> float:
+            doubled = x * 2.0
+            return doubled
+
+        wf = Workflow("local_top")
+        wf.dbl = _Doubler(x=3.0)
+        # Mark the node as having been defined in __main__ so the generator
+        # treats it as local-source rather than importable.
+        wf.dbl._module_path = "__main__._Doubler"
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="local_top", group_style="decorator"
+        )
+        # The function source for _Doubler should be present at file scope
+        self.assertIn("def _Doubler(", code)
+        # It should appear under the local node definitions header
+        self.assertIn("Local node definitions", code)
+        # And no `from <module> import _Doubler` for the faked __main__
+        self.assertNotIn("import _Doubler", code)
+
+
+if __name__ == "__main__":
+    unittest.main()
