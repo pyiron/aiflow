@@ -2663,3 +2663,39 @@ class Graph:
         graph.__setstate__(state)
         graph._db = db
         return graph
+
+    def save_as_code(
+        self,
+        path,
+        group_style: str = "decorator",
+        inline_local_nodes: bool = True,
+    ):
+        """Write this graph as a .py workflow source file at *path*."""
+        from pathlib import Path
+        from .graph_to_workflow import graph_to_workflow_code
+
+        p = Path(path)
+        code = graph_to_workflow_code(
+            self,
+            workflow_name=self.label,
+            group_style=group_style,
+            inline_local_nodes=inline_local_nodes,
+        )
+        p.write_text(code, encoding="utf-8")
+        return p
+
+    @classmethod
+    def load_from_code(
+        cls,
+        path,
+        force_module_reload: bool | None = None,
+        db=None,
+    ) -> "Graph":
+        """Load a Graph from a .py workflow source file at *path*."""
+        from pathlib import Path
+        from .workflow_to_graph import workflow_code_to_graph
+
+        code = Path(path).read_text(encoding="utf-8")
+        graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
+        graph._db = db
+        return graph

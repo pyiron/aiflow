@@ -128,12 +128,26 @@ def list_workflows(workflow_path: str | pathlib.Path) -> List[Dict[str, Any]]:
     if not workflow_path.exists():
         return []
 
+    import re
+
+    def _label_from_code(code: str, fallback: str) -> str:
+        m = re.search(r'wf\s*=\s*Workflow\(["\']([^"\']+)["\']\)', code)
+        return m.group(1) if m else fallback
+
     workflows = []
-    for file_path in sorted(workflow_path.glob("*.json")):
+    # .py files first (default format), then legacy .json files
+    all_files = sorted(workflow_path.glob("*.py")) + sorted(
+        workflow_path.glob("*.json")
+    )
+    for file_path in all_files:
         try:
-            # Try to load the workflow to get metadata
-            with open(file_path, "r") as f:
-                data = json.load(f)
+            if file_path.suffix == ".py":
+                label = _label_from_code(
+                    file_path.read_text(encoding="utf-8"), file_path.stem
+                )
+            else:
+                with open(file_path, "r") as f:
+                    data = json.load(f)
                 label = data.get("label", file_path.stem)
         except Exception:
             label = file_path.stem
@@ -156,49 +170,68 @@ def load_workflow(
     workflow_path: str | pathlib.Path, force_module_reload: Optional[bool] = None
 ) -> Graph:
     """
-    Load a workflow from a JSON file.
+    Load a workflow from a ``.py`` or ``.json`` file.
+
+    The format is inferred from the file extension.
 
     Parameters
     ----------
     workflow_path : str or pathlib.Path
-        Path to the workflow JSON file
+        Path to the workflow file (``.py`` or ``.json``).
     force_module_reload : bool, optional
-        Whether to force reload modules when loading
+        Whether to force reload modules when loading.
 
     Returns
     -------
     Graph
-        Loaded workflow graph
+        Loaded workflow graph.
     """
     workflow_path = pathlib.Path(workflow_path)
+    if workflow_path.suffix == ".py":
+        return Graph.load_from_code(workflow_path, force_module_reload=force_module_reload)
     return Graph.load(str(workflow_path), force_module_reload=force_module_reload)
 
 
-def save_workflow(graph: Graph, workflow_path: str | pathlib.Path) -> str:
+def save_workflow(
+    graph: Graph,
+    workflow_path: str | pathlib.Path,
+    format: str = "code",
+) -> str:
     """
-    Save a workflow to a JSON file.
+    Save a workflow to a file.
 
     Parameters
     ----------
     graph : Graph
-        Workflow graph to save
+        Workflow graph to save.
     workflow_path : str or pathlib.Path
-        Path to save the workflow JSON file
+        Target path. When a directory is given the filename is derived from
+        ``graph.label`` with the appropriate extension.
+    format : {"code", "json"}
+        "code" (default) saves a human-readable ``.py`` source file.
+        "json" saves the full graph state as a ``.json`` file.
 
     Returns
     -------
     str
-        Path where the workflow was saved
+        Path where the workflow was saved.
     """
     workflow_path = pathlib.Path(workflow_path)
-    # Ensure .json extension
-    if workflow_path.suffix != ".json":
-        workflow_path = workflow_path.with_suffix(".json")
-
-    # Create parent directory if it doesn't exist
     workflow_path.parent.mkdir(parents=True, exist_ok=True)
 
-    graph.save(str(workflow_path))
+    if format == "code":
+        if workflow_path.is_dir() or not workflow_path.suffix:
+            workflow_path = workflow_path / f"{graph.label}.py"
+        elif workflow_path.suffix != ".py":
+            workflow_path = workflow_path.with_suffix(".py")
+        graph.save_as_code(workflow_path)
+    else:
+        if workflow_path.is_dir() or not workflow_path.suffix:
+            workflow_path = workflow_path / f"{graph.label}.json"
+        elif workflow_path.suffix != ".json":
+            workflow_path = workflow_path.with_suffix(".json")
+        graph.save(str(workflow_path))
+
     return str(workflow_path)
 
 

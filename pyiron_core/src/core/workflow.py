@@ -497,6 +497,83 @@ class Workflow:
         return new_wf
 
     # ================================================================== #
+    #  Persistence                                                         #
+    # ================================================================== #
+
+    def save(self, path=None, format: str = "code"):
+        """Save this workflow to *path*.
+
+        Parameters
+        ----------
+        path :
+            Directory or file path. When a directory is given the filename
+            is ``<name>.py`` (format="code") or ``<name>.json``
+            (format="json"). Defaults to the current working directory.
+        format : {"code", "json"}
+            "code" (default) writes a human-readable ``.py`` source file.
+            "json" writes the full graph state as a JSON file.
+
+        Returns
+        -------
+        pathlib.Path
+            The path of the written file.
+        """
+        from pathlib import Path
+
+        p = Path(path) if path is not None else Path(".")
+        if format == "code":
+            if p.is_dir() or not p.suffix:
+                p = p / f"{self._graph.label}.py"
+            return self._graph.save_as_code(p)
+        elif format == "json":
+            if p.is_dir() or not p.suffix:
+                p = p / f"{self._graph.label}.json"
+            self._graph.save(str(p))
+            return p
+        else:
+            raise ValueError(f"Unknown format {format!r}. Use 'code' or 'json'.")
+
+    @classmethod
+    def load(cls, path, format: str | None = None, **kwargs) -> "Workflow":
+        """Load a workflow from a ``.py`` or ``.json`` file.
+
+        Parameters
+        ----------
+        path :
+            Path to the file. The format is inferred from the extension
+            unless *format* is given explicitly.
+        format : {"code", "json"} or None
+            When None (default) the extension of *path* determines the
+            format: ``.py`` → "code", ``.json`` → "json".
+        **kwargs :
+            Forwarded to ``Graph.load`` / ``Graph.load_from_code``
+            (e.g. ``force_module_reload``, ``db``).
+
+        Returns
+        -------
+        Workflow
+        """
+        from pathlib import Path
+        from .graph import Graph
+
+        p = Path(path)
+        if format is None:
+            format = "code" if p.suffix == ".py" else "json"
+
+        if format == "code":
+            graph = Graph.load_from_code(p, **kwargs)
+        else:
+            graph = Graph.load(str(p), **kwargs)
+
+        wf = cls(graph.label)
+        wf._graph = graph
+        # Re-bind node instance attributes so `wf.<label>` works.
+        # (_add_node sets them via super().__setattr__; loading bypasses that.)
+        for label, node in graph.nodes.items():
+            object.__setattr__(wf, label, node)
+        return wf
+
+    # ================================================================== #
     #  Dunder helpers                                                      #
     # ================================================================== #
 

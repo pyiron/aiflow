@@ -1752,21 +1752,26 @@ class PyironFlowWidget:
     # -----------------------------------------------------------------------
 
     def _cmd_save_flow(self):
-        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+        # Default format: .py (human-readable workflow source code)
+        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.py"
         try:
-            self.graph.save(str(p))
+            self.graph.save_as_code(p)
             self._add_log_entry("info", f"Saved → {p}")
             self._refresh_tree_data()
         except Exception as e:
             self._add_log_entry("error", f"Save failed: {e}")
 
     def _cmd_restore_flow(self):
-        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.json"
+        # Look for .py first (default), fall back to legacy .json
+        base = pathlib.Path(self.workflow_path) / self.graph.label
+        if (base.with_suffix(".py")).is_file():
+            p = base.with_suffix(".py")
+        else:
+            p = base.with_suffix(".json")
         if p.is_file():
             try:
-                self.graph = Graph.load(
-                    str(p), force_module_reload=self._force_reload(), db=self.db
-                )
+                self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
+                self.graph._db = self.db
                 self._add_log_entry("info", f"Restored ← {p}")
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
@@ -1777,12 +1782,16 @@ class PyironFlowWidget:
     def _cmd_load_workflow(self, filename: str):
         p = pathlib.Path(self.workflow_path) / filename
         if not p.is_file():
-            p = pathlib.Path(self.workflow_path) / f"{filename}.json"
+            # Try .py then .json when only the stem was supplied
+            for ext in (".py", ".json"):
+                candidate = pathlib.Path(self.workflow_path) / f"{filename}{ext}"
+                if candidate.is_file():
+                    p = candidate
+                    break
         if p.is_file():
             try:
-                self.graph = Graph.load(
-                    str(p), force_module_reload=self._force_reload(), db=self.db
-                )
+                self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
+                self.graph._db = self.db
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()

@@ -348,5 +348,110 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
         self.assertNotIn("import _Doubler", code)
 
 
+# =========================================================================== #
+#  7. Workflow.save / Workflow.load / Graph.save_as_code / Graph.load_from_code #
+# =========================================================================== #
+
+
+class TestWorkflowSaveLoadCode(unittest.TestCase):
+
+    def test_save_creates_py_file(self, tmp_path=None):
+        import tempfile, pathlib
+
+        wf = Workflow("save_test")
+        wf.add = Add(x=1.0, y=2.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            py_file = pathlib.Path(saved)
+            self.assertEqual(py_file.suffix, ".py")
+            self.assertTrue(py_file.is_file())
+            code = py_file.read_text()
+            self.assertIn('wf = Workflow("save_test")', code)
+            self.assertIn("import Add", code)
+
+    def test_roundtrip_py_preserves_nodes_and_edges(self):
+        import tempfile, pathlib
+
+        wf = Workflow("rt_test")
+        wf.add = Add(x=3.0, y=4.0)
+        wf.mul = Mul(x=wf.add, y=2.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            self.assertEqual(
+                set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys())
+            )
+            self.assertEqual(len(wf2._graph.edges), len(wf._graph.edges))
+
+    def test_roundtrip_py_run_output_matches(self):
+        import tempfile
+
+        wf = Workflow("rt_run")
+        wf.add = Add(x=5.0, y=6.0)
+        wf.run()
+        original = wf.add.outputs["result"].value
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            wf2.run()
+            self.assertEqual(wf2.add.outputs["result"].value, original)
+
+    def test_save_format_json_creates_json_file(self):
+        import tempfile, pathlib
+
+        wf = Workflow("json_test")
+        wf.add = Add(x=1.0, y=2.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td, format="json")
+            json_file = pathlib.Path(saved)
+            self.assertEqual(json_file.suffix, ".json")
+            self.assertTrue(json_file.is_file())
+
+    def test_load_json_extension_dispatches_to_json(self):
+        import tempfile
+
+        wf = Workflow("json_load")
+        wf.add = Add(x=7.0, y=3.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td, format="json")
+            wf2 = Workflow.load(saved)
+            self.assertEqual(
+                set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys())
+            )
+
+    def test_graph_save_as_code_and_load_from_code(self):
+        import tempfile, pathlib
+        from core.graph import Graph
+
+        wf = Workflow("graph_code")
+        wf.add = Add(x=10.0, y=20.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "graph_code.py"
+            wf._graph.save_as_code(p)
+            self.assertTrue(p.is_file())
+            g2 = Graph.load_from_code(p)
+            self.assertEqual(set(g2.nodes.keys()), set(wf._graph.nodes.keys()))
+
+    def test_save_with_group_roundtrip(self):
+        import tempfile
+
+        wf = Workflow("group_rt")
+        wf.grp = AddGroup(x=3.0, y=4.0)
+        wf.run()
+        original = wf.grp.outputs["sum"].value
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            wf2.run()
+            self.assertEqual(wf2.grp.outputs["sum"].value, original)
+
+
 if __name__ == "__main__":
     unittest.main()
