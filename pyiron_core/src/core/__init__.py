@@ -3,4 +3,5 @@ from .node import Node, GroupNode, as_out_dataclass_node, as_inp_dataclass_node,
 from .node import as_function_node as as_function_node
 from .edge import Edge
 from .workflow import Workflow
+from .groups import group_node
 # from .gui import ShowGUI, PyironFlow

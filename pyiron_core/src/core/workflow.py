@@ -147,11 +147,6 @@ class Workflow:
         node._workflow = self
 
         if isinstance(node, GroupNode):
-            # GroupNode (including factory-produced groups) is fully
-            # self-contained: its subgraph, boundary metadata, and ports
-            # are already built.  Register it directly — bypassing
-            # Graph.add_node's label-collision rename — and fix up child
-            # parent references to use the (possibly suffixed) label.
             self._graph.nodes[label] = node
             node._graph = self._graph
             for child in node.subgraph.nodes.values():
@@ -161,8 +156,13 @@ class Workflow:
 
         super().__setattr__(label, node)
 
-        for port_label, port in node.inputs.ports.items():
-            value = port.value
+        # Determine which ports to inspect for edge inference.
+        # For GroupNodes: use the group-surface input ports (boundary ports).
+        # For plain nodes: use all input ports as before.
+        ports_to_check = node.inputs.ports
+
+        for port_label, port in ports_to_check.items():
+            value = port._value
 
             if port.type == "Node" and isinstance(value, str):
                 if value in self._graph.nodes:
@@ -177,9 +177,15 @@ class Workflow:
 
             if isinstance(value, Port):
                 self._add_port_edge(value, label, port_label)
+                # Clear the Port-object reference now that the edge exists.
+                # The actual value will be wired at execution time.
+                port._value = NotData
+                port._connected = True
             elif isinstance(value, Node):
                 if value.label in self._graph.nodes:
                     self._add_node_edge(value, node, port_label)
+                    port._value = NotData
+                    port._connected = True
                 else:
                     logging.warning(
                         "_add_node: port '%s.%s' references node '%s' "

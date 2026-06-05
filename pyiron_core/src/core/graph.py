@@ -2375,7 +2375,7 @@ class Graph:
         return {
             "label": self.label,
             "force_module_reload": self.force_module_reload,
-            "_db": self._db,
+            "_db": None, # self._db,
             "nodes": nodes_state,
             "edges": unique_edges,
         }

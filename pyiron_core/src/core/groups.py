@@ -469,17 +469,6 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def __call__(self, **input_values: Any) -> GroupNode:
-        """
-        Instantiate a new GroupNode.
-
-        Sentinel lifecycle
-        ------------------
-        1. _SentinelPort placeholders injected for missing inputs.
-        2. fn(**effective) builds the internal workflow.
-        3. _clear_sentinels() replaces sentinels; records alias→port map.
-        4. _record_scalar_inputs() records ports that received scalar values.
-        5. GroupNode assembled; aliases bound via _bind_input/output_alias.
-        """
         unknown = set(input_values) - set(self.input_aliases)
         if unknown:
             raise ValueError(
@@ -487,15 +476,27 @@ class WorkflowGroupFactory:
                 f"'{self.group_name}'. Declared: {self.input_aliases}"
             )
 
-        # ── Step 1: sentinels for missing inputs ───────────────────────────
-        effective: dict[str, Any] = {
-            alias: _SentinelPort(alias)
-            for alias in self.input_aliases
-            if alias not in input_values
-        }
-        effective.update(input_values)
+        # Separate external Port/Node connections from scalar values.
+        # External connections must NOT enter the inner workflow — they
+        # belong to the outer graph and would corrupt the subgraph topology.
+        external_connections: dict[str, Any] = {}
+        scalar_values: dict[str, Any] = {}
+        for alias, val in input_values.items():
+            if isinstance(val, (Port, Node)):
+                external_connections[alias] = val
+            else:
+                scalar_values[alias] = val
 
-        # ── Step 2: run the decorated function ─────────────────────────────
+        # Build effective kwargs: sentinels for missing + external inputs,
+        # scalars passed through directly.
+        effective: dict[str, Any] = {}
+        for alias in self.input_aliases:
+            if alias in scalar_values:
+                effective[alias] = scalar_values[alias]
+            else:
+                effective[alias] = _SentinelPort(alias)
+
+        # Run the decorated function with sentinels for external inputs.
         return_value = self._fn(**effective)
         if not isinstance(return_value, (list, tuple)):
             return_value = [return_value]
@@ -507,7 +508,7 @@ class WorkflowGroupFactory:
                 f"{len(return_value)} value(s)."
             )
 
-        # ── Step 3: recover internal workflow ──────────────────────────────
+        # Recover internal workflow.
         local_wf = self._extract_workflow(return_value)
         if local_wf is None:
             raise RuntimeError(
@@ -515,38 +516,40 @@ class WorkflowGroupFactory:
                 f"of '{self.group_name}'."
             )
 
-        # ── Step 4: clear sentinels; record alias→port mapping ─────────────
+        # Clear sentinels; record alias→port mapping.
         self._clear_sentinels(local_wf)
 
-        # ── Step 4b: record ports that received scalar values directly ──────
-        self._record_scalar_input_ports(local_wf, input_values)
+        # Record scalar input ports.
+        self._record_scalar_input_ports(local_wf, scalar_values)
 
-        # ── Step 5: build GroupNode ─────────────────────────────────────────
+        # Build GroupNode.
         wg = GroupNode(
             label=self.group_name,
             subgraph=local_wf._graph,
         )
 
-        # ── Step 6: bind output aliases ────────────────────────────────────
+        # Bind output aliases.
         for alias, retval in zip(self.output_aliases, return_value):
             port = self._resolve_port(retval)
             wg._bind_output_alias(alias, port)
 
-        # ── Step 7: bind input aliases ─────────────────────────────────────
+        # Bind input aliases.
+        # For external connections: bind the alias so the group-surface port
+        # exists, then set its _value to the external Port/Node so that
+        # Workflow._add_node's existing edge-inference loop picks it up.
         for alias in self.input_aliases:
             raw = effective[alias]
             port = self._resolve_input_alias(wg, alias, raw)
             if port is not None:
                 wg._bind_input_alias(alias, port)
 
-        logging.info(
-            "WorkflowGroupFactory '%s' instantiated: inputs=%s outputs=%s",
-            self.group_name,
-            list(wg.inputs.ports),
-            list(wg.outputs.ports),
-        )
+            # If this alias had an external connection, store it as the
+            # group-surface port's _value so _add_node can create the edge.
+            if alias in external_connections and alias in wg.inputs.ports:
+                wg.inputs.ports[alias]._value = external_connections[alias]
+                wg.inputs.ports[alias].ready = True
 
-        # ── Stamp factory metadata for DB hash computation ─────────────────
+        # Factory metadata.
         import hashlib as _hashlib
         import inspect as _inspect
 
