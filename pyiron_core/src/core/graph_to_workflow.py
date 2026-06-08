@@ -67,8 +67,10 @@ print(graph_to_workflow_code(graph, workflow_name="my_wf",
 
 from __future__ import annotations
 
+import ast
 import inspect
 import textwrap
+import types as _types
 from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from .graph import Graph, GroupNode, BoundaryPort
@@ -109,9 +111,12 @@ def _get_node_source(node: Node) -> Optional[str]:
     Works for nodes created with ``@as_function_node`` which store the
     original function in ``_original_func`` and its source in ``_source``.
     """
-    # Prefer the pre-captured source (handles notebooks correctly)
+    # Prefer the pre-captured source (handles notebooks correctly).
+    # Reject placeholder comment strings (set when inspect.getsource failed
+    # at capture time) — treat them the same as None so callers fall through
+    # to a proper stub.
     src = getattr(node, "_source", None)
-    if src:
+    if src and not src.strip().startswith("#"):
         return textwrap.dedent(src)
 
     # Fall back to inspect on the original function
@@ -127,6 +132,49 @@ def _get_node_source(node: Node) -> Optional[str]:
         return textwrap.dedent(inspect.getsource(node.__class__))
     except (OSError, TypeError):
         return None
+
+
+# =========================================================================== #
+#  Reserved-port persistence                                                    #
+# =========================================================================== #
+
+# Maps reserved port name → (type literal string, default literal string)
+# used when emitting `inputs.add(...)` restore lines.  Both type names are
+# Python builtins so they can appear in generated code without an extra import.
+_RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
+    "store":    ("bool",   "False"),
+    "executor": ("object", "None"),
+    "debug":    ("bool",   "False"),
+}
+
+
+def _reserved_port_restore_lines(
+    node: Node,
+    prefix: str,
+    label: str,
+) -> List[str]:
+    """Return ``inputs.add(...)`` source lines for every reserved port on *node*.
+
+    These lines are emitted after the node constructor call so that
+    ports added dynamically at runtime (e.g. via the GUI "Ports ▾" toggle)
+    survive save/load round-trips.
+    """
+    from .node import RESERVED_PORTS
+
+    result: List[str] = []
+    for port_name, port in node.inputs.ports.items():
+        if port_name not in RESERVED_PORTS:
+            continue
+        type_str, default_str = _RESERVED_PORT_DEFAULTS.get(
+            port_name, ("object", "None")
+        )
+        value_str = repr(port.value)
+        result.append(
+            f'{prefix}.{label}.inputs.add('
+            f'"{port_name}", port_type={type_str}, default={default_str}, '
+            f'value={value_str}, has_explicit_default=True)'
+        )
+    return result
 
 
 # =========================================================================== #
@@ -200,6 +248,52 @@ def _collect_imports(
 # =========================================================================== #
 
 
+def _stub_source_from_node(node: Node) -> str:
+    """
+    Build a valid ``@as_function_node`` stub for *node* when the original
+    source is unavailable (e.g. defined in exec()'d or dynamic code).
+
+    The stub preserves the port structure (output labels, input names and
+    defaults) so that the generated file is syntactically valid and the
+    workflow can be reconstructed once the function is re-implemented.
+    The stub body raises ``NotImplementedError`` so the user gets a clear
+    error instead of a silent wrong result.
+    """
+    # Output labels
+    out_labels = list(node.outputs.ports.keys())
+    if len(out_labels) == 1:
+        decorator = f'@as_function_node("{out_labels[0]}")'
+    else:
+        label_args = ", ".join(f'"{l}"' for l in out_labels)
+        decorator = f"@as_function_node({label_args})"
+
+    # Input parameters with defaults (skip reserved ports)
+    try:
+        from .node import RESERVED_PORTS as _SKIP
+    except ImportError:
+        _SKIP = frozenset({"store", "executor", "debug"})
+
+    params = []
+    for pname, port in node.inputs.ports.items():
+        if pname in _SKIP:
+            continue
+        if port._has_explicit_default:
+            params.append(f"{pname}={_format_literal(port.default)}")
+        else:
+            params.append(pname)
+
+    param_str = ", ".join(params)
+    func_name = node.__class__.__name__
+
+    lines = [
+        decorator,
+        f"def {func_name}({param_str}):",
+        f'    # Source unavailable — re-implement this function.',
+        f'    raise NotImplementedError("{func_name}: source could not be recovered")',
+    ]
+    return "\n".join(lines)
+
+
 def _collect_local_node_sources(
     graph: Graph,
 ) -> Dict[str, str]:
@@ -225,11 +319,9 @@ def _collect_local_node_sources(
             continue
         src = _get_node_source(node)
         if src is None:
-            # Cannot recover source — emit a placeholder comment
-            seen[class_name] = (
-                f"# WARNING: could not recover source for '{class_name}'\n"
-                f"# Re-define it manually with @as_function_node"
-            )
+            # Source unavailable (exec'd / dynamic code) — emit a valid stub
+            # so the generated file is syntactically correct and loads cleanly.
+            seen[class_name] = _stub_source_from_node(node)
         else:
             # Ensure the @as_function_node decorator is present
             stripped = src.strip()
@@ -238,6 +330,122 @@ def _collect_local_node_sources(
             seen[class_name] = src
 
     return seen
+
+
+# =========================================================================== #
+#  Annotation import collection                                                 #
+# =========================================================================== #
+
+import builtins as _builtins_module
+_BUILTIN_ANNOTATION_NAMES: frozenset = frozenset(dir(_builtins_module))
+_SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})
+
+
+def _annotation_root_names(ann_node: ast.expr) -> Set[str]:
+    """Return top-level names referenced in an annotation AST node."""
+    names: Set[str] = set()
+    if isinstance(ann_node, ast.Name):
+        names.add(ann_node.id)
+    elif isinstance(ann_node, ast.Attribute):
+        root = ann_node
+        while isinstance(root, ast.Attribute):
+            root = root.value
+        if isinstance(root, ast.Name):
+            names.add(root.id)
+    elif isinstance(ann_node, ast.Subscript):
+        names |= _annotation_root_names(ann_node.value)
+        names |= _annotation_root_names(ann_node.slice)
+    elif isinstance(ann_node, ast.Tuple):
+        for elt in ann_node.elts:
+            names |= _annotation_root_names(elt)
+    elif isinstance(ann_node, ast.BinOp):  # X | Y union syntax (3.10+)
+        names |= _annotation_root_names(ann_node.left)
+        names |= _annotation_root_names(ann_node.right)
+    return names
+
+
+def _annotation_names_in_source(source: str) -> Set[str]:
+    """Return all root names used in type annotations inside *source*."""
+    names: Set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for arg in node.args.args:
+                if arg.annotation:
+                    names |= _annotation_root_names(arg.annotation)
+            if node.returns:
+                names |= _annotation_root_names(node.returns)
+    return names
+
+
+def _collect_annotation_imports(
+    graph: Graph,
+    inlined_class_names: Set[str],
+    existing_module_names: Dict[str, Set[str]],
+) -> List[str]:
+    """
+    Scan type annotations in inlined local node sources and return import
+    lines for any names not already covered by *existing_module_names*.
+
+    Only nodes whose class name is in *inlined_class_names* are scanned —
+    these are the ones emitted at file level where annotation names are
+    evaluated eagerly.
+    """
+    already: Set[str] = set()
+    for names in existing_module_names.values():
+        already |= names
+
+    seen_lines: Set[str] = set()
+    result: List[str] = []
+
+    seen_classes: Set[str] = set()
+    for node in _iter_all_nodes(graph):
+        class_name = node.__class__.__name__
+        if class_name not in inlined_class_names or class_name in seen_classes:
+            continue
+        seen_classes.add(class_name)
+
+        src = getattr(node, "_source", None)
+        if not src or src.strip().startswith("#"):
+            continue
+
+        func = getattr(node, "_original_func", None)
+        if func is None:
+            continue
+        globs = getattr(func, "__globals__", {})
+
+        ann_names = _annotation_names_in_source(src)
+        for name in sorted(ann_names):
+            if name in _BUILTIN_ANNOTATION_NAMES or name in _SKIP_ANNOTATION_NAMES:
+                continue
+            if name in already:
+                continue
+
+            obj = globs.get(name)
+            if obj is None:
+                continue
+
+            if isinstance(obj, _types.ModuleType):
+                mod_name = obj.__name__
+                line = (
+                    f"import {mod_name}"
+                    if name == mod_name
+                    else f"import {mod_name} as {name}"
+                )
+            else:
+                mod_name = getattr(obj, "__module__", None)
+                if not mod_name or mod_name in ("builtins", "__builtin__"):
+                    continue
+                line = f"from {mod_name} import {name}"
+
+            if line not in seen_lines:
+                seen_lines.add(line)
+                result.append(line)
+
+    return result
 
 
 # =========================================================================== #
@@ -294,9 +502,13 @@ def _node_args(
     nodes: Optional[Dict[str, Node]] = None,
 ) -> str:
     """Build the argument string for constructing *node*."""
+    from .node import RESERVED_PORTS
+
     arg_parts: List[str] = []
 
     for port_name, port in node.inputs.ports.items():
+        if port_name in RESERVED_PORTS:
+            continue  # restored via inputs.add() after construction
         source_info = edge_lookup.get((node.label, port_name))
         if source_info:
             source_label, source_handle = source_info
@@ -368,6 +580,7 @@ def _group_node_list_code(
     for child in child_order:
         args = _node_args(child, sub_edge_lookup, wf_prefix=wf_var, nodes=sub_nodes)
         lines.append(f"{wf_var}.{child.label} = " f"{child.__class__.__name__}({args})")
+        lines.extend(_reserved_port_restore_lines(child, wf_var, child.label))
 
     lines.append("")
     member_list = ", ".join(
@@ -438,7 +651,11 @@ def _group_node_decorator_fn_only(
         boundary_inputs[key] = param
         gport_obj = group_node.inputs.ports.get(gport)
         if gport_obj is not None and gport_obj._has_explicit_default:
-            params.append(f"{param}={_format_literal(gport_obj.default)}")
+            default = gport_obj.default
+            if isinstance(default, (str, int, float, bool, type(None))):
+                params.append(f"{param}={_format_literal(default)}")
+            else:
+                params.append(param)  # complex default: emit as required parameter
         else:
             params.append(param)
 
@@ -497,6 +714,7 @@ def _group_node_decorator_fn_only(
         body.append(
             f"{inner_wf}.{child.label} = " f"{child.__class__.__name__}({args})"
         )
+        body.extend(_reserved_port_restore_lines(child, inner_wf, child.label))
 
     if len(output_aliases) == 1:
         _, ret_node, _ = output_aliases[0]
@@ -553,11 +771,23 @@ def graph_to_workflow_code(
     edge_lookup = _build_edge_lookup(graph)
     top_level_nodes = graph.nodes  # pass to _node_args
 
+    # Scan annotations in inlined local node sources and add any missing
+    # imports explicitly (e.g. `import pandas as pd` when pd.DataFrame is used).
+    annotation_imports: List[str] = []
+    if local_sources:
+        annotation_imports = _collect_annotation_imports(
+            graph, set(local_sources.keys()), module_to_names
+        )
+
     lines: List[str] = []
 
     for module in sorted(module_to_names):
         names = sorted(module_to_names[module])
         lines.append(f"from {module} import {', '.join(names)}")
+
+    # Extra imports for type annotations used in inlined local node signatures
+    for imp_line in annotation_imports:
+        lines.append(imp_line)
 
     lines.append("from core import Workflow")
 
@@ -581,11 +811,16 @@ def graph_to_workflow_code(
         if has_groups:
             lines.append("# ── Group node factories ─────────────────────────────")
             lines.append("")
+        seen_factory_names: Set[str] = set()
         for node in graph.topological_sort():
             if isinstance(node, GroupNode):
+                factory_name = getattr(node, "_factory_name", node.label)
+                if factory_name in seen_factory_names:
+                    continue
+                seen_factory_names.add(factory_name)
                 fn_lines = _group_node_decorator_fn_only(
                     node,
-                    node.label,
+                    factory_name,
                     wf_var=wf_var,
                     inline_local=inline_local_nodes,
                 )
@@ -612,6 +847,7 @@ def graph_to_workflow_code(
                     nodes=top_level_nodes,        # pass top-level nodes dict
                 )
                 lines.append(inst_line)
+                lines.extend(_reserved_port_restore_lines(node, wf_var, node.label))
                 lines.append("")
         else:
             args = _node_args(
@@ -624,6 +860,7 @@ def graph_to_workflow_code(
                 f"{wf_var}.{node.label} = "
                 f"{node.__class__.__name__}({args})"
             )
+            lines.extend(_reserved_port_restore_lines(node, wf_var, node.label))
             lines.append("")
 
     return "\n".join(lines)
@@ -700,4 +937,5 @@ def _group_node_instantiation_line(
             _maybe_add(gport)
 
     call_str = ", ".join(call_args)
-    return f"{wf_var}.{group_label} = {group_label}({call_str})"
+    factory_name = getattr(group_node, "_factory_name", group_label)
+    return f"{wf_var}.{group_label} = {factory_name}({call_str})"

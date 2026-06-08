@@ -144,7 +144,8 @@ def _split_file_header(code: str) -> tuple[str, str]:
 def _extract_group_function_block(code: str, group_label: str) -> str:
     """
     Return the source of the @group_node decorator + ``def {group_label}(...)``
-    function body. Stops at the first blank line *after* the function ends
+    function body, where group_label is the factory class name (e.g. "AddGroup").
+    Stops at the first blank line *after* the function ends
     (heuristic: first line that is not indented and not ``@group_node`` /
     ``def {group_label}``).
     """
@@ -197,7 +198,7 @@ class TestDecoratorModeImports(unittest.TestCase):
 
         self.assertNotIn("import Add", file_import_text)
 
-        body = _extract_group_function_block(code, "grp")
+        body = _extract_group_function_block(code, "AddGroup")
         self.assertIn("import Add", body)
         self.assertIn("from core import Workflow", body)
 
@@ -236,7 +237,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         )
 
         # And in-group: Add should also appear in the group body
-        body = _extract_group_function_block(code, "grp")
+        body = _extract_group_function_block(code, "AddGroup")
         self.assertIn("import Add", body)
 
     def test_multi_output_group_emits_body_imports(self):
@@ -245,7 +246,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         code = graph_to_workflow_code(
             wf._graph, workflow_name="multi", group_style="decorator"
         )
-        body = _extract_group_function_block(code, "grp")
+        body = _extract_group_function_block(code, "MulAddGroup")
         # Both Add and Mul live in the same fixtures.nodes module, so the
         # generator emits them on a single combined import line. Use regex
         # to tolerate either ordering and the combined form.
@@ -289,7 +290,7 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
         code = graph_to_workflow_code(
             wf._graph, workflow_name="portable", group_style="decorator"
         )
-        block = _extract_group_function_block(code, "grp")
+        block = _extract_group_function_block(code, "AddGroup")
 
         # Sanity: the extracted block is non-trivial and self-imports
         self.assertIn("import Add", block)
@@ -301,8 +302,8 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
         from core import group_node
         ns: dict = {"group_node": group_node}
         exec(compile(block, "<extracted>", "exec"), ns)
-        self.assertIn("grp", ns)
-        factory = ns["grp"]
+        self.assertIn("AddGroup", ns)
+        factory = ns["AddGroup"]
         # Invoke the factory standalone and confirm it produces a usable group
         produced = factory(x=7.0, y=8.0)
         # The factory returns a WorkflowGroup-like object; structural check:
@@ -451,6 +452,138 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             wf2 = Workflow.load(saved)
             wf2.run()
             self.assertEqual(wf2.grp.outputs["sum"].value, original)
+
+
+# =========================================================================== #
+#  8. Reserved port persistence through .py save/load                          #
+# =========================================================================== #
+
+
+class TestReservedPortPersistence(unittest.TestCase):
+
+    def _add_store_port(self, node, value: bool):
+        """Dynamically add a 'store' reserved port (mirrors the GUI toggle)."""
+        node.inputs.add("store", port_type=bool, default=False,
+                        value=value, has_explicit_default=True)
+
+    def test_reserved_port_not_in_constructor_args(self):
+        """store must not appear in the node constructor call in generated code."""
+        wf = Workflow("rp_no_arg")
+        wf.add = Add(x=1.0, y=2.0)
+        self._add_store_port(wf.add, True)
+
+        from core.graph_to_workflow import graph_to_workflow_code
+        code = graph_to_workflow_code(wf._graph, workflow_name="rp_no_arg",
+                                       group_style="decorator")
+        # The constructor line must NOT pass store as a kwarg
+        self.assertNotIn("Add(x=1.0, y=2.0, store=True)", code)
+        self.assertNotIn("Add(store=", code)
+        # But inputs.add must be present
+        self.assertIn('inputs.add("store"', code)
+
+    def test_reserved_port_default_value_restored(self):
+        """store=False (the default) must still be re-added via inputs.add."""
+        wf = Workflow("rp_default")
+        wf.add = Add(x=1.0, y=2.0)
+        self._add_store_port(wf.add, False)
+
+        from core.graph_to_workflow import graph_to_workflow_code
+        code = graph_to_workflow_code(wf._graph, workflow_name="rp_default",
+                                       group_style="decorator")
+        self.assertIn('inputs.add("store"', code)
+
+    def test_roundtrip_py_preserves_reserved_port_true(self):
+        """Save .py → load → reserved port with value=True survives."""
+        import tempfile
+
+        wf = Workflow("rp_rt_true")
+        wf.add = Add(x=1.0, y=2.0)
+        self._add_store_port(wf.add, True)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            self.assertIn("add", wf2._graph.nodes)
+            add_node = wf2._graph.nodes["add"]
+            self.assertIn("store", add_node.inputs.ports)
+            self.assertEqual(add_node.inputs["store"].value, True)
+
+    def test_roundtrip_py_preserves_reserved_port_false(self):
+        """Save .py → load → reserved port with value=False survives."""
+        import tempfile
+
+        wf = Workflow("rp_rt_false")
+        wf.add = Add(x=1.0, y=2.0)
+        self._add_store_port(wf.add, False)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            add_node = wf2._graph.nodes["add"]
+            self.assertIn("store", add_node.inputs.ports)
+            self.assertEqual(add_node.inputs["store"].value, False)
+
+    def test_roundtrip_py_reserved_port_in_group_child(self):
+        """Reserved port on a node inside a group survives .py round-trip."""
+        import tempfile
+
+        wf = Workflow("rp_group")
+        wf.grp = AddGroup(x=3.0, y=4.0)
+        # Add store to the 'add' child inside the group's subgraph
+        child = wf.grp.subgraph.nodes.get("add")
+        if child is None:
+            child = list(wf.grp.subgraph.nodes.values())[0]
+        self._add_store_port(child, True)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+            grp2 = wf2._graph.nodes.get("grp")
+            self.assertIsNotNone(grp2)
+            child2 = list(grp2.subgraph.nodes.values())[0]
+            self.assertIn("store", child2.inputs.ports)
+            self.assertEqual(child2.inputs["store"].value, True)
+
+
+class TestExecutorPort(unittest.TestCase):
+    """Executor port on FunctionNode dispatches work to the executor."""
+
+    def test_node_runs_without_executor_port(self):
+        """Baseline: node without executor port runs normally."""
+        node = Add(x=1.0, y=2.0)
+        node.execute()
+        self.assertAlmostEqual(node.outputs["result"].value, 3.0)
+
+    def test_node_with_dynamically_added_executor_port_none(self):
+        """executor port present but None → still runs synchronously."""
+        node = Add(x=3.0, y=4.0)
+        node.inputs.add("executor", port_type=object, default=None,
+                        value=None, has_explicit_default=True)
+        node.execute()
+        self.assertAlmostEqual(node.outputs["result"].value, 7.0)
+
+    def test_node_with_thread_pool_executor(self):
+        """executor port wired to a real ThreadPoolExecutor runs via submit()."""
+        from concurrent.futures import ThreadPoolExecutor
+        node = Add(x=5.0, y=6.0)
+        executor = ThreadPoolExecutor(max_workers=1)
+        node.inputs.add("executor", port_type=object, default=None,
+                        value=executor, has_explicit_default=True)
+        node.execute()
+        executor.shutdown(wait=False)
+        self.assertAlmostEqual(node.outputs["result"].value, 11.0)
+
+    def test_reserved_ports_not_passed_to_function(self):
+        """Dynamically-added store/debug/executor never reach self.func."""
+        import inspect
+        node = Add(x=1.0, y=2.0)
+        node.inputs.add("store", port_type=bool, default=False,
+                        value=True, has_explicit_default=True)
+        node.inputs.add("debug", port_type=bool, default=False,
+                        value=False, has_explicit_default=True)
+        # Should not raise TypeError for unexpected keyword arguments
+        node.execute()
+        self.assertAlmostEqual(node.outputs["result"].value, 3.0)
 
 
 if __name__ == "__main__":

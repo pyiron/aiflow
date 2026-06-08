@@ -45,6 +45,7 @@ class GuiData:
     expanded: bool = False
     is_group: bool = False
     target_connected: list = field(default_factory=list)
+    reserved_ports_active: list = field(default_factory=list)
 
 
 @dataclass
@@ -262,6 +263,11 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     ]
     status = getattr(node, "last_run_status", "NotRun")
     is_group = hasattr(node, "subgraph")
+    try:
+        from core.node import RESERVED_PORTS
+        reserved_ports_active = [p for p in RESERVED_PORTS if p in node.inputs.keys()]
+    except ImportError:
+        reserved_ports_active = []
     return GuiData(
         label=label,
         source_labels=list(node.outputs.keys()) + ["self"],
@@ -273,6 +279,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         expanded=expanded,
         target_connected=is_connected,
         is_group=is_group,
+        reserved_ports_active=reserved_ports_active,
     )
 
 
@@ -827,6 +834,11 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         for n in graph.nodes.values():
             collapsed.update(_collect_hidden(n))
 
+    # Top-level nodes are always visible. If an inner node inside a collapsed
+    # group happens to share a label with a top-level node, do NOT treat the
+    # top-level node as hidden — only the inner node is collapsed.
+    collapsed -= set(graph.nodes.keys())
+
     # ── Collect all expanded groups and their parent relationships ─────────
     all_expanded_groups: dict[str, object] = {}
     child_of: dict[str, str | None] = {}
@@ -1094,6 +1106,9 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
     if _GN is not None:
         for n in graph.nodes.values():
             collapsed.update(_collect_hidden(n))
+
+    # Top-level nodes are always visible (same rationale as in _edges_to_gui).
+    collapsed -= set(graph.nodes.keys())
 
     # ── Parent ordering check ─────────────────────────────────────────────
     node_order = [n["id"] for n in nodes]

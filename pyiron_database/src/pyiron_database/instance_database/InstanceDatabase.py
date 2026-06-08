@@ -23,6 +23,8 @@ class InstanceDatabase(abc.ABC):
         cpu_time: float | None = None  # in seconds
         executor: str | None = None  # server info including number of cores
         user: str | None = None
+        # Full serialised structure for GroupNodes (JSON of __getstate__())
+        definition: str | None = None
 
     @abc.abstractmethod
     def init(self) -> None:

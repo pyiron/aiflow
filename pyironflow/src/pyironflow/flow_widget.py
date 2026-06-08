@@ -639,6 +639,9 @@ class PyironFlowWidget:
             elif command == "add_node":
                 self.add_node(payload, payload)
 
+            elif command.startswith("toggle_reserved_port:"):
+                self._cmd_toggle_reserved_port(command, payload)
+
             elif command == "get_module_functions":
                 self._cmd_get_module_functions(payload)
 
@@ -1811,6 +1814,41 @@ class PyironFlowWidget:
                 self._add_log_entry("error", traceback.format_exc()[:600])
         else:
             self._add_log_entry("warning", f"[load] not found: {p}")
+        self.update_gui()
+
+    def _cmd_toggle_reserved_port(self, command: str, node_label: str):
+        try:
+            from core.node import RESERVED_PORTS
+        except ImportError:
+            RESERVED_PORTS = frozenset({"store", "executor", "debug"})
+
+        port_name = command.split(":", 1)[1]
+        if port_name not in RESERVED_PORTS:
+            self._add_log_entry("warning", f"toggle_reserved_port: unknown port '{port_name}'")
+            return
+        node = self.graph.nodes.get(node_label)
+        if node is None:
+            self._add_log_entry("warning", f"toggle_reserved_port: node '{node_label}' not found")
+            return
+
+        if port_name in node.inputs.keys():
+            del node.inputs.ports[port_name]
+            self._add_log_entry("info", f"Removed reserved port '{port_name}' from '{node_label}'")
+        else:
+            _port_defaults = {
+                "store": (bool, False),
+                "executor": (object, None),
+                "debug": (bool, False),
+            }
+            port_type, default = _port_defaults.get(port_name, (object, None))
+            node.inputs.add(
+                port_name,
+                port_type=port_type,
+                default=default,
+                value=default,
+                has_explicit_default=True,
+            )
+            self._add_log_entry("info", f"Added reserved port '{port_name}' to '{node_label}'")
         self.update_gui()
 
     def _cmd_clear_flow(self):

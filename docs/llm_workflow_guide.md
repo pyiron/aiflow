@@ -1,0 +1,735 @@
+# aiflow — workflow & node construction guide (LLM reference)
+
+## Imports
+
+```python
+from core import Workflow, as_function_node, group_node
+from core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
+from core.graph import Graph
+from core.edge import Edge
+```
+
+---
+
+## 0. ALWAYS reuse nodes from pyiron_nodes — do not reinvent them
+
+**Before defining any new node, search `pyiron_nodes` for an existing one.**
+Reinventing nodes that already exist is the most common and most costly
+mistake when constructing aiflow workflows.  `pyiron_nodes` contains
+ready-to-use, tested nodes for maths, array manipulation, I/O, plotting,
+control flow, atomistic structure building, DFT/MD engines, executors, and
+more.  Only write a new `@as_function_node` (or dataclass node) when a
+thorough search confirms that nothing equivalent exists.
+
+### Package layout
+
+```
+pyiron_nodes/
+  controls.py          IterToDataFrame, loop_until, iterate, pick_element,
+                       ExtractList, Filter, GetAttribute, SetAttribute,
+                       InputVector, Slice, Code, Print, Sleep
+  math_utils.py        Add, Subtract, Multiply, Divide, Linspace, Arange,
+                       Range, Sin, Cos, Mean, Sum, Array, Reshape, SVD,
+                       DotProduct, Transpose, BSpline, WeightedHistogram, …
+  utilities.py         Range, Linspace, Index, Slice, Prepend, Append,
+                       List5, ReadDataFrame, GetItem
+  dataframe.py         ReadDataFrame, GetColumnFromDataFrame,
+                       GetRowsFromDataFrame, MergeDataFrames,
+                       ApplyFunctionToSeries, DisplayDataFrame
+  plotting.py          Plot, MultiPlot, Scatter, Histogram, PlotDataFrame,
+                       PlotDataFrameXY, ShowArray, LinearFittingCurve,
+                       Subplot, Title, MergePlots
+  executors.py         ThreadPoolExecutor, ProcessPoolExecutor,
+                       SingleNodeExecutor, SlurmExecutor,
+                       SubgraphExecutorNode
+  databases/
+    node_hash_db.py    CreateDB, ShowTable, GetNode, GetUpstreamGraph,
+                       GetHash, DeleteDB
+  atomistic/
+    structure/build.py    BulkStructure, SurfaceStructure, …
+    engine/lammps.py      LammpsEngine, RunLammps, …
+    engine/ase.py         AseEngine, …
+    calculator/ase.py     AseCalculator, …
+    calculator/data.py    (inp/out dataclass nodes for calculator I/O)
+    property/elastic.py   ElasticConstants, …
+    property/phonons.py   PhononCalculation, …
+    thermodynamics/…      CalphyCalculation, LandauPhase, …
+  dpg2026/
+    basic/math.py      Multiply, SliceArray, GetVector, Linspace, …
+    basic/list.py      List5
+    basic/loop.py      IterToDataFrame
+    basic/file.py      ReadCSV, ReadDataFrame
+    basic/logic.py     Or, …
+    atomistic/…        (newer versions of structure/engine/calculator nodes)
+  thermodynamics/
+    cp_models.py       fit_G, compute_entropy, compute_cp, LoadGibbsData, …
+  scipy_nodes/
+    interpolate/…      BSpline interpolation nodes
+```
+
+### How to search for a node
+
+```bash
+# 1. Search by function name or keyword in the source
+grep -rn "def MyNode\|def.*keyword" /path/to/pyiron_nodes/ --include="*.py"
+
+# 2. List all node definitions in a module
+grep -n "^def \|^@as_function_node\|^@as_inp_dataclass\|^@as_out_dataclass" \
+     pyiron_nodes/controls.py
+
+# 3. Search by input/output type
+grep -rn "Atoms\|pd.DataFrame\|np.ndarray" pyiron_nodes/ --include="*.py" -l
+```
+
+### How to import and use an existing node
+
+```python
+# Import by full module path — the node name is the class name (PascalCase)
+from pyiron_nodes.controls      import IterToDataFrame, loop_until
+from pyiron_nodes.math_utils    import Linspace, Add, Mean
+from pyiron_nodes.plotting      import Plot, Scatter
+from pyiron_nodes.executors     import ThreadPoolExecutor
+from pyiron_nodes.dataframe     import ReadDataFrame, MergeDataFrames
+from pyiron_nodes.atomistic.structure.build  import BulkStructure
+from pyiron_nodes.atomistic.engine.lammps    import LammpsEngine
+from pyiron_nodes.atomistic.calculator.data  import LammpsInput  # inp dataclass
+
+from core import Workflow
+
+wf = Workflow("parameter_sweep")
+wf.temperatures  = Linspace(start=300.0, stop=1200.0, num=10)
+wf.bulk_fe       = BulkStructure(element="Fe", crystalstructure="bcc", a=2.87)
+wf.lammps_engine = LammpsEngine()
+wf.sweep_results = IterToDataFrame(
+    node=wf.lammps_engine,
+    input_label="temperature",
+    values=wf.temperatures.outputs.linspace,
+)
+wf.result_plot = Plot(
+    x=wf.temperatures.outputs.linspace,
+    y=wf.sweep_results.outputs.df,
+)
+```
+
+---
+
+## 1. Function nodes
+
+Decorate a plain Python function with `@as_function_node`.  
+Each function parameter becomes an **input port**; the return variable name
+becomes the **output port label** (inferred from the `return` statement).
+
+```python
+@as_function_node
+def Add(x: float = 0.0, y: float = 0.0) -> float:
+    result = x + y
+    return result          # output port is named "result"
+
+@as_function_node("out")   # explicit output label
+def Scale(value: float, factor: float = 2.0) -> float:
+    return value * factor
+
+# Multiple outputs → return a tuple; label each by inferred name or explicit list
+@as_function_node
+def MinMax(values: list):
+    minimum = min(values)
+    maximum = max(values)
+    return minimum, maximum  # ports: "minimum", "maximum"
+```
+
+### Rules
+- Parameters **with** a default → port is pre-initialised and `ready=True`.
+- Parameters **without** a default → port is `NotData` (`ready=False`) and
+  must receive a value or edge before the node can run.
+- The decorator returns a **class** (not a function).  Instantiate it to get a
+  node object: `node = Add(x=1.0, y=2.0)`.
+- `RESERVED_PORTS = {"store", "executor", "debug"}` are special parameter
+  names with framework meaning (see §6).  They may appear in a function
+  signature; if so they are passed to the function normally.
+
+---
+
+## 2. Workflow construction
+
+```python
+wf = Workflow("my_workflow")
+```
+
+Nodes are added by **attribute assignment**.  The attribute name becomes the
+node's label inside the graph.
+
+```python
+wf.add   = Add(x=1.0, y=2.0)          # scalar inputs
+wf.scale = Scale(value=wf.add.outputs.result, factor=3.0)   # port reference → edge
+wf.mm    = MinMax(values=some_list_node.outputs.data)
+```
+
+### Edge inference rules (applied at assignment time)
+
+| Value type assigned to an input port | Result |
+|--------------------------------------|--------|
+| `Port` object (`node.outputs.<name>`)| Direct edge: source port → target port |
+| `Node` object (single output)        | Edge using that one output port |
+| `Node` object (multi-output)         | **Error** — must specify port explicitly |
+| `Node` typed-port (type is `Node`)   | Edge using the `"self"` handle |
+| Scalar / literal                     | Sets the port value; no edge |
+
+**Correct ways to wire edges at assignment:**
+
+```python
+# 1. Port reference (always unambiguous)
+wf.b = NodeB(inp=wf.a.outputs.result)
+
+# 2. Node reference (only when the source has exactly one output)
+wf.b = NodeB(inp=wf.a)
+
+# 3. Pass as input to a Node-typed port
+@as_function_node
+def Wrap(node: Node): ...
+wf.w = Wrap(node=wf.a)   # creates edge via "self" handle
+```
+
+**After assignment, edges are immutable.**  To re-wire, rebuild the workflow.
+
+### Label naming
+Labels become the node's identity in the graph, appear in saved `.py` files,
+and are shown in the GUI.  **Use descriptive, domain-specific names.**
+
+```python
+# Bad — conveys no meaning
+wf.grp  = ScaledAdd(x=3.0, scale=5.0)
+wf.n1   = Add(x=wf.grp.outputs.out, y=100.0)
+
+# Good — self-documenting
+wf.scaled_add    = ScaledAdd(x=3.0, scale=5.0)
+wf.final_offset  = Add(x=wf.scaled_add.outputs.out, y=100.0)
+```
+
+### Label uniqueness
+If the requested label already exists, `Workflow._unique_label` appends `_1`,
+`_2`, … automatically.  Avoid relying on this; give nodes explicit distinct names.
+
+### Accessing nodes after creation
+```python
+wf.add          # the node object
+wf.add.inputs   # PortCollection
+wf.add.outputs  # PortCollection
+wf.add.inputs.x.value   # current value of port "x"
+```
+
+---
+
+## 3. Group nodes
+
+Use `@group_node(*output_aliases)` to bundle an inner workflow into a single
+reusable node with named boundary ports.
+
+```python
+from core import Workflow, group_node, as_function_node
+
+@group_node("out")
+def AddAndScale(x: float = 1.0, factor: float = 2.0):
+    wf = Workflow("AddAndScale")
+    wf.add   = Add(x=x, y=1.0)
+    wf.scale = Scale(value=wf.add.outputs.result, factor=factor)
+    return wf.scale           # the return value defines the output boundary port
+```
+
+### Rules
+- The decorator argument(s) are the **output boundary port names** (must match
+  the number of returned values).
+- The function body builds an inner `Workflow`.  The inner workflow's node
+  labels become the subgraph's node labels.
+- Every function parameter becomes an **input boundary port** on the group.
+- Return a node (single output) or a port (`wf.node.outputs.port`); for
+  multiple outputs return a tuple.
+- **Do not** reference outer-scope variables inside the function body — the
+  body runs in isolation.  External values must come through parameters.
+
+### Instantiation
+```python
+wf.grp = AddAndScale(x=3.0, factor=5.0)       # scalar inputs
+wf.grp = AddAndScale(x=wf.prev.outputs.val)    # port wired to outer node
+```
+
+Keyword-only call (no positional arguments supported).
+
+### How external inputs reach inner nodes
+
+External inputs (Node or Port values) are **not** wired as graph edges inside
+the subgraph.  Instead, they are injected into the inner node's ports at
+execution time via `GroupNode._forward_inputs()`.  As a consequence, inner
+nodes have `input.connected = False` during execution — this is expected and
+handled correctly by the storage layer.
+
+### Pitfall: inner node label must not match the outer GroupNode label
+
+The output alias passed to `@group_node` becomes the outer node's label in the
+parent workflow.  If an inner node inside the subgraph shares that label, the
+GUI edge-filtering code treats it as a hidden inner node and drops all edges
+connected to the outer GroupNode from the canvas.
+
+```python
+# BAD — inner label "energies" collides with outer alias
+@group_node("energies")
+def ComputeEnergies(df, mu):
+    inner = Workflow("ComputeEnergies")
+    inner.energies = SomeNode(df=df)   # ← same string as the outer alias
+    return inner.energies
+
+# GOOD — inner label is distinct from the outer alias
+@group_node("energies")
+def ComputeEnergies(df, mu):
+    inner = Workflow("ComputeEnergies")
+    inner.formation = SomeNode(df=df)
+    return inner.formation
+```
+
+### Nesting
+Group nodes can be nested freely:
+
+```python
+@group_node("result")
+def Outer(a: float = 0.0):
+    wf = Workflow("outer")
+    wf.inner = AddAndScale(x=a, factor=2.0)
+    wf.final = Add(x=wf.inner.outputs.out, y=10.0)
+    return wf.final
+
+wf.top = Outer(a=wf.upstream.outputs.value)
+```
+
+---
+
+## 4. Manual graph construction (low-level)
+
+When building a `Graph` directly (e.g. in `restore_node_from_database` or
+graph-manipulation code) use `Graph.add_node` / `Graph.add_edge`:
+
+```python
+graph = Graph(label="my_graph")
+graph.add_node(add_node)
+graph.add_node(scale_node)
+graph.add_edge(Edge(
+    source="add",   sourceHandle="result",
+    target="scale", targetHandle="value",
+))
+```
+
+`Edge` fields:
+- `source` / `target` — node labels (strings) as they appear in `graph.nodes`
+- `sourceHandle` — output port label on the source node; use `"self"` when
+  the downstream port is `Node`-typed
+- `targetHandle` — input port label on the target node
+
+`add_node` auto-renames on collision (`label → label_1`).  Check
+`label in graph.nodes` first to avoid unintended duplicates.
+
+---
+
+## 5. Running a workflow
+
+```python
+result = wf.run()        # topological execution, returns output of sink node(s)
+result = wf.pull()       # pull-based execution from sink(s)
+```
+
+`wf.run()` accepts optional arguments:
+```python
+wf.run(
+    db=db_connection,      # InstanceDatabase for hash-based caching
+    executor=executor_obj, # concurrent.futures-compatible executor
+    verbose=True,
+)
+```
+
+Nodes run in **topological order**.  A node whose inputs are not ready raises
+`ValueError` at execution time.
+
+---
+
+## 6. Reserved ports
+
+`RESERVED_PORTS = {"store", "executor", "debug"}` have framework meaning and
+are **excluded from hash computation**.
+
+| Port | Type | Default | Behaviour |
+|------|------|---------|-----------|
+| `store` | `bool` | `False` | When `True` and a DB is attached, node outputs are cached by hash |
+| `executor` | `object` | `None` | When set to a `concurrent.futures`-compatible executor and not declared in the function signature, the function is dispatched via `executor.submit()` |
+| `debug` | `bool` | `False` | Reserved for future use |
+
+**Adding reserved ports dynamically** (e.g. from the GUI):
+```python
+node.inputs.add("store", port_type=bool, default=False, value=True, has_explicit_default=True)
+```
+
+When these ports exist **in the function signature** (like `IterToDataFrame`'s
+`executor: type = None`), they behave as normal parameters and are passed to
+the function.  When added dynamically, they are handled by the framework and
+**not** passed to the function.
+
+### Design rules for `store`
+
+**Computationally expensive nodes — expose `store`.**
+Add a `store` input to nodes whose outputs are worth caching (e.g.
+relaxations, DFT calculations).  The preferred way is to declare it in the
+function signature so users can toggle it via the GUI:
+
+```python
+@as_function_node
+def Relax(structure: Atoms, engine, opt_mode: str = "full",
+          store: bool = False) -> OutputCalcOpt:
+    ...
+```
+
+For inner nodes inside a `@group_node` that are not in the function signature,
+add the port dynamically after instantiation:
+
+```python
+inner.relaxed = Relax(structure=structure, engine=engine)
+inner.relaxed.inputs.add("store", port_type=bool, default=False,
+                          value=True, has_explicit_default=True)
+```
+
+**Template nodes used inside loops — omit `store` entirely.**
+A node passed as a template to a higher-order function (e.g.
+`RelaxStructuresDataFrame`, `IterToDataFrame`) must **not** have a `store`
+input.  If the port is present, any caller or GUI user can set it to `True`,
+triggering a storage attempt on every loop iteration.  Omitting the port makes
+accidental per-iteration caching structurally impossible.
+
+```python
+# template — no store port
+wf.relax_template = Relax(engine=wf.grace_engine, opt_parameters=wf.settings)
+# do NOT add store to a template node
+
+# expensive single computation — enable store
+wf.bulk_relax = Relax(structure=wf.bulk_mg, engine=wf.grace_engine,
+                      opt_parameters=wf.settings)
+wf.bulk_relax.inputs.add("store", port_type=bool, default=False,
+                          value=True, has_explicit_default=True)
+```
+
+---
+
+## 7. Node-typed inputs — functional loops inside a DAG
+
+DAGs do not support native loops.  The functional pattern is to pass a
+**partially-wired node as a parameter** to a higher-order function node.  The
+receiving node runs the template node repeatedly with different input values.
+
+### Port semantics for `node: Node` inputs
+
+When a function parameter is annotated with `: Node` (or any `Node` subclass),
+the edge is wired to the node's **`"self"` handle** rather than to one of its
+output ports.  The receiving function gets the live node object itself.
+
+```python
+from core import Node, as_function_node
+
+@as_function_node
+def LoopUntil(recursive_function: Node, max_steps: int = 10):
+    x = recursive_function.inputs.x.value    # read the current input value
+    for i in range(max_steps):
+        x, done = recursive_function(x)       # run the node with a new value
+        if done:
+            break
+    return x
+```
+
+Inside the function body you can:
+- Read current input values: `node.inputs.<port_name>.value`
+- Run the node with new inputs by calling it: `node(val)` (positional) or
+  `run_closure_with_input(node, port_name=val)` (keyword, from `core.node`)
+- Access outputs after a run: `node.outputs.<port_name>.value`
+
+### For-loop over a list (`IterToDataFrame` pattern)
+
+```python
+@as_function_node
+def IterToDataFrame(
+    node: Node,          # the computation template
+    input_label: str,    # which input port to sweep
+    values: list,        # the sweep values
+    executor=None,       # optional concurrent.futures executor for parallel runs
+):
+    results = []
+    for val in values:
+        node.inputs.__setattr__(input_label, val)
+        out = node.run()
+        results.append(copy(out))
+    return pd.DataFrame(results)
+```
+
+### Wiring a loop node in a workflow
+
+```python
+@as_function_node
+def Scale(x: float = 1.0, factor: float = 2.0):
+    result = x * factor
+    return result
+
+wf = Workflow("parameter_sweep")
+wf.scale_template = Scale(factor=3.0)          # template node with fixed factor
+wf.sweep = IterToDataFrame(
+    node=wf.scale_template,                     # ← passes the node object via "self" edge
+    input_label="x",
+    values=[1.0, 2.0, 3.0, 4.0],
+)
+```
+
+The `scale_template → sweep` edge uses handle `"self"` because `node` is
+`Node`-typed; `sweep` receives the live `Scale` instance, not one of its
+outputs.
+
+**Do not add `store` to a template node** (see §6 design rules).  The
+template is run once per loop iteration; caching per-iteration results is
+almost never the intent and breaks gracefully only if `store` is absent.
+
+---
+
+## 8. Dataclass nodes
+
+Dataclass decorators bridge typed Python dataclasses and the port system,
+making structured inputs/outputs first-class citizens of the DAG.
+**Do not add `@dataclass` yourself** — both decorators apply it internally.
+
+### `@as_inp_dataclass_node` — structured input assembler
+
+One input port per field; single output port `output` holding the assembled
+instance.
+
+**Constraints for inp dataclasses (enforced by the GUI):**
+- Every field must have a **default value or factory**.
+- Field types must be **primitive Python types** (`str`, `int`, `float`,
+  `bool`) or **other inp dataclass nodes** (to build hierarchies).
+  Complex objects (`Atoms`, arrays, etc.) belong in `@as_out_dataclass_node`
+  or plain `@as_function_node` outputs.
+- Use `EmptyArrayField()` from `core.data_fields` when a field is a
+  list/array that needs a safe mutable default.
+
+```python
+from core import as_inp_dataclass_node
+from core.data_fields import EmptyArrayField
+
+@as_inp_dataclass_node
+class SimConfig:
+    temperature: float = 300.0
+    pressure:    float = 1.0
+    steps:       int   = 1000
+
+# SimConfig is now a Node class — no @dataclass needed:
+wf.config = SimConfig(temperature=500.0, steps=5000)
+# → input ports:  temperature, pressure, steps
+# → output port:  output  (SimConfig instance)
+```
+
+**Downstream use:** annotate the receiving parameter with the dataclass type;
+aiflow automatically unwraps the node to its dataclass value:
+
+```python
+@as_function_node
+def RunSim(config: SimConfig):
+    ...   # receives a SimConfig dataclass instance, not the node
+
+wf.sim = RunSim(config=wf.config.outputs.output)
+```
+
+### `@as_inp_dataclass_node` hierarchy
+
+Inp dataclasses can nest other inp dataclasses:
+
+```python
+@as_inp_dataclass_node
+class PotentialConfig:
+    name:   str   = "EAM"
+    cutoff: float = 6.5
+
+@as_inp_dataclass_node
+class RunConfig:
+    potential: PotentialConfig = PotentialConfig.pure_dataclass()
+    steps:     int             = 1000
+```
+
+### `@as_out_dataclass_node` — result splitter
+
+One `input` port accepting a dataclass instance; **one output port per
+field**.  Field types are unrestricted (arrays, objects, etc. are fine).
+Defaults are optional for output fields.
+
+```python
+from core import as_out_dataclass_node
+from core.data_fields import EmptyArrayField
+
+@as_out_dataclass_node
+class LammpsOutput:
+    energy: float = 0.0
+    volume: float = 0.0
+    stress: list  = EmptyArrayField()
+
+# Positional arg or keyword arg both work for the single "input" port:
+wf.lammps_output = LammpsOutput(wf.lammps_runner)           # positional
+wf.lammps_output = LammpsOutput(input=wf.lammps_runner.outputs.result)  # explicit
+# → output ports: energy, volume, stress
+```
+
+### `pure_dataclass(**kwargs)` helper
+
+Available on both node classes.  Returns a **raw dataclass instance**
+(not a node).  Use this inside `@as_function_node` bodies to construct
+the return value:
+
+```python
+@as_function_node
+def RunLammps(inp: LammpsInput) -> LammpsOutput:
+    # ... run simulation ...
+    result = LammpsOutput.pure_dataclass(energy=-1.5, volume=66.3, stress=[0.0]*6)
+    return result    # aiflow distributes fields to output ports automatically
+```
+
+### Complete assembly / disassembly pattern
+
+```python
+from core import Workflow, as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from core.data_fields import EmptyArrayField
+
+@as_inp_dataclass_node
+class LammpsInput:
+    potential: str = "EAM"
+    steps:     int = 1000
+
+@as_out_dataclass_node
+class LammpsOutput:
+    energy: float = 0.0
+    volume: float = 0.0
+    stress: list  = EmptyArrayField()
+
+@as_function_node
+def RunLammps(inp: LammpsInput) -> LammpsOutput:
+    result = LammpsOutput.pure_dataclass(energy=-1.5, volume=66.3, stress=[0.0]*6)
+    return result
+
+wf = Workflow("lammps_workflow")
+wf.lammps_input  = LammpsInput(steps=2000)
+wf.lammps_runner = RunLammps(inp=wf.lammps_input.outputs.output)
+wf.lammps_output = LammpsOutput(wf.lammps_runner)
+# wf.lammps_output.outputs.energy / .volume / .stress are now individual ports
+wf.run()
+```
+
+---
+
+## 9. Persistence
+
+```python
+# Save (default: Python source .py)
+wf.save()                         # writes <name>.py in cwd
+wf.save("/path/to/dir")           # writes /path/to/dir/<name>.py
+wf.save("/path/to/dir", format="json")  # writes .json instead
+
+# Load
+wf2 = Workflow.load("/path/to/my_workflow.py")
+wf2 = Workflow.load("/path/to/my_workflow.json")
+```
+
+The `.py` file is valid Python: it imports all required node classes and
+reconstructs the graph programmatically.  Group nodes defined with
+`@group_node` are serialised as self-contained factory functions with their
+imports inlined.
+
+---
+
+## 10. Non-serializable engine objects
+
+Some engine wrappers (e.g. GRACE ML calculators) hold objects with
+protocol-buffer fields that cannot be pickled.  The `OutputEngine` dataclass
+marks itself with `_do_not_serialize: bool = True` as a signal to the storage
+layer to skip direct serialisation and use a stable string identifier instead.
+
+### What `_do_not_serialize = True` means
+
+When `node_inputs_to_jsongroup` encounters an input port whose `_value` has
+`_do_not_serialize = True`, it substitutes a stable string of the form:
+
+```
+<unserializable:module.ClassName:engine_id>
+```
+
+This string is included in the hash so that nodes using different engines
+produce different hashes, without ever attempting to pickle the engine object.
+
+### Providing a stable `engine_id`
+
+For the hash to remain consistent across Python sessions, the engine node must
+set `engine_id` to a value that depends only on the engine's parameters, not on
+its memory address:
+
+```python
+# inside the engine node function (e.g. Grace)
+import hashlib
+eid = int(hashlib.sha256(f"GRACE:{model}:{use_symmetry}".encode()).hexdigest()[:8], 16)
+out = OutputEngine(calculator=grace_fm(model), engine_id=eid)
+```
+
+Without `engine_id` the string falls back to
+`<unserializable:module.ClassName>`, which is still safe (no crash) but means
+two engines of the same type always produce the same hash regardless of
+parameters — so cross-session cache hits may be incorrect.
+
+### Rule for new engine nodes
+
+Any engine node whose calculator object cannot be pickled must:
+1. Use `OutputEngine` (or a similar dataclass) with `_do_not_serialize = True`.
+2. Set `engine_id` to a deterministic hash of all parameters that affect the
+   calculation (model name, flags, cutoffs, etc.).
+
+---
+
+## 11. Common constraints and errors
+
+| Situation | Error / behaviour |
+|-----------|-------------------|
+| Assign a node label that already exists | `ValueError: Node 'x' already exists in workflow` |
+| Node with multiple outputs used as an edge source without specifying port | `ValueError: specify the port explicitly` |
+| Input port has `NotData` value at run time | `ValueError: Input 'x' is not ready and has no default` |
+| Return tuple length ≠ `@group_node` alias count | `ValueError: @group_node declared N output alias(es) but function returned M` |
+| `@group_node` function references outer Port/Node | Treated as external connection — pass through parameter instead |
+| Calling a `@group_node` factory with positional args | `TypeError` — keyword arguments only |
+| Adding the same node object to two different workflows | Undefined behaviour — node objects are not shareable; always instantiate a fresh node per workflow |
+
+---
+
+## 12. Minimal complete example
+
+```python
+from core import Workflow, as_function_node, group_node
+
+@as_function_node
+def Add(x: float = 0.0, y: float = 0.0):
+    result = x + y
+    return result
+
+@as_function_node
+def Mul(a: float = 1.0, b: float = 1.0):
+    product = a * b
+    return product
+
+@group_node("out")
+def ScaledAdd(x: float = 1.0, scale: float = 2.0):
+    wf = Workflow("ScaledAdd")
+    wf.add = Add(x=x, y=1.0)
+    wf.mul = Mul(a=wf.add.outputs.result, b=scale)
+    return wf.mul
+
+# Top-level workflow
+wf = Workflow("demo")
+wf.scaled_add    = ScaledAdd(x=3.0, scale=5.0)
+wf.final_offset  = Add(x=wf.scaled_add.outputs.out, y=100.0)
+
+result = wf.run()   # (3 + 1) * 5 + 100 = 120.0
+
+wf.save(".")        # writes demo.py
+wf2 = Workflow.load("demo.py")
+assert wf2.run() == result
+```

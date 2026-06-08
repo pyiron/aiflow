@@ -171,6 +171,13 @@ def _log_error(log, message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Reserved port names
+# ---------------------------------------------------------------------------
+
+#: Ports that control execution behaviour and must never affect the node hash.
+RESERVED_PORTS: frozenset[str] = frozenset({"store", "executor", "debug"})
+
+# ---------------------------------------------------------------------------
 # Node
 # ---------------------------------------------------------------------------
 
@@ -607,7 +614,7 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     scalar_inputs = {
         pname: port._value
         for pname, port in node.inputs.ports.items()
-        if pname != "store"
+        if pname not in RESERVED_PORTS
         and isinstance(port._value, (str, int, float, bool, type(None)))
     }
     fingerprint = {
@@ -1012,7 +1019,7 @@ class GroupNode(Node):
 
         inputs = {}
         for pname, port in self.inputs.ports.items():
-            if pname == "store":
+            if pname in RESERVED_PORTS:
                 continue
             if port._connected:
                 upstream = _resolve_upstream_node(self, pname, graph)
@@ -1412,9 +1419,21 @@ class FunctionNode(Node):
 
     def execute(self) -> None:
         """Evaluate the wrapped function and distribute results to output ports."""
+        import inspect
+
+        func_params = set(inspect.signature(self.func).parameters)
+        external_executor = None
+
         inputs: dict[str, Any] = {}
         for name, port in self.inputs.ports.items():
-            if not port.ready and port.default is None:
+            # Reserved ports not declared in the function signature are handled
+            # externally (executor dispatching, storage, debug) — skip them.
+            if name in RESERVED_PORTS and name not in func_params:
+                if name == "executor" and port._value is not None:
+                    external_executor = port._value
+                continue
+
+            if port._value is NotData:
                 raise ValueError(f"Input '{name}' is not ready and has no default")
 
             is_node_type = isinstance(port.type, type) and issubclass(port.type, Node)
@@ -1435,7 +1454,10 @@ class FunctionNode(Node):
 
             inputs[name] = val if port.ready else port.default
 
-        result = self.func(**inputs)
+        if external_executor is not None:
+            result = external_executor.submit(self.func, **inputs).result()
+        else:
+            result = self.func(**inputs)
 
         output_ports = list(self.outputs.ports.values())
         if len(output_ports) == 1:
@@ -1504,9 +1526,17 @@ def as_function_node(output_label=None):
 
     def actual_decorator(func):
         inferred: list[str] | str | None = None
+        # Capture source at decoration time while the function is freshly
+        # defined and linecache (IPython) still has the cell.
+        _captured_source: str | None = None
+        try:
+            _captured_source = textwrap.dedent(inspect.getsource(func))
+        except (OSError, TypeError):
+            pass
+
         if output_label is None:
             try:
-                source = textwrap.dedent(inspect.getsource(func))
+                source = _captured_source or ""
                 tree = ast.parse(source)
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Return):
@@ -1517,7 +1547,7 @@ def as_function_node(output_label=None):
                         elif isinstance(node.value, ast.Name):
                             inferred = [node.value.id]
                         break
-            except (OSError, TypeError, SyntaxError):
+            except (SyntaxError, Exception):
                 pass
 
         final_output: list[str] | str = (
@@ -1536,10 +1566,10 @@ def as_function_node(output_label=None):
             def __init__(self, *pos_args, label: str | None = None, **kwargs):
                 super().__init__(func, output_labels=final_output, name=label)
 
-                try:
-                    self._source = inspect.getsource(func)
-                except (OSError, TypeError):
-                    self._source = None
+                # Use the decoration-time capture; avoids linecache misses
+                # that occur when nodes are instantiated after the source cell
+                # has been overwritten or when code was run via exec().
+                self._source = _captured_source
                 self._module_path = (
                     f"{func.__module__}.{func.__name__}"
                     if func.__module__

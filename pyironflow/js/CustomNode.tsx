@@ -36,7 +36,70 @@ interface NodeData {
   target_connected: boolean[];
   forceToolbarVisible?: boolean;
   toolbarPosition?: Position;
+  reserved_ports_active?: string[];
   [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Reserved ports
+// ---------------------------------------------------------------------------
+
+const ALL_RESERVED_PORTS = ["store", "executor", "debug"] as const;
+
+interface ReservedPortsMenuProps {
+  active: string[];
+  onToggle: (port: string) => void;
+}
+
+function ReservedPortsMenu({ active, onToggle }: ReservedPortsMenuProps) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        title="Toggle reserved ports (store / executor / debug)"
+      >
+        Ports ▾
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "100%",
+            left: 0,
+            background: "#fff",
+            border: "1px solid #cbd5e1",
+            borderRadius: 6,
+            padding: "6px 10px",
+            zIndex: 9999,
+            minWidth: 130,
+            boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+          }}
+        >
+          {ALL_RESERVED_PORTS.map((port) => (
+            <label
+              key={port}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 13,
+                cursor: "pointer",
+                padding: "2px 0",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={active.includes(port)}
+                onChange={() => onToggle(port)}
+              />
+              {port}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +680,10 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
             <button onClick={() => sendCmd("ungroup")}>Ungroup</button>
           </>
         )}
+        <ReservedPortsMenu
+          active={(data.reserved_ports_active as string[]) ?? []}
+          onToggle={(port) => sendCmd(`toggle_reserved_port:${port}`)}
+        />
       </NodeToolbar>
     </div>
   );

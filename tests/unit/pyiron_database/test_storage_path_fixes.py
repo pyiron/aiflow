@@ -402,3 +402,142 @@ def test_database_attribute_accessible(tmp_path):
     # Verify file is in db.storage_path
     assert custom_storage in pathlib.Path(db_data.output_path).parents
     assert pathlib.Path(db_data.output_path).exists()
+
+
+# ===========================================================================
+# GroupNode database round-trip tests
+# ===========================================================================
+
+
+def _make_add_group():
+    """Return a simple GroupNode with an Add child for testing."""
+    from core import Graph
+    from core.node import GroupNode
+    from fixtures.nodes import Add
+
+    subgraph = Graph()
+    inner_add = Add(x=3.0, y=4.0)
+    subgraph.add_node(inner_add)
+    grp = GroupNode(label="grp", subgraph=subgraph)
+    return grp
+
+
+def test_groupnode_definition_stored_in_db(tmp_path):
+    """store_node_in_database writes a JSON definition for GroupNodes."""
+    from pyiron_database.instance_database.node import store_node_in_database, get_hash
+    from pyiron_database.instance_database.node import node_to_jsongroup
+    import json
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+    grp = _make_add_group()
+
+    node_hash = store_node_in_database(db, grp)
+    db_data = db.read(node_hash)
+
+    assert db_data is not None
+    assert db_data.definition is not None, "GroupNode should have a definition"
+    state = json.loads(db_data.definition)
+    assert "subgraph" in state
+    assert "input_ports" in state
+
+
+def test_groupnode_definition_not_stored_for_function_node(tmp_path):
+    """FunctionNodes should have definition=None."""
+    from pyiron_database.instance_database.node import store_node_in_database
+    from fixtures.nodes import Add
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+    node = Add(x=1.0, y=2.0)
+
+    node_hash = store_node_in_database(db, node)
+    db_data = db.read(node_hash)
+
+    assert db_data.definition is None, "FunctionNode should not have a definition"
+
+
+def test_groupnode_restored_with_subgraph(tmp_path):
+    """restore_node_from_database rebuilds the GroupNode's inner structure."""
+    from pyiron_database.instance_database.node import (
+        store_node_in_database,
+        restore_node_from_database,
+        get_hash,
+        node_to_jsongroup,
+    )
+    from core.node import GroupNode
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+    grp = _make_add_group()
+    node_hash = store_node_in_database(db, grp)
+
+    restored, _ = restore_node_from_database(db, node_hash)
+
+    assert isinstance(restored, GroupNode)
+    assert list(restored.subgraph.nodes.keys()) == list(grp.subgraph.nodes.keys())
+
+
+def test_groupnode_restored_inner_node_values(tmp_path):
+    """Inner node input values survive the DB round-trip."""
+    from pyiron_database.instance_database.node import (
+        store_node_in_database,
+        restore_node_from_database,
+    )
+    from core.node import GroupNode
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+    grp = _make_add_group()
+    inner = list(grp.subgraph.nodes.values())[0]
+    inner.inputs["x"].value = 7.5
+
+    node_hash = store_node_in_database(db, grp)
+    restored, _ = restore_node_from_database(db, node_hash)
+
+    inner2 = list(restored.subgraph.nodes.values())[0]
+    assert abs(inner2.inputs["x"].value - 7.5) < 1e-9
+
+
+def test_shared_upstream_node_not_duplicated(tmp_path):
+    """An upstream node referenced by two inputs must appear exactly once."""
+    from pyiron_database.instance_database.node import (
+        store_node_in_database,
+        restore_node_from_database,
+        node_inputs_to_jsongroup,
+        get_hash,
+    )
+    from pyiron_database.generic_storage import JSONGroup
+    from core import Graph, Edge
+    from fixtures.nodes import Add, Mul
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+
+    # Upstream node whose hash will be referenced twice
+    upstream = Add(x=1.0, y=2.0)
+    up_hash = store_node_in_database(db, upstream)
+
+    # Downstream node: both inputs wired to the same upstream hash.
+    # We fake the DB entry directly so we can control connected_inputs and inputs.
+    downstream_hash = "deadbeef" * 8  # 64-char fake hash
+    fake_inputs = {
+        "x": f"{up_hash}@result",
+        "y": f"{up_hash}@result",
+    }
+    from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+    db.create(InstanceDatabase.NodeData(
+        hash=downstream_hash,
+        qualname="Add",
+        module="fixtures.nodes",
+        version="not_defined",
+        connected_inputs=["x", "y"],
+        inputs=fake_inputs,
+        outputs=["result"],
+        output_path=None,
+    ))
+
+    _, graph = restore_node_from_database(db, downstream_hash)
+
+    upstream_labels = [l for l in graph.nodes if l == "Add" or l.startswith("Add_")]
+    # Downstream is also named "Add", so allow for at most 2 nodes total
+    # (the downstream Add + the upstream Add) but NOT 3 or more.
+    assert len(graph.nodes) == 2, (
+        f"Expected 2 nodes (upstream + downstream), got {len(graph.nodes)}: "
+        f"{list(graph.nodes.keys())}"
+    )

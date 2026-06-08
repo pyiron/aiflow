@@ -10,6 +10,7 @@ try:
         MetaData,
         String,
         Table,
+        Text,
         create_engine,
     )
     from sqlalchemy.dialects.postgresql import JSONB, insert
@@ -55,6 +56,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                 "executor", String, nullable=True
             ),  # server info including number of cores
             Column("user", String, nullable=True),
+            Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
         )
 
         self.engine = create_engine(connection_string, echo=echo)
@@ -83,6 +85,16 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
     def init(self) -> None:
         self.metadata.create_all(self.engine)
+        # Add columns introduced after the initial schema without dropping
+        # existing data.  `ADD COLUMN IF NOT EXISTS` is idempotent.
+        with self.engine.connect() as conn:
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    f'ALTER TABLE "{self.table.name}" '
+                    f"ADD COLUMN IF NOT EXISTS definition TEXT"
+                )
+            )
+            conn.commit()
 
     def cleanup_storage(self) -> None:
         """Remove all HDF5 files in the storage directory.
@@ -126,6 +138,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                     cpu_time=node.cpu_time,
                     executor=node.executor,
                     user=node.user,
+                    definition=node.definition,
                 )
                 .on_conflict_do_nothing()
             )

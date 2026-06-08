@@ -7,8 +7,6 @@ Standard and scientific library imports are NOT injected — node functions
 must import what they need inside the function body.
 """
 
-from __future__ import annotations
-
 import ast
 import importlib
 import inspect
@@ -301,6 +299,13 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
 
                 final_output = inferred
 
+            # Capture source at decoration time (linecache still has it).
+            _captured_source: str | None = None
+            try:
+                _captured_source = textwrap.dedent(inspect.getsource(func))
+            except (OSError, TypeError):
+                pass
+
             # Build FunctionNode subclass
             class ExecFunctionNodeClass(FunctionNode):
                 def __init__(
@@ -314,13 +319,7 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                         output_labels=final_output,
                         name=label or func.__name__,
                     )
-                    try:
-                        self._source = inspect.getsource(func)
-                    except (OSError, TypeError):
-                        self._source = (
-                            f"# Source unavailable (exec'd code)\n"
-                            f"# Function: {func.__name__}"
-                        )
+                    self._source = _captured_source
                     self._module_path = (
                         f"{func.__module__}.{func.__name__}"
                         if (

@@ -14,7 +14,7 @@ from pyiron_database.obj_reconstruction.util import (
     recreate_obj,
     serialize_obj,
 )
-from core.node import NotData, Node
+from core.node import NotData, Node, GroupNode
 from core import Graph, Edge
 
 from .InstanceDatabase import InstanceDatabase
@@ -272,10 +272,40 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger
     return hash_value
 
 
+def _stable_id_for_unserializable(raw: Any) -> str:
+    """Return a stable string identifier for objects that cannot be pickled.
+
+    Used when a port's ``_value`` is a non-serializable object (e.g.
+    ``OutputEngine`` with ``_do_not_serialize=True``) that was injected into
+    an inner node via ``GroupNode._forward_inputs()``.  The returned string
+    is placed in the inputs dict so ``JSONGroup`` can handle it as a plain
+    string rather than attempting ``__reduce_ex__``.
+
+    Stability (same string across Python sessions) requires the object to
+    expose either ``engine_id`` (preferred) or a meaningful ``__repr__``
+    that doesn't include memory addresses.
+    """
+    module = getattr(type(raw), "__module__", "")
+    qualname = getattr(type(raw), "__qualname__", type(raw).__name__)
+    type_id = f"{module}.{qualname}" if module else qualname
+    eid = getattr(raw, "engine_id", None)
+    if eid is not None:
+        return f"<unserializable:{type_id}:{eid}>"
+    return f"<unserializable:{type_id}>"
+
+
 def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
     def resolve_connections(value: Any) -> Any:
         # Return the raw value if the port is not connected.
         if not value.connected:
+            raw = value._value
+            # Node reference injected by GroupNode._forward_inputs(): hash it.
+            if isinstance(raw, Node):
+                return get_hash(raw) + "@self"
+            # Non-serializable marker (e.g. OutputEngine._do_not_serialize=True):
+            # use a stable string so JSONGroup can store it without pickling.
+            if getattr(raw, "_do_not_serialize", False):
+                return _stable_id_for_unserializable(raw)
             return value.value
         # Standard connection: the port has a `connections` list populated by Graph.add_edge.
         if hasattr(value, "connections") and value.connections:
@@ -302,10 +332,14 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         # we'll catch that error and provide a better message.
         return value._value
 
+    try:
+        from core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS
+    except ImportError:
+        _HASH_EXCLUDED_PORTS = frozenset({"store", "executor", "debug"})
+
     output = {}
     for k, v in node.inputs.items():
-        # Skip 'store' parameter - it should never affect the hash
-        if k == "store":
+        if k in _HASH_EXCLUDED_PORTS:
             continue
         
         # For connected inputs, always include (needed for dependency tracking)
@@ -426,6 +460,10 @@ def store_node_in_database(
     if hasattr(node, "_user"):
         node_dict["node"]["user"] = node._user
 
+    definition = None
+    if isinstance(node, GroupNode):
+        definition = json.dumps(node.__getstate__(), default=str)
+
     node_data = InstanceDatabase.NodeData(
         hash=node_hash,
         qualname=node_dict["node"]["qualname"],
@@ -439,6 +477,7 @@ def store_node_in_database(
         start_time=node_dict["node"].get("start_time", None),
         cpu_time=node_dict["node"].get("execution_time", None),
         user=node_dict["node"].get("user", None),
+        definition=definition,
     )
     db.create(node_data)
     
@@ -451,7 +490,11 @@ def store_node_in_database(
 
 
 def restore_node_from_database(
-    db: InstanceDatabase, node_hash: str, parent: Graph | None = None, verbose: bool = False
+    db: InstanceDatabase,
+    node_hash: str,
+    parent: Graph | None = None,
+    verbose: bool = False,
+    _seen: dict | None = None,
 ) -> Node:
     """
     Restore a node from the database.
@@ -466,6 +509,10 @@ def restore_node_from_database(
         node_hash (str): The hash of the node to restore.
         parent (Graph | None): The workflow to add the restored node to.
         verbose (bool): Print debug logging.
+        _seen (dict | None): Internal cache mapping hash → already-restored
+            node, used to deduplicate nodes that are referenced by multiple
+            downstream inputs.  Callers should not pass this; it is
+            initialised automatically on the first call.
 
     Returns:
         Node: The restored node.
@@ -473,9 +520,20 @@ def restore_node_from_database(
     Raises:
         RuntimeError: If the node with the given hash is not found in the database.
     """
+    if _seen is None:
+        _seen = {}
+
+    # Deduplication: if this hash was already restored in this traversal,
+    # reuse the existing node rather than creating a duplicate.
+    if node_hash in _seen:
+        existing = _seen[node_hash]
+        if parent is not None and existing.label not in parent.nodes:
+            parent.add_node(existing)
+        return existing, parent
+
     if verbose:
         logger.info(f"[DB] Restoring node with hash {node_hash[:16]}... from database")
-    
+
     # restore node
     db_result = db.read(node_hash)
     if db_result is None:
@@ -483,13 +541,6 @@ def restore_node_from_database(
 
     if verbose:
         print(f"  [DB] Restoring: {db_result.qualname} (hash: {node_hash[:16]}...)")
-
-    def generate_random_string(length: int = 20) -> int:
-        import random
-        import string
-
-        letters = string.ascii_letters + string.digits
-        return "".join(random.choice(letters) for i in range(length))
 
     node = recreate_node(
         module=db_result.module,
@@ -500,17 +551,27 @@ def restore_node_from_database(
         },  # TODO: make sure that this is unique (use graph tool to generate a unique label)
     )
 
+    # Restore full GroupNode structure (subgraph, ports, boundaries) from
+    # the JSON definition stored at write time via GroupNode.__getstate__().
+    if isinstance(node, GroupNode) and getattr(db_result, "definition", None):
+        node.__setstate__(json.loads(db_result.definition))
+
     if parent is None:
         parent = Graph()
 
     parent.add_node(node)
+
+    # Register before recursing so diamond-shaped dependencies are handled.
+    _seen[node_hash] = node
 
     restored_inputs = JSONGroup(db_result.inputs)
     # restore inputs
     for k, v in restored_inputs.items():
         if k in db_result.connected_inputs:
             input_hash, input_label = v.split("@")
-            input_node, parent = restore_node_from_database(db, input_hash, parent)
+            input_node, parent = restore_node_from_database(
+                db, input_hash, parent, verbose, _seen
+            )
             parent.add_edge(Edge(
                 target=node.label,
                 targetHandle=k,

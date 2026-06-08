@@ -9,7 +9,7 @@ sys.path.insert(0, 'pyiron_database/src')
 import pandas as pd
 import pickle
 from pyiron_database.obj_reconstruction.util import serialize_obj, deserialize_obj
-from pyiron_nodes.atomistic.structure.build import OutputAtoms
+from pyiron_nodes.atomistic.structure._atoms import OutputAtoms
 import numpy as np
 
 def main():
