@@ -201,6 +201,31 @@ def restore_node_outputs(
     return True
 
 
+def _recreate_node_from_source(source: str, qualname: str) -> Node | None:
+    """Exec stored source code and return an instance of the recreated node class.
+
+    Used for nodes defined in ``__main__`` (e.g. Jupyter notebook cells) where
+    the class cannot be imported in a new session.
+    """
+    try:
+        from core.node import as_function_node, as_inp_dataclass_node, Node as _Node
+        from core.groups import group_node
+
+        ns: dict = {
+            "as_function_node": as_function_node,
+            "as_inp_dataclass_node": as_inp_dataclass_node,
+            "group_node": group_node,
+            "Node": _Node,
+        }
+        exec(source, ns)  # noqa: S102
+        cls = ns.get(qualname)
+        if cls is not None:
+            return cls()
+    except Exception:
+        pass
+    return None
+
+
 def recreate_node(
     module: str, qualname: str, version: str, init_args: dict[str, Any]
 ) -> Node:
@@ -211,19 +236,28 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     # Use _module_path if available (more accurate than get_type for decorated nodes)
     if hasattr(node, "_module_path"):
         module_path = node._module_path
-        # Extract qualname from module_path (e.g., "pyiron_nodes.atomsitic.bulk.Bulk" -> "Bulk")
         module, qualname = module_path.rsplit(".", 1)
     else:
         module, qualname, _ = get_type(node)
-    
-    # Get version from get_type (it handles the version check properly)
+
     _, _, version = get_type(node)
-    
+
+    inputs_jg = node_inputs_to_jsongroup(node)
+
     connected_inputs = [input.label for input in node.inputs if input.connected]
+    # Also include ports whose value was resolved to a hash reference via graph-edge
+    # tracing (port.connected=False after pull(), but the graph has the edge).
+    # A hash reference has the form "<64-char-hex>@<port>".
+    for k, v in inputs_jg.data.items():
+        if isinstance(v, str) and k not in connected_inputs:
+            parts = v.rsplit("@", 1)
+            if len(parts) == 2 and len(parts[0]) >= 40:
+                connected_inputs.append(k)
+
     json_group = JSONGroup({})
     json_group.update(
         {
-            "inputs": node_inputs_to_jsongroup(node).data,
+            "inputs": inputs_jg.data,
             "outputs": [o for o, _ in node.outputs.items()],
             "node": {
                 "qualname": qualname,
@@ -299,11 +333,25 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         # Return the raw value if the port is not connected.
         if not value.connected:
             raw = value._value
-            # Node reference injected by GroupNode._forward_inputs(): hash it.
+            # Direct Node reference: hash it.
             if isinstance(raw, Node):
                 return get_hash(raw) + "@self"
-            # Non-serializable marker (e.g. OutputEngine._do_not_serialize=True):
-            # use a stable string so JSONGroup can store it without pickling.
+            # For all pre-resolved inputs, check the node's internal graph edges
+            # first.  pull() resolves values but leaves port.connected=False on
+            # copies, so we trace the graph to recover the source reference.
+            # This covers both _do_not_serialize ports (engine) and regular node
+            # inputs (opt_parameters) that were wired before the copy was made.
+            graph = getattr(node, "_graph", None)
+            if graph is not None:
+                node_label = getattr(node, "label", None)
+                port_label = getattr(value, "label", None)
+                if node_label and port_label:
+                    for edge in getattr(graph, "edges", []):
+                        if edge.target == node_label and edge.targetHandle == port_label:
+                            src = graph.nodes.get(edge.source)
+                            if src is not None:
+                                return get_hash(src) + "@" + edge.sourceHandle
+            # No matching graph edge: fall back.
             if getattr(raw, "_do_not_serialize", False):
                 return _stable_id_for_unserializable(raw)
             return value.value
@@ -412,14 +460,26 @@ def store_node_in_database(
     
     if store_input_nodes_recursively:
         connected_nodes = []
+        _graph = getattr(node, "_graph", None)
+        _node_label = getattr(node, "label", None)
         for input in node.inputs.ports.values():
             if not input.connected:
+                # For unconnected ports, check the internal graph edges.  After
+                # pull() values are pre-resolved but port.connected stays False on
+                # copies.  The graph edges record the original source for all such
+                # ports (engine, opt_parameters, …).
+                if _graph is not None:
+                    for edge in getattr(_graph, "edges", []):
+                        if edge.target == _node_label and edge.targetHandle == input.label:
+                            src = _graph.nodes.get(edge.source)
+                            if src is not None and isinstance(src, Node) and src not in connected_nodes:
+                                connected_nodes.append(src)
                 continue
-            
+
             # Check if this is a "self" connection (node-typed input)
-            is_node_typed = (input.type == "Node" or 
+            is_node_typed = (input.type == "Node" or
                            (isinstance(input.type, type) and issubclass(input.type, Node)))
-            
+
             if is_node_typed:
                 # For node-typed inputs, get the actual node from input._value
                 if hasattr(input._value, 'label') and isinstance(input._value, Node):
@@ -463,6 +523,10 @@ def store_node_in_database(
     definition = None
     if isinstance(node, GroupNode):
         definition = json.dumps(node.__getstate__(), default=str)
+    elif getattr(node, "_source", None) and node_dict["node"]["module"] == "__main__":
+        # Node defined in a notebook cell: source code is the only way to
+        # reconstruct it in a later session.
+        definition = json.dumps({"source": node._source, "qualname": node_dict["node"]["qualname"]})
 
     node_data = InstanceDatabase.NodeData(
         hash=node_hash,
@@ -542,14 +606,30 @@ def restore_node_from_database(
     if verbose:
         print(f"  [DB] Restoring: {db_result.qualname} (hash: {node_hash[:16]}...)")
 
-    node = recreate_node(
-        module=db_result.module,
-        qualname=db_result.qualname,
-        version=db_result.version,
-        init_args={
-            "label": db_result.qualname
-        },  # TODO: make sure that this is unique (use graph tool to generate a unique label)
-    )
+    node = None
+    if getattr(db_result, "definition", None):
+        try:
+            defn = json.loads(db_result.definition)
+            if "source" in defn and db_result.module == "__main__":
+                # FunctionNodeClass defined in a notebook: reconstruct from source.
+                node = _recreate_node_from_source(defn["source"], db_result.qualname)
+            elif "subgraph" in defn:
+                # GroupNode: bypass WorkflowGroupFactory.__call__ (which rejects
+                # the 'label' kwarg) and reconstruct directly from stored state.
+                node = object.__new__(GroupNode)
+                # node.__setstate__(defn) is called below in the isinstance block.
+        except Exception:
+            pass
+
+    if node is None:
+        node = recreate_node(
+            module=db_result.module,
+            qualname=db_result.qualname,
+            version=db_result.version,
+            init_args={
+                "label": db_result.qualname
+            },
+        )
 
     # Restore full GroupNode structure (subgraph, ports, boundaries) from
     # the JSON definition stored at write time via GroupNode.__getstate__().

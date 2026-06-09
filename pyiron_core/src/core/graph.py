@@ -1769,20 +1769,10 @@ class Graph:
         # Only import when actually needed
         import pyiron_database
 
-        # Check if this node wants storage
-        has_store_port = "store" in node.inputs.ports
-        store_value = (
-            getattr(node.inputs.store, "value", False) if has_store_port else False
-        )
-        wants_storage = has_store_port and store_value
-
         log("info", f"Node: {node.label}")
         log("info", f"  Has 'store' input: {has_store_port}")
         log("info", f"  Store value: {store_value}")
         log("info", f"  Wants storage: {wants_storage}")
-
-        if not wants_storage:
-            return False
 
         # Get store path - priority order:
         # 1. Database's storage_path (if db has it)
@@ -2383,7 +2373,7 @@ class Graph:
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
         self.force_module_reload = state.get("force_module_reload")
-        # Database connection not stored in pickle; must be set explicitly after unpickling
+        # _db is not persisted; must be set explicitly after unpickling
         self._db = None
         self.nodes = NodesDict()
         self.edges = EdgeCollection()

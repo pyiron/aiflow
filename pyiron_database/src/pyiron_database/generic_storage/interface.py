@@ -49,10 +49,11 @@ class StorageGroup(MutableMapping[str, Any], abc.ABC):
                 args = group["args"]
                 obj = func(*args)
                 state = group["state"]
-                if hasattr(obj, "__setstate__"):
-                    obj.__setstate__(state)
-                else:
-                    obj.__dict__.update(**state)
+                if state is not None:
+                    if hasattr(obj, "__setstate__"):
+                        obj.__setstate__(state)
+                    else:
+                        obj.__dict__.update(**state)
                 if group["listitems"] is not None:
                     raise RuntimeError("listitems")
                 if group["dictitems"] is not None:

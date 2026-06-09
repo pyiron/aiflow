@@ -84,6 +84,12 @@ class PyironFlowWidget:
         else:
             raise ValueError("wf must be a Workflow or Graph object")
 
+        # Sync _db onto the graph.  Graph.copy() only preserves _db when the
+        # source graph already had it; a plain user-created Workflow has _db=None
+        # even when the caller passes db= here.  Always inject it explicitly.
+        if hasattr(self, "graph"):
+            self.graph._db = db
+
         # ----------------------------------------------------------------
         # ipywidgets.Output fallback panel
         # ----------------------------------------------------------------
