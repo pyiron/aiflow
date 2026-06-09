@@ -555,6 +555,7 @@ class WorkflowGroupFactory:
 
         wg._factory_name = self.group_name
         wg._factory_module = self._fn.__module__
+        wg._module_path = f"{self._fn.__module__}.{self.group_name}"
         try:
             _src = _inspect.getsource(self._fn)
             wg._factory_source = _src

@@ -388,7 +388,7 @@ class Node:
         new_node.parent = self.parent
         new_node._graph = self._graph
         new_node.expanded = getattr(self, "expanded", False)
-        for attr in ("func", "state"):
+        for attr in ("func", "state", "_module_path"):
             if hasattr(self, attr):
                 setattr(new_node, attr, getattr(self, attr))
 
@@ -414,8 +414,11 @@ class Node:
             )
             new_node.outputs[name].ready = False
 
-        new_node._graph = self._graph.copy()
-        new_node._graph.nodes[self.label] = new_node
+        if self._graph is not None:
+            new_node._graph = self._graph.copy()
+            new_node._graph.nodes[self.label] = new_node
+        else:
+            new_node._graph = None
         return new_node
 
     def __getstate__(self) -> dict:
