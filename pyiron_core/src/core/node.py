@@ -445,6 +445,8 @@ class Node:
         self.label = state.get("label", "")
         self.parent = None
         self.expanded = state.get("expanded", False)
+        if "type" in state:
+            self._module_path = state["type"]
         # Guard: inputs may not exist if __init__ was bypassed via __new__
         if not hasattr(self, "inputs"):
             self.inputs = PortCollection(self)
@@ -1500,6 +1502,44 @@ def _reconstruct_function_node(
     return node
 
 
+def _reconstruct_original_dataclass_instance(module_path: str, field_values: dict):
+    """Reconstruct an instance of the original dataclass after as_inp_dataclass_node decoration.
+
+    The decorator replaces the module-level name with DataclassInputNode, so
+    the original dataclass class is no longer directly importable.  We retrieve
+    it via DataclassInputNode._original_dataclass.
+    """
+    import importlib
+
+    module_name, _, class_name = module_path.rpartition(".")
+    module = importlib.import_module(module_name)
+    node_cls = getattr(module, class_name)  # the DataclassInputNode class
+    original_cls = node_cls._original_dataclass
+    return original_cls(**field_values)
+
+
+def _reconstruct_dataclass_node(
+    module_path: str,
+    label: str | None,
+    kwargs: dict,
+) -> "Node":
+    """Reconstruct an :func:`as_inp_dataclass_node`-produced node during unpickling."""
+    node = get_node_from_path(module_path)
+    if node is None:
+        raise ImportError(f"Cannot reconstruct dataclass node from path: {module_path!r}")
+    if label is not None:
+        node.label = label
+    for key, val in kwargs.items():
+        if key in node.inputs:
+            port = node.inputs[key]
+            if isinstance(val, (Port, Node)):
+                port._value = val
+                port.ready = True
+            else:
+                port.value = val
+    return node
+
+
 # ---------------------------------------------------------------------------
 # as_function_node
 # ---------------------------------------------------------------------------
@@ -1660,6 +1700,20 @@ def as_inp_dataclass_node(cls):
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
 
+    # The decorator replaces the module-level name with DataclassInputNode, so
+    # instances of the original dataclass can no longer be pickled via the
+    # default mechanism (identity check fails).  Give the original class a
+    # __reduce__ that routes through the decorated class.
+    _original_module_path = f"{cls.__module__}.{cls.__name__}"
+
+    def _original_cls_reduce(self):
+        return (
+            _reconstruct_original_dataclass_instance,
+            (_original_module_path, {f.name: getattr(self, f.name) for f in fields(cls)}),
+        )
+
+    cls.__reduce__ = _original_cls_reduce
+
     class DataclassInputNode(Node):
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             # Reserved port names that conflict with Node/Workflow internals
@@ -1732,6 +1786,23 @@ def as_inp_dataclass_node(cls):
                 for f in fields(cls)
             }
             return cls(**inputs)
+
+        def __reduce__(self):
+            field_names = {f.name for f in fields(cls)}
+            kwargs: dict = {}
+            for name in field_names:
+                port = self.inputs.ports.get(name)
+                if port is None:
+                    continue
+                val = port._value
+                if val is NotData or isinstance(val, (Node, Port)):
+                    continue
+                if val != port.default:
+                    kwargs[name] = val
+            return (
+                _reconstruct_dataclass_node,
+                (f"{cls.__module__}.{cls.__name__}", self.label, kwargs),
+            )
 
     DataclassInputNode.__name__ = cls.__name__
     DataclassInputNode.__doc__ = cls.__doc__
