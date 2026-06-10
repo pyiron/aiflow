@@ -256,17 +256,27 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
     from core.node import FunctionNode, Port
     from core.node import Node as _Node
 
-    # Parse the full workflow source once and build a map:
+    # Parse the full workflow source once and build maps:
     # function_name -> inferred output labels
+    # function_name -> raw source text (including decorators)
     _label_cache: dict[str, list[str]] = {}
+    _source_cache: dict[str, str] = {}
     if workflow_source:
         try:
+            _src_lines = workflow_source.splitlines()
             tree = ast.parse(workflow_source)
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     labels = _infer_labels_from_funcdef(node)
                     if labels:
                         _label_cache[node.name] = labels
+                    # Extract the full source text including any decorators.
+                    start = node.lineno - 1  # 0-indexed
+                    if node.decorator_list:
+                        start = node.decorator_list[0].lineno - 1
+                    end = node.end_lineno   # 1-indexed, inclusive
+                    raw = "\n".join(_src_lines[start:end])
+                    _source_cache[node.name] = textwrap.dedent(raw)
         except SyntaxError:
             pass
 
@@ -300,11 +310,15 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                 final_output = inferred
 
             # Capture source at decoration time (linecache still has it).
+            # For exec'd code inspect.getsource always fails; fall back to
+            # the source text extracted from the workflow source string above.
             _captured_source: str | None = None
             try:
                 _captured_source = textwrap.dedent(inspect.getsource(func))
             except (OSError, TypeError):
                 pass
+            if _captured_source is None:
+                _captured_source = _source_cache.get(func.__name__)
 
             # Build FunctionNode subclass
             class ExecFunctionNodeClass(FunctionNode):
@@ -320,14 +334,12 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                         name=label or func.__name__,
                     )
                     self._source = _captured_source
-                    self._module_path = (
-                        f"{func.__module__}.{func.__name__}"
-                        if (
-                            func.__module__
-                            and func.__module__ not in ("__builtin__", "__main__")
-                        )
-                        else func.__name__
-                    )
+                    # Always produce a dotted path so node_to_jsongroup can
+                    # split on "." and mark the node as __main__ for source
+                    # storage.  exec()'d functions have __module__=None;
+                    # notebook-defined functions have __module__="__main__".
+                    _mod = func.__module__ or "__main__"
+                    self._module_path = f"{_mod}.{func.__name__}"
 
                     param_names = list(inspect.signature(func).parameters.keys())
                     for arg_val, param_name in zip(pos_args, param_names):

@@ -217,7 +217,11 @@ def _recreate_node_from_source(source: str, qualname: str) -> Node | None:
             "group_node": group_node,
             "Node": _Node,
         }
-        exec(source, ns)  # noqa: S102
+        # PEP 563: make all annotations lazy strings so that references to
+        # types not present in the exec namespace (e.g. "pd.DataFrame",
+        # "Atoms") do not raise NameError at function-definition time.
+        src = "from __future__ import annotations\n" + source
+        exec(compile(src, "<node_source>", "exec"), ns)  # noqa: S102
         cls = ns.get(qualname)
         if cls is not None:
             return cls()
@@ -236,7 +240,13 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     # Use _module_path if available (more accurate than get_type for decorated nodes)
     if hasattr(node, "_module_path"):
         module_path = node._module_path
-        module, qualname = module_path.rsplit(".", 1)
+        if "." in module_path:
+            module, qualname = module_path.rsplit(".", 1)
+        else:
+            # _module_path without a dot means module was unknown at decoration
+            # time (e.g. __main__ stripped). Treat as __main__ so the definition
+            # field is written and restore can find the source.
+            module, qualname = "__main__", module_path
     else:
         module, qualname, _ = get_type(node)
 

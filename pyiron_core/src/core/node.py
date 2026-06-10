@@ -846,6 +846,12 @@ class GroupNode(Node):
         self._reset_injected_flags()
         self._forward_inputs()
         self._unmark_boundary_connected()
+        # Propagate _db from the outer graph so inner nodes with store=True
+        # can persist their results.  Done here (at execution time) so that
+        # _db set after graph construction (e.g. by flow_widget) is picked up.
+        outer_db = getattr(self._graph, "_db", None)
+        if outer_db is not None:
+            self.subgraph._db = outer_db
         self.subgraph.run()
         self._collect_subgraph_outputs()
 

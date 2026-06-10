@@ -826,6 +826,7 @@ class PyironFlowWidget:
             )
             new_graph.label = self.graph.label
             self.graph = new_graph
+            self.graph._db = self.db
             if self.main_widget is not None:
                 self.main_widget.graph = new_graph
                 self.main_widget._broadcast_app_state()

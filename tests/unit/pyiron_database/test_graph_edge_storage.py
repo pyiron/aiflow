@@ -319,3 +319,51 @@ def test_round_trip_hash_reference_in_inputs_column(tmp_path):
     assert "x" in db_data.connected_inputs, (
         f"'x' must be in connected_inputs, got {db_data.connected_inputs}"
     )
+
+
+# ---------------------------------------------------------------------------
+# 5. _recreate_node_from_source — lazy annotation support
+# ---------------------------------------------------------------------------
+
+
+def test_recreate_node_from_source_with_unannotated_types():
+    """_recreate_node_from_source must succeed even when type annotations
+    reference names not in the exec namespace (e.g. pd.DataFrame, np.ndarray).
+
+    The fix: the source is compiled with 'from __future__ import annotations'
+    prepended so that all annotations are lazy strings and never evaluated at
+    function-definition time.
+    """
+    from pyiron_database.instance_database.node import _recreate_node_from_source
+
+    source = (
+        "@as_function_node('result')\n"
+        "def MyNode(x: SomeUnknownType, y: another.nested.Type = None) -> AnotherUnknown:\n"
+        "    return x\n"
+    )
+    node = _recreate_node_from_source(source, "MyNode")
+    assert node is not None, (
+        "_recreate_node_from_source returned None — annotation evaluation "
+        "likely raised NameError despite the __future__ fix"
+    )
+    assert "x" in node.inputs.ports, "Reconstructed node must have 'x' input port"
+    assert "result" in node.outputs.ports, "Reconstructed node must have 'result' output port"
+
+
+def test_recreate_node_from_source_with_pandas_annotation():
+    """Simulates the RelaxStructuresDataFrame scenario: a node with a
+    'df: pd.DataFrame' annotation that previously caused silent failure."""
+    from pyiron_database.instance_database.node import _recreate_node_from_source
+
+    source = (
+        "@as_function_node('df')\n"
+        "def RelaxStructuresDataFrame(df: pd.DataFrame, store: bool = True) -> pd.DataFrame:\n"
+        "    return df\n"
+    )
+    node = _recreate_node_from_source(source, "RelaxStructuresDataFrame")
+    assert node is not None, (
+        "Failed to recreate node with pd.DataFrame annotation — "
+        "ensure 'from __future__ import annotations' is prepended before exec"
+    )
+    assert "df" in node.inputs.ports
+    assert "df" in node.outputs.ports
