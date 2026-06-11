@@ -399,3 +399,169 @@ def test_recreate_node_from_source_missing_qualname_returns_error_reason():
     assert err is not None
     assert "WrongName" in err, f"Error should mention the missing name, got: {err}"
     assert "ActualName" in err, f"Error should list available names, got: {err}"
+
+
+# ---------------------------------------------------------------------------
+# 6. Hash consistency — exec()'d vs notebook-defined classes
+# ---------------------------------------------------------------------------
+
+
+def test_exec_group_node_module_normalized_to_main():
+    """GroupNode subclasses created via exec() have __class__.__module__=None.
+    The stored module must be '__main__', not None, so hashes are identical
+    regardless of whether the workflow was constructed in a notebook or loaded
+    from a .py file."""
+    from core.node import GroupNode
+    from core.graph import Graph
+
+    # Simulate an exec()'d GroupNode class by patching __module__ to None.
+    class FakeExecGroupNode(GroupNode):
+        pass
+    FakeExecGroupNode.__module__ = None  # mimic exec()'d behaviour
+
+    subgraph = Graph()
+    node = FakeExecGroupNode.__new__(FakeExecGroupNode)
+    GroupNode.__init__(node, label="fake", subgraph=subgraph)
+
+    assert node._module_path.startswith("__main__."), (
+        f"_module_path should start with '__main__.' for exec()'d GroupNode, "
+        f"got {node._module_path!r}"
+    )
+
+
+def test_node_to_jsongroup_normalizes_none_module():
+    """node_to_jsongroup must store module='__main__' (not None) for a node
+    whose class was defined in an exec()'d namespace."""
+    from pyiron_database.instance_database.node import node_to_jsongroup
+    from fixtures.nodes import Add
+
+    # Monkey-patch a plain node so its _module_path has 'None' as the module
+    # component — the situation that arises for exec()'d GroupNodes.
+    node = Add(x=1.0, y=2.0)
+    node._module_path = "None.Add"  # simulate pre-fix behaviour
+
+    jg = node_to_jsongroup(node)
+    stored_module = jg.data["node"]["module"]
+    assert stored_module == "__main__", (
+        f"Expected module='__main__' after normalization, got {stored_module!r}"
+    )
+
+
+def test_hash_identical_for_none_and_main_module():
+    """A node with _module_path='None.X' and one with _module_path='__main__.X'
+    must produce the same hash after normalization in node_to_jsongroup."""
+    from pyiron_database.instance_database.node import node_to_jsongroup, get_hash
+    from fixtures.nodes import Add
+
+    node_main = Add(x=1.0, y=2.0)
+    node_main._module_path = "__main__.Add"
+
+    node_none = Add(x=1.0, y=2.0)
+    node_none._module_path = "None.Add"
+
+    hash_main = get_hash(node_to_jsongroup(node_main))
+    hash_none = get_hash(node_to_jsongroup(node_none))
+
+    assert hash_main == hash_none, (
+        f"Hashes differ: __main__.Add → {hash_main[:16]}..., "
+        f"None.Add → {hash_none[:16]}..."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 7. GroupNode boundary forwarding — _source_hash propagation
+# ---------------------------------------------------------------------------
+
+
+def _make_group_workflow():
+    """Return (wf,) with a GroupNode wrapping an Add; outer src connected to inner adder.x."""
+    from core import Workflow, group_node
+    from fixtures.nodes import Add
+
+    @group_node("result")
+    def double_sum(x, y):
+        from core import Workflow
+        inner = Workflow("double_sum")
+        inner.adder = Add(x=x, y=y)
+        return inner.adder
+
+    wf = Workflow("gn_test")
+    wf.src = Add(x=3.0, y=4.0)
+    wf.gn = double_sum(x=wf.src, y=1.0)
+    wf.run()
+    return wf
+
+
+def test_source_hash_propagated_through_group_boundary():
+    """_sync_exposed_inputs must set child_port._source_hash when the group
+    input port is connected to an outer node.  resolve_connections then uses
+    that hash instead of falling back to <unserializable:…>."""
+    wf = _make_group_workflow()
+
+    inner_adder = wf.gn.subgraph.nodes.get("adder")
+    assert inner_adder is not None, "Internal 'adder' node not found in subgraph"
+
+    x_port = inner_adder.inputs.ports.get("x")
+    assert x_port is not None, "Internal adder has no 'x' input port"
+
+    src_hash = getattr(x_port, "_source_hash", None)
+    outer_hash = get_hash(wf.src)
+    assert src_hash is not None, (
+        "_source_hash not set on inner port — GroupNode boundary forwarding did not propagate it"
+    )
+    assert src_hash == f"{outer_hash}@result", (
+        f"Expected _source_hash='{outer_hash[:8]}...@result', got {src_hash!r}"
+    )
+
+
+def test_source_node_propagated_through_group_boundary():
+    """_sync_exposed_inputs must also set child_port._source_node so that
+    store_node_in_database can recursively store the outer source node."""
+    wf = _make_group_workflow()
+
+    inner_adder = wf.gn.subgraph.nodes.get("adder")
+    x_port = inner_adder.inputs.ports.get("x")
+
+    src_node = getattr(x_port, "_source_node", None)
+    assert src_node is wf.src, (
+        f"_source_node should be wf.src, got {src_node!r}"
+    )
+
+
+def test_group_boundary_source_stored_recursively(tmp_path):
+    """When store_input_nodes_recursively=True for an inner GroupNode node,
+    the outer source node referenced via _source_node must be stored too."""
+    wf = _make_group_workflow()
+
+    db = MockDB(storage_path=tmp_path)
+    inner_adder = wf.gn.subgraph.nodes.get("adder")
+
+    store_node_in_database(db, inner_adder, store_input_nodes_recursively=True)
+
+    outer_hash = get_hash(wf.src)
+    assert db.read(outer_hash) is not None, (
+        "Outer source node (wf.src) should be stored recursively via _source_node"
+    )
+
+
+def test_resolve_connections_uses_source_hash_over_unserializable():
+    """When a port's _source_hash is set, resolve_connections returns it instead
+    of falling back to <unserializable:…>, even for _do_not_serialize values."""
+    from pyiron_database.instance_database.node import node_inputs_to_jsongroup
+    from fixtures.nodes import Add
+
+    class _FakeEngine:
+        _do_not_serialize = True
+        __module__ = "fake_module"
+        __qualname__ = "FakeEngine"
+
+    node = Add(x=1.0, y=2.0)
+    port = node.inputs.ports["x"]
+    port._value = _FakeEngine()
+    port.ready = True
+    port._source_hash = "deadbeef1234@out"
+
+    inputs_jg = node_inputs_to_jsongroup(node)
+    assert inputs_jg.data.get("x") == "deadbeef1234@out", (
+        f"Expected _source_hash to be returned for the port, got {inputs_jg.data.get('x')!r}"
+    )

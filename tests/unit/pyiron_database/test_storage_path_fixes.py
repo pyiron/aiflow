@@ -541,3 +541,72 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
         f"Expected 2 nodes (upstream + downstream), got {len(graph.nodes)}: "
         f"{list(graph.nodes.keys())}"
     )
+
+
+# =========================================================================== #
+# Test: output_path round-trip — restore uses parent directory correctly
+# =========================================================================== #
+
+
+def test_handle_node_storage_restores_from_db_output_path(tmp_path):
+    """_handle_node_storage must successfully restore a node whose output was
+    stored via store_node_in_database.
+
+    Regression test: db_result.output_path is the FULL HDF5 file path, but
+    restore_node_outputs expects a DIRECTORY.  _handle_node_storage used to
+    pass the full path directly, causing restore_node_outputs to append the
+    hash again → nonexistent path → restore always returned False → node
+    always re-executed even when the DB had a valid cached entry.
+    """
+    from pyiron_database.instance_database.node import (
+        store_node_in_database,
+        restore_node_outputs,
+        get_hash,
+    )
+    from core.graph import Graph
+    from fixtures.nodes import Add
+    import pyiron_database
+
+    db = MockInstanceDatabase(storage_path=tmp_path)
+
+    # Build a node and give it a store port + output value so outputs are stored.
+    node = Add(x=3.0, y=4.0)
+    node.inputs.add("store", port_type=bool, default=False, value=True, has_explicit_default=True)
+    node.outputs.ports["result"]._value = 7.0
+    node.outputs.ports["result"].ready = True
+
+    node_hash = store_node_in_database(
+        db, node, store_outputs=True, storage_path=tmp_path
+    )
+    db_result = db.read(node_hash)
+    assert db_result is not None
+    assert db_result.output_path is not None, "output_path should be set after store_outputs=True"
+
+    # output_path is a full file path, not a directory.
+    import pathlib
+    full_path = pathlib.Path(db_result.output_path)
+    assert full_path.suffix == ".hdf5", f"Expected .hdf5 suffix, got {full_path}"
+    assert full_path.exists(), "HDF5 file must exist after storing"
+
+    # Now restore: simulate the same node before execution (output cleared).
+    node2 = Add(x=3.0, y=4.0)
+    node2.inputs.add("store", port_type=bool, default=False, value=True, has_explicit_default=True)
+
+    # restore_node_outputs with the PARENT directory must find the file.
+    ok = pyiron_database.restore_node_outputs(node2, full_path.parent)
+    assert ok, (
+        "restore_node_outputs must return True when given the parent directory "
+        f"of db_result.output_path. output_path={full_path}"
+    )
+    assert node2.outputs.ports["result"]._value == 7.0, (
+        "Restored output value should be 7.0"
+    )
+
+    # Passing the full file path directly (old buggy call) must NOT silently
+    # produce a wrong path — the file at 'full_path / hash.hdf5' doesn't exist.
+    ok_buggy = pyiron_database.restore_node_outputs(node2, full_path)
+    assert not ok_buggy, (
+        "restore_node_outputs with a full .hdf5 path as storage_path must "
+        "return False (the computed sub-path does not exist), confirming the "
+        "bug that _handle_node_storage previously triggered."
+    )

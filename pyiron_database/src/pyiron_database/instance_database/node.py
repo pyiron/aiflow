@@ -78,6 +78,7 @@ def store_node_outputs(
     node: Node,
     storage_path: str | pathlib.Path = DATA_STORAGE,
     verbose: bool = False,
+    node_hash: str | None = None,
 ) -> str:
     """
     Store a node's outputs into an HDF5 file.
@@ -93,7 +94,8 @@ def store_node_outputs(
     Raises:
         ValueError: If any output of the node is NOT_DATA.
     """
-    node_hash = get_hash(node)
+    if node_hash is None:
+        node_hash = get_hash(node)
     if isinstance(storage_path, str):
         storage_path = pathlib.Path(storage_path)
 
@@ -262,6 +264,13 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     else:
         module, qualname, _ = get_type(node)
 
+    # exec()'d classes (loaded from a .py workflow) have __module__=None, which
+    # f-string formatting turns into the string "None".  Normalise both cases
+    # to '__main__' so hashes are identical regardless of how the workflow was
+    # loaded.
+    if not module or module == "None":
+        module = "__main__"
+
     _, _, version = get_type(node)
 
     inputs_jg = node_inputs_to_jsongroup(node)
@@ -358,6 +367,13 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             # Direct Node reference: hash it.
             if isinstance(raw, Node):
                 return get_hash(raw) + "@self"
+            # Check for a pre-computed source hash attached by GroupNode._sync_exposed_inputs.
+            # This covers inputs forwarded through a GroupNode boundary (e.g. engine forwarded
+            # from grace_engine → mu_mg.engine → inner.relaxed.engine) where no graph edge
+            # exists inside the subgraph to trace back to the outer source node.
+            _src_hash = getattr(value, "_source_hash", None)
+            if _src_hash:
+                return _src_hash
             # For all pre-resolved inputs, check the node's internal graph edges
             # first.  pull() resolves values but leaves port.connected=False on
             # copies, so we trace the graph to recover the source reference.
@@ -456,6 +472,7 @@ def store_node_in_database(
     store_input_nodes_recursively: bool = False,
     storage_path: str | pathlib.Path = None,
     verbose: bool = False,
+    node_hash: str | None = None,
 ) -> str:
     """
     Store a node in a database.
@@ -486,6 +503,14 @@ def store_node_in_database(
         _node_label = getattr(node, "label", None)
         for input in node.inputs.ports.values():
             if not input.connected:
+                # For ports forwarded through a GroupNode boundary, _source_node
+                # holds the outer source node (e.g. grace_engine).  Store it
+                # recursively just like any other connected input.
+                _src_node = getattr(input, "_source_node", None)
+                if _src_node is not None and isinstance(_src_node, Node) and _src_node not in connected_nodes:
+                    connected_nodes.append(_src_node)
+                if getattr(input, "_source_hash", None):
+                    continue
                 # For unconnected ports, check the internal graph edges.  After
                 # pull() values are pre-resolved but port.connected stays False on
                 # copies.  The graph edges record the original source for all such
@@ -539,13 +564,19 @@ def store_node_in_database(
             )
 
     node_jsongroup = node_to_jsongroup(node)
-    node_hash = get_hash(node_jsongroup)
+    # Use caller-supplied hash when provided (e.g. the pre-execution hash captured
+    # before a node mutated its input nodes during execution).  This ensures the
+    # DB key matches the hash computed on the next run's lookup.
+    if node_hash is None:
+        node_hash = get_hash(node_jsongroup)
     node_dict = node_jsongroup.data
     output_path = None
     if store_outputs:
         if "store" in node.inputs.keys():
             if node.inputs.store.value:
-                output_path = store_node_outputs(node, storage_path=storage_path, verbose=verbose)
+                output_path = store_node_outputs(
+                    node, storage_path=storage_path, verbose=verbose, node_hash=node_hash
+                )
     if hasattr(node, "_hash_parent"):
         node_dict["node"]["master_hash"] = node._hash_parent
     else:

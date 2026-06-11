@@ -555,7 +555,10 @@ class WorkflowGroupFactory:
 
         wg._factory_name = self.group_name
         wg._factory_module = self._fn.__module__
-        wg._module_path = f"{self._fn.__module__}.{self.group_name}"
+        # exec()'d factory functions have __module__=None; normalise so that
+        # the stored _module_path is consistent with notebook-defined groups.
+        _fn_module = self._fn.__module__ or "__main__"
+        wg._module_path = f"{_fn_module}.{self.group_name}"
         try:
             _src = _inspect.getsource(self._fn)
             wg._factory_source = _src

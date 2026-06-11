@@ -690,9 +690,11 @@ class GroupNode(Node):
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
 
-        self._module_path = (
-            f"{self.__class__.__module__}.{self.__class__.__name__}"
-        )
+        # exec()'d classes have __module__=None; treat them as __main__ so that
+        # the stored module path is consistent with notebook-defined classes
+        # and produces the same hash regardless of how the workflow was loaded.
+        _cls_module = self.__class__.__module__ or "__main__"
+        self._module_path = f"{_cls_module}.{self.__class__.__name__}"
 
         for node in subgraph.nodes.values():
             node.parent = label

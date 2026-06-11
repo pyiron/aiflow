@@ -812,6 +812,27 @@ class Graph:
             if group_port.ready or group_port._has_explicit_default:
                 child_port._value = group_port._value
                 child_port.ready = group_port.ready
+                # Propagate the source hash so resolve_connections can produce a
+                # proper hash reference (e.g. "d45e6617...@out") even for ports
+                # whose value was forwarded through the GroupNode boundary rather
+                # than wired via a direct graph edge.
+                _src_hash = None
+                _src_node = None
+                if group_port.connected and hasattr(group_port, "connections") and group_port.connections:
+                    try:
+                        import pyiron_database as _pyd
+                        conn = group_port.connections[0]
+                        _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
+                        _src_node = conn.owner
+                    except Exception:
+                        pass
+                elif getattr(group_port, "_source_hash", None):
+                    _src_hash = group_port._source_hash
+                    _src_node = getattr(group_port, "_source_node", None)
+                if _src_hash:
+                    child_port._source_hash = _src_hash
+                if _src_node is not None:
+                    child_port._source_node = _src_node
 
     @staticmethod
     def _sync_exposed_outputs(group_node: "GroupNode") -> None:
@@ -1719,6 +1740,7 @@ class Graph:
         before_execution: bool = True,
         verbose: bool = False,
         logger=None,
+        precomputed_hash: str | None = None,
     ) -> bool:
         """
         Handle hash-based storage for a node (both file and database).
@@ -1814,9 +1836,13 @@ class Graph:
                     if db_result is not None:
                         log("info", f"DB restore returned: True")
                         if db_result.output_path is not None:
-                            # Restore from file stored in database record
+                            # db_result.output_path is the full HDF5 file path;
+                            # restore_node_outputs expects the parent directory and
+                            # recomputes the filename from the node hash itself.
+                            import pathlib as _pl
+                            _output_dir = _pl.Path(db_result.output_path).parent
                             restored = pyiron_database.restore_node_outputs(
-                                node, db_result.output_path, verbose=verbose
+                                node, _output_dir, verbose=verbose
                             )
                             if restored:
                                 log(
@@ -1878,6 +1904,7 @@ class Graph:
                         store_outputs=True,
                         store_input_nodes_recursively=True,
                         storage_path=store_path,
+                        node_hash=precomputed_hash,
                     )
                     log(
                         "info",
@@ -1948,6 +1975,21 @@ class Graph:
             # Sync exposed inputs for GroupNodes before execution.
             if isinstance(node, GroupNode):
                 self._sync_exposed_inputs(node)
+
+            # Capture pre-execution hash for stable DB keys.  Some nodes (e.g.
+            # RelaxStructuresDataFrame) accept mutable Node inputs and mutate them
+            # during execution.  Without pinning, the post-execution hash (used
+            # for storage) differs from the pre-execution hash (used for lookup on
+            # the next run), causing a perpetual cache miss.
+            _pre_exec_hash = None
+            if "store" in node.inputs and getattr(
+                node.inputs.ports.get("store"), "value", False
+            ):
+                try:
+                    import pyiron_database as _pyd
+                    _pre_exec_hash = _pyd.get_hash(node)
+                except Exception:
+                    pass
 
             # ==================== ATTEMPT RESTORE FROM STORAGE ====================
             restored_from_storage = self._handle_node_storage(
@@ -2086,7 +2128,8 @@ class Graph:
 
             # ==================== STORE OUTPUTS AFTER EXECUTION ====================
             self._handle_node_storage(
-                node, db=self._db, before_execution=False, logger=logger
+                node, db=self._db, before_execution=False, logger=logger,
+                precomputed_hash=_pre_exec_hash,
             )
 
             # # DEBUG — inspect all output port values after execution.

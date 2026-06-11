@@ -10,6 +10,12 @@ def get_type(cls: Any) -> tuple[str, str, str]:
     else:
         module = cls.__class__.__module__
         qualname = cls.__class__.__qualname__
+
+    # exec()'d classes have __module__=None; normalise to '__main__' so
+    # callers don't crash on None.split(".") and get a consistent value.
+    if not module:
+        return "__main__", qualname, "not_defined"
+
     from importlib import import_module
 
     base_module = import_module(module.split(".")[0])

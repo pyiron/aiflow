@@ -276,7 +276,22 @@ class Port:
                 my_type = self.type.replace(self.NODE_CLASS_NAME_POSTFIX, "")
                 Cls = locate(my_type)
                 return Cls().dataclass(**v["__getstate__"])
-            return eval(self.type)(v)  # noqa: S307
+            # Try pydoc.locate first (handles fully-qualified names like
+            # "pandas.DataFrame").  Then fall back to eval for builtins
+            # ("int", "float", "str").  If both fail the type string is an
+            # import alias ("pd.DataFrame") or is otherwise unresolvable; in
+            # that case v is already the correct object (deserialized from
+            # pickle) so return it directly rather than crashing.
+            resolved = locate(self.type)
+            if resolved is not None:
+                try:
+                    return resolved(v)
+                except Exception:
+                    return v
+            try:
+                return eval(self.type)(v)  # noqa: S307
+            except Exception:
+                return v
 
         if isinstance(v, dict):
             if "__import_path__" in v and "__getstate__" in v:
