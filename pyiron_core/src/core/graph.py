@@ -1753,7 +1753,7 @@ class Graph:
 
         def log(level, message):
             if logger is not None:
-                logger("info", message)
+                logger(level, message)
             else:
                 print(f"[Storage] {message}")
 
@@ -1830,10 +1830,9 @@ class Graph:
                     else:
                         log("info", f"DB restore returned: False (node not found)")
                 except Exception as e:
-                    log("info", f"✗ DB restore FAILED: {e}")
-                    import traceback
-
-                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+                    import traceback as _tb
+                    log("error", f"✗ DB restore FAILED for '{node.label}': {type(e).__name__}: {e}")
+                    log("error", _tb.format_exc())
 
             # Try file-based storage
             if store_path is not None:
@@ -1854,10 +1853,9 @@ class Graph:
                     else:
                         log("info", "File not found, will execute node")
                 except Exception as e:
-                    log("info", f"✗ File restore FAILED: {e}")
-                    import traceback
-
-                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+                    import traceback as _tb
+                    log("error", f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}")
+                    log("error", _tb.format_exc())
             else:
                 log("info", "No store_path available for file-based restoration")
 
@@ -1886,10 +1884,9 @@ class Graph:
                         f"✓ ✓ Stored to DATABASE: {node.label} (hash: {node_hash[:16]}...)",
                     )
                 except Exception as e:
-                    log("info", f"✗ DB store FAILED: {e}")
-                    import traceback
-
-                    log("info", f"Traceback: {traceback.format_exc()[:200]}")
+                    import traceback as _tb
+                    log("error", f"✗ DB store FAILED for '{node.label}': {type(e).__name__}: {e}")
+                    log("error", _tb.format_exc())
             else:
                 # No database - try file-only storage
                 log("info", "No db connection provided, trying file-only storage")
@@ -1908,10 +1905,9 @@ class Graph:
                             f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
                         )
                     except Exception as e:
-                        log("info", f"✗ File store FAILED: {e}")
-                        import traceback
-
-                        log("info", f"Traceback: {traceback.format_exc()[:200]}")
+                        import traceback as _tb
+                        log("error", f"✗ File store FAILED for '{node.label}': {type(e).__name__}: {e}")
+                        log("error", _tb.format_exc())
                 else:
                     log("info", "No store_path available, skipping storage entirely")
 

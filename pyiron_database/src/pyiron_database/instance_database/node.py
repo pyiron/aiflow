@@ -1,6 +1,8 @@
 import hashlib
 import json
 import pathlib
+import traceback
+import warnings
 from collections.abc import Iterable
 from typing import Any
 import logging
@@ -201,8 +203,14 @@ def restore_node_outputs(
     return True
 
 
-def _recreate_node_from_source(source: str, qualname: str) -> Node | None:
-    """Exec stored source code and return an instance of the recreated node class.
+def _recreate_node_from_source(
+    source: str, qualname: str
+) -> "tuple[Node | None, str | None]":
+    """Exec stored source code and return ``(node_instance, error_reason)``.
+
+    On success ``error_reason`` is ``None``.  On failure ``node_instance`` is
+    ``None`` and ``error_reason`` is a human-readable description of what went
+    wrong, suitable for inclusion in a ``RuntimeError`` message.
 
     Used for nodes defined in ``__main__`` (e.g. Jupyter notebook cells) where
     the class cannot be imported in a new session.
@@ -223,11 +231,15 @@ def _recreate_node_from_source(source: str, qualname: str) -> Node | None:
         src = "from __future__ import annotations\n" + source
         exec(compile(src, "<node_source>", "exec"), ns)  # noqa: S102
         cls = ns.get(qualname)
-        if cls is not None:
-            return cls()
-    except Exception:
-        pass
-    return None
+        if cls is None:
+            available = [k for k in ns if not k.startswith("_")]
+            return None, (
+                f"exec succeeded but '{qualname}' was not defined in the namespace "
+                f"(available names: {available})"
+            )
+        return cls(), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
 
 
 def recreate_node(
@@ -500,15 +512,30 @@ def store_node_in_database(
         
         if verbose and connected_nodes:
             print(f"  [DB] Recursively storing {len(connected_nodes)} input nodes...")
-        
+
+        _upstream_failures: list[str] = []
         for connected_node in connected_nodes:
-            store_node_in_database(
-                db,
-                connected_node,
-                store_outputs=store_outputs,
-                store_input_nodes_recursively=store_input_nodes_recursively,
-                storage_path=storage_path,
-                verbose=verbose,
+            try:
+                store_node_in_database(
+                    db,
+                    connected_node,
+                    store_outputs=store_outputs,
+                    store_input_nodes_recursively=store_input_nodes_recursively,
+                    storage_path=storage_path,
+                    verbose=verbose,
+                )
+            except Exception as _e:
+                _upstream_failures.append(
+                    f"  '{getattr(connected_node, 'label', '?')}': "
+                    f"{type(_e).__name__}: {_e}"
+                )
+        if _upstream_failures:
+            warnings.warn(
+                f"Partial upstream storage for '{node.label}' — "
+                f"{len(_upstream_failures)} of {len(connected_nodes)} upstream "
+                f"node(s) could not be stored:\n" + "\n".join(_upstream_failures),
+                StorageSkippedWarning,
+                stacklevel=2,
             )
 
     node_jsongroup = node_to_jsongroup(node)
@@ -618,18 +645,32 @@ def restore_node_from_database(
 
     node = None
     if getattr(db_result, "definition", None):
-        try:
-            defn = json.loads(db_result.definition)
-            if "source" in defn and db_result.module == "__main__":
-                # FunctionNodeClass defined in a notebook: reconstruct from source.
-                node = _recreate_node_from_source(defn["source"], db_result.qualname)
-            elif "subgraph" in defn:
-                # GroupNode: bypass WorkflowGroupFactory.__call__ (which rejects
-                # the 'label' kwarg) and reconstruct directly from stored state.
+        # Let JSON parse errors propagate — a corrupt definition field is a real
+        # error, not something to silently skip.
+        defn = json.loads(db_result.definition)
+
+        if "source" in defn and db_result.module == "__main__":
+            # FunctionNodeClass defined in a notebook: reconstruct from source.
+            node, src_err = _recreate_node_from_source(defn["source"], db_result.qualname)
+            if node is None:
+                raise RuntimeError(
+                    f"Could not recreate '{db_result.qualname}' (module='__main__') "
+                    f"from stored source.\n"
+                    f"Exec error: {src_err}\n"
+                    f"The source is stored in the database; check the 'definition' "
+                    f"field for node hash {node_hash[:16]}..."
+                )
+        elif "subgraph" in defn:
+            # GroupNode: bypass WorkflowGroupFactory.__call__ (which rejects
+            # the 'label' kwarg) and reconstruct directly from stored state.
+            # __setstate__ is called below once the node is in the graph.
+            try:
                 node = object.__new__(GroupNode)
-                # node.__setstate__(defn) is called below in the isinstance block.
-        except Exception:
-            pass
+            except Exception as e:
+                raise RuntimeError(
+                    f"Failed to allocate GroupNode skeleton for "
+                    f"'{db_result.qualname}': {type(e).__name__}: {e}"
+                ) from e
 
     if node is None:
         node = recreate_node(

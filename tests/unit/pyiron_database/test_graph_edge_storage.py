@@ -341,11 +341,12 @@ def test_recreate_node_from_source_with_unannotated_types():
         "def MyNode(x: SomeUnknownType, y: another.nested.Type = None) -> AnotherUnknown:\n"
         "    return x\n"
     )
-    node = _recreate_node_from_source(source, "MyNode")
+    node, err = _recreate_node_from_source(source, "MyNode")
     assert node is not None, (
-        "_recreate_node_from_source returned None — annotation evaluation "
-        "likely raised NameError despite the __future__ fix"
+        f"_recreate_node_from_source returned None (error: {err}) — annotation "
+        "evaluation likely raised NameError despite the __future__ fix"
     )
+    assert err is None, f"Expected no error, got: {err}"
     assert "x" in node.inputs.ports, "Reconstructed node must have 'x' input port"
     assert "result" in node.outputs.ports, "Reconstructed node must have 'result' output port"
 
@@ -360,10 +361,41 @@ def test_recreate_node_from_source_with_pandas_annotation():
         "def RelaxStructuresDataFrame(df: pd.DataFrame, store: bool = True) -> pd.DataFrame:\n"
         "    return df\n"
     )
-    node = _recreate_node_from_source(source, "RelaxStructuresDataFrame")
+    node, err = _recreate_node_from_source(source, "RelaxStructuresDataFrame")
     assert node is not None, (
-        "Failed to recreate node with pd.DataFrame annotation — "
+        f"Failed to recreate node with pd.DataFrame annotation (error: {err}) — "
         "ensure 'from __future__ import annotations' is prepended before exec"
     )
+    assert err is None
     assert "df" in node.inputs.ports
     assert "df" in node.outputs.ports
+
+
+def test_recreate_node_from_source_bad_source_returns_error_reason():
+    """When exec fails, _recreate_node_from_source must return (None, reason)
+    with a non-empty reason string — not silently (None, None)."""
+    from pyiron_database.instance_database.node import _recreate_node_from_source
+
+    source = "this is not valid python !!!"
+    node, err = _recreate_node_from_source(source, "DoesNotMatter")
+    assert node is None
+    assert err is not None and len(err) > 0, (
+        "Expected a non-empty error reason for invalid source, got None"
+    )
+
+
+def test_recreate_node_from_source_missing_qualname_returns_error_reason():
+    """When exec succeeds but the expected name is not defined, the error
+    reason must explain what names ARE available."""
+    from pyiron_database.instance_database.node import _recreate_node_from_source
+
+    source = (
+        "@as_function_node('result')\n"
+        "def ActualName(x: int = 0):\n"
+        "    return x\n"
+    )
+    node, err = _recreate_node_from_source(source, "WrongName")
+    assert node is None
+    assert err is not None
+    assert "WrongName" in err, f"Error should mention the missing name, got: {err}"
+    assert "ActualName" in err, f"Error should list available names, got: {err}"
