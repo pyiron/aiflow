@@ -885,17 +885,19 @@ class Graph:
         This method is idempotent: calling it on an already-clean graph
         is safe.
         """
-        # Collect all labels that are children of some GroupNode.
-        child_labels: set[str] = set()
+        # Remove children that leaked into the top-level dict (old dual-residency
+        # bug).  Only remove a top-level entry when it is the *same object* as
+        # the subgraph child — a label match alone is not sufficient because a
+        # top-level GroupNode may have an internal child with the same name (e.g.
+        # a GroupNode named "formation_energies" whose subgraph contains a node
+        # also named "formation_energies").
         for node in list(self.nodes.values()):
-            if isinstance(node, GroupNode):
-                for child_label in node.subgraph.nodes:
-                    child_labels.add(child_label)
-
-        # Remove any child that has leaked into the top-level dict.
-        for label in child_labels:
-            if dict.__contains__(self.nodes, label):
-                dict.__delitem__(self.nodes, label)
+            if not isinstance(node, GroupNode):
+                continue
+            for child_label, child_node in node.subgraph.nodes.items():
+                top_node = dict.get(self.nodes, child_label)
+                if top_node is child_node:
+                    dict.__delitem__(self.nodes, child_label)
 
         # Ensure boundary metadata exists on every GroupNode.
         for node in self.nodes.values():

@@ -231,7 +231,19 @@ def _recreate_node_from_source(
         # types not present in the exec namespace (e.g. "pd.DataFrame",
         # "Atoms") do not raise NameError at function-definition time.
         src = "from __future__ import annotations\n" + source
-        exec(compile(src, "<node_source>", "exec"), ns)  # noqa: S102
+
+        # Populate linecache so that inspect.getsource() can find the source
+        # of functions defined by this exec — identical to how IPython makes
+        # notebook-cell source discoverable.  Without this, the @as_function_node
+        # decorator's inference of output port names from return-variable names
+        # silently fails (OSError from inspect.getsource → _captured_source=None
+        # → no labels inferred → ValueError at decoration time).
+        import linecache
+        _filename = "<node_source>"
+        _lines = src.splitlines(True)
+        linecache.cache[_filename] = (len(src), None, _lines, _filename)
+
+        exec(compile(src, _filename, "exec"), ns)  # noqa: S102
         cls = ns.get(qualname)
         if cls is None:
             available = [k for k in ns if not k.startswith("_")]

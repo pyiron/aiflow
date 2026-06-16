@@ -434,5 +434,82 @@ class TestGraphGrouping(unittest.TestCase):
             self.graph.add_edge(edge)
 
 
+class TestEnsureSingleResidency(unittest.TestCase):
+    """Regression tests for _ensure_single_residency."""
+
+    def test_does_not_remove_group_node_whose_child_shares_its_name(self):
+        """A top-level GroupNode must NOT be removed by _ensure_single_residency
+        just because one of its internal children shares the same label.
+
+        Regression for the bug where ungrouping an unrelated GroupNode called
+        _ensure_single_residency, which swept child_labels across all subgraphs
+        and removed the outer GroupNode if an inner child had the same name.
+        """
+        from core import group_node, Workflow
+
+        # Build a workflow where the GroupNode "container" has an internal child
+        # also named "container" — the naming collision that triggered the bug.
+        @group_node("out")
+        def container(x=1.0):
+            inner = Workflow("container")
+            inner.container = Node("container")
+            inner.container.add_input("x")
+            inner.container.add_output("out")
+            inner.container.inputs["x"]._value = x
+            inner.container.inputs["x"].ready = True
+            return inner.container
+
+        wf = Workflow("test_residency")
+        wf.source = Node("source")
+        wf.source.add_output("out")
+        wf._graph.add_node(wf.source)
+        wf.grp = container(x=1.0)
+
+        # Verify the outer GroupNode is present before any operation.
+        self.assertIn("grp", wf._graph.nodes)
+        self.assertIsInstance(wf._graph.nodes["grp"], GroupNode)
+
+        # _ensure_single_residency must not delete the outer GroupNode.
+        wf._graph._ensure_single_residency()
+
+        self.assertIn("grp", wf._graph.nodes, (
+            "_ensure_single_residency removed the outer GroupNode 'grp' because "
+            "its internal child also had the name 'container' — should only remove "
+            "nodes that are the *same object* as the subgraph child, not just "
+            "label matches."
+        ))
+        self.assertIsInstance(wf._graph.nodes["grp"], GroupNode)
+
+    def test_still_removes_genuinely_leaked_child(self):
+        """Nodes that genuinely leaked from a subgraph into the top-level dict
+        (the old dual-residency bug) must still be removed."""
+        from core import Workflow
+
+        wf = Workflow("test_leak")
+        a = Node("alpha")
+        a.add_output("out")
+        b = Node("beta")
+        b.add_input("in")
+        b.add_output("out")
+        wf._graph.add_node(a)
+        wf._graph.add_node(b)
+        wf._graph.add_edge(Edge("alpha", "out", "beta", "in"))
+
+        grp = wf._graph.group_nodes(["alpha", "beta"])
+
+        # Simulate the old dual-residency bug by manually inserting a child
+        # node directly into the top-level dict (same object).
+        leaked_child = grp.subgraph.nodes["alpha"]
+        wf._graph.nodes["alpha"] = leaked_child  # same object → should be removed
+
+        wf._graph._ensure_single_residency()
+
+        self.assertNotIn("alpha", wf._graph.nodes, (
+            "Genuinely leaked child node should have been removed by "
+            "_ensure_single_residency"
+        ))
+        self.assertIn(grp.label, wf._graph.nodes, "GroupNode itself must remain")
+
+
 if __name__ == "__main__":
     unittest.main()

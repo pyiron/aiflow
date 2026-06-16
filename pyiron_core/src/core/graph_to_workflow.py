@@ -579,7 +579,11 @@ def _group_node_list_code(
 
     for child in child_order:
         args = _node_args(child, sub_edge_lookup, wf_prefix=wf_var, nodes=sub_nodes)
-        lines.append(f"{wf_var}.{child.label} = " f"{child.__class__.__name__}({args})")
+        if isinstance(child, GroupNode):
+            child_callable = getattr(child, "_factory_name", None) or child.label
+        else:
+            child_callable = child.__class__.__name__
+        lines.append(f"{wf_var}.{child.label} = {child_callable}({args})")
         lines.extend(_reserved_port_restore_lines(child, wf_var, child.label))
 
     lines.append("")
@@ -711,9 +715,11 @@ def _group_node_decorator_fn_only(
             boundary_inputs=boundary_inputs,
             nodes=sub_nodes,  # subgraph nodes for source lookup
         )
-        body.append(
-            f"{inner_wf}.{child.label} = " f"{child.__class__.__name__}({args})"
-        )
+        if isinstance(child, GroupNode):
+            child_callable = getattr(child, "_factory_name", None) or child.label
+        else:
+            child_callable = child.__class__.__name__
+        body.append(f"{inner_wf}.{child.label} = {child_callable}({args})")
         body.extend(_reserved_port_restore_lines(child, inner_wf, child.label))
 
     if len(output_aliases) == 1:
@@ -814,7 +820,7 @@ def graph_to_workflow_code(
         seen_factory_names: Set[str] = set()
         for node in graph.topological_sort():
             if isinstance(node, GroupNode):
-                factory_name = getattr(node, "_factory_name", node.label)
+                factory_name = getattr(node, "_factory_name", None) or node.label
                 if factory_name in seen_factory_names:
                     continue
                 seen_factory_names.add(factory_name)
@@ -937,5 +943,5 @@ def _group_node_instantiation_line(
             _maybe_add(gport)
 
     call_str = ", ".join(call_args)
-    factory_name = getattr(group_node, "_factory_name", group_label)
+    factory_name = getattr(group_node, "_factory_name", None) or group_label
     return f"{wf_var}.{group_label} = {factory_name}({call_str})"
