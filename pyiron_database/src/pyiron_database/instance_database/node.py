@@ -192,9 +192,20 @@ def restore_node_outputs(
 
     with HDF5Storage(str(output_path), "r") as storage:
         for k, v in storage.items():
-            node.outputs[k]._value = deserialize_obj(
-                node.outputs[k].type_hint(pickle_load(v))
-            )
+            loaded = pickle_load(v)
+            result = deserialize_obj(loaded)
+            if result is None:
+                # deserialize_obj couldn't reconstruct the type (e.g. old files
+                # that used asdict() for nested dataclasses, or an unrecognised
+                # format).  Treat as a cache miss so the node re-executes and
+                # overwrites the file with the correct format.
+                if verbose:
+                    logger.warning(
+                        f"[HDF5] Could not deserialize output '{k}' for "
+                        f"'{node.label}' — treating as cache miss."
+                    )
+                return False
+            node.outputs[k]._value = result
             if verbose:
                 print(f"    → Restored output: {k} (type: {type(node.outputs[k].value).__name__})")
     
@@ -600,13 +611,36 @@ def store_node_in_database(
     if hasattr(node, "_user"):
         node_dict["node"]["user"] = node._user
 
+    # Collect reserved port values (e.g. store=True) so they survive graph
+    # reconstruction.  These ports are intentionally excluded from the hash
+    # (so store=True/False nodes share the same cache key), but they must be
+    # persisted separately and restored on GetUpstreamGraph.
+    try:
+        from core.node import RESERVED_PORTS as _RESERVED
+    except ImportError:
+        _RESERVED = frozenset({"store", "executor", "debug"})
+    _reserved_vals = {
+        k: node.inputs[k].value
+        for k in _RESERVED
+        if k in node.inputs and node.inputs[k].value != node.inputs[k].default
+    }
+
     definition = None
     if isinstance(node, GroupNode):
-        definition = json.dumps(node.__getstate__(), default=str)
+        defn_dict = node.__getstate__()
+        if _reserved_vals:
+            defn_dict["reserved_inputs"] = _reserved_vals
+        definition = json.dumps(defn_dict, default=str)
     elif getattr(node, "_source", None) and node_dict["node"]["module"] == "__main__":
         # Node defined in a notebook cell: source code is the only way to
         # reconstruct it in a later session.
-        definition = json.dumps({"source": node._source, "qualname": node_dict["node"]["qualname"]})
+        defn_dict = {"source": node._source, "qualname": node_dict["node"]["qualname"]}
+        if _reserved_vals:
+            defn_dict["reserved_inputs"] = _reserved_vals
+        definition = json.dumps(defn_dict)
+    elif _reserved_vals:
+        # Importable node (not __main__) but has non-default reserved ports.
+        definition = json.dumps({"reserved_inputs": _reserved_vals})
 
     node_data = InstanceDatabase.NodeData(
         hash=node_hash,
@@ -737,6 +771,14 @@ def restore_node_from_database(
 
     # Register before recursing so diamond-shaped dependencies are handled.
     _seen[node_hash] = node
+
+    # Restore reserved port values (e.g. store=True) that were excluded from the
+    # hash inputs but saved in the definition field.
+    if getattr(db_result, "definition", None):
+        _defn = json.loads(db_result.definition)
+        for k, v in _defn.get("reserved_inputs", {}).items():
+            if k in node.inputs:
+                setattr(node.inputs, k, v)
 
     restored_inputs = JSONGroup(db_result.inputs)
     # restore inputs

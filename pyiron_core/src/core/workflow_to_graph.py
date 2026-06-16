@@ -52,15 +52,20 @@ def workflow_code_to_graph(
     # Strip bare .run() calls — we run the graph ourselves if needed
     clean_code = _strip_run_calls(code)
 
+    # Prepend PEP 563 lazy annotations so that type hints in locally-defined
+    # @as_function_node functions (e.g. `structure: Atoms`) are not evaluated
+    # eagerly at exec time.  The same approach is used by _recreate_node_from_source.
+    exec_code = "from __future__ import annotations\n" + textwrap.dedent(clean_code)
+
     try:
-        compile(textwrap.dedent(clean_code), "<workflow>", "exec")
+        compile(exec_code, "<workflow>", "exec")
     except SyntaxError:
         raise
 
     namespace = _build_namespace(force_module_reload, workflow_source=clean_code)
 
     try:
-        exec(textwrap.dedent(clean_code), namespace)  # noqa: S102
+        exec(exec_code, namespace)  # noqa: S102
     except Exception as exc:
         raise Exception(
             f"Workflow code raised an error during execution: {exc}"

@@ -55,26 +55,33 @@ def recreate_obj(
 
 
 def serialize_obj(obj: Any) -> dict[str, Any]:
-    from dataclasses import is_dataclass, asdict
-    
-    # Handle dataclasses - convert to dict before pickling
-    if is_dataclass(obj):
+    from dataclasses import is_dataclass, fields
+
+    # Handle dataclass instances: serialize each field recursively so that
+    # nested dataclasses (e.g. OutputAtoms inside OutputCalcOpt) retain their
+    # type information.  Using asdict() is avoided because it flattens nested
+    # dataclasses to plain dicts, losing type info needed for reconstruction.
+    # __ser_version__: 2 marks this newer recursive format so that restore
+    # code can detect old asdict()-based files and treat them as cache misses.
+    if is_dataclass(obj) and not isinstance(obj, type):
         module, qualname, version = get_type(obj)
-        print("dataclass serialization")
         return {
+            "__ser_version__": 2,
             "__import_path__": {
                 "module": module,
                 "qualname": qualname,
                 "version": version,
             },
-            "__dataclass__": asdict(obj),
+            "__dataclass__": {
+                f.name: serialize_obj(getattr(obj, f.name))
+                for f in fields(obj)
+            },
         }
-    
+
     # Handle objects with custom __getstate__
     module, qualname, version = get_type(obj)
     if hasattr(obj, "__getstate__") and obj.__getstate__() is not None:
         if isinstance(obj.__getstate__(), dict):
-            print("serialization needed (__getstate__)")
             return {
                 "__import_path__": {
                     "module": module,
@@ -83,7 +90,6 @@ def serialize_obj(obj: Any) -> dict[str, Any]:
                 },
                 "__getstate__": obj.__getstate__(),
             }
-    print("serialization not needed")
     return obj
 
 
@@ -109,19 +115,33 @@ def deserialize_obj(serialized_obj: dict[str, Any]) -> Any:
         version = import_path["version"]
 
         recreated_type = recreate_type(module, qualname, version)
-        
-        # Handle dataclass deserialization
+
+        # as_out_dataclass_node wraps the original dataclass in a DataclassOutputNode.
+        # The module-level name resolves to the wrapper, not the original dataclass.
+        # Unwrap to get the actual dataclass for reconstruction.
+        if hasattr(recreated_type, "_original_dataclass"):
+            recreated_type = recreated_type._original_dataclass
+
+        # Handle dataclass deserialization.
+        # Old files (written with asdict()) lack __ser_version__ and have
+        # nested dataclasses flattened to plain dicts with no __import_path__.
+        # They cannot be reliably reconstructed, so return None to signal a
+        # cache miss — the node re-executes and overwrites with the new format.
         if "__dataclass__" in serialized_obj:
-            print("dataclass deserialization")
+            if serialized_obj.get("__ser_version__", 1) < 2:
+                return None
             if is_dataclass(recreated_type):
-                return recreated_type(**serialized_obj["__dataclass__"])
-        
+                field_data = {
+                    k: deserialize_obj(v) if isinstance(v, dict) else v
+                    for k, v in serialized_obj["__dataclass__"].items()
+                }
+                return recreated_type(**field_data)
+
         # Handle function node deserialization
         if isinstance(recreated_type, function):
             obj = recreated_type()
             if hasattr(obj, "dataclass"):
                 return obj.dataclass(**serialized_obj["__getstate__"])
-            print("return recreated node object")
             return recreated_type(**serialized_obj["__getstate__"])
 
         # Handle objects with __setstate__
