@@ -183,6 +183,11 @@ class TreeView:
         # Initial build
         self._build_tree()
 
+    @property
+    def _is_workflow_tree(self) -> bool:
+        """True when this TreeView is the workflow library (shows both .json and .py)."""
+        return self.extensions is not None and ".json" in self.extensions
+
     # -----------------------------------------------------------------
     # Core interaction methods
     # -----------------------------------------------------------------
@@ -194,12 +199,11 @@ class TreeView:
         self._handle_click_is_last_event = False
 
         selected_node = event["owner"]
-        print("DEBUG: selected_node =", selected_node)
 
         # Determine node type
         if isinstance(selected_node.path, Path) and selected_node.path.is_file():
-            if selected_node.path.suffix == ".json":
-                # Workflow file – ask the parent widget to load it
+            if selected_node.path.suffix in (".json", ".py") and self._is_workflow_tree:
+                # Workflow file (.json or .py) – ask the parent widget to load it
                 if self.flow_widget is not None:
                     cmd = f"loadWorkflowFile:{selected_node.path.name}"
                     self.flow_widget.on_value_change(
@@ -222,11 +226,11 @@ class TreeView:
 
         self._last_selected_node = selected_node
 
-        # Delete button only for JSON workflow files
+        # Enable delete for any workflow file (.json or .py) in the workflow tree
         if (
             isinstance(selected_node.path, Path)
             and selected_node.path.is_file()
-            and selected_node.path.suffix.lower() == ".json"
+            and self._is_workflow_tree
         ):
             self.delete_button.disabled = False
         else:
@@ -492,13 +496,13 @@ class TreeView:
         if change.get("key") != "Delete":
             return
         node = getattr(self, "_last_selected_node", None)
-        if node and isinstance(node.path, Path) and node.path.suffix == ".json":
+        if node and isinstance(node.path, Path) and self._is_workflow_tree:
             self._show_delete_confirmation(node)
 
     def _on_delete_clicked(self, b):
         """Toolbar delete button handler."""
         node = getattr(self, "_last_selected_node", None)
-        if node and isinstance(node.path, Path) and node.path.suffix == ".json":
+        if node and isinstance(node.path, Path) and self._is_workflow_tree:
             self._show_delete_confirmation(node)
 
     def _on_new_folder_clicked(self, b):
