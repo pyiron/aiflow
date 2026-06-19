@@ -127,10 +127,10 @@ export default function AIChat({
         className="chat-messages"
         style={{
           flex: 1,
+          minHeight: 0,
           padding: "12px",
           overflowY: "auto",
           background: "#ffffff",
-          maxHeight: maxHeight,
         }}
       >
         {aiData.length === 0 ? (

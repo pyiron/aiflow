@@ -59,6 +59,7 @@ class PyironFlowWidget:
         main_widget: Optional["PyironFlow"] = None,
         db=None,
         flow_widget: ReactFlowWidget = None,
+        extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
     ):
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
@@ -66,6 +67,7 @@ class PyironFlowWidget:
         self.db = db
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
+        self.extra_workflow_paths = [pathlib.Path(p) for p in (extra_workflow_paths or [])]
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
@@ -384,7 +386,7 @@ class PyironFlowWidget:
             if node.get("type") == "file":
                 node["fileType"] = "workflow"
             elif node.get("type") == "directory":
-                FlowWidget._tag_workflow_nodes(node.get("children", []))
+                PyironFlowWidget._tag_workflow_nodes(node.get("children", []))
 
     def _refresh_tree_data(self):
         """Rebuild tree_data from filesystem."""
@@ -435,13 +437,45 @@ class PyironFlowWidget:
                 "type": "directory",
                 "children": workflow_tree,
             },
+        ]
+
+        for ep in self.extra_workflow_paths:
+            if ep.exists() and ep.is_dir():
+                if hasattr(backend_api, "get_file_tree"):
+                    try:
+                        extra_tree = backend_api.get_file_tree(
+                            str(ep), extensions=_WORKFLOW_EXTS
+                        )
+                    except Exception as e:
+                        self._add_log_entry(
+                            "error", f"[tree] get_file_tree({ep.name}): {e}"
+                        )
+                        extra_tree = self._manual_file_tree(ep, _WORKFLOW_EXTS)
+                else:
+                    extra_tree = self._manual_file_tree(ep, _WORKFLOW_EXTS)
+                self._tag_workflow_nodes(extra_tree)
+                combined.append(
+                    {
+                        "name": ep.name,
+                        "path": str(ep.resolve()),
+                        "type": "directory",
+                        "children": extra_tree,
+                    }
+                )
+            else:
+                self._add_log_entry(
+                    "warning",
+                    f"[tree] extra_workflow_path missing: {ep.resolve()}",
+                )
+
+        combined.append(
             {
                 "name": "Nodes",
                 "path": str(np_.resolve()),
                 "type": "directory",
                 "children": node_tree,
-            },
-        ]
+            }
+        )
         self.flow_widget.tree_data = json.dumps(combined)
 
     def _reload_file_functions_in_tree(self, file_path: str):

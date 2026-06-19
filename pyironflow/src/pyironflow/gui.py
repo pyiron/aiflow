@@ -45,6 +45,7 @@ class PyironFlow:
         nodes_path: Optional[str | pathlib.Path] = None,
         force_module_reload: bool | None = None,
         debug: bool = False,
+        extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
     ):
         # Load settings from config file
         self._settings = load_settings()
@@ -69,6 +70,7 @@ class PyironFlow:
 
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
+        self.extra_workflow_paths = list(extra_workflow_paths or [])
         self.hash_nodes = hash_nodes if hash_nodes is not False else self._settings.hash_nodes
         self.db = db
         self.gui_layout = gui_layout
@@ -103,6 +105,7 @@ class PyironFlow:
                 workflow_path=workflow_path,
                 nodes_path=self.nodes_path,
                 flow_widget=self._shared_flow_widget,
+                extra_workflow_paths=self.extra_workflow_paths,
             )
             w.graph.force_module_reload = self.force_module_reload
             self.wf_widgets.append(w)
@@ -237,6 +240,7 @@ class PyironFlow:
             workflow_path=self.workflow_path,
             nodes_path=self.nodes_path,
             flow_widget=self._shared_flow_widget,
+            extra_workflow_paths=self.extra_workflow_paths,
         )
         w.graph.force_module_reload = self.force_module_reload
         self.wf_widgets.append(w)
@@ -281,6 +285,7 @@ class PyironFlow:
                 workflow_path=self.workflow_path,
                 nodes_path=self.nodes_path,
                 flow_widget=self._shared_flow_widget,
+                extra_workflow_paths=self.extra_workflow_paths,
             )
             self.wf_widgets.append(w)
         self.active_tab_index = min(self.active_tab_index, len(self.wf_widgets) - 1)

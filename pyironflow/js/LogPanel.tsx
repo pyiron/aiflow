@@ -127,7 +127,8 @@ export default function LogPanel({
           lineHeight: "1.6",
           background: "#ffffff",
           overflow: "auto",
-          maxHeight: maxHeight,
+          flex: 1,
+          minHeight: 0,
         }}
       >
         {filteredLogs.length === 0 ? (

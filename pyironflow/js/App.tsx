@@ -1294,7 +1294,7 @@ function AppInner({ model, dbg }: AppProps) {
           sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
         if (node.path.endsWith(".json") || node.fileType === "workflow")
-          sendCommand("loadWorkflowFile:", node.name);
+          sendCommand("loadWorkflowFile:", node.path);
         else if (node.path.endsWith(".py"))
           sendCommand("get_module_functions", node.path);
       }

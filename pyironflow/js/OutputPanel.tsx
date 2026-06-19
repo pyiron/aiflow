@@ -265,8 +265,7 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
 const MimeView: React.FC<{
   outputMime: string;
   outputData: string;
-  maxHeight: string;
-}> = ({ outputMime, outputData, maxHeight }) => {
+}> = ({ outputMime, outputData }) => {
   let parts: Array<{
     mime_type: string;
     data: string;
@@ -294,7 +293,7 @@ const MimeView: React.FC<{
   }
 
   return (
-    <div style={{ overflowY: "auto", maxHeight }}>
+    <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
       {parts.map((part, i) => {
         if (part.mime_type === "text/html") {
           return <DataFrameView key={i} html={part.data} />;
@@ -339,9 +338,8 @@ const MimeView: React.FC<{
 // SourceView — read-only Monaco
 // ---------------------------------------------------------------------------
 
-const SourceView: React.FC<{ code: string; maxHeight: string }> = ({
+const SourceView: React.FC<{ code: string }> = ({
   code,
-  maxHeight,
 }) => {
   if (!code)
     return (
@@ -357,7 +355,7 @@ const SourceView: React.FC<{ code: string; maxHeight: string }> = ({
       </div>
     );
   return (
-    <div style={{ height: maxHeight, overflow: "hidden" }}>
+    <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
       <Editor
         height="100%"
         defaultLanguage="python"
@@ -1388,17 +1386,23 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
       >
         {/* VIEW mode */}
         {mode === "view" && (
-          <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
+          <div
+            style={{
+              flex: 1,
+              overflow: "hidden",
+              minHeight: 0,
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
             {viewTab === "source" ? (
               <SourceView
                 code={extractCodeFromMime(sourceMime || outputMime)}
-                maxHeight={maxHeight}
               />
             ) : (
               <MimeView
                 outputMime={currentViewMime}
                 outputData={outputData}
-                maxHeight={maxHeight}
               />
             )}
           </div>
