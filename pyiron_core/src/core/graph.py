@@ -1942,6 +1942,91 @@ class Graph:
 
             return True
 
+    def _can_restore_node(self, node: "Node") -> bool:
+        """Return True if node has store=True and its output already exists in storage.
+
+        This check is purely structural — it computes the node hash from the graph
+        topology and literal input values without executing any upstream nodes.
+        Used by _trim_to_needed to prune unnecessary upstream execution.
+        """
+        if "store" not in node.inputs.ports:
+            return False
+        if not getattr(node.inputs.ports.get("store"), "value", False):
+            return False
+        try:
+            import pyiron_database
+
+            node_hash = pyiron_database.get_hash(node)
+
+            # File-based check — mirrors priority order in _handle_node_storage
+            if self._db is not None and hasattr(self._db, "storage_path"):
+                if (self._db.storage_path / f"{node_hash}.hdf5").exists():
+                    return True
+            if self._storage_path is not None:
+                if (self._storage_path / f"{node_hash}.hdf5").exists():
+                    return True
+            sp = getattr(pyiron_database, "DATA_STORAGE", None)
+            if sp is not None and (sp / f"{node_hash}.hdf5").exists():
+                return True
+
+            # DB-only check (metadata present, output_path set)
+            if self._db is not None:
+                result = self._db.read(node_hash)
+                if result is not None and result.output_path is not None:
+                    return True
+        except Exception:
+            pass  # conservative: keep the node if the check fails
+        return False
+
+    def _trim_to_needed(self, ordered_nodes: list) -> list:
+        """Prune nodes whose outputs are not needed because all their downstream
+        consumers can be restored from hash-based storage.
+
+        Algorithm (backward traversal):
+        1. Pre-screen: identify which nodes in the ordered list are restorable
+           (stored output exists) using _can_restore_node.
+        2. Seed 'needs_processing' with every leaf node (no successor within
+           the subset).
+        3. Walk in reverse topological order: if a node needs processing AND is
+           NOT restorable, add all its predecessors within the subset to
+           needs_processing.  Restorable nodes do NOT pull in their predecessors
+           because their outputs are loaded from storage, not computed.
+        4. Return the filtered list preserving topological order.
+        """
+        if not ordered_nodes:
+            return ordered_nodes
+
+        subset_labels = {n.label for n in ordered_nodes}
+
+        restorable = {n.label for n in ordered_nodes if self._can_restore_node(n)}
+        if not restorable:
+            return ordered_nodes
+
+        # Seed with leaf nodes (nodes with no successors inside the subset)
+        needs_processing: set[str] = set()
+        for node in ordered_nodes:
+            has_successor = any(
+                e.target in subset_labels
+                for e in self.edges
+                if e.source == node.label
+            )
+            if not has_successor:
+                needs_processing.add(node.label)
+
+        # Backward pass
+        for node in reversed(ordered_nodes):
+            if node.label not in needs_processing:
+                continue
+            if node.label in restorable:
+                # Will be restored — predecessors not needed for this node
+                continue
+            # Will execute — pull in all direct predecessors within the subset
+            for edge in self.edges:
+                if edge.target == node.label and edge.source in subset_labels:
+                    needs_processing.add(edge.source)
+
+        return [n for n in ordered_nodes if n.label in needs_processing]
+
     def _execute_nodes(
         self,
         node_subset: set[str] | None = None,
@@ -1963,6 +2048,7 @@ class Graph:
         ordered = self.topological_sort()
         if node_subset is not None:
             ordered = [n for n in ordered if n.label in node_subset]
+        ordered = self._trim_to_needed(ordered)
 
         out = None
 

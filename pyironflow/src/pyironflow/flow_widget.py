@@ -68,6 +68,7 @@ class PyironFlowWidget:
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
         self.extra_workflow_paths = [pathlib.Path(p) for p in (extra_workflow_paths or [])]
+        self._loaded_from_path: Optional[pathlib.Path] = None
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
@@ -1808,7 +1809,10 @@ class PyironFlowWidget:
 
     def _cmd_save_flow(self):
         # Default format: .py (human-readable workflow source code)
-        p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.py"
+        if self._loaded_from_path is not None:
+            p = self._loaded_from_path.parent / f"{self.graph.label}.py"
+        else:
+            p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.py"
         try:
             self.graph.save_as_code(p)
             self._add_log_entry("info", f"Saved → {p}")
@@ -1818,7 +1822,10 @@ class PyironFlowWidget:
 
     def _cmd_restore_flow(self):
         # Look for .py first (default), fall back to legacy .json
-        base = pathlib.Path(self.workflow_path) / self.graph.label
+        if self._loaded_from_path is not None:
+            base = self._loaded_from_path.parent / self.graph.label
+        else:
+            base = pathlib.Path(self.workflow_path) / self.graph.label
         if (base.with_suffix(".py")).is_file():
             p = base.with_suffix(".py")
         else:
@@ -1847,6 +1854,7 @@ class PyironFlowWidget:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
+                self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()
@@ -1894,6 +1902,7 @@ class PyironFlowWidget:
 
     def _cmd_clear_flow(self):
         self.graph = Graph(label=self.graph.label)
+        self._loaded_from_path = None
         if self.main_widget:
             self.main_widget._broadcast_app_state()
         self.update_gui()
