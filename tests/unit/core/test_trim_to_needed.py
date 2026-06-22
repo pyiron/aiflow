@@ -10,11 +10,15 @@ its exclusive upstream ancestors need to execute.
 Covers:
 - _can_restore_node: False for nodes without store port, store=False,
   store=True but no HDF5 file present
+- _can_restore_node: True for a node with a metadata-only DB entry (output_path=None)
 - _trim_to_needed: no-op with no restorable nodes; no-op on empty list;
   prunes exclusive upstream of a restorable node; keeps shared ancestors
   when a non-restorable sibling also needs them; handles full restorable chain
 - pull_node integration: upstream execute() is not called when the node
   above it is patched as restorable
+- terminal node storage: store_node_in_database creates a DB entry with
+  output_path=None when StorageSkippedWarning is raised; _handle_node_storage
+  returns True for metadata-only entries; upstream nodes are pruned accordingly
 """
 
 from __future__ import annotations
@@ -248,3 +252,124 @@ class TestPullNodeSkipsUpstream(unittest.TestCase):
             [],
             "A.execute() must not be called when B is restorable",
         )
+
+
+# =========================================================================== #
+#  Terminal node: metadata-only DB entry                                        #
+# =========================================================================== #
+
+
+class TestTerminalNodeStorage(unittest.TestCase):
+    """Tests for nodes with store=True whose output cannot be pickled.
+
+    Such nodes (e.g. plot nodes returning a matplotlib Figure) should be
+    recorded in the DB with output_path=None so that on subsequent runs the
+    system can (a) treat them as "done" and (b) prune their expensive upstream
+    ancestors via _trim_to_needed.
+    """
+
+    # ── store_node_in_database falls back to metadata-only on pickle failure ──
+
+    def test_store_node_in_database_creates_db_entry_when_output_unpicklable(self):
+        """When store_node_outputs raises StorageSkippedWarning, db.create()
+        must still be called with output_path=None."""
+        from pyiron_database.instance_database.node import (
+            store_node_in_database,
+            StorageSkippedWarning,
+        )
+
+        node = Add(store=True)
+        node.inputs.ports["x"].set_value(1.0)
+        node.inputs.ports["y"].set_value(2.0)
+        node.outputs.ports["result"].set_value(3.0)
+
+        mock_db = MagicMock()
+        mock_db.create = MagicMock()
+
+        with patch(
+            "pyiron_database.instance_database.node.store_node_outputs",
+            side_effect=StorageSkippedWarning("cannot pickle"),
+        ), patch(
+            "pyiron_database.instance_database.node.get_hash",
+            return_value="deadbeef" * 8,
+        ):
+            import warnings
+            with warnings.catch_warnings(record=True):
+                warnings.simplefilter("always")
+                store_node_in_database(mock_db, node, store_outputs=True)
+
+        mock_db.create.assert_called_once()
+        node_data = mock_db.create.call_args[0][0]
+        self.assertIsNone(
+            node_data.output_path,
+            "DB entry must have output_path=None when pickling failed",
+        )
+
+    # ── _can_restore_node treats metadata-only DB entry as restorable ─────────
+
+    def test_can_restore_node_returns_true_for_metadata_only_db_entry(self):
+        """A node with store=True whose DB entry has output_path=None is
+        considered restorable — its execution can be skipped."""
+        g = Graph("meta_test")
+        n = Add(store=True)
+        g.add_node(n)
+
+        mock_db = MagicMock()
+        mock_db_result = MagicMock()
+        mock_db_result.output_path = None  # metadata-only
+        mock_db.read.return_value = mock_db_result
+        g._db = mock_db
+
+        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+            result = g._can_restore_node(n)
+
+        self.assertTrue(
+            result,
+            "_can_restore_node must return True for a metadata-only DB entry",
+        )
+
+    # ── _handle_node_storage skips execution for metadata-only entries ────────
+
+    def test_handle_node_storage_returns_true_for_metadata_only_entry(self):
+        """Before execution, _handle_node_storage must return True (skip node)
+        when the DB has a metadata-only entry (output_path=None)."""
+        g = Graph("handle_meta_test")
+        n = Add(store=True)
+        g.add_node(n)
+
+        mock_db_result = MagicMock()
+        mock_db_result.output_path = None  # metadata-only
+
+        mock_db = MagicMock()
+        mock_db.read.return_value = mock_db_result
+
+        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+            restored = g._handle_node_storage(n, db=mock_db, before_execution=True)
+
+        self.assertTrue(
+            restored,
+            "_handle_node_storage must return True for a metadata-only DB entry",
+        )
+
+    # ── Upstream nodes are pruned when terminal node has metadata-only entry ──
+
+    def test_trim_to_needed_prunes_upstream_of_terminal_metadata_only_node(self):
+        """Chain: A(expensive) → B(store=True, metadata-only in DB).
+        On the second run B is "restorable" so A must be pruned."""
+        g = Graph("terminal_prune")
+        a = Add()
+        g.add_node(a)
+        b = Add(store=True)
+        g.add_node(b)
+        g.add_edge(Edge(a.label, "result", b.label, "x"))
+
+        ordered = g.topological_sort()
+        # B is the terminal leaf; it has a metadata-only DB entry → restorable
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == b.label
+        ):
+            result = g._trim_to_needed(ordered)
+
+        labels = [n.label for n in result]
+        self.assertNotIn(a.label, labels, "Upstream A must be pruned")
+        self.assertIn(b.label, labels, "Terminal B stays so it can be 'skipped' by _handle_node_storage")

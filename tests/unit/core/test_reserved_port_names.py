@@ -99,9 +99,79 @@ class TestReservedPortNames:
         class Config:
             learning_rate: float = 1e-3
             epochs: int = 10
-        
+
         node = Config(learning_rate=0.01, epochs=20)
         assert node.inputs.learning_rate.value == 0.01
         assert node.inputs.epochs.value == 20
         assert "learning_rate" in node.inputs
         assert "epochs" in node.inputs
+
+
+class TestReservedPortAutoCreate:
+    """store/executor/debug can be passed at construction even when not in the signature."""
+
+    def test_function_node_store_true(self):
+        @as_function_node("result")
+        def Add(x: float, y: float) -> float:
+            return x + y
+
+        node = Add(x=1.0, y=2.0, store=True)
+        assert "store" in node.inputs
+        assert node.inputs["store"].value is True
+        assert node.inputs["store"].default is False
+
+    def test_function_node_store_false(self):
+        @as_function_node("result")
+        def Add(x: float, y: float) -> float:
+            return x + y
+
+        node = Add(x=1.0, y=2.0, store=False)
+        assert "store" in node.inputs
+        assert node.inputs["store"].value is False
+
+    def test_function_node_declared_store_unchanged(self):
+        """Functions that already declare store in their signature still work."""
+        @as_function_node("result")
+        def Add(x: float, y: float, store: bool = False) -> float:
+            return x + y
+
+        node = Add(x=1.0, y=2.0, store=True)
+        assert node.inputs["store"].value is True
+
+    def test_function_node_executor_auto_create(self):
+        @as_function_node("result")
+        def Add(x: float, y: float) -> float:
+            return x + y
+
+        sentinel = object()
+        node = Add(x=1.0, y=2.0, executor=sentinel)
+        assert "executor" in node.inputs
+        assert node.inputs["executor"].value is sentinel
+
+    def test_function_node_debug_auto_create(self):
+        @as_function_node("result")
+        def Add(x: float, y: float) -> float:
+            return x + y
+
+        node = Add(x=1.0, y=2.0, debug=True)
+        assert "debug" in node.inputs
+        assert node.inputs["debug"].value is True
+
+    def test_dataclass_node_store_auto_create(self):
+        @as_inp_dataclass_node
+        @dataclass
+        class Params:
+            lr: float = 1e-3
+
+        node = Params(lr=0.01, store=True)
+        assert "store" in node.inputs
+        assert node.inputs["store"].value is True
+        assert node.inputs["store"].default is False
+
+    def test_unknown_kwarg_still_raises(self):
+        @as_function_node("result")
+        def Add(x: float, y: float) -> float:
+            return x + y
+
+        with pytest.raises(ValueError, match='Input port "unknown"'):
+            Add(x=1.0, y=2.0, unknown=99)

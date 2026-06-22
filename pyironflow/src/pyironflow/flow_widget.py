@@ -40,6 +40,30 @@ from .gui_utilities import (
 )
 
 
+def _merge_graph_into_target(source: Graph, target: Graph) -> None:
+    """Merge all nodes and edges from *source* into *target*.
+
+    Nodes whose labels already exist in *target* are silently renamed by
+    :meth:`Graph.add_node` (appends ``_1``, ``_2``, …).  Edges are
+    translated to use the renamed labels so internal connectivity is
+    preserved.
+    """
+    source_copy = source.copy()
+    label_map: dict[str, str] = {}
+    for old_label in list(source_copy.nodes.keys()):
+        node = source_copy.nodes[old_label]
+        target.add_node(node)
+        label_map[old_label] = node.label
+
+    for edge in source_copy.edges:
+        new_src = label_map.get(edge.source, edge.source)
+        new_tgt = label_map.get(edge.target, edge.target)
+        try:
+            target.add_edge(Edge(new_src, edge.sourceHandle, new_tgt, edge.targetHandle))
+        except (ValueError, KeyError):
+            pass
+
+
 class PyironFlowWidget:
     """
     Manages a single workflow tab.
@@ -1718,22 +1742,68 @@ class PyironFlowWidget:
                 if isinstance(out, Graph):
                     if self.main_widget:
                         main_gui = self.main_widget
-                        main_gui.add_tab()
-                        main_gui.wf_widgets[-1].graph = out.copy()
-                        main_gui.wf_widgets[-1].graph.force_module_reload = (
-                            self.main_widget.force_module_reload
-                        )
-                        main_gui.graph = main_gui.wf_widgets[-1].graph
-                        self.flow_widget.output_mime = "[]"
-                        self.flow_widget.output_data = ""
-                        self._hide_ipy_output()
-                        main_gui.wf_widgets[-1].update_gui(
-                            export_data=True, sleep_time=0
-                        )
-                        main_gui._broadcast_app_state()
-                        self._add_log_entry(
-                            "info", f"Graph added as new tab: {out.label}"
-                        )
+                        target_workflow = getattr(out, "_target_workflow", None)
+
+                        if target_workflow is not None:
+                            # Find an existing tab whose graph label matches the
+                            # requested workflow name and merge nodes into it.
+                            target_idx = next(
+                                (
+                                    i
+                                    for i, w in enumerate(main_gui.wf_widgets)
+                                    if w.graph.label == target_workflow
+                                ),
+                                None,
+                            )
+                            if target_idx is not None:
+                                target_widget = main_gui.wf_widgets[target_idx]
+                                _merge_graph_into_target(out, target_widget.graph)
+                                self.flow_widget.output_mime = "[]"
+                                self.flow_widget.output_data = ""
+                                self._hide_ipy_output()
+                                target_widget.update_gui(export_data=True, sleep_time=0)
+                                main_gui._broadcast_app_state()
+                                self._add_log_entry(
+                                    "info",
+                                    f"Graph merged into existing tab: {target_workflow}",
+                                )
+                            else:
+                                # No matching tab yet — create one with the given label.
+                                main_gui.add_tab()
+                                main_gui.wf_widgets[-1].graph = out.copy()
+                                main_gui.wf_widgets[-1].graph.force_module_reload = (
+                                    self.main_widget.force_module_reload
+                                )
+                                main_gui.graph = main_gui.wf_widgets[-1].graph
+                                self.flow_widget.output_mime = "[]"
+                                self.flow_widget.output_data = ""
+                                self._hide_ipy_output()
+                                main_gui.wf_widgets[-1].update_gui(
+                                    export_data=True, sleep_time=0
+                                )
+                                main_gui._broadcast_app_state()
+                                self._add_log_entry(
+                                    "info",
+                                    f"Graph added as new tab: {target_workflow}",
+                                )
+                        else:
+                            # Default: always open a fresh tab.
+                            main_gui.add_tab()
+                            main_gui.wf_widgets[-1].graph = out.copy()
+                            main_gui.wf_widgets[-1].graph.force_module_reload = (
+                                self.main_widget.force_module_reload
+                            )
+                            main_gui.graph = main_gui.wf_widgets[-1].graph
+                            self.flow_widget.output_mime = "[]"
+                            self.flow_widget.output_data = ""
+                            self._hide_ipy_output()
+                            main_gui.wf_widgets[-1].update_gui(
+                                export_data=True, sleep_time=0
+                            )
+                            main_gui._broadcast_app_state()
+                            self._add_log_entry(
+                                "info", f"Graph added as new tab: {out.label}"
+                            )
                     else:
                         self.graph = out.copy()
                         self.update_gui()
@@ -1821,24 +1891,36 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"Save failed: {e}")
 
     def _cmd_restore_flow(self):
-        # Look for .py first (default), fall back to legacy .json
+        # Look for .py first (default), fall back to legacy .json.
+        # Search order: _loaded_from_path → workflow_path → extra_workflow_paths.
+        label = self.graph.label
+        candidate_dirs: list[pathlib.Path] = []
         if self._loaded_from_path is not None:
-            base = self._loaded_from_path.parent / self.graph.label
-        else:
-            base = pathlib.Path(self.workflow_path) / self.graph.label
-        if (base.with_suffix(".py")).is_file():
-            p = base.with_suffix(".py")
-        else:
-            p = base.with_suffix(".json")
-        if p.is_file():
+            candidate_dirs.append(self._loaded_from_path.parent)
+        candidate_dirs.append(pathlib.Path(self.workflow_path))
+        candidate_dirs.extend(self.extra_workflow_paths)
+
+        p: Optional[pathlib.Path] = None
+        for d in candidate_dirs:
+            for ext in (".py", ".json"):
+                candidate = d / f"{label}{ext}"
+                if candidate.is_file():
+                    p = candidate
+                    break
+            if p is not None:
+                break
+
+        if p is not None:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
+                self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
         else:
-            self._add_log_entry("warning", f"No file at {p}")
+            searched = ", ".join(str(d) for d in candidate_dirs)
+            self._add_log_entry("warning", f"No file '{label}.py/.json' found in: {searched}")
         self.update_gui()
 
     def _cmd_load_workflow(self, filename: str):

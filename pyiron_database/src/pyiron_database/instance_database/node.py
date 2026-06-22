@@ -597,9 +597,17 @@ def store_node_in_database(
     if store_outputs:
         if "store" in node.inputs.keys():
             if node.inputs.store.value:
-                output_path = store_node_outputs(
-                    node, storage_path=storage_path, verbose=verbose, node_hash=node_hash
-                )
+                try:
+                    output_path = store_node_outputs(
+                        node, storage_path=storage_path, verbose=verbose, node_hash=node_hash
+                    )
+                except StorageSkippedWarning as e:
+                    warnings.warn(
+                        f"Output storage skipped for '{node.label}': {e}. "
+                        "Node recorded in DB without output file.",
+                        StorageSkippedWarning,
+                        stacklevel=2,
+                    )
     if hasattr(node, "_hash_parent"):
         node_dict["node"]["master_hash"] = node._hash_parent
     else:

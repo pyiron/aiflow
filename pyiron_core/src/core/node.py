@@ -177,6 +177,14 @@ def _log_error(log, message: str) -> None:
 #: Ports that control execution behaviour and must never affect the node hash.
 RESERVED_PORTS: frozenset[str] = frozenset({"store", "executor", "debug"})
 
+#: Canonical (port_type, default) for each reserved port, used when auto-creating
+#: a reserved port that was not declared in the function/dataclass signature.
+_RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
+    "store":    (bool,   False),
+    "executor": (object, None),
+    "debug":    (bool,   False),
+}
+
 # ---------------------------------------------------------------------------
 # Node
 # ---------------------------------------------------------------------------
@@ -1654,6 +1662,12 @@ def as_function_node(output_label=None):
                             port.ready = True
                         else:
                             port.value = val
+                    elif key in RESERVED_PORTS:
+                        port_type, default = _RESERVED_PORT_DEFAULTS[key]
+                        self.inputs.add(
+                            key, port_type=port_type, default=default,
+                            value=val, has_explicit_default=True,
+                        )
                     else:
                         raise ValueError(
                             f'Input port "{key}" does not exist on "{self.label}"'
@@ -1770,6 +1784,12 @@ def as_inp_dataclass_node(cls):
             for key, val in kwargs.items():
                 if key in self.inputs:
                     self.inputs[key].value = val
+                elif key in RESERVED_PORTS:
+                    port_type, default = _RESERVED_PORT_DEFAULTS[key]
+                    self.inputs.add(
+                        key, port_type=port_type, default=default,
+                        value=val, has_explicit_default=True,
+                    )
                 else:
                     raise ValueError(
                         f'Input port "{key}" does not exist on "{self.label}"'

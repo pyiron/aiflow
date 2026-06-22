@@ -1853,8 +1853,12 @@ class Graph:
                                 )
                                 return True
                         else:
-                            # Node exists in DB but no output file - metadata only
-                            log("info", f"✗ DB restore: Node found but no output file")
+                            # Metadata-only entry: node was already run with
+                            # these inputs but output couldn't be stored (e.g.
+                            # a plot node returning an unpicklable Figure).
+                            # Skip execution — there are no outputs to restore.
+                            log("info", f"✓ Skipping terminal node (metadata-only DB entry): {node.label}")
+                            return True
                     else:
                         log("info", f"DB restore returned: False (node not found)")
                 except Exception as e:
@@ -1969,10 +1973,12 @@ class Graph:
             if sp is not None and (sp / f"{node_hash}.hdf5").exists():
                 return True
 
-            # DB-only check (metadata present, output_path set)
+            # DB-only check — a metadata-only entry (output_path=None) also
+            # counts as "done": the node was already run with these exact inputs
+            # and its execution can be skipped on subsequent runs.
             if self._db is not None:
                 result = self._db.read(node_hash)
-                if result is not None and result.output_path is not None:
+                if result is not None:
                     return True
         except Exception:
             pass  # conservative: keep the node if the check fails
@@ -2086,9 +2092,10 @@ class Graph:
 
             if restored_from_storage:
                 # Node outputs were restored, skip execution but still propagate
-                # Sync exposed outputs for GroupNodes after restoration
-                if isinstance(node, GroupNode):
-                    self._sync_exposed_outputs(node)
+                # NOTE: do NOT call _sync_exposed_outputs here — restore_node_outputs
+                # already set the GroupNode's output ports directly from the file, and
+                # calling _sync_exposed_outputs would overwrite them with empty values
+                # from the un-executed inner nodes.
 
                 # Post-restore propagation: push output values to downstream ports
                 for edge in self.edges:

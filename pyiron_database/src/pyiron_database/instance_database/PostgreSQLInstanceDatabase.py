@@ -156,8 +156,10 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         with self.engine.connect() as connection:
             stmt = self.table.update().where(self.table.c.hash == hash).values(**kwargs)
             connection.execute(stmt)
+            connection.commit()
 
     def delete(self, hash: str) -> None:
         with self.engine.connect() as connection:
             stmt = self.table.delete().where(self.table.c.hash == hash)
             connection.execute(stmt)
+            connection.commit()
