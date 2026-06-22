@@ -507,8 +507,6 @@ def _node_args(
     arg_parts: List[str] = []
 
     for port_name, port in node.inputs.ports.items():
-        if port_name in RESERVED_PORTS:
-            continue  # restored via inputs.add() after construction
         source_info = edge_lookup.get((node.label, port_name))
         if source_info:
             source_label, source_handle = source_info
@@ -544,12 +542,19 @@ def _node_args(
                 arg_parts.append(f"{port_name}={param_name}")
                 continue
 
-        # Literal value
+        # Literal value.
+        # Reserved ports (store/executor/debug) that exist on the node are
+        # always emitted so they are recreated on load — even when the value
+        # equals the default.  Regular ports skip default-valued literals.
         value = port.value
-        if value is None or value is NotData:
-            continue
-        if port.default is not None and value == port.default:
-            continue
+        if port_name not in RESERVED_PORTS:
+            if value is None or value is NotData:
+                continue
+            if port.default is not None and value == port.default:
+                continue
+        else:
+            if value is NotData:
+                continue
         if isinstance(value, (Port, Node)):
             continue
 
@@ -584,7 +589,6 @@ def _group_node_list_code(
         else:
             child_callable = child.__class__.__name__
         lines.append(f"{wf_var}.{child.label} = {child_callable}({args})")
-        lines.extend(_reserved_port_restore_lines(child, wf_var, child.label))
 
     lines.append("")
     member_list = ", ".join(
@@ -720,7 +724,6 @@ def _group_node_decorator_fn_only(
         else:
             child_callable = child.__class__.__name__
         body.append(f"{inner_wf}.{child.label} = {child_callable}({args})")
-        body.extend(_reserved_port_restore_lines(child, inner_wf, child.label))
 
     if len(output_aliases) == 1:
         _, ret_node, _ = output_aliases[0]
@@ -866,7 +869,6 @@ def graph_to_workflow_code(
                 f"{wf_var}.{node.label} = "
                 f"{node.__class__.__name__}({args})"
             )
-            lines.extend(_reserved_port_restore_lines(node, wf_var, node.label))
             lines.append("")
 
     return "\n".join(lines)

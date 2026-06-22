@@ -466,8 +466,8 @@ class TestReservedPortPersistence(unittest.TestCase):
         node.inputs.add("store", port_type=bool, default=False,
                         value=value, has_explicit_default=True)
 
-    def test_reserved_port_not_in_constructor_args(self):
-        """store must not appear in the node constructor call in generated code."""
+    def test_reserved_port_inline_in_constructor(self):
+        """store=True is emitted inline in the constructor, not via inputs.add."""
         wf = Workflow("rp_no_arg")
         wf.add = Add(x=1.0, y=2.0)
         self._add_store_port(wf.add, True)
@@ -475,14 +475,13 @@ class TestReservedPortPersistence(unittest.TestCase):
         from core.graph_to_workflow import graph_to_workflow_code
         code = graph_to_workflow_code(wf._graph, workflow_name="rp_no_arg",
                                        group_style="decorator")
-        # The constructor line must NOT pass store as a kwarg
-        self.assertNotIn("Add(x=1.0, y=2.0, store=True)", code)
-        self.assertNotIn("Add(store=", code)
-        # But inputs.add must be present
-        self.assertIn('inputs.add("store"', code)
+        # store=True must appear inline in the constructor call
+        self.assertIn("store=True", code)
+        # No fallback inputs.add for leaf nodes
+        self.assertNotIn('inputs.add("store"', code)
 
-    def test_reserved_port_default_value_restored(self):
-        """store=False (the default) must still be re-added via inputs.add."""
+    def test_reserved_port_default_value_inline(self):
+        """store=False is emitted inline even though it equals the default."""
         wf = Workflow("rp_default")
         wf.add = Add(x=1.0, y=2.0)
         self._add_store_port(wf.add, False)
@@ -490,7 +489,8 @@ class TestReservedPortPersistence(unittest.TestCase):
         from core.graph_to_workflow import graph_to_workflow_code
         code = graph_to_workflow_code(wf._graph, workflow_name="rp_default",
                                        group_style="decorator")
-        self.assertIn('inputs.add("store"', code)
+        self.assertIn("store=False", code)
+        self.assertNotIn('inputs.add("store"', code)
 
     def test_roundtrip_py_preserves_reserved_port_true(self):
         """Save .py → load → reserved port with value=True survives."""
