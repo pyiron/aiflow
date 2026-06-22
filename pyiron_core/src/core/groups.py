@@ -469,6 +469,17 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def __call__(self, **input_values: Any) -> GroupNode:
+        from .node import RESERVED_PORTS, _RESERVED_PORT_DEFAULTS
+
+        # Pop reserved-port kwargs that are not declared as function parameters.
+        # Declared reserved ports are handled normally; undeclared ones are
+        # added to the GroupNode after construction.
+        reserved_overrides = {
+            k: input_values.pop(k)
+            for k in list(input_values)
+            if k in RESERVED_PORTS and k not in self.input_aliases
+        }
+
         unknown = set(input_values) - set(self.input_aliases)
         if unknown:
             raise ValueError(
@@ -578,8 +589,17 @@ class WorkflowGroupFactory:
                 )
             )
             for alias in self.input_aliases
-            if alias != "store"
+            if alias not in RESERVED_PORTS
         }
+
+        # Add reserved ports that were passed as kwargs but not declared in
+        # the factory function signature.
+        for pname, pval in reserved_overrides.items():
+            port_type, default = _RESERVED_PORT_DEFAULTS[pname]
+            wg.inputs.add(
+                pname, port_type=port_type, default=default,
+                value=pval, has_explicit_default=True,
+            )
 
         return wg
 

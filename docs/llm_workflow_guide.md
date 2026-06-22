@@ -137,6 +137,33 @@ def MinMax(values: list):
     return minimum, maximum  # ports: "minimum", "maximum"
 ```
 
+### Enum-like string inputs — `Literal` type annotation
+
+When a parameter accepts only a fixed set of string values, annotate it with
+`Literal` so the GUI can render it as a dropdown and static checkers can
+validate it:
+
+```python
+from __future__ import annotations
+from typing import Literal
+from core import as_function_node
+
+@as_function_node
+def InterstitialSite(site_type: Literal['octahedral', 'tetrahedral'] = 'tetrahedral'):
+    positions = {
+        'octahedral':  [0.5, 0.0, 0.0],
+        'tetrahedral': [0.25, 0.25, 0.25],
+    }
+    if site_type not in positions:
+        raise ValueError(f"site_type must be 'octahedral' or 'tetrahedral', got {site_type!r}")
+    frac_pos = positions[site_type]
+    return frac_pos
+```
+
+Use `from __future__ import annotations` at the top of the module so the
+annotation is evaluated lazily — this avoids `NameError` when `Literal` is
+referenced before the import is processed in some runtime contexts.
+
 ### Rules
 - Parameters **with** a default → port is pre-initialised and `ready=True`.
 - Parameters **without** a default → port is `NotData` (`ready=False`) and
@@ -587,6 +614,50 @@ def RunLammps(inp: LammpsInput) -> LammpsOutput:
     result = LammpsOutput.pure_dataclass(energy=-1.5, volume=66.3, stress=[0.0]*6)
     return result    # aiflow distributes fields to output ports automatically
 ```
+
+### Rule: structured return types must be module-level `@as_out_dataclass_node` classes
+
+When a `@as_function_node` returns a structured object (e.g. a trajectory, a
+result bundle), that object's class **must** be defined at module level with
+`@as_out_dataclass_node`.  **Never define it as a local/inner class inside the
+function body.**
+
+The DB restore path resolves the class by its fully-qualified name
+(`module.ClassName`).  A local class resolves to `module.OuterFn.<locals>.Inner`,
+which does not exist after a Python restart → DB restore fails with
+`AttributeError: module '...' has no attribute 'OuterFn.<locals>.Inner'`.
+
+```python
+# WRONG — inner class is unreachable by the serializer after restart
+@as_function_node
+def RunSimulation(structure, engine):
+    ...
+    class _SimResult:          # ← local, not resolvable from module scope
+        def __init__(self, ...): ...
+    result = _SimResult(...)
+    return result
+
+# CORRECT — class lives at module scope, serializer can always find it
+from core import as_out_dataclass_node
+from core.data_fields import DataArray, EmptyArrayField
+
+@as_out_dataclass_node
+class SimResult:
+    species:   DataArray = EmptyArrayField()
+    positions: DataArray = EmptyArrayField()
+    cells:     DataArray = EmptyArrayField()
+
+@as_function_node
+def RunSimulation(structure, engine):
+    ...
+    result = SimResult.pure_dataclass(
+        species=..., positions=..., cells=...
+    )
+    return result
+```
+
+This rule applies even if the inner class seems "private" — the serializer
+has no access to function-local namespaces.
 
 ### Complete assembly / disassembly pattern
 

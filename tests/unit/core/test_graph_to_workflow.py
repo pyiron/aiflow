@@ -544,6 +544,61 @@ class TestReservedPortPersistence(unittest.TestCase):
             self.assertIn("store", child2.inputs.ports)
             self.assertEqual(child2.inputs["store"].value, True)
 
+    def test_group_factory_store_kwarg(self):
+        """store=True can be passed to a @group_node factory not declaring store."""
+        from core import group_node as _group_node
+        from core.graph_to_workflow import graph_to_workflow_code
+
+        @_group_node("result")
+        def my_group(x=1.0, y=2.0):
+            wf = Workflow("my_group")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+
+        grp = my_group(x=3.0, store=True)
+        self.assertIn("store", grp.inputs.ports)
+        self.assertEqual(grp.inputs["store"].value, True)
+
+    def test_group_factory_store_kwarg_inline_in_generated_code(self):
+        """Decorator-mode code generation emits store=True inline for GroupNode."""
+        from core import group_node as _group_node
+        from core.graph_to_workflow import graph_to_workflow_code
+
+        @_group_node("result")
+        def my_group(x=1.0, y=2.0):
+            wf = Workflow("my_group")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+
+        outer = Workflow("outer")
+        outer.grp = my_group(x=3.0, store=True)
+        code = graph_to_workflow_code(outer._graph, workflow_name="outer",
+                                      group_style="decorator")
+        self.assertIn("store=True", code)
+        self.assertNotIn('inputs.add("store"', code)
+
+    def test_group_factory_store_kwarg_roundtrip(self):
+        """store=True on GroupNode survives save → load round-trip."""
+        import tempfile
+        from core import group_node as _group_node
+
+        @_group_node("result")
+        def my_group(x=1.0, y=2.0):
+            wf = Workflow("my_group")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+
+        outer = Workflow("rt_grp_store")
+        outer.grp = my_group(x=3.0, store=True)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = outer.save(td)
+            outer2 = Workflow.load(saved)
+            grp2 = outer2._graph.nodes.get("grp")
+            self.assertIsNotNone(grp2)
+            self.assertIn("store", grp2.inputs.ports)
+            self.assertEqual(grp2.inputs["store"].value, True)
+
 
 class TestExecutorPort(unittest.TestCase):
     """Executor port on FunctionNode dispatches work to the executor."""

@@ -625,6 +625,10 @@ def _group_node_list_code(
                 f"{wf_var}.{nl}.outputs.{pl}"
             )
 
+    # Reserved ports on the GroupNode itself (list syntax has no constructor
+    # call, so inputs.add is the only option here).
+    lines.extend(_reserved_port_restore_lines(group_node, wf_var, group_label))
+
     return lines
 
 
@@ -856,7 +860,6 @@ def graph_to_workflow_code(
                     nodes=top_level_nodes,        # pass top-level nodes dict
                 )
                 lines.append(inst_line)
-                lines.extend(_reserved_port_restore_lines(node, wf_var, node.label))
                 lines.append("")
         else:
             args = _node_args(
@@ -943,6 +946,24 @@ def _group_node_instantiation_line(
     for gport in getattr(group_node, "_exposed_input_map", {}):
         if gport not in emitted:
             _maybe_add(gport)
+
+    # Emit reserved ports (store/executor/debug) that exist on the GroupNode.
+    # These are not part of _input_boundaries/_exposed_input_map so they need
+    # a separate pass.  Connected ports (e.g. executor=wf.foo) go via _maybe_add
+    # which already handles the edge lookup; literal ports are emitted directly.
+    from .node import RESERVED_PORTS
+    for pname, port in group_node.inputs.ports.items():
+        if pname not in RESERVED_PORTS or pname in emitted:
+            continue
+        source_info = edge_lookup.get((group_label, pname)) if edge_lookup else None
+        if source_info:
+            _maybe_add(pname)
+            continue
+        val = port.value
+        if val is NotData or isinstance(val, (Port, Node)):
+            continue
+        call_args.append(f"{pname}={_format_literal(val)}")
+        emitted.add(pname)
 
     call_str = ", ".join(call_args)
     factory_name = getattr(group_node, "_factory_name", None) or group_label
