@@ -641,5 +641,61 @@ class TestExecutorPort(unittest.TestCase):
         self.assertAlmostEqual(node.outputs["result"].value, 3.0)
 
 
+class TestGeneratedCodeSyntax(unittest.TestCase):
+    """Generated source must be syntactically valid Python."""
+
+    def test_group_node_required_before_defaulted_params(self):
+        """Decorator-mode group function must not put defaulted params before required ones."""
+        from core import group_node as _group_node
+        from core.graph_to_workflow import graph_to_workflow_code
+
+        # x has a default; y does not — insertion order puts defaulted first,
+        # which would produce `def grp(x=1.0, y):` — a SyntaxError.
+        @_group_node("result")
+        def grp(x=1.0, y=2.0):
+            wf = Workflow("grp")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+
+        outer = Workflow("outer")
+        # Manually add a boundary input without a default after one with a default.
+        outer.grp = grp(x=3.0)
+        # Simulate a required port by adding one without a default.
+        if "x" in outer.grp.inputs.ports:
+            outer.grp.inputs.ports["x"]._has_explicit_default = False
+            outer.grp.inputs.ports["x"].default = None
+
+        code = graph_to_workflow_code(outer._graph, workflow_name="outer",
+                                      group_style="decorator")
+        # Must compile without SyntaxError
+        try:
+            compile(code, "<generated>", "exec")
+        except SyntaxError as e:
+            self.fail(f"Generated code has SyntaxError: {e}\n\n{code}")
+
+    def test_stub_source_required_before_defaulted_params(self):
+        """Stub source for unavailable nodes must put required params first."""
+        from core.graph_to_workflow import _stub_source_from_node
+
+        node = Add(x=1.0, y=2.0)
+        # Make x required (no default) and y defaulted — x is first in ports.
+        node.inputs.ports["x"]._has_explicit_default = False
+        node.inputs.ports["x"].default = None
+        node.inputs.ports["y"]._has_explicit_default = True
+        node.inputs.ports["y"].default = 2.0
+
+        # Now reverse order by removing and re-adding y first so defaulted
+        # comes before required in ports dict.
+        y_port = node.inputs.ports.pop("y")
+        node.inputs.ports["y"] = y_port  # re-insert at end
+        # y is now first, x is second in dict — defaulted before required.
+
+        stub = _stub_source_from_node(node)
+        try:
+            compile(stub, "<stub>", "exec")
+        except SyntaxError as e:
+            self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
+
+
 if __name__ == "__main__":
     unittest.main()

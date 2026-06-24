@@ -282,7 +282,9 @@ def _stub_source_from_node(node: Node) -> str:
         else:
             params.append(pname)
 
-    param_str = ", ".join(params)
+    required = [p for p in params if "=" not in p]
+    defaulted = [p for p in params if "=" in p]
+    param_str = ", ".join(required + defaulted)
     func_name = node.__class__.__name__
 
     lines = [
@@ -678,7 +680,9 @@ def _group_node_decorator_fn_only(
 
     alias_names = ", ".join(f'"{a}"' for a, _, _ in output_aliases)
     lines.append(f"@group_node({alias_names})")
-    param_str = ", ".join(params)
+    required = [p for p in params if "=" not in p]
+    defaulted = [p for p in params if "=" in p]
+    param_str = ", ".join(required + defaulted)
     lines.append(f"def {group_label}({param_str}):")
 
     body: List[str] = []
