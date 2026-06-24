@@ -2805,6 +2805,11 @@ class Graph:
             group_style=group_style,
             inline_local_nodes=inline_local_nodes,
         )
+        try:
+            import black
+            code = black.format_str(code, mode=black.Mode())
+        except ImportError:
+            pass
         p.write_text(code, encoding="utf-8")
         return p
 

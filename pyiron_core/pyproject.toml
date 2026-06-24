@@ -21,6 +21,7 @@ dependencies = [
     "ipywidgets",
     "chromadb",
     "pyiron_database",
+    "black",
 ]
 version = "0.0.1"
 

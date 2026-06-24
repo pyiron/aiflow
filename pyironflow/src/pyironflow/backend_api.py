@@ -519,7 +519,13 @@ def convert_graph_to_code(graph: Graph, workflow_name: str) -> str:
     """
     from core.graph_to_workflow import graph_to_workflow_code
 
-    return graph_to_workflow_code(graph, workflow_name=workflow_name)
+    code = graph_to_workflow_code(graph, workflow_name=workflow_name)
+    try:
+        import black
+        code = black.format_str(code, mode=black.Mode())
+    except ImportError:
+        pass
+    return code
 
 
 def get_node_source_code(node: Node) -> str:
