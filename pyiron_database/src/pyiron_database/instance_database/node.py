@@ -774,6 +774,7 @@ def restore_node_from_database(
 
     if parent is None:
         parent = Graph()
+        parent._db = db
 
     parent.add_node(node)
 
