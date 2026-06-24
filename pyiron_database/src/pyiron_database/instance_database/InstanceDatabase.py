@@ -96,3 +96,13 @@ class InstanceDatabase(abc.ABC):
             hash (str): The hash of the node to be deleted.
         """
         pass
+
+    def close(self) -> None:
+        """Release database resources (connections, drivers, etc.).
+
+        Subclasses should override this to perform backend-specific cleanup.
+        The default implementation is a no-op so backends that manage
+        connections internally (e.g. SQLAlchemy pooling) do not need to
+        implement it.
+        """
+        pass

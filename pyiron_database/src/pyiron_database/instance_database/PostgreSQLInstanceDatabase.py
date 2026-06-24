@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pathlib
+import threading
 
 try:
     from sqlalchemy import (
@@ -24,17 +25,63 @@ from .InstanceDatabase import InstanceDatabase
 
 
 class PostgreSQLInstanceDatabase(InstanceDatabase):
+    """PostgreSQL-backed instance database with per-connection-string singleton
+    and automatic connection-pool release on inactivity.
+
+    Only one engine (and thus one connection pool) is created per
+    ``(connection_string, table_name)`` pair.  Subsequent calls with the same
+    arguments return the existing instance, so multiple GUI widgets or
+    workflow objects share a single pool instead of each opening their own.
+
+    When no DB method is called for *inactivity_timeout* seconds the engine's
+    connection pool is disposed (``engine.dispose()``), releasing all idle
+    connections back to the OS.  The engine object remains valid; the next
+    operation reopens connections transparently.  Pass ``inactivity_timeout=0``
+    to disable the timer entirely.
+    """
+
+    _instances: dict = {}
+    _lock: threading.Lock = threading.Lock()
+
+    # ------------------------------------------------------------------
+    # Singleton construction
+    # ------------------------------------------------------------------
+
+    def __new__(
+        cls,
+        connection_string: str,
+        table_name: str = "nodes",
+        storage_path: str | None = None,
+        echo: bool = False,
+        inactivity_timeout: float = 600,
+    ):
+        key = (connection_string, table_name)
+        with cls._lock:
+            if key not in cls._instances:
+                instance = super().__new__(cls)
+                instance._initialized = False
+                cls._instances[key] = instance
+            return cls._instances[key]
+
     def __init__(
         self,
         connection_string: str,
         table_name: str = "nodes",
         storage_path: str | None = None,
-        echo: bool = False
+        echo: bool = False,
+        inactivity_timeout: float = 600,
     ) -> None:
+        if self._initialized:
+            return
+
         if FAILED_IMPORT is not None:
             raise ImportError(
                 f"{type(self)} requires '{FAILED_IMPORT}' to be installed."
             )
+
+        self._key = (connection_string, table_name)
+        self._inactivity_timeout = inactivity_timeout
+        self._timer: threading.Timer | None = None
 
         self.metadata = MetaData()
         self.table = Table(
@@ -62,31 +109,65 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         self.engine = create_engine(connection_string, echo=echo)
 
         # Set up storage path for HDF5 files
-        # Import here to avoid circular dependency
         try:
             from core.config import paths as _cfg_paths
             base_storage = _cfg_paths.DATA_STORAGE
         except ImportError:
             base_storage = pathlib.Path.home() / "pyiron_core_data" / ".storage"
-        
+
         base_storage = pathlib.Path(base_storage)
-        
-        # Determine storage subdirectory
-        if storage_path is None:
-            # Default: use table name as subdirectory
-            storage_subdir = table_name
-        else:
-            # Use provided storage path
-            storage_subdir = storage_path
-        
+
+        storage_subdir = storage_path if storage_path is not None else table_name
         self.storage_path = base_storage / storage_subdir
-        # Create the storage directory
         self.storage_path.mkdir(parents=True, exist_ok=True)
 
+        self._initialized = True
+        self._reset_timer()
+
+    # ------------------------------------------------------------------
+    # Inactivity timer
+    # ------------------------------------------------------------------
+
+    def _reset_timer(self) -> None:
+        """Restart the inactivity countdown after each DB operation."""
+        if self._inactivity_timeout <= 0:
+            return
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = threading.Timer(self._inactivity_timeout, self._on_idle)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _on_idle(self) -> None:
+        """Dispose idle pool connections after the inactivity period."""
+        self.engine.dispose()
+
+    # ------------------------------------------------------------------
+    # Explicit close
+    # ------------------------------------------------------------------
+
+    def close(self) -> None:
+        """Release all pool connections and remove this instance from the registry.
+
+        After calling this, constructing a new ``PostgreSQLInstanceDatabase``
+        with the same arguments will create a fresh engine rather than
+        returning this (now-closed) instance.
+        """
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        self.engine.dispose()
+        with self.__class__._lock:
+            self.__class__._instances.pop(self._key, None)
+        self._initialized = False
+
+    # ------------------------------------------------------------------
+    # Schema management
+    # ------------------------------------------------------------------
+
     def init(self) -> None:
+        self._reset_timer()
         self.metadata.create_all(self.engine)
-        # Add columns introduced after the initial schema without dropping
-        # existing data.  `ADD COLUMN IF NOT EXISTS` is idempotent.
         with self.engine.connect() as conn:
             conn.execute(
                 __import__("sqlalchemy").text(
@@ -97,30 +178,25 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             conn.commit()
 
     def cleanup_storage(self) -> None:
-        """Remove all HDF5 files in the storage directory.
-        
-        This method deletes all .hdf5 files in the storage directory
-        associated with this database instance. It does not delete
-        the directory itself, only the files within it.
-        
-        Note:
-            This is separate from drop() to give users explicit control
-            over when to delete the stored files.
-        """
+        """Remove all HDF5 files in the storage directory."""
         if not self.storage_path.exists():
             return
-        
-        # Remove all .hdf5 files
         for hdf5_file in self.storage_path.glob("*.hdf5"):
             hdf5_file.unlink()
 
     def drop(self) -> None:
+        self._reset_timer()
         self.metadata.drop_all(self.engine)
+
+    # ------------------------------------------------------------------
+    # CRUD
+    # ------------------------------------------------------------------
 
     def create(
         self,
         node: InstanceDatabase.NodeData,
     ) -> str:
+        self._reset_timer()
         with self.engine.connect() as connection:
             stmt = (
                 insert(self.table)
@@ -147,18 +223,21 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             return result.inserted_primary_key[0]
 
     def read(self, hash: str) -> InstanceDatabase.NodeData | None:
+        self._reset_timer()
         with self.engine.connect() as connection:
             stmt = self.table.select().where(self.table.c.hash == hash)
             result = connection.execute(stmt).first()
             return None if result is None else self.NodeData(**result._mapping)
 
     def update(self, hash: str, **kwargs) -> None:
+        self._reset_timer()
         with self.engine.connect() as connection:
             stmt = self.table.update().where(self.table.c.hash == hash).values(**kwargs)
             connection.execute(stmt)
             connection.commit()
 
     def delete(self, hash: str) -> None:
+        self._reset_timer()
         with self.engine.connect() as connection:
             stmt = self.table.delete().where(self.table.c.hash == hash)
             connection.execute(stmt)
