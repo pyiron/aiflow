@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 from .graph import Graph, Edge
-from .node import Node, Port, GroupNode
+from .node import Node, Port, GroupNode, _is_plain_node_type
 from .groups import NodeGroup
 from .ports import NotData
 
@@ -279,7 +279,7 @@ class Workflow:
             raise ValueError(f"Input port '{input_label}' not found on '{node.label}'.")
         if isinstance(port.type, str):
             return port.type == "Node"
-        if isinstance(port.type, type) and issubclass(port.type, Node):
+        if _is_plain_node_type(port.type):
             return True
         return False
 

@@ -1457,7 +1457,7 @@ class FunctionNode(Node):
             if port._value is NotData:
                 raise ValueError(f"Input '{name}' is not ready and has no default")
 
-            is_node_type = isinstance(port.type, type) and issubclass(port.type, Node)
+            is_node_type = _is_plain_node_type(port.type)
             if is_node_type:
                 val = (
                     port.value.copy()
@@ -1491,6 +1491,27 @@ class FunctionNode(Node):
                 )
             for port, value in zip(output_ports, result):
                 port.set_value(value)
+
+
+# ---------------------------------------------------------------------------
+# Type helpers
+# ---------------------------------------------------------------------------
+
+
+def _is_plain_node_type(typ) -> bool:
+    """True iff *typ* is a Node-reference type (not a dataclass-node wrapper).
+
+    `as_out_dataclass_node` and `as_inp_dataclass_node` produce Node subclasses
+    whose `node_type` marks them as dataclass wrappers.  Ports annotated with
+    those classes carry plain data values, not node references, and must not
+    trigger the "self"-edge / node-copy path.
+    """
+    if not (isinstance(typ, type) and issubclass(typ, Node)):
+        return False
+    return getattr(typ, "node_type", None) not in (
+        "out_dataclass_node",
+        "inp_dataclass_node",
+    )
 
 
 # ---------------------------------------------------------------------------

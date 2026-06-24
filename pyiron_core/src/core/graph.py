@@ -7,7 +7,7 @@
 Graph container and grouping logic for the graph system.
 """
 
-from .node import Node, GroupNode, Port, get_node_from_path, NotData
+from .node import Node, GroupNode, Port, get_node_from_path, NotData, _is_plain_node_type
 from types import SimpleNamespace
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
@@ -2210,7 +2210,7 @@ class Graph:
                 if port.ready:
                     continue
                 expected_type = getattr(port, "type", None)
-                if isinstance(expected_type, type) and issubclass(expected_type, Node):
+                if _is_plain_node_type(expected_type):
                     continue
                 if port._has_explicit_default:
                     continue
