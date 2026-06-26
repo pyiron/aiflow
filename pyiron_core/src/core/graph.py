@@ -1749,6 +1749,7 @@ class Graph:
         verbose: bool = False,
         logger=None,
         precomputed_hash: str | None = None,
+        is_terminal: bool = False,
     ) -> bool:
         """
         Handle hash-based storage for a node (both file and database).
@@ -1919,6 +1920,7 @@ class Graph:
                         node_hash=precomputed_hash,
                         verbose=verbose,
                         verify_roundtrip=True,
+                        is_terminal=is_terminal,
                     )
                     log(
                         "info",
@@ -2065,6 +2067,15 @@ class Graph:
         ordered = self._trim_to_needed(ordered)
 
         out = None
+
+        # Pre-compute which node labels have outgoing edges to other nodes in
+        # this execution set.  Nodes NOT in this set are "terminal" sinks.
+        _executed_labels = {n.label for n in ordered}
+        _has_outgoing = {
+            e.source
+            for e in self.edges
+            if e.source in _executed_labels and e.target in _executed_labels
+        }
 
         for node in ordered:
             # Reference-only nodes are passed as Node objects to their
@@ -2230,10 +2241,32 @@ class Graph:
             out = node.run(db=self._db)
 
             # ==================== STORE OUTPUTS AFTER EXECUTION ====================
+            _is_terminal = node.label not in _has_outgoing
             self._handle_node_storage(
                 node, db=self._db, before_execution=False, logger=logger,
                 precomputed_hash=_pre_exec_hash,
+                is_terminal=_is_terminal,
             )
+
+            # Auto-record every executed node in the DB when a db is available.
+            # Nodes with store=True are already handled by _handle_node_storage;
+            # this covers all others (metadata-only row, no HDF5 output).
+            _wants_storage = (
+                "store" in node.inputs
+                and getattr(node.inputs.ports.get("store"), "value", False)
+            )
+            if self._db is not None and not _wants_storage:
+                try:
+                    import pyiron_database as _pyd
+                    _pyd.store_node_in_database(
+                        self._db,
+                        node,
+                        store_outputs=False,
+                        store_input_nodes_recursively=False,
+                        is_terminal=_is_terminal,
+                    )
+                except Exception:
+                    pass
 
             # # DEBUG — inspect all output port values after execution.
             # print(f"  [after execution]")

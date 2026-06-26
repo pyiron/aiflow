@@ -560,6 +560,7 @@ def store_node_in_database(
     verbose: bool = False,
     node_hash: str | None = None,
     verify_roundtrip: bool = False,
+    is_terminal: bool = False,
 ) -> str:
     """
     Store a node in a database.
@@ -741,6 +742,7 @@ def store_node_in_database(
         cpu_time=node_dict["node"].get("execution_time", None),
         user=node_dict["node"].get("user", None),
         definition=definition,
+        is_terminal=is_terminal,
     )
     db.create(node_data)
 

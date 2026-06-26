@@ -5,6 +5,7 @@ import threading
 
 try:
     from sqlalchemy import (
+        Boolean,
         Column,
         DateTime,
         Float,
@@ -104,6 +105,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             ),  # server info including number of cores
             Column("user", String, nullable=True),
             Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
+            Column("is_terminal", Boolean, nullable=True, default=False),
         )
 
         self.engine = create_engine(connection_string, echo=echo)
@@ -175,6 +177,12 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                     f"ADD COLUMN IF NOT EXISTS definition TEXT"
                 )
             )
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    f'ALTER TABLE "{self.table.name}" '
+                    f"ADD COLUMN IF NOT EXISTS is_terminal BOOLEAN DEFAULT FALSE"
+                )
+            )
             conn.commit()
 
     def cleanup_storage(self) -> None:
@@ -215,6 +223,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                     executor=node.executor,
                     user=node.user,
                     definition=node.definition,
+                    is_terminal=node.is_terminal,
                 )
                 .on_conflict_do_nothing()
             )
