@@ -405,6 +405,9 @@ class Graph:
                     tgt_port._value = src_node
                     tgt_port.ready = True
                     tgt_port._connected = True
+                    tgt_port.connections = [
+                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                    ]
             else:
                 src_port = src_node.outputs.ports.get(edge.sourceHandle)
                 if src_port and tgt_port:
@@ -1180,6 +1183,9 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
+                        tgt_port.connections = [
+                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                        ]
 
         # ----------------------------------------------------------
         # 6. Restore internal edges from the subgraph
@@ -1911,6 +1917,8 @@ class Graph:
                         store_input_nodes_recursively=True,
                         storage_path=store_path,
                         node_hash=precomputed_hash,
+                        verbose=verbose,
+                        verify_roundtrip=True,
                     )
                     log(
                         "info",
@@ -2723,6 +2731,9 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
+                        tgt_port.connections = [
+                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                        ]
                     else:
                         src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:
