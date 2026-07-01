@@ -1476,6 +1476,12 @@ class FunctionNode(Node):
             inputs[name] = val if port.ready else port.default
 
         if external_executor is not None:
+            executor_kwargs = (
+                getattr(external_executor, "info", None) or {}
+            ).get("executor_kwargs", {})
+            for key, val in executor_kwargs.items():
+                if key in func_params:
+                    inputs[key] = val
             result = external_executor.submit(self.func, **inputs).result()
         else:
             result = self.func(**inputs)
