@@ -4,7 +4,7 @@ Copyright © 2025 Jörg Neugebauer
 
 aiflow is a Python dataflow programming framework that lets you compose, execute, and persist computational workflows as directed acyclic graphs (DAGs). Define nodes with a decorator, wire them by attribute assignment, and run everything locally, in parallel, or on an HPC cluster. An optional Jupyter GUI provides a drag-and-drop editor with live execution.
 
-![aiflow GUI — visual workflow editor](docs/assets/demo.gif)
+![aiflow GUI — visual workflow editor](docs/assets/aiflow_demo.png)
 
 ---
 
@@ -25,14 +25,34 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 
 ## Installation
 
+aiflow is not yet published on PyPI or conda-forge. Install directly from GitHub:
+
 ```bash
 git clone https://github.com/JNmpi/pyiron_aiflow.git
 cd pyiron_aiflow
-conda install -c conda-forge pyiron_core pyiron_database pyironflow
+
+# Install sub-packages (pyironflow requires Node.js for its JS build step)
+pip install ./pyiron_database ./pyironflow ./pyiron_core
+
+# Install the node library (lives in a separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
+
+# Optional: AI-assisted workflow generation
+pip install ./pyiron_ai
 ```
 
-> **Python 3.11+** required. Install `pyiron_ai` separately if you want AI-assisted workflow generation.
+> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `pyironflow` widget; install it via `conda install -c conda-forge nodejs` or your system package manager.
+
+### Working directly from source (without pip install)
+
+If you prefer to use the cloned source without installing, set `PYTHONPATH` so Python can find the packages:
+
+```bash
+# Run from inside the cloned pyiron_aiflow directory
+export PYTHONPATH="$(pwd)/pyiron_core/src:$(pwd)/pyironflow/src:$(pwd)/pyiron_database/src:$(pwd)/pyiron_ai/src"
+# pyiron_nodes still needs pip:
+pip install git+https://github.com/pyiron/pyiron_nodes.git
+```
 
 Verify the installation:
 
