@@ -485,6 +485,7 @@ class Graph:
         self,
         node_names: list,
         group_name: str = None,
+        expose_all_inputs: bool = False,
     ) -> "GroupNode":
         """Group selected nodes into a new :class:`GroupNode`.
 
@@ -526,6 +527,12 @@ class Graph:
         group_name:
             Label for the new :class:`GroupNode`.  Auto-generated if
             ``None``.
+        expose_all_inputs:
+            When ``False`` (default) only child input ports that need a
+            value are exposed — ports with no explicit default, or whose
+            value has been changed from the default.  When ``True`` every
+            unconnected child input port is exposed, including those still
+            at their default value.
 
         Returns
         -------
@@ -676,7 +683,22 @@ class Graph:
                         is_input=True,
                     )
                     group_node._input_boundaries[gport] = bp
-                    group_node.inputs.add(gport)
+                    _child_node = subgraph.nodes.get(edge.target)
+                    _child_port = (
+                        _child_node.inputs.ports.get(edge.targetHandle)
+                        if _child_node is not None
+                        else None
+                    )
+                    if _child_port is not None:
+                        group_node.inputs.add(
+                            gport,
+                            port_type=_child_port.type,
+                            default=_child_port.default,
+                            value=_child_port._value,
+                            has_explicit_default=_child_port._has_explicit_default,
+                        )
+                    else:
+                        group_node.inputs.add(gport)
                     wired_internal_inputs.add(key)
                 gport = input_port_map[key]
                 rewired_edges.append(
@@ -696,7 +718,10 @@ class Graph:
                 # Skip ports already wired via a cross-group edge.
                 if (child_name, port_name) in wired_internal_inputs:
                     continue
-                if not self._should_expose_port(port):
+                if expose_all_inputs:
+                    if port._connected:
+                        continue
+                elif not self._should_expose_port(port):
                     continue
 
                 preferred = port_name

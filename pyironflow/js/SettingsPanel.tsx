@@ -519,3 +519,9 @@ export default function SettingsPanel({
             }}
           >
             Save Settings
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
