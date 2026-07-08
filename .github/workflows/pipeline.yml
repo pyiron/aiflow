@@ -12,7 +12,8 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/checkout@v4
       with:
-        repo: pyiron/pyiron_nodes
+        repository: pyiron/pyiron_nodes
+        path: pyiron_nodes
     - uses: conda-incubator/setup-miniconda@v3
       with:
         python-version: "3.12"
