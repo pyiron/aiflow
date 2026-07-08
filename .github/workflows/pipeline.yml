@@ -25,6 +25,6 @@ jobs:
       shell: bash -l {0}
       timeout-minutes: 5
       run: |
-        pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyironflow --no-deps --no-build-isolation
+        pip install ./pyiron_nodes ./pyiron_ai ./pyiron_core ./pyiron_database ./pyironflow --no-deps --no-build-isolation
         cd tests/unit/core
         python -m unittest discover .
