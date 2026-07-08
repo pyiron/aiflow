@@ -10,6 +10,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+    - uses: actions/checkout@v4
+      with:
+        repo: pyiron/pyiron_nodes
     - uses: conda-incubator/setup-miniconda@v3
       with:
         python-version: "3.12"
@@ -21,7 +24,6 @@ jobs:
       shell: bash -l {0}
       timeout-minutes: 5
       run: |
-        pip install git+https://github.com/pyiron/pyiron_nodes.git --no-deps
         pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyironflow --no-deps --no-build-isolation
         cd tests/unit/core
         python -m unittest discover .
