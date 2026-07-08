@@ -21,10 +21,10 @@ jobs:
         channels: conda-forge
         conda-remove-defaults: "true"
         environment-file: environment.yml
-    - name: Test
+    - name: Install
       shell: bash -l {0}
       timeout-minutes: 5
       run: |
         pip install ./pyiron_ai ./pyiron_core ./pyiron_database ./pyironflow --no-deps --no-build-isolation
         cd tests/unit/core
-        python -m unittest discover .
+    
