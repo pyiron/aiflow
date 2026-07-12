@@ -291,14 +291,14 @@ class TestWorkflowGroupPickle:
     def test_registry_aliases_rebound(self):
         wg = AddGroup(x=5.0, y=3.0)
         restored = pickle_roundtrip(wg)
-        # input_registry should have x and y aliases
-        assert "x" in restored.input_registry._aliases
-        assert "y" in restored.input_registry._aliases
+        # input_aliases should have x and y aliases
+        assert "x" in restored.input_aliases._aliases
+        assert "y" in restored.input_aliases._aliases
 
-    def test_output_registry_aliases_rebound(self):
+    def test_output_aliases_aliases_rebound(self):
         wg = AddGroup(x=5.0, y=3.0)
         restored = pickle_roundtrip(wg)
-        assert "sum" in restored.output_registry._aliases
+        assert "sum" in restored.output_aliases._aliases
 
     def test_multiple_outputs_preserved(self):
         wg = MulAddGroup(x=3.0, y=4.0, z=1.0)

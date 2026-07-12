@@ -13,15 +13,14 @@ Public API
 Node assignment
 ---------------
     wf.my_node  = SomeNode(...)         registers node, infers edges
-    wf.my_group = [node_a, node_b]      registers a NodeGroup (metadata)
-    wf.my_group = wf.other.grp.copy()  embeds a WorkflowGroup directly
-                                        (WorkflowGroup IS a GroupNode)
+    wf.my_group = [node_a, node_b]      groups nodes into a GroupNode
+    wf.my_group = wf.other.grp.copy()  embeds a copied GroupNode
 
 Group interface
 ---------------
-    wf.grp.inputs.alias  = wf.child.inputs.port
-    wf.grp.outputs.alias = wf.child.outputs.port
-    del wf.grp                          removes annotation, preserves nodes
+    wf.grp.input_aliases.alias  = wf.child.inputs.port
+    wf.grp.output_aliases.alias = wf.child.outputs.port
+    del wf.grp                          ungroups, restores child nodes
 
 Execution
 ---------
@@ -39,7 +38,6 @@ from typing import Optional, Union
 
 from .graph import Graph, Edge
 from .node import Node, Port, GroupNode, _is_plain_node_type
-from .groups import NodeGroup
 from .ports import NotData
 
 
@@ -108,12 +106,12 @@ class Workflow:
         ----------------------------------
         1. Private names (start with ``_``)  → super().__setattr__
         2. Protected names                   → super().__setattr__
-        3. list whose items are all Node     → _add_group()
-        4. Node instance (incl. WorkflowGroup, GroupNode) → _add_node()
+        3. list whose items are all Node     → _validate_and_add_group()
+        4. Node instance (incl. GroupNode)   → _add_node()
         5. Everything else                   → super().__setattr__
 
-        Note: WorkflowGroup is a subclass of GroupNode which is a subclass
-        of Node, so rule 4 handles it without any special-casing.
+        GroupNode is a subclass of Node, so rule 4 handles factory groups
+        as well as plain nodes; rule 3 handles list-based group creation.
         """
         if label.startswith("_") or label in self._protected_names:
             super().__setattr__(label, value)
@@ -151,6 +149,7 @@ class Workflow:
             node._graph = self._graph
             for child in node.subgraph.nodes.values():
                 child.parent = label
+            self._groups[label] = node  # factory-created groups visible in wf.groups
         else:
             self._graph.add_node(node)
 
@@ -287,9 +286,9 @@ class Workflow:
     #  Group management                                                    #
     # ================================================================== #
 
-    def _validate_and_add_group(self, label: str, items: list) -> "NodeGroup":
+    def _validate_and_add_group(self, label: str, items: list) -> "GroupNode":
         """
-        Validate *items*, call Graph.group_nodes(), wrap result in NodeGroup.
+        Validate *items*, call Graph.group_nodes(), register the GroupNode.
         """
         if not items:
             raise ValueError(f"Cannot create group '{label}' from an empty list.")
@@ -309,23 +308,22 @@ class Workflow:
             node_names=[item.label for item in items],
             group_name=label,
         )
-
-        node_group = NodeGroup(label=label, group_node=gn, graph=self._graph)
-        self._groups[label] = node_group
+        gn._graph = self._graph  # ensure incoming/outgoing edge inspection works
+        self._groups[label] = gn
 
         logging.info(
             "Group '%s' created via Graph.group_nodes(): members=%s",
             label,
             [item.label for item in items],
         )
-        return node_group
+        return gn
 
     def _remove_group(self, label: str) -> None:
         """
-        Remove group annotation.
+        Dissolve a group.
 
         Calls Graph.ungroup_node() to restore children to the top level,
-        then removes the NodeGroup from the registry.
+        then removes the GroupNode from the registry.
         """
         if label not in self._groups:
             raise KeyError(f"No group '{label}' in workflow '{self.name}'.")
@@ -355,8 +353,8 @@ class Workflow:
     # ================================================================== #
 
     @property
-    def groups(self) -> dict[str, NodeGroup]:
-        """Read-only copy of the group registry."""
+    def groups(self) -> dict[str, "GroupNode"]:
+        """Read-only copy of the group registry (both list- and factory-created)."""
         return dict(self._groups)
 
     @property
@@ -382,8 +380,8 @@ class Workflow:
     def get_node_groups(
         self,
         node: Union[str, Node],
-    ) -> list[NodeGroup]:
-        """Return every NodeGroup containing *node*."""
+    ) -> list["GroupNode"]:
+        """Return every GroupNode group containing *node*."""
         label = node if isinstance(node, str) else node.label
         return [g for g in self._groups.values() if label in g]
 

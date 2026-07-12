@@ -686,10 +686,10 @@ class GroupNode(Node):
         self._exposed_input_map: dict[str, tuple] = {}
         self._exposed_output_map: dict[str, tuple] = {}
 
-        # Registry — lazy import to avoid circular dependency
+        # Named alias registries — lazy import to avoid circular dependency
         from .groups import GroupPortRegistry
-        self._input_registry = GroupPortRegistry("inputs", self)
-        self._output_registry = GroupPortRegistry("outputs", self)
+        self.input_aliases = GroupPortRegistry("inputs", self)
+        self.output_aliases = GroupPortRegistry("outputs", self)
 
         # Factory metadata
         self._factory_name: str | None = None
@@ -725,23 +725,86 @@ class GroupNode(Node):
         for gport, (nl, pl) in self._exposed_input_map.items():
             if gport not in inputs:
                 inputs[gport] = (nl, pl)
+        # Include named aliases set by the user via input_aliases
+        for alias, port in self.input_aliases:
+            nl, pl = port.node.label, port.label
+            if nl == self.label:
+                # Stored as a boundary port — resolve back to internal node/port
+                internal = self._exposed_input_map.get(pl) or (
+                    (bp.internal_node_label, bp.internal_port_name)
+                    if (bp := self._input_boundaries.get(pl)) else None
+                )
+                if internal:
+                    nl, pl = internal
+            inputs[alias] = (nl, pl)
+
         outputs: dict[str, tuple] = {}
         for gport, bp in self._output_boundaries.items():
             outputs[gport] = (bp.internal_node_label, bp.internal_port_name)
         for gport, (nl, pl) in self._exposed_output_map.items():
             if gport not in outputs:
                 outputs[gport] = (nl, pl)
+        # Include named aliases set by the user via output_aliases
+        for alias, port in self.output_aliases:
+            nl, pl = port.node.label, port.label
+            if nl == self.label:
+                internal = self._exposed_output_map.get(pl) or (
+                    (bp.internal_node_label, bp.internal_port_name)
+                    if (bp := self._output_boundaries.get(pl)) else None
+                )
+                if internal:
+                    nl, pl = internal
+            outputs[alias] = (nl, pl)
+
         return {"inputs": inputs, "outputs": outputs}
 
     @property
-    def input_registry(self) -> "GroupPortRegistry":
-        """Public accessor for the input alias registry."""
-        return self._input_registry
+    def internal_edges(self) -> list:
+        """Edges within the subgraph."""
+        return list(self.subgraph.edges)
 
     @property
-    def output_registry(self) -> "GroupPortRegistry":
-        """Public accessor for the output alias registry."""
-        return self._output_registry
+    def incoming_edges(self) -> list:
+        """Edges in the parent graph that target this group."""
+        graph = getattr(self, "_graph", None)
+        if graph is None:
+            return []
+        return [e for e in graph.edges if getattr(e, "target", None) == self.label]
+
+    @property
+    def outgoing_edges(self) -> list:
+        """Edges in the parent graph that originate from this group."""
+        graph = getattr(self, "_graph", None)
+        if graph is None:
+            return []
+        return [e for e in graph.edges if getattr(e, "source", None) == self.label]
+
+    @property
+    def boundary_edges(self) -> dict:
+        return {"incoming": self.incoming_edges, "outgoing": self.outgoing_edges}
+
+    # ── Port access helpers ──────────────────────────────────────────── #
+
+    def get_input_port(self, name: str):
+        return self.inputs.ports.get(name)
+
+    def get_output_port(self, name: str):
+        return self.outputs.ports.get(name)
+
+    def as_subgraph(self):
+        return self.subgraph
+
+    # ── Python data model ────────────────────────────────────────────── #
+
+    def __contains__(self, item) -> bool:
+        label = item if isinstance(item, str) else getattr(item, "label", None)
+        return label in self.subgraph.nodes
+
+    def __iter__(self):
+        yield from self.subgraph.nodes.values()
+
+    def __len__(self) -> int:
+        return len(self.subgraph.nodes)
 
     # ------------------------------------------------------------------ #
     #  Alias binding helpers                                               #
@@ -755,7 +818,7 @@ class GroupNode(Node):
         - self.inputs PortCollection     (used by graph execution engine)
         - self._input_boundaries         (BoundaryPort metadata)
         - self._exposed_input_map        (child node/port mapping)
-        - self._input_registry           (named alias API)
+        - self.input_aliases              (named alias API)
         """
         from .graph import BoundaryPort
 
@@ -764,7 +827,7 @@ class GroupNode(Node):
             p = self.inputs.ports[alias]
             p._value = child_port._value  # direct assignment — None preserved
             p.ready = child_port.ready
-            self._input_registry._aliases[alias] = child_port
+            self.input_aliases._aliases[alias] = child_port
             return
 
         # Create port WITHOUT passing value through Port.__init__
@@ -787,7 +850,7 @@ class GroupNode(Node):
         )
         self._input_boundaries[alias] = bp
         self._exposed_input_map[alias] = (child_port.node.label, child_port.label)
-        self._input_registry._aliases[alias] = child_port
+        self.input_aliases._aliases[alias] = child_port
 
     def _bind_output_alias(self, alias: str, child_port: "Port") -> None:
         """
@@ -797,12 +860,12 @@ class GroupNode(Node):
         - self.outputs PortCollection    (used by graph execution engine)
         - self._output_boundaries        (BoundaryPort metadata)
         - self._exposed_output_map       (child node/port mapping)
-        - self._output_registry          (named alias API)
+        - self.output_aliases             (named alias API)
         """
         from .graph import BoundaryPort
 
         if alias in self.outputs.ports:
-            self._output_registry._aliases[alias] = child_port
+            self.output_aliases._aliases[alias] = child_port
             return
 
         self.outputs.add(
@@ -822,7 +885,7 @@ class GroupNode(Node):
         )
         self._output_boundaries[alias] = bp
         self._exposed_output_map[alias] = (child_port.node.label, child_port.label)
-        self._output_registry._aliases[alias] = child_port
+        self.output_aliases._aliases[alias] = child_port
 
     def _resolve_to_boundary_port(self, kind: str, port: "Port") -> "Port":
         """
@@ -1090,17 +1153,26 @@ class GroupNode(Node):
     #  Copy                                                                #
     # ------------------------------------------------------------------ #
 
-    def copy(self) -> "GroupNode":
-        """Deep-copy preserving subgraph, boundary metadata, and registries."""
-        import copy as _copy
-        from .graph import Graph as _Graph, BoundaryPort
+    def copy(self, name: Optional[str] = None) -> "GroupNode":
+        """
+        Create an independent copy of this group for use in another workflow.
 
-        # Build a new internal graph with deep-copied nodes
-        new_graph = _Graph(
-            force_module_reload=getattr(self.subgraph, "force_module_reload", None),
-            db=getattr(self.subgraph, "_db", None),
-        )
-        node_map: dict[str, Node] = {}
+        Copies all child nodes and edges, rebinds named aliases
+        (``input_aliases`` / ``output_aliases``) and auto-exposed boundary
+        ports to the fresh internal nodes.  Factory metadata is NOT preserved
+        on the copy — the result is a plain ``GroupNode``.
+
+        Parameters
+        ----------
+        name : str, optional
+            Label for the new GroupNode.  Defaults to this node's label.
+        """
+        import copy as _copy
+        from .graph import Graph as _Graph
+
+        wg_name = name or self.label
+        new_graph = _Graph(label=wg_name)
+        node_map: dict[str, "Node"] = {}
 
         for lbl, original in self.subgraph.nodes.items():
             new_node = _copy.deepcopy(original)
@@ -1112,99 +1184,94 @@ class GroupNode(Node):
                 port.node = new_node
             for port in new_node.outputs.ports.values():
                 port.node = new_node
-            new_graph.nodes[lbl] = new_node
+            new_graph.add_node(new_node)
             node_map[lbl] = new_node
 
         for edge in self.subgraph.edges:
-            new_graph.edges.append(_copy.deepcopy(edge))
+            new_graph.add_edge(_copy.deepcopy(edge))
 
-        # Re-wire subgraph internal port references
-        for edge in new_graph.edges:
-            src_node = new_graph.nodes.get(edge.source)
-            tgt_node = new_graph.nodes.get(edge.target)
-            if src_node and tgt_node:
-                tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-                if tgt_port and edge.sourceHandle != "self":
-                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                    if src_port:
-                        tgt_port._value = src_port
-                        tgt_port._connected = True
+        wg = GroupNode(label=wg_name, subgraph=new_graph)
 
-        new_gn = GroupNode(self.label, new_graph, self.parent)
-
-        # Copy boundary metadata
-        new_gn._input_boundaries = {
-            k: BoundaryPort(
-                v.group_port_name,
-                v.internal_node_label,
-                v.internal_port_name,
-                v.is_input,
-            )
-            for k, v in self._input_boundaries.items()
-        }
-        new_gn._output_boundaries = {
-            k: BoundaryPort(
-                v.group_port_name,
-                v.internal_node_label,
-                v.internal_port_name,
-                v.is_input,
-            )
-            for k, v in self._output_boundaries.items()
-        }
-        new_gn._exposed_input_map = dict(self._exposed_input_map)
-        new_gn._exposed_output_map = dict(self._exposed_output_map)
-
-        # Copy group-surface input ports
-        for port_name, port in self.inputs.ports.items():
-            if port_name not in new_gn.inputs.ports:
-                new_gn.inputs.add(
-                    port_name,
-                    port_type=port.type,
-                    default=port.default,
-                    has_explicit_default=port._has_explicit_default,
+        # Re-bind named input aliases (handle both boundary and child ports)
+        for alias, original_port in self.input_aliases:
+            node_lbl = original_port.node.label
+            port_lbl = original_port.label
+            if original_port.node is self:
+                # Boundary port — resolve back to internal node/port
+                internal = self._exposed_input_map.get(port_lbl)
+                if internal is None:
+                    bp = self._input_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
+            if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
+                wg._bind_input_alias(alias, node_map[node_lbl].inputs.ports[port_lbl])
+            else:
+                import logging
+                logging.warning(
+                    "copy: could not rebind input alias '%s' → %s/%s",
+                    alias, node_lbl, port_lbl,
                 )
-            p = new_gn.inputs.ports[port_name]
-            p._value = port._value
-            p.ready = port.ready
 
-        # Copy group-surface output ports
-        for port_name, port in self.outputs.ports.items():
-            if port_name not in new_gn.outputs.ports:
-                new_gn.outputs.add(
-                    port_name,
-                    port_type=port.type,
-                    default=port.default,
-                    has_explicit_default=port._has_explicit_default,
+        # Re-bind named output aliases (same dual-lookup pattern)
+        for alias, original_port in self.output_aliases:
+            node_lbl = original_port.node.label
+            port_lbl = original_port.label
+            if original_port.node is self:
+                internal = self._exposed_output_map.get(port_lbl)
+                if internal is None:
+                    bp = self._output_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
+            if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
+                wg._bind_output_alias(alias, node_map[node_lbl].outputs.ports[port_lbl])
+            else:
+                import logging
+                logging.warning(
+                    "copy: could not rebind output alias '%s' → %s/%s",
+                    alias, node_lbl, port_lbl,
                 )
-            p = new_gn.outputs.ports[port_name]
-            p._value = port._value
-            p.ready = port.ready
 
-        # Rebind registry aliases to copied ports
-        for alias, orig_port in self._input_registry._aliases.items():
-            child_node = node_map.get(orig_port.node.label)
-            if child_node is not None:
-                child_port = child_node.inputs.ports.get(orig_port.label)
-                if child_port is not None:
-                    new_gn._input_registry._aliases[alias] = child_port
+        # Copy auto-exposed boundary input ports
+        for gport, bp in self._input_boundaries.items():
+            if bp.internal_node_label in node_map:
+                port = node_map[bp.internal_node_label].inputs.ports.get(
+                    bp.internal_port_name
+                )
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
-        for alias, orig_port in self._output_registry._aliases.items():
-            child_node = node_map.get(orig_port.node.label)
-            if child_node is not None:
-                child_port = child_node.outputs.ports.get(orig_port.label)
-                if child_port is not None:
-                    new_gn._output_registry._aliases[alias] = child_port
+        for gport, (nl, pl) in self._exposed_input_map.items():
+            if nl in node_map:
+                port = node_map[nl].inputs.ports.get(pl)
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
-        # Copy factory metadata
-        new_gn._factory_name = self._factory_name
-        new_gn._factory_module = self._factory_module
-        new_gn._factory_source = self._factory_source
-        new_gn._factory_version = self._factory_version
-        new_gn._factory_inputs = dict(self._factory_inputs)
+        # Copy auto-exposed boundary output ports
+        for gport, bp in self._output_boundaries.items():
+            if bp.internal_node_label in node_map:
+                port = node_map[bp.internal_node_label].outputs.ports.get(
+                    bp.internal_port_name
+                )
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
 
-        new_gn._graph = self._graph
-        new_gn.expanded = self.expanded
-        return new_gn
+        for gport, (nl, pl) in self._exposed_output_map.items():
+            if nl in node_map:
+                port = node_map[nl].outputs.ports.get(pl)
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
+
+        import logging
+        logging.info(
+            "GroupNode '%s' copied → '%s' (%d nodes, %d inputs, %d outputs)",
+            self.label, wg_name, len(node_map),
+            len(wg.inputs), len(wg.outputs),
+        )
+        return wg
 
     # ------------------------------------------------------------------ #
     #  Pickle support                                                      #
@@ -1243,12 +1310,12 @@ class GroupNode(Node):
             # Registry aliases
             "input_aliases": {
                 alias: (port.node.label, port.label)
-                for alias, port in self._input_registry._aliases.items()
+                for alias, port in self.input_aliases._aliases.items()
                 if port.node is not None
             },
             "output_aliases": {
                 alias: (port.node.label, port.label)
-                for alias, port in self._output_registry._aliases.items()
+                for alias, port in self.output_aliases._aliases.items()
                 if port.node is not None
             },
             # Factory metadata
@@ -1317,14 +1384,14 @@ class GroupNode(Node):
                 if child_node is not None:
                     child_port = child_node.inputs.ports.get(port_lbl)
                     if child_port is not None:
-                        self._input_registry._aliases[alias] = child_port
+                        self.input_aliases._aliases[alias] = child_port
 
             for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
                 child_node = subgraph.nodes.get(node_lbl)
                 if child_node is not None:
                     child_port = child_node.outputs.ports.get(port_lbl)
                     if child_port is not None:
-                        self._output_registry._aliases[alias] = child_port
+                        self.output_aliases._aliases[alias] = child_port
 
         # Factory metadata
         self._factory_name = state.get("factory_name")
@@ -1337,9 +1404,9 @@ class GroupNode(Node):
         return (_reconstruct_group_node, (), self.__getstate__())
 
     def __repr__(self) -> str:
+        members = ", ".join(self.node_labels)
         return (
-            f"GroupNode('{self.label}', "
-            f"nodes={self.node_labels}, "
+            f"GroupNode('{self.label}', [{members}], "
             f"inputs={list(self.inputs.ports)}, "
             f"outputs={list(self.outputs.ports)})"
         )

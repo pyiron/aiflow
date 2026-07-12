@@ -6,7 +6,7 @@ Workflow-level group abstractions.
 All structural graph logic (edge inspection, subgraph extraction,
 grouping, ungrouping) lives in graph.py.  This module provides:
 
-    NodeGroup               Thin metadata proxy over a Graph GroupNode
+    GroupPortRegistry       Named boundary-port alias store (on GroupNode)
     WorkflowGroupFactory    Callable factory produced by @group_node
     group_node              Decorator: function → WorkflowGroupFactory
 
@@ -17,17 +17,16 @@ bottom of this module for code that imports the old name directly.
 
 from __future__ import annotations
 
-import copy as _copy
 import inspect
 import logging
 from functools import wraps
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 from .node import Node, GroupNode, Port
 from .ports import NotData
 
 __all__ = [
-    "NodeGroup",
+    "GroupPortRegistry",
     "WorkflowGroupFactory",
     "group_node",
 ]
@@ -58,7 +57,7 @@ class GroupPortRegistry:
         del wf.grp.inputs.my_label
     """
 
-    def __init__(self, kind: str, group: "NodeGroup | GroupNode"):
+    def __init__(self, kind: str, group: "GroupNode"):
         object.__setattr__(self, "_kind", kind)
         object.__setattr__(self, "_group", group)
         object.__setattr__(self, "_aliases", {})
@@ -80,17 +79,23 @@ class GroupPortRegistry:
         self._validate(alias, port)
 
         group = self._group
-        if hasattr(group, "_resolve_to_boundary_port"):
-            port = group._resolve_to_boundary_port(self._kind, port)
-
-        self._aliases[alias] = port
+        # Delegate to _bind_input/output_alias so the alias appears in
+        # GroupNode.inputs/outputs (PortCollection) as well as in _aliases.
+        if self._kind == "inputs" and hasattr(group, "_bind_input_alias"):
+            group._bind_input_alias(alias, port)
+        elif self._kind == "outputs" and hasattr(group, "_bind_output_alias"):
+            group._bind_output_alias(alias, port)
+        else:
+            if hasattr(group, "_resolve_to_boundary_port"):
+                port = group._resolve_to_boundary_port(self._kind, port)
+            self._aliases[alias] = port
         logging.info(
             "Group '%s' %s alias '%s' → %s/%s",
             group.label,
             self._kind,
             alias,
-            port.node.label,
-            port.label,
+            self._aliases.get(alias, port).node.label,
+            self._aliases.get(alias, port).label,
         )
 
     def _validate(self, alias: str, port: Any) -> None:
@@ -183,249 +188,6 @@ class GroupPortRegistry:
         ]
         header = f"Group '{self._group.label}' {self._kind}:"
         return "\n".join([header] + lines) if lines else f"{header} (none)"
-
-
-# =========================================================================== #
-#  NodeGroup  — thin workflow-level proxy, no graph logic                      #
-# =========================================================================== #
-
-
-class NodeGroup:
-    """
-    Workflow-level proxy over a :class:`~node.GroupNode`.
-
-    Created when the user writes::
-
-        wf.prep = [wf.load, wf.clean, wf.encode]
-
-    Parameters
-    ----------
-    label : str
-        The group name / workflow attribute name.
-    group_node : GroupNode
-        The graph-level group node produced by Graph.group_nodes().
-    graph : Graph
-        The parent workflow's top-level graph.
-    """
-
-    def __init__(self, label: str, group_node: GroupNode, graph):
-        self.label = label
-        self._group_node = group_node
-        self._graph = graph
-        self.inputs = GroupPortRegistry("inputs", self)
-        self.outputs = GroupPortRegistry("outputs", self)
-
-    # ── Membership ────────────────────────────────────────────────────── #
-
-    @property
-    def node_labels(self) -> list[str]:
-        return list(self._group_node.subgraph.nodes.keys())
-
-    # ── Edge inspection ───────────────────────────────────────────────── #
-
-    @property
-    def internal_edges(self) -> list:
-        return list(self._group_node.subgraph.edges)
-
-    @property
-    def incoming_edges(self) -> list:
-        return [
-            e for e in self._graph.edges if getattr(e, "target", None) == self.label
-        ]
-
-    @property
-    def outgoing_edges(self) -> list:
-        return [
-            e for e in self._graph.edges if getattr(e, "source", None) == self.label
-        ]
-
-    @property
-    def boundary_edges(self) -> dict[str, list]:
-        return {
-            "incoming": self.incoming_edges,
-            "outgoing": self.outgoing_edges,
-        }
-
-    # ── Interface summary ─────────────────────────────────────────────── #
-
-    @property
-    def interface(self) -> dict:
-        named_inputs = {a: (p.node.label, p.label) for a, p in self.inputs}
-        named_outputs = {a: (p.node.label, p.label) for a, p in self.outputs}
-
-        auto_inputs: dict[str, tuple] = {}
-        for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
-            auto_inputs[gport] = (bp.internal_node_label, bp.internal_port_name)
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_input_map", {}
-        ).items():
-            auto_inputs[gport] = (nl, pl)
-
-        auto_outputs: dict[str, tuple] = {}
-        for gport, bp in getattr(self._group_node, "_output_boundaries", {}).items():
-            auto_outputs[gport] = (bp.internal_node_label, bp.internal_port_name)
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_output_map", {}
-        ).items():
-            auto_outputs[gport] = (nl, pl)
-
-        return {
-            "inputs": {**auto_inputs, **named_inputs},
-            "outputs": {**auto_outputs, **named_outputs},
-        }
-
-    # ── Port access ───────────────────────────────────────────────────── #
-
-    def get_input_port(self, name: str):
-        return self._group_node.inputs.ports.get(name)
-
-    def get_output_port(self, name: str):
-        return self._group_node.outputs.ports.get(name)
-
-    def _resolve_to_boundary_port(self, kind: str, port: Port) -> Port:
-        """Delegate to the underlying GroupNode."""
-        return self._group_node._resolve_to_boundary_port(kind, port)
-
-    # ── Subgraph extraction ───────────────────────────────────────────── #
-
-    def as_subgraph(self):
-        return self._group_node.subgraph
-
-    # ── copy → GroupNode ──────────────────────────────────────────────── #
-
-    def copy(self, name: Optional[str] = None) -> GroupNode:
-        from .graph import Graph as _Graph
-
-        wg_name = name or self.label
-        new_graph = _Graph(label=wg_name)
-        node_map: dict[str, Node] = {}
-
-        for lbl, original in self._group_node.subgraph.nodes.items():
-            new_node = _copy.deepcopy(original)
-            new_node.label = lbl
-            new_node._workflow = None
-            new_node.inputs.node = new_node
-            new_node.outputs.node = new_node
-            for port in new_node.inputs.ports.values():
-                port.node = new_node
-            for port in new_node.outputs.ports.values():
-                port.node = new_node
-            new_graph.add_node(new_node)
-            node_map[lbl] = new_node
-
-        for edge in self._group_node.subgraph.edges:
-            new_graph.add_edge(_copy.deepcopy(edge))
-
-        wg = GroupNode(label=wg_name, subgraph=new_graph)
-
-        # Re-bind named input aliases
-        for alias, original_port in self.inputs:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            # If the stored port is a GroupNode boundary port, resolve to the
-            # internal node.  Cross-group edges populate _input_boundaries but
-            # NOT _exposed_input_map, so check both.
-            if original_port.node is self._group_node:
-                internal = self._group_node._exposed_input_map.get(port_lbl)
-                if internal is None:
-                    bp = self._group_node._input_boundaries.get(port_lbl)
-                    if bp is not None:
-                        internal = (bp.internal_node_label, bp.internal_port_name)
-                if internal is not None:
-                    node_lbl, port_lbl = internal
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
-                src_port = node_map[node_lbl].inputs.ports[port_lbl]
-                wg._bind_input_alias(alias, src_port)
-            else:
-                logging.warning(
-                    "copy: could not rebind input alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
-                )
-
-        # Re-bind named output aliases
-        for alias, original_port in self.outputs:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            # If the stored port is a GroupNode boundary port, resolve to the
-            # internal node.  Cross-group edges populate _output_boundaries but
-            # NOT _exposed_output_map, so check both.
-            if original_port.node is self._group_node:
-                internal = self._group_node._exposed_output_map.get(port_lbl)
-                if internal is None:
-                    bp = self._group_node._output_boundaries.get(port_lbl)
-                    if bp is not None:
-                        internal = (bp.internal_node_label, bp.internal_port_name)
-                if internal is not None:
-                    node_lbl, port_lbl = internal
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
-                src_port = node_map[node_lbl].outputs.ports[port_lbl]
-                wg._bind_output_alias(alias, src_port)
-            else:
-                logging.warning(
-                    "copy: could not rebind output alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
-                )
-
-        # Copy auto-exposed boundary input ports
-        for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].inputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_input_map", {}
-        ).items():
-            if nl in node_map:
-                port = node_map[nl].inputs.ports.get(pl)
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        # Copy auto-exposed boundary output ports
-        for gport, bp in getattr(self._group_node, "_output_boundaries", {}).items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].outputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_output_map", {}
-        ).items():
-            if nl in node_map:
-                port = node_map[nl].outputs.ports.get(pl)
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        logging.info(
-            "NodeGroup '%s' copied → GroupNode '%s' "
-            "(%d nodes, %d inputs, %d outputs)",
-            self.label, wg_name, len(node_map),
-            len(wg.inputs), len(wg.outputs),
-        )
-        return wg
-
-    # ── Python data model ─────────────────────────────────────────────── #
-
-    def __contains__(self, item: Union[str, Node]) -> bool:
-        label = item if isinstance(item, str) else item.label
-        return label in self._group_node.subgraph.nodes
-
-    def __iter__(self):
-        yield from self._group_node.subgraph.nodes.values()
-
-    def __len__(self) -> int:
-        return len(self._group_node.subgraph.nodes)
-
-    def __repr__(self) -> str:
-        members = ", ".join(self._group_node.subgraph.nodes.keys())
-        return (
-            f"NodeGroup('{self.label}', [{members}], "
-            f"inputs={len(self.inputs)}, outputs={len(self.outputs)})"
-        )
 
 
 # =========================================================================== #

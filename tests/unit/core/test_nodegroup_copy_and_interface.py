@@ -6,9 +6,9 @@ Unit tests for two related features:
 1. ``GroupNode.interface`` property — returns a dict describing all boundary
    input and output port aliases (internal node/port pairs).
 
-2. ``NodeGroup.copy()`` named-alias rebinding — when a list-based group has
-   user-assigned boundary aliases (``wf.grp.inputs.foo = ...``), those aliases
-   must survive a ``NodeGroup.copy()`` call.
+2. ``GroupNode.copy()`` named-alias rebinding — when a list-based group has
+   user-assigned boundary aliases (``wf.grp.input_aliases.foo = ...``), those
+   aliases must survive a ``GroupNode.copy()`` call.
 
    Two distinct code paths exist in ``group_nodes()`` that populate the
    GroupNode's boundary metadata:
@@ -157,7 +157,7 @@ class TestGroupNodeInterface(unittest.TestCase):
 
     def test_interface_shows_named_aliases_after_copy(self):
         """
-        After ``NodeGroup.copy()``, the returned GroupNode's ``interface``
+        After ``GroupNode.copy()``, the returned GroupNode's ``interface``
         shows the named aliases pointing to the correct INTERNAL nodes.
         """
         wf = Workflow("wf")
@@ -165,8 +165,8 @@ class TestGroupNodeInterface(unittest.TestCase):
         wf.mean = Mean(data=wf.load.outputs.data)
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         wf2.prep = wf.preprocessing.copy()
@@ -197,12 +197,12 @@ class TestGroupNodeInterface(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 2. NodeGroup.copy() — named alias rebinding
+# 2. GroupNode.copy() — named alias rebinding
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
-    """Tests for alias rebinding in ``NodeGroup.copy()``."""
+class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
+    """Tests for alias rebinding in ``GroupNode.copy()``."""
 
     # ── Step-6b case (alias backed by _exposed_output_map) ───────────────────
 
@@ -217,7 +217,7 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.mean = Mean(data=wf.load.outputs.data)
         # No external consumer → step-6b exposes mean.outputs.mean
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.outputs.result = wf.mean.outputs.mean
+        wf.preprocessing.output_aliases.result = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         copy_fn = lambda: wf.preprocessing.copy()  # noqa: E731
@@ -234,7 +234,7 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         Output alias is correctly rebound when the boundary port was created
         via a cross-group edge (step-5 only: in ``_output_boundaries`` but NOT
         in ``_exposed_output_map``).  This was the regression fixed by the
-        dual-lookup in ``NodeGroup.copy()``.
+        dual-lookup in ``GroupNode.copy()``.
         """
         wf = Workflow("wf")
         wf.load = LoadData(path="data.csv")
@@ -243,7 +243,7 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
 
         # report is OUTSIDE the group → cross-group edge mean/mean → report/value
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         gn, warnings = _rebind_warnings(lambda: wf.preprocessing.copy())
@@ -265,7 +265,7 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         # source is inside the group, nothing feeds source from outside.
         # We'll test the named input alias on the boundary input port.
         wf.preprocessing = [wf.mean]
-        wf.preprocessing.inputs.raw_data = wf.mean.inputs.data
+        wf.preprocessing.input_aliases.raw_data = wf.mean.inputs.data
 
         wf2 = Workflow("wf2")
         gn, warnings = _rebind_warnings(lambda: wf.preprocessing.copy())
@@ -290,8 +290,8 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.sqrt, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         gn, warnings = _rebind_warnings(lambda: wf.preprocessing.copy())
@@ -314,8 +314,8 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         wf2.prep   = wf.preprocessing.copy()
@@ -336,8 +336,8 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         wf2.prep = wf.preprocessing.copy()
@@ -361,8 +361,8 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
         wf2.prep = wf.preprocessing.copy()
@@ -383,8 +383,8 @@ class TestNodeGroupCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.inputs.file_path   = wf.load.inputs.path
-        wf.preprocessing.outputs.mean_value = wf.mean.outputs.mean
+        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf3 = Workflow("wf3")
         wf3.prep_a = wf.preprocessing.copy()
