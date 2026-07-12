@@ -717,9 +717,21 @@ class GroupNode(Node):
         return list(self.subgraph.nodes.keys())
 
     @property
-    def node_labels(self) -> list[str]:
-        """Labels of all child nodes in the subgraph."""
-        return list(self.subgraph.nodes.keys())
+    def interface(self) -> dict:
+        """Summary of all boundary input and output port aliases."""
+        inputs: dict[str, tuple] = {}
+        for gport, bp in self._input_boundaries.items():
+            inputs[gport] = (bp.internal_node_label, bp.internal_port_name)
+        for gport, (nl, pl) in self._exposed_input_map.items():
+            if gport not in inputs:
+                inputs[gport] = (nl, pl)
+        outputs: dict[str, tuple] = {}
+        for gport, bp in self._output_boundaries.items():
+            outputs[gport] = (bp.internal_node_label, bp.internal_port_name)
+        for gport, (nl, pl) in self._exposed_output_map.items():
+            if gport not in outputs:
+                outputs[gport] = (nl, pl)
+        return {"inputs": inputs, "outputs": outputs}
 
     @property
     def input_registry(self) -> "GroupPortRegistry":

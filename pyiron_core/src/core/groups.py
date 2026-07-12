@@ -322,6 +322,17 @@ class NodeGroup:
         for alias, original_port in self.inputs:
             node_lbl = original_port.node.label
             port_lbl = original_port.label
+            # If the stored port is a GroupNode boundary port, resolve to the
+            # internal node.  Cross-group edges populate _input_boundaries but
+            # NOT _exposed_input_map, so check both.
+            if original_port.node is self._group_node:
+                internal = self._group_node._exposed_input_map.get(port_lbl)
+                if internal is None:
+                    bp = self._group_node._input_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
             if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
                 src_port = node_map[node_lbl].inputs.ports[port_lbl]
                 wg._bind_input_alias(alias, src_port)
@@ -335,6 +346,17 @@ class NodeGroup:
         for alias, original_port in self.outputs:
             node_lbl = original_port.node.label
             port_lbl = original_port.label
+            # If the stored port is a GroupNode boundary port, resolve to the
+            # internal node.  Cross-group edges populate _output_boundaries but
+            # NOT _exposed_output_map, so check both.
+            if original_port.node is self._group_node:
+                internal = self._group_node._exposed_output_map.get(port_lbl)
+                if internal is None:
+                    bp = self._group_node._output_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
             if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
                 src_port = node_map[node_lbl].outputs.ports[port_lbl]
                 wg._bind_output_alias(alias, src_port)
