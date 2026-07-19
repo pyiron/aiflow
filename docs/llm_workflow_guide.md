@@ -164,6 +164,33 @@ Use `from __future__ import annotations` at the top of the module so the
 annotation is evaluated lazily — this avoids `NameError` when `Literal` is
 referenced before the import is processed in some runtime contexts.
 
+### Output label inference vs. explicit labels
+
+`@as_function_node` infers output port names from the variable names in the
+`return` statement.  This works for any simple name or tuple of names:
+
+```python
+@as_function_node
+def MinMax(values: list):
+    minimum = min(values)
+    maximum = max(values)
+    return minimum, maximum   # ports: "minimum", "maximum" — inferred automatically
+```
+
+Supply explicit labels in the decorator **only when the return expression is not
+a valid Python identifier** — e.g. an arithmetic expression, a subscript, or a
+function call:
+
+```python
+@as_function_node("result")          # required: "value * factor" is not an identifier
+def Scale(value: float, factor: float = 2.0):
+    return value * factor
+
+@as_function_node(["sin_val", "cos_val"])   # required: function calls are not identifiers
+def SinCos(theta: float):
+    return math.sin(theta), math.cos(theta)
+```
+
 ### Rules
 - Parameters **with** a default → port is pre-initialised and `ready=True`.
 - Parameters **without** a default → port is `NotData` (`ready=False`) and
@@ -173,6 +200,9 @@ referenced before the import is processed in some runtime contexts.
 - `RESERVED_PORTS = {"store", "executor", "debug"}` are special parameter
   names with framework meaning (see §6).  They may appear in a function
   signature; if so they are passed to the function normally.
+- **`label` is also a reserved name** and cannot be used as an input port.
+  Use a different name (e.g. `title`, `name`, `tag`) if your function needs
+  a string label parameter.
 
 ---
 
@@ -358,8 +388,30 @@ graph.add_edge(Edge(
 
 ```python
 result = wf.run()        # topological execution, returns output of sink node(s)
-result = wf.pull()       # pull-based execution from sink(s)
 ```
+
+**`wf.run()` vs `node.pull()`**
+
+| Call | When to use |
+|------|-------------|
+| `wf.run()` | Execute a complete **Workflow** from the outside. This is the standard way to trigger a workflow. |
+| `node.pull()` | Inside a **higher-order node function** only — pull a specific plugged-in node on demand, executing all of its upstream dependencies first. |
+
+```python
+# Correct outer usage
+result = wf.run()
+
+# Correct inner usage (inside a higher-order node body)
+@as_function_node("results")
+def sweep(calculator: Node, x_values: list):
+    results = []
+    for x in x_values:
+        calculator.inputs.x.value = x
+        results.append(calculator.pull())   # pull inside the function body
+    return results
+```
+
+Do **not** call `node.pull()` as a substitute for `wf.run()` at the top level.
 
 `wf.run()` accepts optional arguments:
 ```python
@@ -467,9 +519,47 @@ def LoopUntil(recursive_function: Node, max_steps: int = 10):
 
 Inside the function body you can:
 - Read current input values: `node.inputs.<port_name>.value`
+- Set an input and pull: `node.inputs.x.value = v; node.pull()` — preferred; resolves all dependencies of the node before running it
 - Run the node with new inputs by calling it: `node(val)` (positional) or
   `run_closure_with_input(node, port_name=val)` (keyword, from `core.node`)
 - Access outputs after a run: `node.outputs.<port_name>.value`
+
+**Node isolation guarantee:** before the node object is passed to the higher-order
+function, aiflow makes a shallow copy of it.  Mutations to input values inside the
+function body do not affect the original node in the workflow graph.
+
+**GroupNode port exposure:** a `@group_node` factory function only exposes the ports
+declared in its own parameter list.  If a higher-order consumer (e.g. `IterToDataFrame`
+or a custom `Node`-typed function) needs to set a port on the template, that port
+**must** appear as a parameter of the factory function.
+
+```python
+# WRONG — 'x' is not exposed; IterToDataFrame cannot set it
+@group_node("result")
+def shift_square(offset=0.0):
+    wf = Workflow("ss")
+    wf.sh = Shift()                            # 'x' is an inner port, not exposed
+    wf.sq = Square(x=wf.sh.outputs.shifted)
+    return wf.sq
+
+# CORRECT — 'x' is a factory parameter, so it becomes an outer boundary port
+@group_node("result")
+def shift_square(x=0.0, offset=0.0):          # ← x added here
+    wf = Workflow("ss")
+    wf.sh = Shift(x=x, offset=offset)         # ← wired in
+    wf.sq = Square(x=wf.sh.outputs.shifted)
+    return wf.sq
+
+wf.pipeline = shift_square(offset=1.0)
+wf.sweep = IterToDataFrame(node=wf.pipeline, input_label="x", values=[...])
+```
+
+**`Node`-typed connected inputs cannot themselves be swept:** if a node has an input
+port of type `Node` that is already connected (via a self-edge), `IterToDataFrame`
+cannot use that node as a template — the framework sets `port._value = NotData` for
+connected `Node`-typed ports, so the inner node fails with
+`ValueError: Input '...' is not ready`.  Work around this by wrapping the composition
+in a `@group_node` that exposes only the scalar input to be swept.
 
 ### For-loop over a list (`IterToDataFrame` pattern)
 
@@ -768,6 +858,10 @@ Any engine node whose calculator object cannot be pickled must:
 | `@group_node` function references outer Port/Node | Treated as external connection — pass through parameter instead |
 | Calling a `@group_node` factory with positional args | `TypeError` — keyword arguments only |
 | Adding the same node object to two different workflows | Undefined behaviour — node objects are not shareable; always instantiate a fresh node per workflow |
+| Using `label` as a function parameter name | `ValueError: Cannot use reserved keyword 'label' as an input port name` — rename to `title`, `name`, etc. |
+| `@as_function_node` return expression is not a plain variable name (e.g. `return a + b`) | Wrong or missing port name — supply an explicit label in the decorator |
+| `IterToDataFrame` on a GroupNode whose port is not in the factory signature | `AttributeError: Port 'x' not found` — add the port to the factory parameter list |
+| Sweeping a node that has a connected `Node`-typed input | `ValueError: Input '...' is not ready` — wrap in a `@group_node` instead |
 
 ---
 

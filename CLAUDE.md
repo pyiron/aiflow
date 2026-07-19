@@ -1,0 +1,73 @@
+# aiflow — instructions for Claude Code
+
+## Environment
+
+The project uses a **mamba/conda environment named `aiflow`**.
+
+```bash
+# Activate (interactive shell)
+mamba activate aiflow
+
+# Run a single command without activating
+mamba run -n aiflow python -m pytest tests/unit/ -x -q
+```
+
+The `pyiron_nodes` package lives in a sibling repository and is not installed as
+a package — it is on the Python path at runtime.  When running scripts or tests
+directly, add both source roots:
+
+```python
+import sys
+sys.path.insert(0, "pyiron_core/src")                            # core engine
+sys.path.insert(0, "/Users/jorgneugebauer/git_libs/pyiron_nodes") # node library
+```
+
+### Running tests
+
+```bash
+# Full unit test suite (~367 tests, ~1.5 s)
+mamba run -n aiflow python -m pytest tests/unit/ -x -q
+
+# Single file
+mamba run -n aiflow python -m pytest tests/unit/core/test_execution.py -v
+```
+
+### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
+
+```bash
+cd pyironflow
+node_modules/.bin/esbuild js/widget.tsx --minify --format=esm --bundle \
+  --outdir=src/pyironflow/static \
+  --loader:.css=text --loader:.svg=dataurl
+```
+
+Restart the Jupyter kernel after rebuilding to pick up the new bundle.
+
+---
+
+## Before writing any workflow or node code
+
+Read `docs/llm_workflow_guide.md` in full before writing any `@as_function_node`,
+`@group_node`, or `Workflow` code.  The guide is the authoritative reference for
+aiflow's API, rules, and common pitfalls.  Do not guess API details from general
+Python knowledge — aiflow's conventions differ from plain Python in several
+important ways.
+
+## Key rules (summary — see the guide for details)
+
+- **Search `pyiron_nodes` first.** Never define a new node if an equivalent already
+  exists. See §0 of the guide for the package layout and search commands.
+- **Output labels** on `@as_function_node` are inferred from the variable names
+  in the `return` statement (`return a, b` → ports `"a"`, `"b"`).  Supply
+  explicit labels in the decorator only when the return expression is not a valid
+  Python identifier (e.g. `return a + b` requires `@as_function_node("result")`).
+- **Reserved parameter names** that cannot be used as node input ports:
+  `store`, `executor`, `debug`, and `label`.
+- **Execution:** use `wf.run()` to execute a complete workflow.
+  Use `node.pull()` only inside higher-order node functions when a plugged-in
+  node needs to be computed on demand.
+- **GroupNode port exposure:** every parameter in a `@group_node` factory function
+  becomes an outer boundary port.  If external code (e.g. `IterToDataFrame` or a
+  `Node`-typed input) needs to set a port, it must appear in the factory signature.
+- **Template nodes and `store`:** do not add a `store` port to any node that is
+  passed as a template to a higher-order function such as `IterToDataFrame`.
