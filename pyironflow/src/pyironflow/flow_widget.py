@@ -35,6 +35,8 @@ from .gui_utilities import (
     _edges_to_gui,
     validate_gui_consistency,
     _is_ipywidget,
+    _is_nglview_widget,
+    _nglview_to_html,
     _capture_rich_output,
     _try_widget_repr,
 )
@@ -1116,7 +1118,24 @@ class PyironFlowWidget:
                     )
 
                 if run_result is not None:
-                    if _is_ipywidget(run_result):
+                    if _is_nglview_widget(run_result):
+                        html, err = _nglview_to_html(run_result)
+                        if html:
+                            self._add_log_entry("info", "[nglview] HTML export succeeded, rendering in Output panel.")
+                            if parts:
+                                self._set_mime_output(parts)
+                            self._set_mime_output(
+                                [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                            )
+                            self._hide_ipy_output()
+                            return
+                        else:
+                            self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                            if parts:
+                                self._set_mime_output(parts)
+                            self._show_widget_in_ipy_output(run_result)
+                            return
+                    elif _is_ipywidget(run_result):
                         if parts:
                             self._set_mime_output(parts)
                         self._show_widget_in_ipy_output(run_result)
@@ -1216,7 +1235,24 @@ class PyironFlowWidget:
                         }
                     )
                 if result is not None:
-                    if _is_ipywidget(result):
+                    if _is_nglview_widget(result):
+                        html, err = _nglview_to_html(result)
+                        if html:
+                            self._add_log_entry("info", "[nglview] HTML export succeeded, rendering in Output panel.")
+                            if parts:
+                                self._set_mime_output(parts)
+                            self._set_mime_output(
+                                [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                            )
+                            self._hide_ipy_output()
+                            return
+                        else:
+                            self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                            if parts:
+                                self._set_mime_output(parts)
+                            self._show_widget_in_ipy_output(result)
+                            return
+                    elif _is_ipywidget(result):
                         if parts:
                             self._set_mime_output(parts)
                         self._show_widget_in_ipy_output(result)
@@ -1935,6 +1971,20 @@ class PyironFlowWidget:
                     else:
                         self.graph = out.copy()
                         self.update_gui()
+                elif _is_nglview_widget(out):
+                    self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
+                    html, err = _nglview_to_html(out)
+                    if html:
+                        self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
+                        self._set_mime_output(
+                            [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                        )
+                        self._hide_ipy_output()
+                    else:
+                        self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                        self.flow_widget.output_mime = "[]"
+                        self.flow_widget.output_data = ""
+                        self._show_widget_in_ipy_output(out)
                 elif _is_ipywidget(out):
                     self.flow_widget.output_mime = "[]"
                     self.flow_widget.output_data = ""

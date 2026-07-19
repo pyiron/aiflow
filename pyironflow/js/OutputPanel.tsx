@@ -295,6 +295,16 @@ const MimeView: React.FC<{
   return (
     <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
       {parts.map((part, i) => {
+        if (part.mime_type === "application/x-widget-html") {
+          return (
+            <iframe
+              key={i}
+              srcDoc={part.data}
+              style={{ width: "100%", height: "450px", border: "none", display: "block" }}
+              sandbox="allow-scripts allow-same-origin"
+            />
+          );
+        }
         if (part.mime_type === "text/html") {
           return <DataFrameView key={i} html={part.data} />;
         }

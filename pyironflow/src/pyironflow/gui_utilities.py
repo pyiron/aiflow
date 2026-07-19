@@ -1196,6 +1196,230 @@ def _try_widget_repr(obj) -> list:
     return []
 
 
+def _is_nglview_widget(obj) -> bool:
+    """Return True if obj is an nglview NGLWidget (module-name check, no import)."""
+    try:
+        t = type(obj)
+        return t.__name__ == "NGLWidget" and "nglview" in (t.__module__ or "")
+    except Exception:
+        return False
+
+
+_NGL_JS_SOURCE: str | None = None
+
+
+def _get_ngl_js() -> str | None:
+    """Return NGL.js source code, reading from the local node_modules install."""
+    global _NGL_JS_SOURCE
+    if _NGL_JS_SOURCE is not None:
+        return _NGL_JS_SOURCE
+    import os
+
+    # pyironflow/node_modules/ngl/dist/ngl.js  (installed via npm install ngl@2.2.2)
+    candidate = os.path.normpath(
+        os.path.join(os.path.dirname(__file__), "../..", "node_modules", "ngl", "dist", "ngl.js")
+    )
+    if os.path.isfile(candidate):
+        with open(candidate, encoding="utf-8") as fh:
+            _NGL_JS_SOURCE = fh.read()
+        return _NGL_JS_SOURCE
+    return None
+
+
+def _nglview_to_html(widget) -> tuple:
+    """Build a compact NGL.js HTML page by replaying the nglview message archive.
+
+    NGL.js is embedded inline (read from node_modules/ngl/dist/ngl.js) so the
+    page works inside JupyterLab's iframe without any CDN or CSP issues.
+
+    Returns (html_string, error_message). On success error_message is None;
+    on failure html_string is None.
+    """
+    try:
+        import json as _json
+
+        ngl_js = _get_ngl_js()
+        if not ngl_js:
+            return None, "ngl.js not found — run: cd pyironflow && npm install ngl@2.2.2"
+
+        archive = list(getattr(widget, "_ngl_msg_archive", []))
+        if not archive:
+            return None, "Empty _ngl_msg_archive"
+
+        max_frame = int(getattr(widget, "max_frame", 0) or 0)
+        is_traj = max_frame > 0
+
+        bg = (getattr(widget, "background", None) or "white").strip("'\"") or "white"
+        camera_type = "perspective"
+        load_msg = None
+        repr_cmds = []   # (repr_type, params_dict)
+        shape_cmds = []  # (name, primitives_list)
+        orient_matrix = None
+
+        for msg in archive:
+            target = msg.get("target", "")
+            method = msg.get("methodName", "")
+            args = msg.get("args", [])
+            kwargs = msg.get("kwargs", {})
+
+            if target == "Stage" and method == "loadFile":
+                if load_msg is None:
+                    load_msg = msg
+            elif target == "compList" and method == "addRepresentation":
+                repr_type = args[0] if args else "ball+stick"
+                repr_cmds.append((repr_type, kwargs or {}))
+            elif target == "Widget" and method == "addShape":
+                if len(args) >= 2:
+                    shape_cmds.append((args[0], args[1]))
+            elif target == "Stage" and method == "setParameters":
+                camera_type = kwargs.get("cameraType", camera_type)
+            elif target == "viewerControls" and method == "orient":
+                orient_matrix = args[0] if args else None
+
+        if load_msg is None:
+            return None, "No loadFile message in archive"
+
+        blob_arg = load_msg.get("args", [{}])[0] if load_msg.get("args") else {}
+        structure_data = blob_arg.get("data", "")
+        ext = load_msg.get("kwargs", {}).get("ext", "pdb")
+
+        if not structure_data:
+            return None, "Empty structure data in loadFile message"
+
+        # ── For trajectories: rebuild a full multi-model PDB from every frame ──
+        # The archive loadFile blob only contains frame 0.  Frames 1+ are held
+        # in the nglview trajectory adapter and streamed live over the comm.
+        # We extract them directly from the ASE trajectory object.
+        if is_traj:
+            trajlist = getattr(widget, "_trajlist", [])
+            if trajlist:
+                try:
+                    from io import StringIO as _StringIO
+                    from ase.io import write as _ase_write
+
+                    adapter = trajlist[0]
+                    ase_traj = getattr(adapter, "trajectory", None)
+                    if ase_traj is not None:
+                        frames = list(ase_traj)
+                        buf = _StringIO()
+                        _ase_write(buf, frames, format="proteindatabank")
+                        structure_data = buf.getvalue()
+                except Exception:
+                    pass  # fall back to frame-0-only PDB from archive
+
+        # Build JS lines for representations
+        repr_js = ""
+        for rtype, params in repr_cmds:
+            repr_js += f"  comp.addRepresentation({_json.dumps(rtype)}, {_json.dumps(params)});\n"
+        if not repr_js.strip():
+            repr_js = "  comp.addRepresentation('ball+stick');\n"
+
+        # Build JS for shapes (axes arrows + labels)
+        shapes_js = ""
+        for sname, primitives in shape_cmds:
+            if not isinstance(primitives, list):
+                continue
+            safe = sname.replace("-", "").replace(" ", "_")
+            shapes_js += f"  var shape_{safe} = new NGL.Shape({_json.dumps(sname)});\n"
+            for prim in primitives:
+                if not isinstance(prim, list) or not prim:
+                    continue
+                ptype = prim[0]
+                if ptype == "arrow" and len(prim) >= 5:
+                    p1, p2, col, rad = prim[1], prim[2], prim[3], prim[4]
+                    shapes_js += f"  shape_{safe}.addArrow({_json.dumps(p1)},{_json.dumps(p2)},{_json.dumps(col)},{_json.dumps(rad)});\n"
+                elif ptype == "text" and len(prim) >= 5:
+                    pos, col, sz, txt = prim[1], prim[2], prim[3], prim[4]
+                    shapes_js += f"  shape_{safe}.addText({_json.dumps(pos)},{_json.dumps(col)},{_json.dumps(sz)},{_json.dumps(txt)});\n"
+            shapes_js += f"  var sc_{safe} = stage.addComponentFromObject(shape_{safe});\n"
+            shapes_js += f"  sc_{safe}.addRepresentation('buffer');\n"
+
+        orient_js = (
+            f"  stage.viewerControls.orient({_json.dumps(orient_matrix)});"
+            if orient_matrix
+            else "  stage.autoView();"
+        )
+
+        structure_json = _json.dumps(structure_data)
+
+        # ── Trajectory player HTML + JS (only when max_frame > 0) ─────────
+        player_html = ""
+        player_js = ""
+        traj_setup_js = ""
+        if is_traj:
+            n_frames = max_frame + 1
+            player_html = f"""<div id="ngl-player" style="position:absolute;bottom:10px;left:50%;transform:translateX(-50%);
+  background:rgba(0,0,0,0.55);color:#fff;border-radius:6px;padding:5px 10px;
+  display:flex;align-items:center;gap:8px;font-family:sans-serif;font-size:13px;white-space:nowrap;">
+  <button id="ngl-prev" style="background:none;border:none;color:#fff;cursor:pointer;font-size:15px;">&#9664;</button>
+  <button id="ngl-play" style="background:none;border:none;color:#fff;cursor:pointer;font-size:15px;">&#9654;</button>
+  <button id="ngl-next" style="background:none;border:none;color:#fff;cursor:pointer;font-size:15px;">&#9654;&#9654;</button>
+  <input id="ngl-slider" type="range" min="0" max="{max_frame}" value="0" style="width:130px;cursor:pointer;">
+  <span id="ngl-label">1/{n_frames}</span>
+</div>"""
+            traj_setup_js = "  comp.addTrajectory();\n  _nglTraj=comp.trajList[0];\n"
+            player_js = f"""
+var _nglTraj=null,_nglPlaying=false,_nglTimer=null,_nglFrame=0;
+var _nglMaxFrame={max_frame};
+function _nglGoto(n){{
+  _nglFrame=Math.max(0,Math.min(n,_nglMaxFrame));
+  if(_nglTraj){{_nglTraj.setFrame(_nglFrame);}}
+  document.getElementById('ngl-slider').value=_nglFrame;
+  document.getElementById('ngl-label').textContent=(_nglFrame+1)+'/{n_frames}';
+}}
+function _nglToggle(){{
+  if(_nglPlaying){{
+    clearInterval(_nglTimer);_nglTimer=null;_nglPlaying=false;
+    document.getElementById('ngl-play').innerHTML='&#9654;';
+  }}else{{
+    _nglPlaying=true;
+    document.getElementById('ngl-play').innerHTML='&#9646;&#9646;';
+    _nglTimer=setInterval(function(){{_nglGoto((_nglFrame+1)%(_nglMaxFrame+1));}},100);
+  }}
+}}
+document.getElementById('ngl-play').addEventListener('click',_nglToggle);
+document.getElementById('ngl-prev').addEventListener('click',function(){{_nglGoto(_nglFrame-1);}});
+document.getElementById('ngl-next').addEventListener('click',function(){{_nglGoto(_nglFrame+1);}});
+document.getElementById('ngl-slider').addEventListener('input',function(){{_nglGoto(parseInt(this.value));}});"""
+
+        html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<style>
+html,body{{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:{bg}}}
+#ngl-wrap{{position:relative;width:100%;height:100%}}
+#viewport{{width:100%;height:100%}}
+</style>
+</head>
+<body>
+<div id="ngl-wrap">
+<div id="viewport"></div>
+{player_html}
+</div>
+<script>{ngl_js}</script>
+<script>
+var comp;
+var stage=new NGL.Stage("viewport",{{backgroundColor:"{bg}",cameraType:"{camera_type}"}});
+var data={structure_json};
+stage.loadFile(new Blob([data],{{type:"text/plain"}}),{{ext:"{ext}",defaultRepresentation:false,asTrajectory:{_json.dumps(is_traj)}}}).then(function(c){{
+  comp=c;
+{repr_js}{shapes_js}{traj_setup_js}{orient_js}
+}});
+window.addEventListener("resize",function(){{stage.handleResize();}});
+{player_js}
+</script>
+</body>
+</html>"""
+
+        return html, None
+
+    except Exception:
+        import traceback
+
+        return None, traceback.format_exc()
+
+
 def _is_matplotlib_figure(obj) -> bool:
     """Return True if obj is a matplotlib Figure or Axes."""
     try:
@@ -1215,6 +1439,14 @@ def _capture_rich_output(callable_fn) -> tuple:
     import re as _re
 
     result = callable_fn()
+
+    # ── nglview: export to standalone HTML viewer ────────────────────────
+    if _is_nglview_widget(result):
+        html, err = _nglview_to_html(result)
+        if html:
+            return [
+                {"mime_type": "application/x-widget-html", "data": html, "metadata": {}}
+            ], result
 
     if _is_ipywidget(result):
         return [], result
