@@ -292,15 +292,25 @@ const MimeView: React.FC<{
     );
   }
 
+  const hasWidget = parts.some((p) => p.mime_type === "application/x-widget-html");
+
   return (
-    <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
+    <div
+      style={{
+        flex: 1,
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        overflowY: hasWidget ? "hidden" : "auto",
+      }}
+    >
       {parts.map((part, i) => {
         if (part.mime_type === "application/x-widget-html") {
           return (
             <iframe
               key={i}
               srcDoc={part.data}
-              style={{ width: "100%", height: "450px", border: "none", display: "block" }}
+              style={{ width: "100%", flex: 1, border: "none", display: "block", minHeight: 0 }}
               sandbox="allow-scripts allow-same-origin"
             />
           );
