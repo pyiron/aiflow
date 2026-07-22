@@ -755,6 +755,80 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_open_workflow: {e}")
 
+    def _cmd_search_catalog(self, query: str) -> None:
+        """
+        Handle the ``search_catalog`` command sent from the React sidebar.
+
+        Calls the Simulation Atlas catalog backend with *query*, maps the
+        function-artifact results to tree-data dicts, and injects them as a
+        top-level "🔍 Remote Results" section into ``tree_data``.
+
+        On network/HTTP failure the log receives an error entry and
+        ``tree_data`` is left unchanged.
+        """
+        try:
+            from pyironflow import node_catalog_client
+        except ImportError:
+            self._add_log_entry(
+                "error", "search_catalog: node_catalog_client not available."
+            )
+            return
+
+        try:
+            artifacts = node_catalog_client.search(query)
+        except node_catalog_client.CatalogError as exc:
+            self._add_log_entry("error", f"search_catalog: catalog error: {exc}")
+            return
+
+        # Map artifacts to the tree-data dict format understood by the JS TreeView
+        remote_items = []
+        for art in artifacts:
+            if not art.python_import:
+                continue
+            name = art.name or art.python_import.rsplit(".", 1)[-1]
+            remote_items.append(
+                {
+                    "name": name,
+                    "path": f"remote::{art.artifact_id}",
+                    "type": "function",
+                    "nodeType": "remote",
+                    "importPath": art.python_import,
+                    "decorator": "as_function_node",
+                }
+            )
+
+        if not remote_items:
+            self._add_log_entry(
+                "info", f"search_catalog: no results for '{query}'"
+            )
+            return
+
+        remote_section = {
+            "name": "🔍 Remote Results",
+            "path": "remote::results",
+            "type": "directory",
+            "children": remote_items,
+        }
+
+        # Inject the section into the current tree_data
+        try:
+            current = json.loads(self.flow_widget.tree_data) if self.flow_widget.tree_data else []
+        except (json.JSONDecodeError, AttributeError):
+            current = []
+
+        # Remove any previously injected remote results section
+        current = [
+            node for node in current
+            if node.get("path") != "remote::results"
+        ]
+        current.append(remote_section)
+
+        self.flow_widget.tree_data = json.dumps(current)
+        self._add_log_entry(
+            "info",
+            f"search_catalog: {len(remote_items)} remote result(s) for '{query}'",
+        )
+
     # -----------------------------------------------------------------------
     # Command dispatcher
     # -----------------------------------------------------------------------
@@ -960,6 +1034,9 @@ class PyironFlowWidget:
 
             elif command == "db_open_workflow":
                 self._cmd_db_open_workflow(payload)
+
+            elif command == "search_catalog":
+                self._cmd_search_catalog(payload)
 
             else:
                 from core.graph_utils import _find_node_and_graph

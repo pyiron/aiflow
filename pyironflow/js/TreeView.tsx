@@ -285,6 +285,16 @@ export default function TreeView({
     }
   }, [allFunctionsLoaded, localSearch, treeData]);
 
+  // ── Remote catalog search (debounced) ────────────────────────────
+  useEffect(() => {
+    const q = localSearch.trim();
+    if (!q || !sendCommand) return;
+    const timer = setTimeout(() => {
+      sendCommand("search_catalog", q);
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [localSearch, sendCommand]);
+
   // ── Filter helpers ───────────────────────────────────────────────
   const toggleDir = (path: string) => {
     setExpandedDirs((prev) => {
