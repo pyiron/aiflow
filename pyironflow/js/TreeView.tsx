@@ -222,6 +222,9 @@ const actionBtn = (danger = false): React.CSSProperties => ({
 // Main component
 // ---------------------------------------------------------------------------
 
+/** Milliseconds of idle typing before a remote catalog search fires. */
+const SEARCH_DEBOUNCE_MS = 400;
+
 export default function TreeView({
   treeData,
   onFileClick,
@@ -291,7 +294,7 @@ export default function TreeView({
     if (!q || !sendCommand) return;
     const timer = setTimeout(() => {
       sendCommand("search_catalog", q);
-    }, 400);
+    }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
   }, [localSearch, sendCommand]);
 

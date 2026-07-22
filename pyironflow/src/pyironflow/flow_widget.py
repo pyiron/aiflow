@@ -812,18 +812,22 @@ class PyironFlowWidget:
 
         # Inject the section into the current tree_data
         try:
-            current = json.loads(self.flow_widget.tree_data) if self.flow_widget.tree_data else []
+            existing_tree = (
+                json.loads(self.flow_widget.tree_data)
+                if self.flow_widget.tree_data
+                else []
+            )
         except (json.JSONDecodeError, AttributeError):
-            current = []
+            existing_tree = []
 
         # Remove any previously injected remote results section
-        current = [
-            node for node in current
+        existing_tree = [
+            node for node in existing_tree
             if node.get("path") != "remote::results"
         ]
-        current.append(remote_section)
+        existing_tree.append(remote_section)
 
-        self.flow_widget.tree_data = json.dumps(current)
+        self.flow_widget.tree_data = json.dumps(existing_tree)
         self._add_log_entry(
             "info",
             f"search_catalog: {len(remote_items)} remote result(s) for '{query}'",

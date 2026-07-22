@@ -90,6 +90,10 @@ class TreeView:
     (Option C).
     """
 
+    #: Debounce delay in seconds before a remote catalog search fires after
+    #: the user stops typing.
+    _DEBOUNCE_DELAY_SECONDS: float = 0.4
+
     @property
     def _target_container(self):
         """
@@ -444,8 +448,10 @@ class TreeView:
             self._search_timer = None
 
         if self._remote_mode:
-            # Debounce remote requests: fire after 400 ms of idle typing
-            self._search_timer = threading.Timer(0.4, self._do_build_tree)
+            # Debounce remote requests — fire after the configured idle delay
+            self._search_timer = threading.Timer(
+                self._DEBOUNCE_DELAY_SECONDS, self._do_build_tree
+            )
             self._search_timer.daemon = True
             self._search_timer.start()
         else:
