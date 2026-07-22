@@ -38,6 +38,7 @@ class ReactFlowWidget(anywidget.AnyWidget):
     ai_data         = traitlets.Unicode("[]").tag(sync=True)
     app_state       = traitlets.Unicode("{}").tag(sync=True)
     settings_data   = traitlets.Unicode("{}").tag(sync=True)
+    db_data         = traitlets.Unicode("{}").tag(sync=True)
 
     # ReactFlow mirrors
     nodes           = traitlets.Unicode("[]").tag(sync=True)

@@ -330,7 +330,7 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger
 
     Args:
         obj_to_be_hashed (Node | JSONGroup): the object whose hash should be calculated.
-        debug (bool): Print debug logging.
+        debug (bool): Print the full JSON being hashed.
 
     Returns:
         str: the SHA-256 hash of the object.
@@ -344,20 +344,83 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger
 
     if debug:
         obj_type = "JSONGroup" if isinstance(obj_to_be_hashed, JSONGroup) else f"Node ({type(obj_to_be_hashed).__name__})"
-        json_preview = jsonified_dict[:100] + "..." if len(jsonified_dict) > 100 else jsonified_dict
-        ext_logger.info(f"[HASH] Computing hash for {obj_type}")
         print(f"  [HASH] Computing hash for {obj_type}")
-        print(f"    JSON preview: {json_preview}")
+        print(f"    JSON: {jsonified_dict}")
+        if ext_logger is not None:
+            ext_logger.info(f"[HASH] Computing hash for {obj_type}: {jsonified_dict}")
 
     hasher = hashlib.sha256()
     hasher.update(jsonified_dict.encode("utf-8"))
     hash_value = hasher.hexdigest()
 
     if debug:
-        logger.info(f"[HASH] Hash computed: {hash_value[:16]}...")
         print(f"  [HASH] ✓ Hash: {hash_value[:16]}...")
 
     return hash_value
+
+
+def get_hash_data(node: Node) -> dict:
+    """Return the dict that is serialised and hashed for *node*.
+
+    Use this for debugging when two nodes that should produce the same hash do
+    not.  Compare the returned dicts to find which input port value differs::
+
+        import json, pprint
+        d1 = get_hash_data(node1)
+        d2 = get_hash_data(node2)
+        pprint.pprint(d1)
+        pprint.pprint(d2)
+
+    Returns:
+        dict: the JSON-round-tripped data dict (all values are JSON-native).
+    """
+    jg = node_to_jsongroup(node)
+    return json.loads(json.dumps(jg.data, sort_keys=True))
+
+
+def _format_hash_diff(node1: Node, node2: Node, label1: str = "node1", label2: str = "node2") -> str:
+    """Return a multi-line string describing every hash-data key that differs."""
+    d1 = get_hash_data(node1)
+    d2 = get_hash_data(node2)
+
+    def _flat(d: dict, prefix: str = "") -> dict:
+        out = {}
+        for k, v in d.items():
+            key = f"{prefix}.{k}" if prefix else k
+            if isinstance(v, dict):
+                out.update(_flat(v, key))
+            else:
+                out[key] = v
+        return out
+
+    f1 = _flat(d1)
+    f2 = _flat(d2)
+    all_keys = sorted(set(f1) | set(f2))
+
+    diffs = [
+        (k, f1.get(k, "<missing>"), f2.get(k, "<missing>"))
+        for k in all_keys
+        if f1.get(k) != f2.get(k)
+    ]
+    if not diffs:
+        return "Hash data is identical — difference must be in metadata, not inputs."
+
+    col = max(len(k) for k, *_ in diffs)
+    lines = [f"  {'Key':<{col}}  {label1}  vs  {label2}", "  " + "-" * (col + 40)]
+    for k, v1, v2 in diffs:
+        s1 = repr(str(v1)[:80])
+        s2 = repr(str(v2)[:80])
+        lines.append(f"  {k:<{col}}  {s1}  !=  {s2}")
+    return "\n".join(lines)
+
+
+def diff_node_hashes(node1: Node, node2: Node) -> None:
+    """Print a human-readable diff of the hash data for *node1* and *node2*.
+
+    Highlights every key whose value differs between the two nodes so you can
+    quickly identify the source of a hash mismatch.
+    """
+    print(_format_hash_diff(node1, node2))
 
 
 def _stable_id_for_unserializable(raw: Any) -> str:
@@ -496,6 +559,8 @@ def store_node_in_database(
     storage_path: str | pathlib.Path = None,
     verbose: bool = False,
     node_hash: str | None = None,
+    verify_roundtrip: bool = False,
+    is_terminal: bool = False,
 ) -> str:
     """
     Store a node in a database.
@@ -513,6 +578,10 @@ def store_node_in_database(
         storage_path (str | pathlib.Path, optional): Path for storing output files.
             If None, uses the global DATA_STORAGE.
         verbose (bool): Print debug logging.
+        verify_roundtrip (bool): After storing, restore the node from the DB and
+            recompute its hash.  Raises ``ValueError`` with a diff if the
+            restored hash does not match the stored hash.  Use this to diagnose
+            serialisation asymmetries that produce stale DB entries.
 
     Returns:
         str: The hash of the stored node.
@@ -551,9 +620,17 @@ def store_node_in_database(
                            (isinstance(input.type, type) and issubclass(input.type, Node)))
 
             if is_node_typed:
-                # For node-typed inputs, get the actual node from input._value
-                if hasattr(input._value, 'label') and isinstance(input._value, Node):
-                    connected_nodes.append(input._value)
+                # Prefer connections[0].owner (set by add_edge) — it always
+                # references the original source node, even after execution
+                # overwrites _value with an ephemeral copy.
+                if hasattr(input, "connections") and input.connections:
+                    src_node = input.connections[0].owner
+                elif hasattr(input._value, "label") and isinstance(input._value, Node):
+                    src_node = input._value
+                else:
+                    src_node = None
+                if src_node is not None and src_node not in connected_nodes:
+                    connected_nodes.append(src_node)
             # Regular edge connection
             elif hasattr(input, "connections") and input.connections:
                 connected_nodes.append(input.connections[0].owner)
@@ -571,6 +648,7 @@ def store_node_in_database(
                     store_input_nodes_recursively=store_input_nodes_recursively,
                     storage_path=storage_path,
                     verbose=verbose,
+                    verify_roundtrip=verify_roundtrip,
                 )
             except Exception as _e:
                 _upstream_failures.append(
@@ -664,14 +742,29 @@ def store_node_in_database(
         cpu_time=node_dict["node"].get("execution_time", None),
         user=node_dict["node"].get("user", None),
         definition=definition,
+        is_terminal=is_terminal,
     )
     db.create(node_data)
-    
+
+    if verify_roundtrip:
+        restored_node, _ = restore_node_from_database(db, node_hash)
+        restored_hash = get_hash(restored_node)
+        if restored_hash != node_hash:
+            diff = _format_hash_diff(node, restored_node, label1="original", label2="restored")
+            raise ValueError(
+                f"Roundtrip hash mismatch for '{node.label}':\n"
+                f"  stored hash:   {node_hash}\n"
+                f"  restored hash: {restored_hash}\n"
+                f"Input diff (original → restored):\n{diff}"
+            )
+        if verbose:
+            print(f"  [DB] ✓ Roundtrip OK for {node.label}")
+
     if verbose:
         outputs_text = "with outputs" if output_path else "metadata only"
         print(f"  [DB] ✓ Stored: {node.label} (hash: {node_hash[:16]}...) - {outputs_text}")
         logger.info(f"[DB] Successfully stored node '{node.label}' ({node_hash[:16]}...)")
-    
+
     return node_hash
 
 
@@ -774,6 +867,7 @@ def restore_node_from_database(
 
     if parent is None:
         parent = Graph()
+        parent._db = db
 
     parent.add_node(node)
 
@@ -805,6 +899,32 @@ def restore_node_from_database(
         else:
             # Use setattr since PortCollection doesn't support __setitem__
             setattr(node.inputs, k, v)
+            # Any input that was stored was included in the original hash (either
+            # because is_different=True or _has_explicit_default=True).  Marking it
+            # explicit here ensures the restored node's hash is computed identically.
+            port = node.inputs.ports.get(k)
+            if port is not None:
+                port._has_explicit_default = True
+
+    # The stored inputs are the COMPLETE description of what differs from
+    # default; any port not present was excluded because value == default.
+    # A freshly recreated node, however, initialises required-but-unprovided
+    # ports to the ``NotData`` sentinel rather than their default, which would
+    # make ``value != default`` and pull the port back into the restored hash
+    # (e.g. ``structure`` on a Relax template).  Reset such ports to their
+    # default so the restored node hashes identically to the original.
+    try:
+        from core.node import RESERVED_PORTS as _RESERVED
+    except ImportError:
+        _RESERVED = frozenset({"store", "executor", "debug"})
+    for pk, port in node.inputs.ports.items():
+        if pk in restored_inputs or pk in _RESERVED:
+            continue
+        if getattr(port, "_connected", False):
+            continue
+        port._value = port.default
+        if hasattr(port, "_has_explicit_default"):
+            port._has_explicit_default = False
 
     if verbose:
         print(f"  [DB] ✓ Restored: {db_result.qualname}")

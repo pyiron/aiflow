@@ -237,7 +237,7 @@ class TestPullNodeSkipsUpstream(unittest.TestCase):
 
         # Patch _can_restore_node so B appears restorable, and
         # _handle_node_storage so B's "restore" sets its output directly.
-        def fake_restore(node, db=None, before_execution=True, verbose=False, logger=None, precomputed_hash=None):
+        def fake_restore(node, db=None, before_execution=True, verbose=False, logger=None, precomputed_hash=None, is_terminal=False):
             if node.label == b.label:
                 node.outputs.ports["result"].set_value(3.0)
                 return True

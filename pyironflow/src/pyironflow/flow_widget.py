@@ -642,6 +642,118 @@ class PyironFlowWidget:
         )
 
     # -----------------------------------------------------------------------
+    # Database panel helpers
+    # -----------------------------------------------------------------------
+
+    def _push_db_data(
+        self,
+        qualname: str = "",
+        module: str = "",
+        user: str = "",
+        has_output: bool = False,
+        is_terminal: bool = False,
+    ):
+        """Fetch rows from self.db (with optional filters) and push to db_data traitlet."""
+        if self.db is None:
+            self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+            return
+        try:
+            import pandas as pd
+            from sqlalchemy.orm import sessionmaker
+
+            Session = sessionmaker(bind=self.db.engine)
+            session = Session()
+            df = pd.read_sql(session.query(self.db.table).statement, session.bind)
+            session.close()
+
+            if qualname:
+                df = df[df["qualname"] == qualname]
+            if module:
+                df = df[df["module"] == module]
+            if user:
+                df = df[df["user"] == user]
+            if has_output:
+                df = df[df["output_path"].notna()]
+            if is_terminal:
+                df = df[df["is_terminal"] == True]
+
+            rows = []
+            for i, row in df.iterrows():
+                h = str(row.get("hash", "") or "")
+                st = row.get("start_time", None)
+                rows.append(
+                    {
+                        "id": int(i),
+                        "hash": h[:16] + ("..." if len(h) > 16 else ""),
+                        "hash_full": h,
+                        "qualname": str(row.get("qualname", "") or ""),
+                        "module": str(row.get("module", "") or ""),
+                        "version": str(row.get("version", "") or ""),
+                        "user": str(row.get("user", "") or ""),
+                        "start_time": st.isoformat() if hasattr(st, "isoformat") else str(st or ""),
+                        "cpu_time": 0.0 if pd.isna(row.get("cpu_time")) else float(row.get("cpu_time")),
+                        "has_output": bool(row.get("output_path")),
+                        "is_terminal": bool(row.get("is_terminal", False)),
+                    }
+                )
+            self.flow_widget.db_data = json.dumps({"status": "ok", "rows": rows})
+        except Exception as e:
+            self._add_log_entry("error", f"_push_db_data: {e}")
+            self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+
+    def _cmd_db_open_workflow(self, node_index_str: str):
+        """Restore the upstream workflow for the node at the given table index and open it in a new tab."""
+        if self.db is None:
+            self._add_log_entry("error", "db_open_workflow: no database connected.")
+            return
+        try:
+            import pandas as pd
+            from sqlalchemy.orm import sessionmaker
+            import pyiron_database
+
+            node_index = int(node_index_str)
+            Session = sessionmaker(bind=self.db.engine)
+            session = Session()
+            df = pd.read_sql(session.query(self.db.table).statement, session.bind)
+            session.close()
+
+            if node_index >= len(df):
+                self._add_log_entry(
+                    "error",
+                    f"db_open_workflow: index {node_index} out of range ({len(df)} rows).",
+                )
+                return
+
+            node_hash = df["hash"].iloc[node_index]
+            _, graph = pyiron_database.restore_node_from_database(
+                db=self.db, node_hash=node_hash
+            )
+            if not graph.label:
+                graph.label = f"Upstream_{node_index}"
+
+            if self.main_widget is not None:
+                main_gui = self.main_widget
+                main_gui.add_tab()
+                main_gui.wf_widgets[-1].graph = graph.copy()
+                main_gui.wf_widgets[-1].graph.force_module_reload = (
+                    main_gui.force_module_reload
+                )
+                main_gui.graph = main_gui.wf_widgets[-1].graph
+                self.flow_widget.output_mime = "[]"
+                self.flow_widget.output_data = ""
+                self._hide_ipy_output()
+                main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+                main_gui._broadcast_app_state()
+                self._add_log_entry(
+                    "info", f"Graph added as new tab: {graph.label}"
+                )
+            else:
+                self.graph = graph.copy()
+                self.update_gui()
+        except Exception as e:
+            self._add_log_entry("error", f"db_open_workflow: {e}")
+
+    # -----------------------------------------------------------------------
     # Command dispatcher
     # -----------------------------------------------------------------------
 
@@ -830,6 +942,22 @@ class PyironFlowWidget:
 
             elif command == "updateSettings":
                 self._cmd_update_settings(payload)
+
+            elif command == "db_refresh":
+                self._push_db_data()
+
+            elif command == "db_filter":
+                f = json.loads(payload)
+                self._push_db_data(
+                    qualname=f.get("qualname", ""),
+                    module=f.get("module", ""),
+                    user=f.get("user", ""),
+                    has_output=bool(f.get("has_output", False)),
+                    is_terminal=bool(f.get("is_terminal", False)),
+                )
+
+            elif command == "db_open_workflow":
+                self._cmd_db_open_workflow(payload)
 
             else:
                 from core.graph_utils import _find_node_and_graph

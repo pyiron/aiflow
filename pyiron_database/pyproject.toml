@@ -1,21 +1,38 @@
 [build-system]
 requires = [
-    "hatchling==1.28.0",
+    "hatchling>=1.27,<2",
 ]
 build-backend = "hatchling.build"
 
 [project]
-name = "pyiron_database"
-description = "pyiron database"
+name = "pyiron-database"
+description = "pyiron hash-based result caching and persistent storage"
 authors = [
+    { name = "Sebastian Eibl", email = "sebastian.eibl@mpcdf.mpg.de" },
     { name = "Jörg Neugebauer", email = "neugebauer@mpie.de" },
 ]
-copyright = "© 2025 Jörg Neugebauer"
-requires-python = ">3.9"
-version = "0.0.1"
+license = { text = "BSD-3-Clause" }
+readme = "README.md"
+requires-python = ">=3.11"
+version = "0.1.0"
 dependencies = [
     "h5py",
 ]
+classifiers = [
+    "License :: OSI Approved :: BSD Software License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/JNmpi/pyiron_aiflow"
+Repository = "https://github.com/JNmpi/pyiron_aiflow"
+"Bug Tracker" = "https://github.com/JNmpi/pyiron_aiflow/issues"
 
 [project.optional-dependencies]
 neo4j = ["neo4j"]

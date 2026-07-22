@@ -1788,7 +1788,12 @@ def as_inp_dataclass_node(cls):
                 if getattr(field, "default_factory", MISSING) is not MISSING:
                     default = field.default_factory()
                     has_default = True
-                self.add_input(field.name, port_type=port_type, default=default)
+                self.add_input(
+                    field.name,
+                    port_type=port_type,
+                    default=default,
+                    has_explicit_default=has_default,
+                )
                 if has_default:
                     self.inputs[field.name]._value = default
                     self.inputs[field.name].ready = True

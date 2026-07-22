@@ -405,6 +405,9 @@ class Graph:
                     tgt_port._value = src_node
                     tgt_port.ready = True
                     tgt_port._connected = True
+                    tgt_port.connections = [
+                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                    ]
             else:
                 src_port = src_node.outputs.ports.get(edge.sourceHandle)
                 if src_port and tgt_port:
@@ -482,6 +485,7 @@ class Graph:
         self,
         node_names: list,
         group_name: str = None,
+        expose_all_inputs: bool = False,
     ) -> "GroupNode":
         """Group selected nodes into a new :class:`GroupNode`.
 
@@ -523,6 +527,12 @@ class Graph:
         group_name:
             Label for the new :class:`GroupNode`.  Auto-generated if
             ``None``.
+        expose_all_inputs:
+            When ``False`` (default) only child input ports that need a
+            value are exposed — ports with no explicit default, or whose
+            value has been changed from the default.  When ``True`` every
+            unconnected child input port is exposed, including those still
+            at their default value.
 
         Returns
         -------
@@ -673,7 +683,22 @@ class Graph:
                         is_input=True,
                     )
                     group_node._input_boundaries[gport] = bp
-                    group_node.inputs.add(gport)
+                    _child_node = subgraph.nodes.get(edge.target)
+                    _child_port = (
+                        _child_node.inputs.ports.get(edge.targetHandle)
+                        if _child_node is not None
+                        else None
+                    )
+                    if _child_port is not None:
+                        group_node.inputs.add(
+                            gport,
+                            port_type=_child_port.type,
+                            default=_child_port.default,
+                            value=_child_port._value,
+                            has_explicit_default=_child_port._has_explicit_default,
+                        )
+                    else:
+                        group_node.inputs.add(gport)
                     wired_internal_inputs.add(key)
                 gport = input_port_map[key]
                 rewired_edges.append(
@@ -693,7 +718,10 @@ class Graph:
                 # Skip ports already wired via a cross-group edge.
                 if (child_name, port_name) in wired_internal_inputs:
                     continue
-                if not self._should_expose_port(port):
+                if expose_all_inputs:
+                    if port._connected:
+                        continue
+                elif not self._should_expose_port(port):
                     continue
 
                 preferred = port_name
@@ -1180,6 +1208,9 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
+                        tgt_port.connections = [
+                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                        ]
 
         # ----------------------------------------------------------
         # 6. Restore internal edges from the subgraph
@@ -1743,6 +1774,7 @@ class Graph:
         verbose: bool = False,
         logger=None,
         precomputed_hash: str | None = None,
+        is_terminal: bool = False,
     ) -> bool:
         """
         Handle hash-based storage for a node (both file and database).
@@ -1911,6 +1943,9 @@ class Graph:
                         store_input_nodes_recursively=True,
                         storage_path=store_path,
                         node_hash=precomputed_hash,
+                        verbose=verbose,
+                        verify_roundtrip=True,
+                        is_terminal=is_terminal,
                     )
                     log(
                         "info",
@@ -2057,6 +2092,15 @@ class Graph:
         ordered = self._trim_to_needed(ordered)
 
         out = None
+
+        # Pre-compute which node labels have outgoing edges to other nodes in
+        # this execution set.  Nodes NOT in this set are "terminal" sinks.
+        _executed_labels = {n.label for n in ordered}
+        _has_outgoing = {
+            e.source
+            for e in self.edges
+            if e.source in _executed_labels and e.target in _executed_labels
+        }
 
         for node in ordered:
             # Reference-only nodes are passed as Node objects to their
@@ -2222,10 +2266,32 @@ class Graph:
             out = node.run(db=self._db)
 
             # ==================== STORE OUTPUTS AFTER EXECUTION ====================
+            _is_terminal = node.label not in _has_outgoing
             self._handle_node_storage(
                 node, db=self._db, before_execution=False, logger=logger,
                 precomputed_hash=_pre_exec_hash,
+                is_terminal=_is_terminal,
             )
+
+            # Auto-record every executed node in the DB when a db is available.
+            # Nodes with store=True are already handled by _handle_node_storage;
+            # this covers all others (metadata-only row, no HDF5 output).
+            _wants_storage = (
+                "store" in node.inputs
+                and getattr(node.inputs.ports.get("store"), "value", False)
+            )
+            if self._db is not None and not _wants_storage:
+                try:
+                    import pyiron_database as _pyd
+                    _pyd.store_node_in_database(
+                        self._db,
+                        node,
+                        store_outputs=False,
+                        store_input_nodes_recursively=False,
+                        is_terminal=_is_terminal,
+                    )
+                except Exception:
+                    pass
 
             # # DEBUG — inspect all output port values after execution.
             # print(f"  [after execution]")
@@ -2723,6 +2789,9 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
+                        tgt_port.connections = [
+                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
+                        ]
                     else:
                         src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:

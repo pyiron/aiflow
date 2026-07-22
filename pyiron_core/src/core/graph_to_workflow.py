@@ -830,6 +830,10 @@ def graph_to_workflow_code(
             lines.append("")
         seen_factory_names: Set[str] = set()
         for node in graph.topological_sort():
+            # Skip children of expanded group nodes — they belong to the group's
+            # subgraph and are emitted inside the @group_node factory function.
+            if isinstance(getattr(node, "parent", None), GroupNode):
+                continue
             if isinstance(node, GroupNode):
                 factory_name = getattr(node, "_factory_name", None) or node.label
                 if factory_name in seen_factory_names:
@@ -848,6 +852,10 @@ def graph_to_workflow_code(
     lines.append("")
 
     for node in graph.topological_sort():
+        # Skip children of expanded group nodes — they belong to the group's
+        # subgraph and are emitted inside the group code block, not at top level.
+        if isinstance(getattr(node, "parent", None), GroupNode):
+            continue
         if isinstance(node, GroupNode):
             if group_style == "list":
                 group_lines = _group_node_list_code(

@@ -5,6 +5,7 @@ import threading
 
 try:
     from sqlalchemy import (
+        Boolean,
         Column,
         DateTime,
         Float,
@@ -104,6 +105,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             ),  # server info including number of cores
             Column("user", String, nullable=True),
             Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
+            Column("is_terminal", Boolean, nullable=True, default=False),
         )
 
         self.engine = create_engine(connection_string, echo=echo)
@@ -175,6 +177,12 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                     f"ADD COLUMN IF NOT EXISTS definition TEXT"
                 )
             )
+            conn.execute(
+                __import__("sqlalchemy").text(
+                    f'ALTER TABLE "{self.table.name}" '
+                    f"ADD COLUMN IF NOT EXISTS is_terminal BOOLEAN DEFAULT FALSE"
+                )
+            )
             conn.commit()
 
     def cleanup_storage(self) -> None:
@@ -215,6 +223,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                     executor=node.executor,
                     user=node.user,
                     definition=node.definition,
+                    is_terminal=node.is_terminal,
                 )
                 .on_conflict_do_nothing()
             )
@@ -242,3 +251,33 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             stmt = self.table.delete().where(self.table.c.hash == hash)
             connection.execute(stmt)
             connection.commit()
+
+    def check_output_paths(self) -> list[dict]:
+        """Return one entry per row whose output_path is not NULL.
+
+        Each entry is a dict with keys ``hash``, ``qualname``, ``output_path``,
+        and ``exists`` (bool: whether the file is present on disk).
+        """
+        self._reset_timer()
+        stmt = (
+            self.table.select()
+            .where(self.table.c.output_path.isnot(None))
+            .with_only_columns(
+                self.table.c.hash,
+                self.table.c.qualname,
+                self.table.c.output_path,
+            )
+        )
+        results = []
+        with self.engine.connect() as conn:
+            for row in conn.execute(stmt):
+                p = pathlib.Path(row.output_path)
+                results.append(
+                    {
+                        "hash": row.hash,
+                        "qualname": row.qualname,
+                        "output_path": row.output_path,
+                        "exists": p.exists(),
+                    }
+                )
+        return results

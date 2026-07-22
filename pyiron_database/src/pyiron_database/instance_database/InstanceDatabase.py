@@ -25,6 +25,9 @@ class InstanceDatabase(abc.ABC):
         user: str | None = None
         # Full serialised structure for GroupNodes (JSON of __getstate__())
         definition: str | None = None
+        # True when this node has no downstream consumers in the executed graph
+        # (i.e. it is a leaf/sink node such as a plot or summary table).
+        is_terminal: bool = False
 
     @abc.abstractmethod
     def init(self) -> None:

@@ -214,6 +214,34 @@ export interface LogEntry {
 }
 
 // ---------------------------------------------------------------------------
+// Database panel
+// ---------------------------------------------------------------------------
+
+/** A single row from the node database, serialised for the frontend. */
+export interface DbRow {
+  id: number;
+  /** Truncated display hash (first 16 chars + "...") */
+  hash: string;
+  hash_full: string;
+  qualname: string;
+  module: string;
+  version: string;
+  user: string;
+  /** ISO-8601 timestamp string */
+  start_time: string;
+  /** Execution time in seconds */
+  cpu_time: number;
+  has_output: boolean;
+  is_terminal: boolean;
+}
+
+/** Shape of the db_data traitlet payload. */
+export interface DbData {
+  status: "ok" | "no_db";
+  rows: DbRow[];
+}
+
+// ---------------------------------------------------------------------------
 // AI chat panel
 // ---------------------------------------------------------------------------
 
@@ -276,7 +304,7 @@ export interface AppState {
   sidebarWidth: number;
 
   /** Which panel is visible in the lower sidebar */
-  selectedPanel: "output" | "log" | "ai" | "settings";
+  selectedPanel: "output" | "log" | "ai" | "settings" | "db";
 
   /** Whether the sidebar is currently shown */
   sidebarVisible: boolean;
@@ -313,6 +341,8 @@ export interface WidgetModel {
   get(key: "settings_data"): string;
   /** Serialised NodeLibraryItem[] */
   get(key: "available_nodes"): string;
+  /** Serialised DbData */
+  get(key: "db_data"): string;
 
   // ── JS → Python (write) ──────────────────────────────────────────
   /** "command: payload - timestamp" */

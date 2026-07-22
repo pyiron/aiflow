@@ -6,7 +6,7 @@ Welcome to PyIron AI Flow! This guide will help you get up and running quickly.
 
 Before installing PyIron AI Flow, ensure you have:
 
-- **Python 3.9 or higher**
+- **Python 3.11 or higher**
 - **pip** (Python package installer)
 - **git** (for cloning the repository)
 
@@ -19,10 +19,13 @@ Clone the repository and install all components:
 ```bash
 # Clone the repository
 git clone https://github.com/JNmpi/pyiron_aiflow.git
-cd aiflow
+cd pyiron_aiflow
 
-# Install all components
-pip install ./pyiron_core ./pyiron_nodes ./pyiron_database ./pyironflow
+# Install all components (pyironflow requires Node.js for its JS build)
+pip install ./pyiron_database ./pyironflow ./pyiron_core
+
+# Install the node library (separate repo)
+pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 ### Option 2: Install Individual Components
@@ -31,15 +34,12 @@ You can also install components separately based on your needs:
 
 ```bash
 # Core functionality (required)
-pip install ./pyiron_core
+pip install ./pyiron_database ./pyiron_core
 
-# Pre-built nodes (optional but recommended)
-pip install ./pyiron_nodes
+# Pre-built nodes (required for most examples; external repo)
+pip install git+https://github.com/pyiron/pyiron_nodes.git
 
-# Database and storage (optional, for persistent storage)
-pip install ./pyiron_database
-
-# GUI and visualization (optional, for visual workflow editor)
+# GUI and visualization (optional, requires Node.js)
 pip install ./pyironflow
 ```
 
@@ -49,10 +49,10 @@ For development, install in editable mode with development dependencies:
 
 ```bash
 # Install all components in editable mode
-pip install -e ./pyiron_core
-pip install -e ./pyiron_nodes
 pip install -e ./pyiron_database
 pip install -e ./pyironflow
+pip install -e ./pyiron_core
+pip install git+https://github.com/pyiron/pyiron_nodes.git
 
 # Install development dependencies (if available)
 # pip install -e ./pyiron_core[dev]
@@ -63,7 +63,7 @@ pip install -e ./pyironflow
   Verify your installation by running a simple test:
 
   ```python
-  from pyiron_core import Workflow, as_function_node
+  from core import Workflow, as_function_node
 
   # Create a simple workflow
   @as_function_node("output")
@@ -92,7 +92,7 @@ Install these optional packages based on your needs:
 pip install sqlalchemy
 
 # For HPC queue system integration
-pip install hsqs
+pip install pysqa
 
 # For Work Queue distributed execution
 pip install work_queue
@@ -182,7 +182,7 @@ aiflow/
 Let's create a simple workflow to get familiar with the system:
 
 ```python
-from pyiron_core import Workflow, as_function_node
+from core import Workflow, as_function_node
 
 # 1. Define simple operations as nodes with explicit output labels
 @as_function_node("result")
@@ -196,10 +196,9 @@ def multiply_result(a, factor):
 # 2. Create a workflow
 workflow = Workflow("my_first_workflow")
 
-# 3. Add operations to workflow
-# Connect by passing node reference as parameter
+# 3. Add operations to workflow; connect by wiring output ports explicitly
 workflow.add = add_numbers(a=5, b=3)
-workflow.multiply = multiply_result(a=workflow.add, factor=2)
+workflow.multiply = multiply_result(a=workflow.add.outputs.result, factor=2)
 
 # 4. Execute workflow
 workflow.run()
@@ -289,7 +288,7 @@ If you run into issues:
 To uninstall PyIron AI Flow components:
 
 ```bash
-pip uninstall pyiron-core pyiron-nodes pyiron-database pyironflow
+pip uninstall pyiron-core pyiron_database pyironflow pyiron_ai pyiron_nodes
 ```
 
 ---

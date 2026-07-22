@@ -42,6 +42,7 @@ import { UpdateDataContext, SendCommandContext } from "./contexts";
 import {
   AppState,
   ChatMessage,
+  DbData,
   LogEntry,
   TreeNode,
   UpdateDataFn,
@@ -55,6 +56,7 @@ import OutputPanel from "./OutputPanel";
 import LogPanel from "./LogPanel";
 import AIChat from "./AIChat";
 import SettingsPanelInline, { ControlSettings } from "./SettingsPanelInline";
+import DatabasePanel from "./DatabasePanel";
 
 import {
   COLOR,
@@ -217,6 +219,9 @@ const CMD = {
   AI_SEND: "ai_send",
   UPDATE_SETTINGS: "updateSettings",
   DROP_NODE: "dropNode",
+  DB_REFRESH: "db_refresh",
+  DB_FILTER: "db_filter",
+  DB_OPEN_WORKFLOW: "db_open_workflow",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -771,6 +776,7 @@ function AppInner({ model, dbg }: AppProps) {
   const [outputMime, setOutputMime] = useState<string>("[]");
   const [logData, setLogData] = useState<LogEntry[]>([]);
   const [aiData, setAIData] = useState<ChatMessage[]>([]);
+  const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
 
   // ── Settings ───────────────────────────────────────────────────────
   const [isEditingSettings, setIsEditingSettings] = useState(false);
@@ -1098,6 +1104,16 @@ function AppInner({ model, dbg }: AppProps) {
         dbg.log("error", `onSettingsData: ${e}`);
       }
     };
+    const onDbData = () => {
+      try {
+        const raw = model.get("db_data");
+        if (!raw || raw === "{}" || raw === "") return;
+        const d = JSON.parse(raw) as DbData;
+        setDbData(d);
+      } catch (e) {
+        dbg.log("error", `onDbData: ${e}`);
+      }
+    };
 
     model.on("change:mydata", onMyData);
     model.on("change:tree_data", onTreeData);
@@ -1107,6 +1123,7 @@ function AppInner({ model, dbg }: AppProps) {
     model.on("change:ai_data", onAIData);
     model.on("change:app_state", onAppState);
     model.on("change:settings_data", onSettingsData);
+    model.on("change:db_data", onDbData);
 
     onMyData();
     onTreeData();
@@ -1126,6 +1143,7 @@ function AppInner({ model, dbg }: AppProps) {
       model.off("change:ai_data", onAIData);
       model.off("change:app_state", onAppState);
       model.off("change:settings_data", onSettingsData);
+      model.off("change:db_data", onDbData);
     };
   }, [model, applyGraphData, dbg]);
 
@@ -1145,6 +1163,13 @@ function AppInner({ model, dbg }: AppProps) {
     window.addEventListener("unhandledrejection", handler);
     return () => window.removeEventListener("unhandledrejection", handler);
   }, [dbg]);
+
+  // Auto-refresh DB panel when the user switches to it.
+  useEffect(() => {
+    if (appState.selectedPanel === "db") {
+      sendCommand(CMD.DB_REFRESH);
+    }
+  }, [appState.selectedPanel]);
 
   // ── ReactFlow handlers ─────────────────────────────────────────────
   const onNodesChangeHandler: OnNodesChange = useCallback(
@@ -1707,7 +1732,7 @@ function AppInner({ model, dbg }: AppProps) {
                       gap: "2px",
                     }}
                   >
-                    {(["output", "log", "ai", "settings"] as const).map(
+                    {(["output", "log", "ai", "settings", "db"] as const).map(
                       (panel) => {
                         const active = appState.selectedPanel === panel;
                         return (
@@ -1750,7 +1775,9 @@ function AppInner({ model, dbg }: AppProps) {
                           >
                             {panel === "ai"
                               ? "AI"
-                              : panel.charAt(0).toUpperCase() + panel.slice(1)}
+                              : panel === "db"
+                                ? "DB"
+                                : panel.charAt(0).toUpperCase() + panel.slice(1)}
                           </button>
                         );
                       },
@@ -1806,6 +1833,19 @@ function AppInner({ model, dbg }: AppProps) {
                         isEditing={isEditingSettings}
                         onEdit={() => setIsEditingSettings(true)}
                         onCancel={() => setIsEditingSettings(false)}
+                      />
+                    )}
+                    {appState.selectedPanel === "db" && (
+                      <DatabasePanel
+                        dbData={dbData}
+                        onRefresh={() => sendCommand(CMD.DB_REFRESH)}
+                        onFilter={(f) =>
+                          sendCommand(CMD.DB_FILTER, JSON.stringify(f))
+                        }
+                        onOpenWorkflow={(id) =>
+                          sendCommand(CMD.DB_OPEN_WORKFLOW, String(id))
+                        }
+                        maxHeight={`${panelHeight}px`}
                       />
                     )}
                   </div>
