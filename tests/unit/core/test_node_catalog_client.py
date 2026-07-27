@@ -67,6 +67,19 @@ def _patch_urlopen(response):
     return patch.object(_ncc_mod.urllib.request, "urlopen", return_value=response)
 
 
+def _scored_response(artifacts: list) -> dict:
+    """Wrap a list of artifact dicts in the real ScoredSearchResponse envelope."""
+    return {
+        "results": {
+            "data": [{"score": 1.0, "node": art} for art in artifacts],
+            "page": 1,
+            "limit": 10,
+            "total_items": len(artifacts),
+            "total_pages": 1,
+        }
+    }
+
+
 # ---------------------------------------------------------------------------
 # Tests: search()
 # ---------------------------------------------------------------------------
@@ -78,8 +91,8 @@ class TestSearch(unittest.TestCase):
             "id": "abc123",
             "name": "Relax",
             "python_import": "pyiron_nodes.atomistics.relax.Relax",
-            "description": "Structural relaxation node",
-            "tags": ["atomistics"],
+            "brief_description": "Structural relaxation node",
+            "keywords": ["atomistics"],
             "artifact_type": "function",
         }
         base.update(overrides)
@@ -88,7 +101,7 @@ class TestSearch(unittest.TestCase):
     # -- happy path ----------------------------------------------------------
 
     def test_returns_list_of_artifacts(self):
-        resp = _make_response([self._artifact_dict()])
+        resp = _make_response(_scored_response([self._artifact_dict()]))
         with _patch_urlopen(resp):
             results = search("relax", base_url="http://catalog.example.com")
         self.assertEqual(len(results), 1)
@@ -100,26 +113,14 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(art.description, "Structural relaxation node")
         self.assertEqual(art.tags, ["atomistics"])
 
-    def test_response_wrapped_in_results_key(self):
-        resp = _make_response({"results": [self._artifact_dict()]})
-        with _patch_urlopen(resp):
-            results = search("relax", base_url="http://catalog.example.com")
-        self.assertEqual(len(results), 1)
-
-    def test_response_wrapped_in_items_key(self):
-        resp = _make_response({"items": [self._artifact_dict()]})
-        with _patch_urlopen(resp):
-            results = search("relax", base_url="http://catalog.example.com")
-        self.assertEqual(len(results), 1)
-
-    def test_response_wrapped_in_data_key(self):
-        resp = _make_response({"data": [self._artifact_dict()]})
+    def test_handles_scored_search_response_format(self):
+        resp = _make_response(_scored_response([self._artifact_dict()]))
         with _patch_urlopen(resp):
             results = search("relax", base_url="http://catalog.example.com")
         self.assertEqual(len(results), 1)
 
     def test_empty_response_returns_empty_list(self):
-        resp = _make_response([])
+        resp = _make_response(_scored_response([]))
         with _patch_urlopen(resp):
             results = search("nothing", base_url="http://catalog.example.com")
         self.assertEqual(results, [])
@@ -131,7 +132,7 @@ class TestSearch(unittest.TestCase):
             self._artifact_dict(artifact_type="workflow"),
             self._artifact_dict(artifact_type="function", name="Keep"),
         ]
-        resp = _make_response(items)
+        resp = _make_response(_scored_response(items))
         with _patch_urlopen(resp):
             results = search("test", base_url="http://catalog.example.com")
         self.assertEqual(len(results), 1)
@@ -142,7 +143,7 @@ class TestSearch(unittest.TestCase):
             self._artifact_dict(python_import=""),
             self._artifact_dict(name="Good"),
         ]
-        resp = _make_response(items)
+        resp = _make_response(_scored_response(items))
         with _patch_urlopen(resp):
             results = search("test", base_url="http://catalog.example.com")
         self.assertEqual(len(results), 1)
@@ -160,7 +161,7 @@ class TestSearch(unittest.TestCase):
         self.assertEqual(results, [])
 
     def test_env_var_used_when_base_url_is_none(self):
-        resp = _make_response([self._artifact_dict()])
+        resp = _make_response(_scored_response([self._artifact_dict()]))
         with _patch_urlopen(resp):
             with patch.dict(
                 os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}

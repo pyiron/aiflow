@@ -128,23 +128,16 @@ def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
     if artifact_type not in ("function", ""):
         return None
 
-    # Tolerate slight differences in the python-import field name.
-    python_import = (
-        raw.get("python_import")
-        or raw.get("import_path")
-        or raw.get("python_path")
-        or ""
-    ).strip()
-
+    python_import = (raw.get("python_import") or "").strip()
     if not python_import:
         return None
 
     return RemoteFunctionArtifact(
-        artifact_id=str(raw.get("id") or raw.get("artifact_id") or ""),
-        name=(raw.get("name") or raw.get("function_name") or "").strip(),
+        artifact_id=str(raw.get("id") or ""),
+        name=(raw.get("name") or "").strip(),
         python_import=python_import,
-        description=(raw.get("description") or "").strip(),
-        tags=list(raw.get("tags") or []),
+        description=(raw.get("brief_description") or raw.get("description") or "").strip(),
+        tags=list(raw.get("keywords") or []),
     )
 
 
@@ -188,22 +181,20 @@ def search(
         return []
 
     endpoint = f"{url}/api/v1/search"
-    payload = {"q": query, "artifact_type": ["function"]}
+    payload = {"query": query, "filter": {"artifact_type": ["function"]}}
     raw_response = _http_post(endpoint, payload, timeout)
 
-    # The response may be a list directly or wrapped in a results/items key.
-    if isinstance(raw_response, list):
-        items = raw_response
-    elif isinstance(raw_response, dict):
-        items = (
-            raw_response.get("results")
-            or raw_response.get("items")
-            or raw_response.get("data")
-            or []
-        )
-    else:
-        items = []
-
+    # Parse ScoredSearchResponse: {"results": {"data": [{"score": ..., "node": {...}}]}}
+    items: list[dict[str, Any]] = []
+    if isinstance(raw_response, dict):
+        results_block = raw_response.get("results")
+        if isinstance(results_block, dict):
+            for scored_item in results_block.get("data", []):
+                if isinstance(scored_item, dict):
+                    node = scored_item.get("node")
+                    if isinstance(node, dict):
+                        items.append(node)
+    
     results: list[RemoteFunctionArtifact] = []
     for raw in items:
         if not isinstance(raw, dict):
