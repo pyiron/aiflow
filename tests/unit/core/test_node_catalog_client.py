@@ -151,19 +151,19 @@ class TestSearch(unittest.TestCase):
     # -- no-catalog-URL behaviour -------------------------------------------
 
     def test_no_env_var_returns_empty_without_raising(self):
-        env_backup = os.environ.pop("PYIRON_CATALOG_URL", None)
+        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
         try:
             results = search("relax")
         finally:
             if env_backup is not None:
-                os.environ["PYIRON_CATALOG_URL"] = env_backup
+                os.environ["SIM_ATLAS_API_URL"] = env_backup
         self.assertEqual(results, [])
 
     def test_env_var_used_when_base_url_is_none(self):
         resp = _make_response([self._artifact_dict()])
         with _patch_urlopen(resp):
             with patch.dict(
-                os.environ, {"PYIRON_CATALOG_URL": "http://env.example.com"}
+                os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}
             ):
                 results = search("relax")
         self.assertEqual(len(results), 1)
@@ -269,12 +269,12 @@ class TestGetFilterOptions(unittest.TestCase):
         self.assertIn("categories", result)
 
     def test_returns_empty_dict_when_no_url(self):
-        env_backup = os.environ.pop("PYIRON_CATALOG_URL", None)
+        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
         try:
             result = get_filter_options()
         finally:
             if env_backup is not None:
-                os.environ["PYIRON_CATALOG_URL"] = env_backup
+                os.environ["SIM_ATLAS_API_URL"] = env_backup
         self.assertEqual(result, {})
 
     def test_raises_catalog_error_on_http_failure(self):
@@ -311,12 +311,12 @@ class TestGetArtifact(unittest.TestCase):
         self.assertEqual(art.artifact_id, "xyz")
 
     def test_returns_none_when_no_url(self):
-        env_backup = os.environ.pop("PYIRON_CATALOG_URL", None)
+        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
         try:
             result = get_artifact("xyz")
         finally:
             if env_backup is not None:
-                os.environ["PYIRON_CATALOG_URL"] = env_backup
+                os.environ["SIM_ATLAS_API_URL"] = env_backup
         self.assertIsNone(result)
 
     def test_returns_none_on_404(self):

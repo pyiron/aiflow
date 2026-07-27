@@ -8,7 +8,7 @@ and never deal with urllib internals.
 
 Environment
 -----------
-``PYIRON_CATALOG_URL``
+``SIM_ATLAS_API_URL``
     Base URL of the catalog service, e.g.
     ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de``.
     When the variable is not set the module is inert: ``search()`` returns
@@ -64,7 +64,7 @@ class RemoteFunctionArtifact:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_ENV_VAR = "PYIRON_CATALOG_URL"
+_ENV_VAR = "SIM_ATLAS_API_URL"
 
 
 def _resolve_base_url(explicit: str | None) -> str | None:
@@ -167,7 +167,7 @@ def search(
     query:
         Free-text search query.
     base_url:
-        Override the catalog URL.  Falls back to ``PYIRON_CATALOG_URL``
+        Override the catalog URL.  Falls back to ``SIM_ATLAS_API_URL``
         environment variable.  Returns ``[]`` when neither is set.
     timeout:
         Request timeout in seconds.

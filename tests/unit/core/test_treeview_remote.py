@@ -366,13 +366,13 @@ class TestLocalSearchRegression(unittest.TestCase):
 
     def test_catalog_url_from_env_var_is_picked_up(self):
         import os
-        with patch.dict(os.environ, {"PYIRON_CATALOG_URL": "http://env.example.com"}):
+        with patch.dict(os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}):
             tv = _make_tree_view(self._path)  # no explicit catalog_url
         self.assertEqual(tv._catalog_url, "http://env.example.com")
 
     def test_explicit_catalog_url_overrides_env(self):
         import os
-        with patch.dict(os.environ, {"PYIRON_CATALOG_URL": "http://env.example.com"}):
+        with patch.dict(os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}):
             tv = _make_tree_view(self._path, catalog_url="http://explicit.example.com")
         self.assertEqual(tv._catalog_url, "http://explicit.example.com")
 

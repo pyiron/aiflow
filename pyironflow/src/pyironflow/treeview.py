@@ -148,7 +148,7 @@ class TreeView:
         catalog_base_url : str | None
             Base URL of the Simulation Atlas node catalog backend, e.g.
             ``"https://pyiron-susmat.seibl-dev.hpccloud.mpg.de"``.
-            When ``None`` the value is read from the ``PYIRON_CATALOG_URL``
+            When ``None`` the value is read from the ``SIM_ATLAS_API_URL``
             environment variable.  Remote search is silently disabled when
             neither is set.
         """
@@ -182,7 +182,7 @@ class TreeView:
         self._catalog_url: Optional[str] = (
             catalog_base_url.rstrip("/")
             if catalog_base_url
-            else (_os.environ.get("PYIRON_CATALOG_URL", "").strip().rstrip("/") or None)
+            else (_os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None)
         )
         # Timer used for debouncing remote search requests
         self._search_timer: Optional[threading.Timer] = None
