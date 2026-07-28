@@ -33,6 +33,7 @@ __all__ = [
     "search",
     "get_filter_options",
     "get_artifact",
+    "get_base_url",
 ]
 
 # ---------------------------------------------------------------------------
@@ -73,6 +74,11 @@ def _resolve_base_url(explicit: str | None) -> str | None:
         return explicit.rstrip("/")
     env = os.environ.get(_ENV_VAR, "").strip()
     return env.rstrip("/") if env else None
+
+
+def get_base_url() -> str | None:
+    """Return the catalog base URL that ``search()`` would use, or ``None``."""
+    return _resolve_base_url(None)
 
 
 def _http_post(url: str, body: dict[str, Any], timeout: float) -> Any:
@@ -136,7 +142,9 @@ def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
         artifact_id=str(raw.get("id") or ""),
         name=(raw.get("name") or "").strip(),
         python_import=python_import,
-        description=(raw.get("brief_description") or raw.get("description") or "").strip(),
+        description=(
+            raw.get("brief_description") or raw.get("description") or ""
+        ).strip(),
         tags=list(raw.get("keywords") or []),
     )
 
@@ -180,8 +188,9 @@ def search(
     if not url:
         return []
 
-    endpoint = f"{url}/api/v1/search"
+    endpoint = f"{url}/search"
     payload = {"query": query, "filter": {"artifact_type": ["function"]}}
+    print("Searching catalog at", endpoint, "with payload", payload)
     raw_response = _http_post(endpoint, payload, timeout)
 
     # Parse ScoredSearchResponse: {"results": {"data": [{"score": ..., "node": {...}}]}}
@@ -194,7 +203,7 @@ def search(
                     node = scored_item.get("node")
                     if isinstance(node, dict):
                         items.append(node)
-    
+
     results: list[RemoteFunctionArtifact] = []
     for raw in items:
         if not isinstance(raw, dict):

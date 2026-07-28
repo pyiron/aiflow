@@ -803,8 +803,9 @@ class PyironFlowWidget:
             )
             return
 
+        catalog_url = node_catalog_client.get_base_url() or "unknown source"
         remote_section = {
-            "name": "🔍 Remote Results",
+            "name": f"🔍 Remote Results ({catalog_url})",
             "path": "remote::results",
             "type": "directory",
             "children": remote_items,
