@@ -222,6 +222,9 @@ const actionBtn = (danger = false): React.CSSProperties => ({
 // Main component
 // ---------------------------------------------------------------------------
 
+/** Milliseconds of idle typing before a remote catalog search fires. */
+const SEARCH_DEBOUNCE_MS = 400;
+
 export default function TreeView({
   treeData,
   onFileClick,
@@ -285,6 +288,16 @@ export default function TreeView({
     }
   }, [allFunctionsLoaded, localSearch, treeData]);
 
+  // ── Remote catalog search (debounced) ────────────────────────────
+  useEffect(() => {
+    const q = localSearch.trim();
+    if (!q || !sendCommand) return;
+    const timer = setTimeout(() => {
+      sendCommand("search_catalog", q);
+    }, SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [localSearch, sendCommand]);
+
   // ── Filter helpers ───────────────────────────────────────────────
   const toggleDir = (path: string) => {
     setExpandedDirs((prev) => {
@@ -311,7 +324,11 @@ export default function TreeView({
     const paths = new Set<string>();
 
     const filterNode = (node: TreeNode): TreeNode | null => {
-      const matches = caseSensitive
+      // Remote catalog results are already relevance-filtered server-side by
+      // the search query itself, so a literal substring match against the
+      // node name would drop most of them (semantic matches rarely contain
+      // the query as a substring). Always keep them.
+      const matches = node.nodeType === "remote" ? true : caseSensitive
         ? node.name.includes(query)
         : node.name.toLowerCase().includes(lq);
 
@@ -695,17 +712,20 @@ export default function TreeView({
         {/* ── Directory children ────────────────────────────────── */}
         {node.type === "directory" && isExpanded && node.children && (
           <div className="tree-children">
-            {[...node.children]
-              .sort((a, b) => {
-                if (a.type === "directory" && b.type !== "directory")
-                  return -1;
-                if (a.type !== "directory" && b.type === "directory")
-                  return 1;
-                return a.name.localeCompare(b.name, undefined, {
-                  sensitivity: "base",
-                });
-              })
-              .map((child) => renderNode(child, depth + 1))}
+            {/* Remote catalog results arrive pre-ranked by relevance from the
+                API; alphabetizing them would discard that ordering. */}
+            {(node.path === "remote::results"
+              ? node.children
+              : [...node.children].sort((a, b) => {
+                  if (a.type === "directory" && b.type !== "directory")
+                    return -1;
+                  if (a.type !== "directory" && b.type === "directory")
+                    return 1;
+                  return a.name.localeCompare(b.name, undefined, {
+                    sensitivity: "base",
+                  });
+                })
+            ).map((child) => renderNode(child, depth + 1))}
           </div>
         )}
 

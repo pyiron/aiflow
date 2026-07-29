@@ -167,7 +167,7 @@ export interface TreeNode {
   /** Whether this file/directory is expanded */
   expanded?: boolean;
   /** Subtype for special handling */
-  nodeType?: "file" | "directory" | "function" | "class" | "error";
+  nodeType?: "file" | "directory" | "function" | "class" | "error" | "remote";
   /** Import path for function nodes */
   importPath?: string;
   /** Decorator name for function nodes */
