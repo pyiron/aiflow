@@ -2,7 +2,8 @@ import ast
 import importlib
 import copy
 import logging
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -37,6 +38,39 @@ class ErrorNode:
     error: str        # error message
 
 
+@dataclass
+class RemoteNode:
+    """
+    Represents a function artifact retrieved from the remote node catalog.
+
+    ``python_import`` is a fully qualified dotted Python path
+    (e.g. ``pyiron_nodes.atomistics.relax.Relax``) and is passed verbatim
+    to ``flow_widget.add_node()``.
+    """
+    name: str
+    python_import: str
+    artifact_id: str
+    description: str = ""
+    tags: list = field(default_factory=list)
+
+
+def remote_artifact_to_node(artifact) -> Optional["RemoteNode"]:
+    """
+    Map a ``RemoteFunctionArtifact`` to an in-process ``RemoteNode``.
+
+    Returns ``None`` when the artifact carries no usable ``python_import``.
+    """
+    if not artifact.python_import:
+        return None
+    return RemoteNode(
+        name=artifact.name or artifact.python_import.rsplit(".", 1)[-1],
+        python_import=artifact.python_import,
+        artifact_id=artifact.artifact_id,
+        description=artifact.description,
+        tags=list(artifact.tags),
+    )
+
+
 def get_rel_path_for_last_occurrence(path: Path, relpath_start: str) -> Path:
     """Return the relative path from the last occurrence of ``relpath_start`` in ``path``."""
     if relpath_start in path.parts:
@@ -55,6 +89,10 @@ class TreeView:
     is required to avoid orphaned tree views after a delete operation
     (Option C).
     """
+
+    #: Debounce delay in seconds before a remote catalog search fires after
+    #: the user stops typing.
+    _DEBOUNCE_DELAY_SECONDS: float = 0.4
 
     @property
     def _target_container(self):
@@ -83,6 +121,7 @@ class TreeView:
         extensions: Optional[list] = None,
         output_widget: Optional[widgets.Output] = None,
         show_toolbar: bool = True,
+        catalog_base_url: Optional[str] = None,
     ):
         """
         Parameters
@@ -106,6 +145,12 @@ class TreeView:
             Supplying this prevents orphaned trees after a delete.
         show_toolbar
             Whether to show the search/refresh/delete toolbar.
+        catalog_base_url : str | None
+            Base URL of the Simulation Atlas node catalog backend, e.g.
+            ``"https://pyiron-susmat.seibl-dev.hpccloud.mpg.de"``.
+            When ``None`` the value is read from the ``SIM_ATLAS_API_URL``
+            environment variable.  Remote search is silently disabled when
+            neither is set.
         """
         if root_path is None:
             try:
@@ -131,6 +176,16 @@ class TreeView:
         self.extensions = extensions          # e.g. [".json"]
         self.output_widget = output_widget   # may be None
         self.show_toolbar = show_toolbar
+
+        # Remote catalog — resolve base URL (explicit arg > env variable)
+        import os as _os
+        self._catalog_url: Optional[str] = (
+            catalog_base_url.rstrip("/")
+            if catalog_base_url
+            else (_os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None)
+        )
+        # Timer used for debouncing remote search requests
+        self._search_timer: Optional[threading.Timer] = None
 
         # Layout / filter
         if layout is None:
@@ -188,6 +243,11 @@ class TreeView:
         """True when this TreeView is the workflow library (shows both .json and .py)."""
         return self.extensions is not None and ".json" in self.extensions
 
+    @property
+    def _remote_mode(self) -> bool:
+        """True when a catalog URL is configured and a search query is active."""
+        return bool(self._catalog_url) and bool(self._filter)
+
     # -----------------------------------------------------------------
     # Core interaction methods
     # -----------------------------------------------------------------
@@ -219,6 +279,8 @@ class TreeView:
                 self.log.append_stdout(
                     f"⚠ {selected_node.path.name} has errors:\\n{selected_node.path.error}\\n"
                 )
+        elif isinstance(selected_node.path, RemoteNode):
+            selected_node.on_click(selected_node)
         elif isinstance(selected_node.path, (FunctionNode, DataClassNode)):
             selected_node.on_click(selected_node)
         elif len(selected_node.nodes) == 0:
@@ -237,8 +299,13 @@ class TreeView:
             self.delete_button.disabled = True
 
     def on_click(self, node):
-        """Callback for FunctionNode / DataClassNode clicks."""
-        if isinstance(node.path, (FunctionNode, DataClassNode)):
+        """Callback for FunctionNode / DataClassNode / RemoteNode clicks."""
+        if isinstance(node.path, RemoteNode):
+            if self.flow_widget is not None:
+                self.flow_widget.add_node(
+                    node.path.python_import, node.path.name
+                )
+        elif isinstance(node.path, (FunctionNode, DataClassNode)):
             rel = get_rel_path_for_last_occurrence(node.path.path, self.node_path) / node.path.name
             path_str = str(rel).replace("/", ".")
             if self.flow_widget is not None:
@@ -370,15 +437,35 @@ class TreeView:
         self._filter = change["new"]
         if self._building:
             return
-        self._building = True
 
         # Reset UI state
         self._last_selected_node = None
         self.delete_button.disabled = True
 
-        # Re‑build tree with new filter
-        self._build_tree()
-        self._building = False
+        # Cancel any pending debounce timer
+        if self._search_timer is not None:
+            self._search_timer.cancel()
+            self._search_timer = None
+
+        if self._remote_mode:
+            # Debounce remote requests — fire after the configured idle delay
+            self._search_timer = threading.Timer(
+                self._DEBOUNCE_DELAY_SECONDS, self._do_build_tree
+            )
+            self._search_timer.daemon = True
+            self._search_timer.start()
+        else:
+            self._building = True
+            self._build_tree()
+            self._building = False
+
+    def _do_build_tree(self):
+        """Timer callback — wraps ``_build_tree`` with the ``_building`` guard."""
+        self._building = True
+        try:
+            self._build_tree()
+        finally:
+            self._building = False
 
     def _build_tree(self):
         """Re‑create the tree widget (respecting filter) and attach it to the container."""
@@ -394,8 +481,13 @@ class TreeView:
 
         # Populate tree
         if not self._filter:
+            # Empty query → always use local filesystem tree
             self.add_nodes(self.gui, parent_node=self.path)
+        elif self._remote_mode:
+            # Non-empty query + catalog configured → remote search
+            self._add_remote_results(self.gui, self._filter)
         else:
+            # Non-empty query, no catalog → local filter
             self._add_nodes_filtered(self.gui, self.path, self._filter.lower())
 
         # Attach to appropriate container (using ``output_widget`` if provided)
@@ -415,6 +507,62 @@ class TreeView:
                         target.children = [self.search_box, self.gui]
                     else:
                         target.children = [self.toolbar, self.gui]
+
+    def _add_remote_results(self, tree, query: str) -> None:
+        """
+        Fetch matching function artifacts from the catalog and add them to
+        ``tree`` under a labelled "🔍 Remote Results" group node.
+
+        On ``CatalogError`` the error is logged and the tree falls back to the
+        local filtered search instead.
+        """
+        from pyironflow import node_catalog_client
+
+        try:
+            artifacts = node_catalog_client.search(
+                query, base_url=self._catalog_url
+            )
+        except node_catalog_client.CatalogError as exc:
+            if self.log:
+                self.log.append_stdout(
+                    f"⚠ Remote catalog error: {exc}\\nFalling back to local search.\\n"
+                )
+            self._add_nodes_filtered(tree, self.path, query.lower())
+            return
+
+        if not artifacts:
+            # Show local results when the remote catalog returns nothing
+            self._add_nodes_filtered(tree, self.path, query.lower())
+            return
+
+        # Build the "Remote Results" group
+        header = Node("🔍 Remote Results")
+        header.icon = "search"
+        header.icon_style = "info"
+        header.path = None  # sentinel: not a filesystem path
+        header.opened = True
+
+        added = 0
+        for artifact in artifacts:
+            remote_node = remote_artifact_to_node(artifact)
+            if remote_node is None:
+                continue
+            leaf = Node(remote_node.name)
+            leaf.icon = "codepen"
+            leaf.icon_style = "danger"
+            leaf.path = remote_node
+            if remote_node.description:
+                leaf.tooltip = remote_node.description
+            header.add_node(leaf)
+            leaf.on_click = self.on_click
+            leaf.observe(self.handle_click, "selected")
+            added += 1
+
+        if added:
+            tree.add_node(header)
+
+        # Also show local matches alongside remote results for convenience
+        self._add_nodes_filtered(tree, self.path, query.lower())
 
     def _add_nodes_filtered(self, tree, parent_node, query):
         """Recursive filtered addition – returns ``True`` if any child was added."""
