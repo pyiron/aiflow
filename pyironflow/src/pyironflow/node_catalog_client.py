@@ -9,8 +9,10 @@ and never deal with urllib internals.
 Environment
 -----------
 ``SIM_ATLAS_API_URL``
-    Base URL of the catalog service, e.g.
-    ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de``.
+    Base URL of the catalog service **including any version prefix**, e.g.
+    ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de/api/v1``.
+    All endpoints (``search``, ``artifacts/<id>``, ``filter_options``) are
+    formed relative to this base, so the prefix must be part of the value.
     When the variable is not set the module is inert: ``search()`` returns
     ``[]`` without raising.
 
@@ -233,7 +235,7 @@ def get_filter_options(
     if not url:
         return {}
 
-    endpoint = f"{url}/api/v1/filter_options"
+    endpoint = f"{url}/filter_options"
     result = _http_get(endpoint, timeout)
     return result if isinstance(result, dict) else {}
 
@@ -258,7 +260,7 @@ def get_artifact(
     if not url:
         return None
 
-    endpoint = f"{url}/api/v1/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
+    endpoint = f"{url}/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
     try:
         raw = _http_get(endpoint, timeout)
     except CatalogError as exc:

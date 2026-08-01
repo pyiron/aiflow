@@ -755,6 +755,40 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_open_workflow: {e}")
 
+    def _inject_remote_section(self, header_name: str, items: list) -> None:
+        """
+        Replace the top-level "🔍 Remote Results" section in ``tree_data``
+        with one titled *header_name* and containing *items*.
+
+        The section directory is tagged ``nodeType: "remote"`` so the React
+        sidebar's search filter always keeps it — even when *items* is empty
+        (error / no-match states) whose header would otherwise be dropped for
+        not matching the query string.
+        """
+        remote_section = {
+            "name": header_name,
+            "path": "remote::results",
+            "type": "directory",
+            "nodeType": "remote",
+            "children": items,
+        }
+        try:
+            existing_tree = (
+                json.loads(self.flow_widget.tree_data)
+                if self.flow_widget.tree_data
+                else []
+            )
+        except (json.JSONDecodeError, AttributeError):
+            existing_tree = []
+
+        # Remove any previously injected remote results section
+        existing_tree = [
+            node for node in existing_tree
+            if node.get("path") != "remote::results"
+        ]
+        existing_tree.append(remote_section)
+        self.flow_widget.tree_data = json.dumps(existing_tree)
+
     def _cmd_search_catalog(self, query: str) -> None:
         """
         Handle the ``search_catalog`` command sent from the React sidebar.
@@ -763,8 +797,10 @@ class PyironFlowWidget:
         function-artifact results to tree-data dicts, and injects them as a
         top-level "🔍 Remote Results" section into ``tree_data``.
 
-        On network/HTTP failure the log receives an error entry and
-        ``tree_data`` is left unchanged.
+        The section is *always* injected so the outcome is visible in the
+        sidebar: a warning header on network/HTTP failure or when the client
+        is unavailable, a "no matches" header on an empty result set, and the
+        ranked hits on success.  Details also go to the log.
         """
         try:
             from pyironflow import node_catalog_client
@@ -772,12 +808,20 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "error", "search_catalog: node_catalog_client not available."
             )
+            self._inject_remote_section(
+                "⚠ Remote Results — catalog client unavailable", []
+            )
             return
+
+        catalog_url = node_catalog_client.get_base_url() or "unknown source"
 
         try:
             artifacts = node_catalog_client.search(query)
         except node_catalog_client.CatalogError as exc:
             self._add_log_entry("error", f"search_catalog: catalog error: {exc}")
+            self._inject_remote_section(
+                f"⚠ Remote Results — search failed: {exc}", []
+            )
             return
 
         # Map artifacts to the tree-data dict format understood by the JS TreeView
@@ -801,34 +845,15 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "info", f"search_catalog: no results for '{query}'"
             )
+            self._inject_remote_section(
+                f"🔍 Remote Results — no matches for '{query}' ({catalog_url})",
+                [],
+            )
             return
 
-        catalog_url = node_catalog_client.get_base_url() or "unknown source"
-        remote_section = {
-            "name": f"🔍 Remote Results ({catalog_url})",
-            "path": "remote::results",
-            "type": "directory",
-            "children": remote_items,
-        }
-
-        # Inject the section into the current tree_data
-        try:
-            existing_tree = (
-                json.loads(self.flow_widget.tree_data)
-                if self.flow_widget.tree_data
-                else []
-            )
-        except (json.JSONDecodeError, AttributeError):
-            existing_tree = []
-
-        # Remove any previously injected remote results section
-        existing_tree = [
-            node for node in existing_tree
-            if node.get("path") != "remote::results"
-        ]
-        existing_tree.append(remote_section)
-
-        self.flow_widget.tree_data = json.dumps(existing_tree)
+        self._inject_remote_section(
+            f"🔍 Remote Results ({catalog_url})", remote_items
+        )
         self._add_log_entry(
             "info",
             f"search_catalog: {len(remote_items)} remote result(s) for '{query}'",

@@ -38,8 +38,11 @@ mamba run -n aiflow python -m pytest tests/unit/core/test_execution.py -v
 cd pyironflow
 node_modules/.bin/esbuild js/widget.tsx --minify --format=esm --bundle \
   --outdir=src/pyironflow/static \
-  --loader:.css=text --loader:.svg=dataurl
+  --loader:.css=text --loader:.svg=dataurl --loader:.jpg=dataurl
 ```
+
+(`App.tsx` imports a `.jpg` logo, so the `.jpg` loader is required or the
+build fails with "No loader is configured for .jpg files".)
 
 Restart the Jupyter kernel after rebuilding to pick up the new bundle.
 

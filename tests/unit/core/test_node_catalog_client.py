@@ -351,6 +351,64 @@ class TestGetArtifact(unittest.TestCase):
                 get_artifact("xyz", base_url="http://catalog.example.com")
 
 
+# ---------------------------------------------------------------------------
+# Tests: endpoint construction — every endpoint is formed relative to the
+# base URL, which must already carry any version prefix (e.g. ``/api/v1``).
+# Guards against a re-introduced hardcoded ``/api/v1`` that would double the
+# prefix when the env var already includes it.
+# ---------------------------------------------------------------------------
+
+class TestEndpointConstruction(unittest.TestCase):
+
+    _BASE = "http://catalog.example.com/api/v1"
+
+    def _captured_url(self, response, call):
+        """Invoke *call* with urlopen mocked and return the requested URL."""
+        with patch.object(
+            _ncc_mod.urllib.request, "urlopen", return_value=response
+        ) as mock_open:
+            call()
+        req = mock_open.call_args.args[0]
+        return req.full_url
+
+    def test_search_endpoint_is_relative_to_base(self):
+        resp = _make_response(_scored_response([]))
+        url = self._captured_url(resp, lambda: search("relax", base_url=self._BASE))
+        self.assertEqual(url, f"{self._BASE}/search")
+
+    def test_filter_options_endpoint_is_relative_to_base(self):
+        resp = _make_response({"categories": []})
+        url = self._captured_url(
+            resp, lambda: get_filter_options(base_url=self._BASE)
+        )
+        self.assertEqual(url, f"{self._BASE}/filter_options")
+
+    def test_artifact_endpoint_is_relative_to_base(self):
+        resp = _make_response(
+            {"id": "xyz", "name": "A", "python_import": "pkg.A",
+             "artifact_type": "function"}
+        )
+        url = self._captured_url(
+            resp, lambda: get_artifact("xyz", base_url=self._BASE)
+        )
+        self.assertEqual(url, f"{self._BASE}/artifacts/xyz")
+
+    def test_no_endpoint_double_prefixes_api_v1(self):
+        """A base URL ending in /api/v1 must never yield /api/v1/api/v1/...."""
+        artifact_resp = {
+            "id": "id", "name": "A", "python_import": "p.A",
+            "artifact_type": "function",
+        }
+        cases = (
+            (lambda: search("q", base_url=self._BASE), _scored_response([])),
+            (lambda: get_filter_options(base_url=self._BASE), {"categories": []}),
+            (lambda: get_artifact("id", base_url=self._BASE), artifact_resp),
+        )
+        for call, body in cases:
+            url = self._captured_url(_make_response(body), call)
+            self.assertNotIn("/api/v1/api/v1", url)
+
+
 
 if __name__ == "__main__":
     unittest.main()
