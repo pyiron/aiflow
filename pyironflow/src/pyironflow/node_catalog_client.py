@@ -149,7 +149,7 @@ def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
             raw.get("brief_description") or raw.get("description") or ""
         ).strip(),
         tags=list(raw.get("keywords") or []),
-        source=(raw.get("source") or "").strip(),
+        source=(raw.get("source_code") or "").strip(),
     )
 
 

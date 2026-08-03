@@ -403,10 +403,11 @@ export default function SettingsPanelInline({
                   color: TEXT.secondary,
                 }}
               >
-                Required to drag catalog (remote) nodes onto the canvas — their
-                import path isn't installed locally, so dropping them runs the
-                source code shipped by the catalog instead. Only enable this
-                if you trust the catalog server.
+                When enabled, dropping a catalog (remote) node tries to
+                instantiate it by executing the source code shipped by the
+                catalog first, then falls back to importing it from its
+                import path if that fails or is disabled. Off by default —
+                only enable if you trust the catalog server.
               </div>
             </div>
           </label>

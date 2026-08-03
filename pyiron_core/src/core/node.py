@@ -212,6 +212,7 @@ def create_node_from_source(
         from .groups import group_node
 
         ns: dict = {
+            "__name__": "__main__",
             "as_function_node": as_function_node,
             "as_inp_dataclass_node": as_inp_dataclass_node,
             "as_out_dataclass_node": as_out_dataclass_node,

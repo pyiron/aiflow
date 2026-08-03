@@ -1836,10 +1836,14 @@ class PyironFlowWidget:
             src_err = None
             if source and allow_remote_exec:
                 from core.node import create_node_from_source
-                node_from_source, src_err = create_node_from_source(source, name)
+                # `name` may arrive as a fully dotted path (e.g. some catalog
+                # entries return "nodes.math.Adder" as-is); exec()'d source
+                # only ever defines the bare identifier, so reduce to that.
+                qualname = name.rsplit(".", 1)[-1]
+                node_from_source, src_err = create_node_from_source(source, qualname)
                 if node_from_source is not None:
                     self._add_log_entry("info", f"dropNode: '{name}' created from source")
-                    node_from_source.label = name
+                    node_from_source.label = qualname
                     self.graph.add_node(node_from_source)
                     self.update_gui()
                     return
