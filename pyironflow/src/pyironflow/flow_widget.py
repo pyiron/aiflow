@@ -1823,10 +1823,17 @@ class PyironFlowWidget:
                 self.graph._drop_positions = {}
             self.graph._drop_positions[name] = {"x": x, "y": y}
 
-            # Try source-first when source is available
+            # Check whether remote source execution is enabled before exec()ing
+            # untrusted source code received over the network.
+            allow_remote_exec = bool(
+                getattr(self.main_widget, "allow_remote_source_exec", False)
+            )
+
+            # Try source-first when source is available and the user has
+            # explicitly opted in to remote source execution.
             node_from_source = None
             src_err = None
-            if source:
+            if source and allow_remote_exec:
                 from core.node import create_node_from_source
                 node_from_source, src_err = create_node_from_source(source, name)
                 if node_from_source is not None:
@@ -1840,6 +1847,13 @@ class PyironFlowWidget:
                     f"dropNode: source exec failed for '{name}': {src_err}; "
                     f"falling back to import path",
                 )
+            elif source and not allow_remote_exec:
+                self._add_log_entry(
+                    "info",
+                    f"dropNode: '{name}' has source but remote source execution is disabled "
+                    f"(enable via Settings → allow_remote_source_exec); "
+                    f"falling back to import path",
+                )
 
             # Fallback: import-path-based creation via self.add_node
             if import_path:
@@ -1847,6 +1861,12 @@ class PyironFlowWidget:
                 return
 
             # Both failed
+            if source and not allow_remote_exec:
+                raise RuntimeError(
+                    f"Cannot create node '{name}': remote source execution is disabled. "
+                    f"Enable 'allow_remote_source_exec' in Settings to use source-based "
+                    f"node creation, or ensure an import path is available."
+                )
             raise RuntimeError(
                 f"Cannot create node '{name}': source exec failed ({src_err}) "
                 f"and no import path was provided."

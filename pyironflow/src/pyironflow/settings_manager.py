@@ -54,6 +54,10 @@ class ControlSettings:
     workflow_path: str = ""
     nodes_path: str = ""
     database: Optional[DatabaseConfig] = None
+    allow_remote_source_exec: bool = False
+    """When True, dragging a catalog node onto the canvas is allowed to exec
+    the remote source code it carries.  Defaults to False to prevent
+    unintended remote code execution."""
     
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
@@ -63,6 +67,7 @@ class ControlSettings:
             "hash_nodes": self.hash_nodes,
             "workflow_path": self.workflow_path,
             "nodes_path": self.nodes_path,
+            "allow_remote_source_exec": self.allow_remote_source_exec,
         }
         if self.database:
             result["database"] = self.database.to_dict()
@@ -80,7 +85,8 @@ class ControlSettings:
             hash_nodes=data.get("hash_nodes", False),
             workflow_path=data.get("workflow_path", ""),
             nodes_path=data.get("nodes_path", ""),
-            database=DatabaseConfig.from_dict(db_data)
+            database=DatabaseConfig.from_dict(db_data),
+            allow_remote_source_exec=data.get("allow_remote_source_exec", False),
         )
 
 

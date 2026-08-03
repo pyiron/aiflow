@@ -76,6 +76,7 @@ class PyironFlow:
         self.gui_layout = gui_layout
         self.force_module_reload = force_module_reload if force_module_reload is not None else self._settings.force_module_reload
         self.debug = debug if debug is not False else self._settings.debug
+        self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.active_tab_index = 0
 
         if self.nodes_path is not None:
@@ -330,7 +331,8 @@ class PyironFlow:
             hash_nodes=self.hash_nodes,
             workflow_path=str(self.workflow_path),
             nodes_path=str(self.nodes_path),
-            database=None  # TODO: Add database configuration support if needed
+            database=None,  # TODO: Add database configuration support if needed
+            allow_remote_source_exec=self.allow_remote_source_exec,
         )
 
     def update_settings(self, settings: ControlSettings):
@@ -344,6 +346,7 @@ class PyironFlow:
         self.hash_nodes = settings.hash_nodes
         self.workflow_path = settings.workflow_path
         self.nodes_path = settings.nodes_path
+        self.allow_remote_source_exec = settings.allow_remote_source_exec
         # database = settings.database  # TODO: Add database configuration support if needed
         
         # Ensure workflow path exists
