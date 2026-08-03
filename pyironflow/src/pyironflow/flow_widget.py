@@ -1106,6 +1106,7 @@ class PyironFlowWidget:
 
             settings = ControlSettings.from_dict(json.loads(payload))
             self.main_widget.update_settings(settings)
+            self._cmd_get_settings()
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
 

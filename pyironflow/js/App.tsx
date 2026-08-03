@@ -795,6 +795,7 @@ function AppInner({ model, dbg }: AppProps) {
     workflow_path: "",
     nodes_path: "",
     database: null,
+    allow_remote_source_exec: false,
   });
 
   // ── Dimensions ─────────────────────────────────────────────────────
@@ -1107,6 +1108,7 @@ function AppInner({ model, dbg }: AppProps) {
           workflow_path: d.workflow_path ?? "",
           nodes_path: d.nodes_path ?? "",
           database: d.database ?? null,
+          allow_remote_source_exec: d.allow_remote_source_exec ?? false,
         });
       } catch (e) {
         dbg.log("error", `onSettingsData: ${e}`);
@@ -1393,6 +1395,8 @@ function AppInner({ model, dbg }: AppProps) {
   const handleSaveSettings = useCallback(
     (settings: ControlSettings) => {
       sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+      setCurrentSettings(settings);
+      setIsEditingSettings(false);
     },
     [sendCommand],
   );
