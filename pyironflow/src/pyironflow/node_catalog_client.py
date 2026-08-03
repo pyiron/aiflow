@@ -61,6 +61,7 @@ class RemoteFunctionArtifact:
     python_import: str
     description: str = ""
     tags: list[str] = field(default_factory=list)
+    source: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -148,6 +149,7 @@ def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
             raw.get("brief_description") or raw.get("description") or ""
         ).strip(),
         tags=list(raw.get("keywords") or []),
+        source=(raw.get("source") or "").strip(),
     )
 
 

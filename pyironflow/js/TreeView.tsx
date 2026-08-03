@@ -512,6 +512,37 @@ export default function TreeView({
             alignItems:  "center",
             position:    "relative",
           }}
+          draggable={node.type === "function" && !node.hasError}
+          onDragStart={
+            node.type === "function" && !node.hasError
+              ? (e) => {
+                  e.stopPropagation();
+                  const data = JSON.stringify({
+                    import_path: node.importPath ?? "",
+                    name:        node.name,
+                    decorator:   node.decorator ?? "",
+                    source:      node.source ?? "",
+                  });
+                  e.dataTransfer.setData(
+                    "application/pyironflow-node",
+                    data,
+                  );
+                  e.dataTransfer.effectAllowed = "copy";
+                  const ghost = makeDragGhost(node.name);
+                  document.body.appendChild(ghost);
+                  e.dataTransfer.setDragImage(
+                    ghost,
+                    ghost.offsetWidth / 2,
+                    14,
+                  );
+                  setTimeout(
+                    () => document.body.removeChild(ghost),
+                    0,
+                  );
+                }
+              : undefined
+          }
+          onDragEnd={node.type === "function" ? (e) => e.stopPropagation() : undefined}
           onMouseEnter={() => setHoveredPath(node.path)}
           onMouseLeave={() => setHoveredPath(null)}
           onClick={() => {
@@ -785,6 +816,7 @@ export default function TreeView({
                                   import_path: func.importPath ?? "",
                                   name:        func.name,
                                   decorator:   func.decorator ?? "",
+                                  source:      func.source ?? "",
                                 });
                                 e.dataTransfer.setData(
                                   "application/pyironflow-node",

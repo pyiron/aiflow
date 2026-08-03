@@ -830,16 +830,17 @@ class PyironFlowWidget:
             if not art.python_import:
                 continue
             name = art.name or art.python_import.rsplit(".", 1)[-1]
-            remote_items.append(
-                {
-                    "name": name,
-                    "path": f"remote::{art.artifact_id}",
-                    "type": "function",
-                    "nodeType": "remote",
-                    "importPath": art.python_import,
-                    "decorator": "as_function_node",
-                }
-            )
+            item: dict = {
+                "name": name,
+                "path": f"remote::{art.artifact_id}",
+                "type": "function",
+                "nodeType": "remote",
+                "importPath": art.python_import,
+                "decorator": "as_function_node",
+            }
+            if getattr(art, "source", ""):
+                item["source"] = art.source
+            remote_items.append(item)
 
         if not remote_items:
             self._add_log_entry(
@@ -1797,23 +1798,59 @@ class PyironFlowWidget:
         try:
             opts = json.loads(payload)
             import_path = opts.get("import_path", "")
+            source = opts.get("source", "")
             name = opts.get("name", "")
             x = float(opts.get("x", 100))
             y = float(opts.get("y", 100))
 
-            if not import_path or not name:
-                self._add_log_entry("warning", "dropNode: missing import_path or name")
+            if not name or (not import_path and not source):
+                self._add_log_entry(
+                    "warning",
+                    "dropNode: missing name or both import_path and source are empty",
+                )
                 return
 
+            has_source = bool(source)
+            has_import = bool(import_path)
             self._add_log_entry(
-                "info", f"dropNode: {import_path}:{name} at ({x:.0f},{y:.0f})"
+                "info",
+                f"dropNode: '{name}' at ({x:.0f},{y:.0f})"
+                f" [source={'yes' if has_source else 'no'}"
+                f", import={'yes' if has_import else 'no'}]",
             )
 
             if not hasattr(self.graph, "_drop_positions"):
                 self.graph._drop_positions = {}
             self.graph._drop_positions[name] = {"x": x, "y": y}
 
-            self.add_node(f"{import_path}:{name}", name)
+            # Try source-first when source is available
+            node_from_source = None
+            src_err = None
+            if source:
+                from core.node import create_node_from_source
+                node_from_source, src_err = create_node_from_source(source, name)
+                if node_from_source is not None:
+                    self._add_log_entry("info", f"dropNode: '{name}' created from source")
+                    node_from_source.label = name
+                    self.graph.add_node(node_from_source)
+                    self.update_gui()
+                    return
+                self._add_log_entry(
+                    "warning",
+                    f"dropNode: source exec failed for '{name}': {src_err}; "
+                    f"falling back to import path",
+                )
+
+            # Fallback: import-path-based creation via self.add_node
+            if import_path:
+                self.add_node(f"{import_path}:{name}", name)
+                return
+
+            # Both failed
+            raise RuntimeError(
+                f"Cannot create node '{name}': source exec failed ({src_err}) "
+                f"and no import path was provided."
+            )
 
         except Exception as e:
             self._add_log_entry("error", f"dropNode failed: {e}")

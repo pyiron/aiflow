@@ -221,6 +221,8 @@ def _recreate_node_from_source(
 ) -> "tuple[Node | None, str | None]":
     """Exec stored source code and return ``(node_instance, error_reason)``.
 
+    Delegates to the shared :func:`core.node.create_node_from_source` helper.
+
     On success ``error_reason`` is ``None``.  On failure ``node_instance`` is
     ``None`` and ``error_reason`` is a human-readable description of what went
     wrong, suitable for inclusion in a ``RuntimeError`` message.
@@ -228,44 +230,8 @@ def _recreate_node_from_source(
     Used for nodes defined in ``__main__`` (e.g. Jupyter notebook cells) where
     the class cannot be imported in a new session.
     """
-    try:
-        from core.node import as_function_node, as_inp_dataclass_node, Node as _Node
-        from core.groups import group_node
-
-        ns: dict = {
-            "as_function_node": as_function_node,
-            "as_inp_dataclass_node": as_inp_dataclass_node,
-            "group_node": group_node,
-            "Node": _Node,
-        }
-        # PEP 563: make all annotations lazy strings so that references to
-        # types not present in the exec namespace (e.g. "pd.DataFrame",
-        # "Atoms") do not raise NameError at function-definition time.
-        src = "from __future__ import annotations\n" + source
-
-        # Populate linecache so that inspect.getsource() can find the source
-        # of functions defined by this exec — identical to how IPython makes
-        # notebook-cell source discoverable.  Without this, the @as_function_node
-        # decorator's inference of output port names from return-variable names
-        # silently fails (OSError from inspect.getsource → _captured_source=None
-        # → no labels inferred → ValueError at decoration time).
-        import linecache
-        _filename = "<node_source>"
-        _lines = src.splitlines(True)
-        linecache.cache[_filename] = (len(src), None, _lines, _filename)
-
-        exec(compile(src, _filename, "exec"), ns)  # noqa: S102
-        cls = ns.get(qualname)
-        if cls is None:
-            available = [k for k in ns if not k.startswith("_")]
-            return None, (
-                f"exec succeeded but '{qualname}' was not defined in the namespace "
-                f"(available names: {available})"
-            )
-        return cls(), None
-    except Exception as e:
-        return None, f"{type(e).__name__}: {e}"
-
+    from core.node import create_node_from_source
+    return create_node_from_source(source, qualname)
 
 def recreate_node(
     module: str, qualname: str, version: str, init_args: dict[str, Any]
