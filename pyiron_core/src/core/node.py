@@ -38,6 +38,8 @@ __all__ = [
     "as_out_dataclass_node",
     "as_macro_node",
     "get_node_from_path",
+    "create_node_from_source",
+    "create_node_from_source_or_path",
     "run_closure_with_input",
 ]
 
@@ -168,6 +170,157 @@ def _log_error(log, message: str) -> None:
         logging.error(message)
     else:
         log.append_stderr(message)
+
+
+# ---------------------------------------------------------------------------
+# Source-based node creation helpers
+# ---------------------------------------------------------------------------
+
+
+def create_node_from_source(
+    source: str, qualname: str
+) -> "tuple[Node | None, str | None]":
+    """Exec stored source code and return ``(node_instance, error_reason)``.
+
+    On success ``error_reason`` is ``None``.  On failure ``node_instance`` is
+    ``None`` and ``error_reason`` is a human-readable description of what went
+    wrong, suitable for inclusion in a ``RuntimeError`` message.
+
+    The source is executed in a namespace that already contains the most
+    commonly needed decorators and base types so that simple ``@as_function_node``
+    and ``@group_node`` snippets work without additional imports inside the
+    source.
+
+    Parameters
+    ----------
+    source:
+        Raw Python source code that defines the node class.
+    qualname:
+        The simple name of the class/function to look up after exec (e.g.
+        ``"MyNode"``).
+
+    Returns
+    -------
+    (node, None)
+        On success.
+    (None, reason_string)
+        On failure.
+    """
+    try:
+        import linecache
+
+        from .groups import group_node
+
+        ns: dict = {
+            "__name__": "__main__",
+            "as_function_node": as_function_node,
+            "as_inp_dataclass_node": as_inp_dataclass_node,
+            "as_out_dataclass_node": as_out_dataclass_node,
+            "group_node": group_node,
+            "Node": Node,
+        }
+        # PEP 563: make all annotations lazy strings so that references to
+        # types not present in the exec namespace (e.g. "pd.DataFrame",
+        # "Atoms") do not raise NameError at function-definition time.
+        src = "from __future__ import annotations\n" + source
+
+        # Populate linecache so that inspect.getsource() can find the source
+        # of functions defined by this exec — identical to how IPython makes
+        # notebook-cell source discoverable.  Without this, the @as_function_node
+        # decorator's inference of output port names from return-variable names
+        # silently fails (OSError from inspect.getsource → _captured_source=None
+        # → no labels inferred → ValueError at decoration time).
+        _filename = "<node_source>"
+        _lines = src.splitlines(True)
+        linecache.cache[_filename] = (len(src), None, _lines, _filename)
+
+        exec(compile(src, _filename, "exec"), ns)  # noqa: S102
+        cls = ns.get(qualname)
+        if cls is None:
+            available = [k for k in ns if not k.startswith("_")]
+            return None, (
+                f"exec succeeded but '{qualname}' was not defined in the namespace "
+                f"(available names: {available})"
+            )
+        return cls(), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def create_node_from_source_or_path(
+    name: str,
+    import_path: Optional[str] = None,
+    source: Optional[str] = None,
+    graph=None,
+    log=None,
+) -> "Node":
+    """Create a node by trying source first, then falling back to import path.
+
+    Parameters
+    ----------
+    name:
+        The simple name (qualname) of the node class, used for source
+        reconstruction and logging.
+    import_path:
+        Dotted Python import path (``pkg.sub.ClassName``).  Used as fallback
+        when *source* is not provided or when exec fails.
+    source:
+        Raw Python source code that defines the node.  Tried first when
+        non-empty.
+    graph:
+        Optional :class:`~graph.Graph` forwarded to :func:`get_node_from_path`.
+    log:
+        Optional logger with an ``append_stderr`` method.
+
+    Returns
+    -------
+    Node
+        The instantiated node.
+
+    Raises
+    ------
+    RuntimeError
+        When neither source nor import path yields a node, with a message that
+        includes both failure reasons.
+    """
+    # Normalise empty strings to None
+    source = source or None
+    import_path = import_path or None
+
+    src_err: Optional[str] = None
+
+    if source is not None:
+        node, src_err = create_node_from_source(source, name)
+        if node is not None:
+            logging.info(f"create_node_from_source_or_path: '{name}' created from source")
+            return node
+        logging.warning(
+            f"create_node_from_source_or_path: source exec failed for '{name}': {src_err}"
+        )
+
+    if import_path is not None:
+        node = get_node_from_path(import_path, log=log, graph=graph)
+        if node is not None:
+            logging.info(
+                f"create_node_from_source_or_path: '{name}' created via import fallback"
+            )
+            return node
+
+    # Both failed — compose a clear error message
+    parts = []
+    if source is not None:
+        parts.append(f"source exec: {src_err}")
+    else:
+        parts.append("source: not provided")
+    if import_path is not None:
+        parts.append(f"import path '{import_path}': failed (check logs for details)")
+    else:
+        parts.append("import path: not provided")
+
+    raise RuntimeError(
+        f"Cannot create node '{name}'. Both strategies failed.\n"
+        + "\n".join(f"  • {p}" for p in parts)
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -180,6 +180,8 @@ export interface TreeNode {
   error?: string;
   /** "workflow" when this file node is a saved workflow (set by Python tree builder) */
   fileType?: string;
+  /** Optional source code for the node, used for source-first drag-and-drop */
+  source?: string;
 }
 
 export interface FunctionNode {
@@ -190,6 +192,8 @@ export interface FunctionNode {
   importPath?: string;
   decorator?: string;
   error?: string;
+  /** Optional source code for the node, used for source-first drag-and-drop */
+  source?: string;
 }
 
 // ---------------------------------------------------------------------------

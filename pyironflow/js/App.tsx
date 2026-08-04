@@ -348,7 +348,7 @@ interface CanvasDropZoneProps {
   onDragOver: React.DragEventHandler<HTMLDivElement>;
   onDragEnter: React.DragEventHandler<HTMLDivElement>;
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
-  onNodeDrop: (importPath: string, name: string, x: number, y: number) => void;
+  onNodeDrop: (importPath: string, name: string, x: number, y: number, source?: string) => void;
   setIsDragOver: (v: boolean) => void;
   dbg: PersistentDebugLog;
   children: React.ReactNode;
@@ -374,20 +374,28 @@ function CanvasDropZone({
       setIsDragOver(false);
       const raw = e.dataTransfer.getData("application/pyironflow-node");
       if (!raw) return;
-      let nodeData: { import_path: string; name: string; decorator?: string };
+      let nodeData: { import_path?: string; name: string; decorator?: string; source?: string };
       try {
         nodeData = JSON.parse(raw);
       } catch {
         dbg.log("error", `Drop: bad JSON: ${raw}`);
         return;
       }
-      if (!nodeData.import_path || !nodeData.name) return;
+      if (!nodeData.name || (!nodeData.import_path && !nodeData.source)) return;
       const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       dbg.log(
         "info",
-        `Drop: ${nodeData.name} flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
+        `Drop: ${nodeData.name}`
+        + (nodeData.source ? " [has source]" : "")
+        + ` flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
       );
-      onNodeDrop(nodeData.import_path, nodeData.name, flowPos.x, flowPos.y);
+      onNodeDrop(
+        nodeData.import_path ?? "",
+        nodeData.name,
+        flowPos.x,
+        flowPos.y,
+        nodeData.source ?? "",
+      );
     },
     [screenToFlowPosition, onNodeDrop, setIsDragOver, dbg],
   );
@@ -787,6 +795,7 @@ function AppInner({ model, dbg }: AppProps) {
     workflow_path: "",
     nodes_path: "",
     database: null,
+    allow_remote_source_exec: false,
   });
 
   // ── Dimensions ─────────────────────────────────────────────────────
@@ -1099,6 +1108,7 @@ function AppInner({ model, dbg }: AppProps) {
           workflow_path: d.workflow_path ?? "",
           nodes_path: d.nodes_path ?? "",
           database: d.database ?? null,
+          allow_remote_source_exec: d.allow_remote_source_exec ?? false,
         });
       } catch (e) {
         dbg.log("error", `onSettingsData: ${e}`);
@@ -1302,10 +1312,10 @@ function AppInner({ model, dbg }: AppProps) {
     [],
   );
   const handleNodeDrop = useCallback(
-    (importPath: string, name: string, x: number, y: number) => {
+    (importPath: string, name: string, x: number, y: number, source?: string) => {
       sendCommand(
         CMD.DROP_NODE,
-        JSON.stringify({ import_path: importPath, name, x, y }),
+        JSON.stringify({ import_path: importPath, name, x, y, source: source ?? "" }),
       );
     },
     [sendCommand],
@@ -1385,6 +1395,8 @@ function AppInner({ model, dbg }: AppProps) {
   const handleSaveSettings = useCallback(
     (settings: ControlSettings) => {
       sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+      setCurrentSettings(settings);
+      setIsEditingSettings(false);
     },
     [sendCommand],
   );

@@ -830,16 +830,17 @@ class PyironFlowWidget:
             if not art.python_import:
                 continue
             name = art.name or art.python_import.rsplit(".", 1)[-1]
-            remote_items.append(
-                {
-                    "name": name,
-                    "path": f"remote::{art.artifact_id}",
-                    "type": "function",
-                    "nodeType": "remote",
-                    "importPath": art.python_import,
-                    "decorator": "as_function_node",
-                }
-            )
+            item: dict = {
+                "name": name,
+                "path": f"remote::{art.artifact_id}",
+                "type": "function",
+                "nodeType": "remote",
+                "importPath": art.python_import,
+                "decorator": "as_function_node",
+            }
+            if getattr(art, "source", ""):
+                item["source"] = art.source
+            remote_items.append(item)
 
         if not remote_items:
             self._add_log_entry(
@@ -1105,6 +1106,7 @@ class PyironFlowWidget:
 
             settings = ControlSettings.from_dict(json.loads(payload))
             self.main_widget.update_settings(settings)
+            self._cmd_get_settings()
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
 
@@ -1797,23 +1799,83 @@ class PyironFlowWidget:
         try:
             opts = json.loads(payload)
             import_path = opts.get("import_path", "")
+            source = opts.get("source", "")
             name = opts.get("name", "")
             x = float(opts.get("x", 100))
             y = float(opts.get("y", 100))
 
-            if not import_path or not name:
-                self._add_log_entry("warning", "dropNode: missing import_path or name")
+            if not name or (not import_path and not source):
+                self._add_log_entry(
+                    "warning",
+                    "dropNode: missing name or both import_path and source are empty",
+                )
                 return
 
+            has_source = bool(source)
+            has_import = bool(import_path)
             self._add_log_entry(
-                "info", f"dropNode: {import_path}:{name} at ({x:.0f},{y:.0f})"
+                "info",
+                f"dropNode: '{name}' at ({x:.0f},{y:.0f})"
+                f" [source={'yes' if has_source else 'no'}"
+                f", import={'yes' if has_import else 'no'}]",
             )
 
             if not hasattr(self.graph, "_drop_positions"):
                 self.graph._drop_positions = {}
             self.graph._drop_positions[name] = {"x": x, "y": y}
 
-            self.add_node(f"{import_path}:{name}", name)
+            # Check whether remote source execution is enabled before exec()ing
+            # untrusted source code received over the network.
+            allow_remote_exec = bool(
+                getattr(self.main_widget, "allow_remote_source_exec", False)
+            )
+
+            # Try source-first when source is available and the user has
+            # explicitly opted in to remote source execution.
+            node_from_source = None
+            src_err = None
+            if source and allow_remote_exec:
+                from core.node import create_node_from_source
+                # `name` may arrive as a fully dotted path (e.g. some catalog
+                # entries return "nodes.math.Adder" as-is); exec()'d source
+                # only ever defines the bare identifier, so reduce to that.
+                qualname = name.rsplit(".", 1)[-1]
+                node_from_source, src_err = create_node_from_source(source, qualname)
+                if node_from_source is not None:
+                    self._add_log_entry("info", f"dropNode: '{name}' created from source")
+                    node_from_source.label = qualname
+                    self.graph.add_node(node_from_source)
+                    self.update_gui()
+                    return
+                self._add_log_entry(
+                    "warning",
+                    f"dropNode: source exec failed for '{name}': {src_err}; "
+                    f"falling back to import path",
+                )
+            elif source and not allow_remote_exec:
+                self._add_log_entry(
+                    "info",
+                    f"dropNode: '{name}' has source but remote source execution is disabled "
+                    f"(enable via Settings → allow_remote_source_exec); "
+                    f"falling back to import path",
+                )
+
+            # Fallback: import-path-based creation via self.add_node
+            if import_path:
+                self.add_node(f"{import_path}:{name}", name)
+                return
+
+            # Both failed
+            if source and not allow_remote_exec:
+                raise RuntimeError(
+                    f"Cannot create node '{name}': remote source execution is disabled. "
+                    f"Enable 'allow_remote_source_exec' in Settings to use source-based "
+                    f"node creation, or ensure an import path is available."
+                )
+            raise RuntimeError(
+                f"Cannot create node '{name}': source exec failed ({src_err}) "
+                f"and no import path was provided."
+            )
 
         except Exception as e:
             self._add_log_entry("error", f"dropNode failed: {e}")
