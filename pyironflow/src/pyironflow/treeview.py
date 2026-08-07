@@ -52,6 +52,7 @@ class RemoteNode:
     artifact_id: str
     description: str = ""
     tags: list = field(default_factory=list)
+    source: str = ""
 
 
 def remote_artifact_to_node(artifact) -> Optional["RemoteNode"]:
@@ -68,6 +69,7 @@ def remote_artifact_to_node(artifact) -> Optional["RemoteNode"]:
         artifact_id=artifact.artifact_id,
         description=artifact.description,
         tags=list(artifact.tags),
+        source=getattr(artifact, "source", "") or "",
     )
 
 
