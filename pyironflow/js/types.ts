@@ -96,6 +96,21 @@ export interface NodeData {
   /** Parallel array to target_labels — true when a port has an incoming edge */
   target_connected: boolean[];
 
+  /**
+   * Parallel array to target_labels — the name of the PortList declaration a
+   * dynamic port belongs to, or null for an ordinary static port.
+   *
+   * PortList declarations themselves are NOT in target_labels: they carry the
+   * child labels rather than a value, so they get no row and no handle.
+   */
+  target_portlist?: (string | null)[];
+
+  /**
+   * Ordered PortList declaration names on this node.  Non-empty means the node
+   * accepts a variable number of inputs, which is what shows the "+" button.
+   */
+  portlist_names?: string[];
+
   // Required by ReactFlow's generic Node<T> constraint
   [key: string]: unknown;
 }
@@ -380,6 +395,12 @@ export type UpdateDataFn = (
   handleIndex: number,
   /** The new value entered by the user */
   newValue: unknown,
+  /**
+   * The port's label.  Preferred over handleIndex when addressing the Python
+   * side: rows are the *visible* ports, which is not the same sequence as
+   * node.inputs.ports once hidden PortList declaration ports exist.
+   */
+  handleLabel?: string,
 ) => void;
 
 /**

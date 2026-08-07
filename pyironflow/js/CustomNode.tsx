@@ -37,6 +37,14 @@ interface NodeData {
   forceToolbarVisible?: boolean;
   toolbarPosition?: Position;
   reserved_ports_active?: string[];
+  /**
+   * Parallel to target_labels: the PortList declaration a row belongs to, or
+   * null for an ordinary static port.  Rows with a parent can be renamed and
+   * removed; static rows cannot.
+   */
+  target_portlist?: (string | null)[];
+  /** PortList declaration names on this node — drives the "+" button. */
+  portlist_names?: string[];
   [key: string]: unknown;
 }
 
@@ -103,6 +111,85 @@ function ReservedPortsMenu({ active, onToggle }: ReservedPortsMenuProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Variable-arity (PortList) ports
+// ---------------------------------------------------------------------------
+
+interface PortListMenuProps {
+  /** Ordered PortList declaration names on the node */
+  names: string[];
+  onAdd: (parent: string) => void;
+}
+
+/**
+ * "+" affordance for appending a dynamic input port.
+ *
+ * Lives in the NodeToolbar rather than as an extra row so the node height
+ * formula (and its Python counterpart in _get_node_height) needs no new term.
+ * With a single declaration it is a plain button; with several it becomes a
+ * dropdown, since the click has to say *which* list to grow.
+ */
+function PortListMenu({ names, onAdd }: PortListMenuProps) {
+  const [open, setOpen] = React.useState(false);
+
+  if (names.length === 0) return null;
+
+  if (names.length === 1) {
+    return (
+      <button
+        onClick={() => onAdd(names[0])}
+        title={`Add an input port to "${names[0]}"`}
+      >
+        {`+ ${names[0]}`}
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        title="Add an input port"
+      >
+        + Port ▾
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "100%",
+            left: 0,
+            background: "#fff",
+            border: "1px solid #cbd5e1",
+            borderRadius: 6,
+            padding: "6px 10px",
+            zIndex: 9999,
+            minWidth: 130,
+            boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+          }}
+        >
+          {names.map((name) => (
+            <div
+              key={name}
+              style={{
+                fontSize: 13,
+                cursor: "pointer",
+                padding: "2px 0",
+              }}
+              onClick={() => {
+                setOpen(false);
+                onAdd(name);
+              }}
+            >
+              {`+ ${name}`}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Layout constants — must match gui_utilities.py _get_node_height()
 //   height = HEADER_H + n_ports * ROW_H + BOTTOM_P
 // ---------------------------------------------------------------------------
@@ -152,7 +239,31 @@ interface NodeLabelProps {
   onRename: (s: string) => void;
 }
 
-const NodeLabel: React.FC<NodeLabelProps> = ({ text, isGroup, onRename }) => {
+interface EditableLabelProps {
+  text: string;
+  /** Called with the trimmed new value; not called for no-op edits */
+  onRename: (s: string) => void;
+  /** When false the label is plain text and double-click does nothing */
+  editable?: boolean;
+  textStyle?: React.CSSProperties;
+  inputStyle?: React.CSSProperties;
+  title?: string;
+}
+
+/**
+ * Double-click-to-rename text.
+ *
+ * Shared by the node header and by dynamic port rows so the two cannot drift
+ * apart; both commit on blur and on Enter, and both discard empty input.
+ */
+const EditableLabel: React.FC<EditableLabelProps> = ({
+  text,
+  onRename,
+  editable = true,
+  textStyle,
+  inputStyle,
+  title,
+}) => {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   useEffect(() => {
@@ -164,60 +275,82 @@ const NodeLabel: React.FC<NodeLabelProps> = ({ text, isGroup, onRename }) => {
     if (value.trim() && value.trim() !== text) onRename(value.trim());
   };
 
+  if (editing) {
+    return (
+      <input
+        className="nodrag"
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            setValue(text);
+            setEditing(false);
+          }
+        }}
+        style={{
+          boxSizing: "border-box",
+          border: "1px solid #6366f1",
+          outline: "none",
+          borderRadius: "3px",
+          ...inputStyle,
+        }}
+      />
+    );
+  }
+
   return (
-    <div
+    <span
+      title={title}
+      onDoubleClick={editable ? () => setEditing(true) : undefined}
       style={{
-        height: HEADER_H,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        // Right padding reserves visual space for the self handle
-        padding: `0 ${SELF_R * 2 + SELF_INSET + 4}px 0 8px`,
-        background: isGroup ? "rgba(251,191,36,0.14)" : "rgba(99,102,241,0.07)",
-        borderBottom: isGroup
-          ? "1px solid rgba(251,191,36,0.25)"
-          : "1px solid rgba(99,102,241,0.12)",
-        borderRadius: "6px 6px 0 0",
-        cursor: "pointer",
+        userSelect: "none",
+        cursor: editable ? "text" : "inherit",
+        ...textStyle,
       }}
-      onDoubleClick={() => setEditing(true)}
     >
-      {editing ? (
-        <input
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commit();
-          }}
-          style={{
-            width: "100%",
-            fontSize: "12px",
-            fontWeight: 600,
-            textAlign: "center",
-            boxSizing: "border-box",
-            border: "1px solid #6366f1",
-            outline: "none",
-            borderRadius: "3px",
-          }}
-        />
-      ) : (
-        <span
-          style={{
-            fontWeight: 600,
-            fontSize: "12px",
-            letterSpacing: "0.01em",
-            color: "#1e293b",
-            userSelect: "none",
-          }}
-        >
-          {text}
-        </span>
-      )}
-    </div>
+      {text}
+    </span>
   );
 };
+
+const NodeLabel: React.FC<NodeLabelProps> = ({ text, isGroup, onRename }) => (
+  <div
+    style={{
+      height: HEADER_H,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      // Right padding reserves visual space for the self handle
+      padding: `0 ${SELF_R * 2 + SELF_INSET + 4}px 0 8px`,
+      background: isGroup ? "rgba(251,191,36,0.14)" : "rgba(99,102,241,0.07)",
+      borderBottom: isGroup
+        ? "1px solid rgba(251,191,36,0.25)"
+        : "1px solid rgba(99,102,241,0.12)",
+      borderRadius: "6px 6px 0 0",
+      cursor: "pointer",
+    }}
+  >
+    <EditableLabel
+      text={text}
+      onRename={onRename}
+      textStyle={{
+        fontWeight: 600,
+        fontSize: "12px",
+        letterSpacing: "0.01em",
+        color: "#1e293b",
+      }}
+      inputStyle={{
+        width: "100%",
+        fontSize: "12px",
+        fontWeight: 600,
+        textAlign: "center",
+      }}
+    />
+  </div>
+);
 
 // ---------------------------------------------------------------------------
 // PortRow — visual only, no Handle components
@@ -236,6 +369,10 @@ interface PortRowProps {
   outputLabel?: string;
   outputHighlighted?: boolean;
   onOutputHover?: (s: boolean) => void;
+  /** PortList declaration this row belongs to; undefined for static ports */
+  portlistParent?: string | null;
+  onRemove?: () => void;
+  onRename?: (newName: string) => void;
 }
 
 const PortRow: React.FC<PortRowProps> = ({
@@ -252,7 +389,11 @@ const PortRow: React.FC<PortRowProps> = ({
   outputLabel,
   outputHighlighted = false,
   onOutputHover,
+  portlistParent,
+  onRemove,
+  onRename,
 }) => {
+  const isDynamic = !!portlistParent;
   const { optional, options, mode, baseType } = parseLiteralType(inputType);
   const isLiteral = options.length > 0;
   const isNodeInput = isNodeTypePort(inputType);
@@ -380,7 +521,7 @@ const PortRow: React.FC<PortRowProps> = ({
                   value={String(displayValue)}
                   placeholder={isMandatory ? "mandatory" : ""}
                   onChange={(e) =>
-                    context(data.label, rowIndex, e.target.value)
+                    context(data.label, rowIndex, e.target.value, inputLabel)
                   }
                   onBlur={(e) => push(e.target.value.trim())}
                   style={{
@@ -416,7 +557,20 @@ const PortRow: React.FC<PortRowProps> = ({
               flexShrink: 1,
             }}
           >
-            {inputLabel}
+            <EditableLabel
+              text={inputLabel}
+              editable={isDynamic && !!onRename}
+              onRename={(n) => onRename?.(n)}
+              title={
+                isDynamic ? "Double-click to rename this port" : undefined
+              }
+              textStyle={{ fontSize: FONT.inputSize }}
+              inputStyle={{
+                width: Math.max(48, inputLabel.length * 7 + 12),
+                fontSize: FONT.inputSize,
+                height: ROW_H - 8,
+              }}
+            />
             {isMandatory && (
               <span style={{ color: COLOR.error, marginLeft: 2 }}> *</span>
             )}
@@ -426,6 +580,30 @@ const PortRow: React.FC<PortRowProps> = ({
               </span>
             )}
           </span>
+
+          {/* Remove button — dynamic ports only */}
+          {isDynamic && onRemove && (
+            <button
+              className="nodrag"
+              title={`Remove port "${inputLabel}"`}
+              onClick={onRemove}
+              style={{
+                marginLeft: 4,
+                flexShrink: 0,
+                width: 12,
+                height: 12,
+                lineHeight: "10px",
+                padding: 0,
+                fontSize: 9,
+                border: "none",
+                background: "transparent",
+                color: COLOR.gray500,
+                cursor: "pointer",
+              }}
+            >
+              ✕
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ flex: 1 }} />
@@ -651,13 +829,31 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
             onInputHover={(s) =>
               setHoverState((p) => ({ ...p, [`left-${index}`]: s }))
             }
-            onInputChange={(val) => context(data.label, index, val)}
+            onInputChange={(val) =>
+              context(data.label, index, val, data.target_labels[index])
+            }
             data={data}
             context={context}
             outputLabel={data.source_labels[index]}
             outputHighlighted={hoverState[`right-${index}`] ?? false}
             onOutputHover={(s) =>
               setHoverState((p) => ({ ...p, [`right-${index}`]: s }))
+            }
+            portlistParent={data.target_portlist?.[index] ?? null}
+            onRemove={() =>
+              sendCmd(`remove_portlist_port:${data.target_labels[index]}`)
+            }
+            onRename={(newName) =>
+              sendCommand(
+                "renamePort",
+                // JSON, not the ":"-delimited form: port names are
+                // user-supplied and may contain anything.
+                JSON.stringify({
+                  label: data.label,
+                  oldPort: data.target_labels[index],
+                  newPort: newName,
+                }),
+              )
             }
           />
         ))}
@@ -683,6 +879,10 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
         <ReservedPortsMenu
           active={(data.reserved_ports_active as string[]) ?? []}
           onToggle={(port) => sendCmd(`toggle_reserved_port:${port}`)}
+        />
+        <PortListMenu
+          names={(data.portlist_names as string[]) ?? []}
+          onAdd={(parent) => sendCmd(`add_portlist_port:${parent}`)}
         />
       </NodeToolbar>
     </div>

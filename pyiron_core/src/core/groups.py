@@ -23,7 +23,7 @@ from functools import wraps
 from typing import Any, Optional
 
 from .node import Node, GroupNode, Port
-from .ports import NotData
+from .ports import NotData, PortList, get_port_list
 
 __all__ = [
     "GroupPortRegistry",
@@ -246,6 +246,15 @@ class WorkflowGroupFactory:
         self.input_aliases = input_aliases
         self.output_aliases = output_aliases
         self._sentinel_port_map: dict[str, Port] = {}
+        # Aliases declared as PortList in the factory signature.  Their child
+        # ports do not exist until the body has run, so their kwargs are held
+        # back from the usual scalar/connection split and applied afterwards.
+        self._portlist_aliases: dict[str, PortList] = {}
+        for pname, param in inspect.signature(fn).parameters.items():
+            if isinstance(param.default, PortList):
+                self._portlist_aliases[pname] = param.default
+            elif param.annotation is PortList:
+                self._portlist_aliases[pname] = PortList()
         wraps(fn)(self)
 
     # ================================================================== #
@@ -264,7 +273,21 @@ class WorkflowGroupFactory:
             if k in RESERVED_PORTS and k not in self.input_aliases
         }
 
+        # PortList declarations are held back: the body must run before the
+        # child ports exist, so they are materialised in _clear_sentinels.
+        portlist_overrides = {
+            k: input_values.pop(k)
+            for k in list(input_values)
+            if k in self._portlist_aliases
+        }
+
         unknown = set(input_values) - set(self.input_aliases)
+        # Kwargs naming a dynamic child of a PortList boundary are also unknown
+        # at this point, for the same reason.  Defer them rather than reject.
+        deferred_children: dict[str, Any] = {}
+        if unknown and self._portlist_aliases:
+            deferred_children = {k: input_values.pop(k) for k in unknown}
+            unknown = set()
         if unknown:
             raise ValueError(
                 f"Unknown input alias(es) {unknown} for group "
@@ -312,7 +335,7 @@ class WorkflowGroupFactory:
             )
 
         # Clear sentinels; record alias→port mapping.
-        self._clear_sentinels(local_wf)
+        self._clear_sentinels(local_wf, portlist_overrides)
 
         # Record scalar input ports.
         self._record_scalar_input_ports(local_wf, scalar_values)
@@ -344,6 +367,25 @@ class WorkflowGroupFactory:
                 wg.inputs.ports[alias]._value = external_connections[alias]
                 wg.inputs.ports[alias].ready = True
 
+        # Kwargs naming a dynamic child of a PortList boundary.  These surface
+        # ports only came into existence with the alias binding above, which is
+        # why they could not be resolved with the rest.
+        for name, value in deferred_children.items():
+            gport = wg.inputs.ports.get(name)
+            if gport is None:
+                raise ValueError(
+                    f"Unknown input alias '{name}' for group "
+                    f"'{self.group_name}'. Declared: {self.input_aliases}; "
+                    f"dynamic ports: {sorted(wg.inputs.ports)}"
+                )
+            if isinstance(value, (Port, Node)):
+                # Left as the port's value so Workflow._add_node's edge
+                # inference creates the edge, exactly as for a plain alias.
+                gport._value = value
+                gport.ready = True
+            else:
+                gport.value = value
+
         # Factory metadata.
         import hashlib as _hashlib
         import inspect as _inspect
@@ -362,16 +404,20 @@ class WorkflowGroupFactory:
             wg._factory_source = None
             wg._factory_version = "source_unavailable"
 
+        def _factory_input(alias: str) -> Any:
+            if alias in self._portlist_aliases:
+                # The labels, not the PortList itself: this dict is replayed as
+                # source by the code generator, where a list is a valid literal.
+                surface = get_port_list(wg.inputs.ports.get(alias))
+                return list(surface.labels) if surface is not None else None
+            if alias in input_values:
+                return input_values[alias]
+            if alias in wg.inputs.ports:
+                return wg.inputs.ports[alias]._value
+            return None
+
         wg._factory_inputs = {
-            alias: (
-                input_values[alias]
-                if alias in input_values
-                else (
-                    wg.inputs.ports[alias]._value
-                    if alias in wg.inputs.ports
-                    else None
-                )
-            )
+            alias: _factory_input(alias)
             for alias in self.input_aliases
             if alias not in RESERVED_PORTS
         }
@@ -491,8 +537,11 @@ class WorkflowGroupFactory:
     #  Sentinel management                                                 #
     # ================================================================== #
 
-    def _clear_sentinels(self, local_wf) -> None:
+    def _clear_sentinels(
+        self, local_wf, portlist_overrides: Optional[dict] = None
+    ) -> None:
         self._sentinel_port_map = {}
+        portlist_overrides = portlist_overrides or {}
 
         sig = inspect.signature(self._fn)
         fn_defaults: dict[str, Any] = {
@@ -501,8 +550,10 @@ class WorkflowGroupFactory:
             if param.default is not inspect.Parameter.empty
         }
 
+        # list() because materialising a PortList adds ports to the collection
+        # being iterated.
         for node in local_wf._graph.nodes.values():
-            for port in node.inputs.ports.values():
+            for port in list(node.inputs.ports.values()):
                 if not _is_sentinel(port._value):
                     continue
 
@@ -511,7 +562,15 @@ class WorkflowGroupFactory:
 
                 self._sentinel_port_map[alias] = port
 
-                if alias in fn_defaults:
+                if alias in self._portlist_aliases:
+                    self._materialise_port_list(
+                        port,
+                        alias,
+                        self._portlist_aliases[alias],
+                        portlist_overrides.get(alias),
+                    )
+
+                elif alias in fn_defaults:
                     fn_default = fn_defaults[alias]
                     port._value = fn_default
                     port.default = fn_default
@@ -525,6 +584,76 @@ class WorkflowGroupFactory:
                 else:
                     port._value = NotData
                     port.ready = False
+
+    def _materialise_port_list(
+        self,
+        port: Port,
+        alias: str,
+        declared: PortList,
+        override: Any,
+    ) -> None:
+        """Turn a sentinel on a PortList parameter into real child ports.
+
+        The inner node arrived with whatever *its own* signature declared, so
+        the ports it already has must be cleared before the factory's labels
+        (or the caller's override) are applied.  The clearing runs through
+        ``set_port_list`` on a per-node copy: ``get_port_list`` would otherwise
+        fall back to ``port.default``, which is the declaration instance shared
+        by every node of that class, and emptying that would strip the ports
+        from every future instance.
+        """
+        collection = port.node.inputs
+        # The inner port's own name, which need not match the factory's alias
+        # (``JoinValues(items=inputs_list)`` binds alias "inputs_list" to port
+        # "items").
+        name = port.label
+
+        labels = list(declared.labels)
+        base = declared
+        values: dict[str, Any] = {}
+        if override is not None:
+            if isinstance(override, PortList):
+                base, labels = override, list(override.labels)
+            elif isinstance(override, dict):
+                labels, values = list(override), dict(override)
+            elif isinstance(override, (list, tuple)):
+                labels = list(override)
+            else:
+                raise ValueError(
+                    f"Input alias '{alias}' of group '{self.group_name}' is a "
+                    f"PortList; expected a list of port names, a dict of "
+                    f"name -> value, or a PortList, got "
+                    f"{type(override).__name__}."
+                )
+
+        current = get_port_list(port)
+        per_node = (current.copy() if current is not None else base.copy())
+        per_node.labels = [
+            lbl
+            for lbl, p in collection.ports.items()
+            if getattr(p, "_portlist_parent", None) == name
+        ]
+        port._value = per_node
+        collection.set_port_list(name, [])
+
+        per_node.item_type = base.item_type
+        per_node.prefix = base.prefix
+        per_node.required = base.required
+        port.default = base
+        port._has_explicit_default = True
+        port.ready = True
+        collection.set_port_list(name, labels)
+
+        for label, value in values.items():
+            child = collection.ports[label]
+            if isinstance(value, (Port, Node)):
+                child._value = value
+                child.ready = True
+            elif value is NotData:
+                child._value = NotData
+                child.ready = False
+            else:
+                child.value = value
 
     # ================================================================== #
     #  Private helpers                                                     #

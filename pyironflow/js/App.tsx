@@ -899,12 +899,12 @@ function AppInner({ model, dbg }: AppProps) {
 
   // ── updateData ─────────────────────────────────────────────────────
   const updateData = useCallback<UpdateDataFn>(
-    (nodeLabel, handleIndex, newValue) => {
+    (nodeLabel, handleIndex, newValue, handleLabel) => {
       sendCommand(
         CMD.CHANGE_NODE_VALUE,
         JSON.stringify({
           label: nodeLabel,
-          handle: handleIndex,
+          handle: handleLabel ?? handleIndex,
           value: newValue,
         }),
       );

@@ -10,6 +10,7 @@ import numpy as np
 
 from core import Node, Port, Graph
 from core import GroupNode
+from core.ports import get_port_list, is_port_list_port
 
 NotData = "NotData"
 
@@ -46,6 +47,11 @@ class GuiData:
     is_group: bool = False
     target_connected: list = field(default_factory=list)
     reserved_ports_active: list = field(default_factory=list)
+    # Parallel to target_labels: the PortList parent a row belongs to, or None
+    # for an ordinary static port.  Drives the ✕ / rename affordances.
+    target_portlist: list = field(default_factory=list)
+    # Ordered PortList declaration names on this node — drives the "+" button.
+    portlist_names: list = field(default_factory=list)
 
 
 @dataclass
@@ -247,13 +253,29 @@ def type_to_str(tp: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _visible_input_ports(node: Node) -> list:
+    """Input ports the canvas shows, as ``(name, port)`` pairs.
+
+    PortList declarations are bookkeeping — they carry the child labels, not a
+    value — so they get no row and no handle.  Every parallel array in GuiData
+    is derived from this one sequence, which is what keeps row index and port
+    identity in step for `change_node_value`.
+    """
+    return [
+        (name, port)
+        for name, port in node.inputs.ports.items()
+        if not is_port_list_port(port)
+    ]
+
+
 def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     label = key
     if node is None:
         return GuiData(label=label)
-    port_types = [type_to_str(p.type) for p in node.inputs.values()]
-    port_values = [p.value for p in node.inputs.values()]
-    is_connected = [v.connected for v in node.inputs.ports.values()]
+    visible = _visible_input_ports(node)
+    port_types = [type_to_str(p.type) for _, p in visible]
+    port_values = [p.value for _, p in visible]
+    is_connected = [p.connected for _, p in visible]
     target_values = [
         NotData if connected else (NotData if v is NotData else _to_jsonifyable(v))
         for v, connected in zip(port_values, is_connected)
@@ -271,7 +293,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
     return GuiData(
         label=label,
         source_labels=list(node.outputs.keys()) + ["self"],
-        target_labels=list(node.inputs.keys()),
+        target_labels=[name for name, _ in visible],
         target_values=target_values,
         target_types=target_types,
         source_values=[NotData for _ in node.outputs.values()] + [status],
@@ -280,6 +302,14 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         target_connected=is_connected,
         is_group=is_group,
         reserved_ports_active=reserved_ports_active,
+        target_portlist=[
+            getattr(p, "_portlist_parent", None) for _, p in visible
+        ],
+        portlist_names=[
+            name
+            for name, port in node.inputs.ports.items()
+            if is_port_list_port(port)
+        ],
     )
 
 
@@ -310,7 +340,10 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
 def _get_node_height(node: Node) -> int:
     if isinstance(node, Graph) or node is None:
         return 250
-    n_ports = max(len(node.outputs.ports), len(node.inputs.ports))
+    # Visible inputs only — a PortList declaration gets no row, so counting it
+    # would leave a gap at the bottom of the node.  Must stay in step with the
+    # JS side (CustomNode.tsx: HEADER_H / ROW_H / BOTTOM_P).
+    n_ports = max(len(node.outputs.ports), len(_visible_input_ports(node)))
     # HEADER_HEIGHT=32  ROW_HEIGHT=24  BOTTOM_PAD=8
     return 32 + 24 * n_ports + 8
 
@@ -318,6 +351,17 @@ def _get_node_height(node: Node) -> int:
 # ---------------------------------------------------------------------------
 # Boundary port proxy helpers
 # ---------------------------------------------------------------------------
+
+
+def _is_portlist_boundary(group_node: "GroupNode", port_name: str) -> bool:
+    """True when a group boundary port is a hidden PortList declaration.
+
+    The declaration carries labels rather than a value, so nothing can connect
+    to it — a proxy node for it would be a dead end.  Its children each get a
+    boundary port of their own and are proxied normally.
+    """
+    gport = group_node.inputs.ports.get(port_name)
+    return gport is not None and is_port_list_port(gport)
 
 
 def _make_boundary_proxy_nodes(
@@ -333,6 +377,8 @@ def _make_boundary_proxy_nodes(
     proxy_height = 30
 
     for port_name, bp in getattr(group_node, "_input_boundaries", {}).items():
+        if _is_portlist_boundary(group_node, port_name):
+            continue
         proxy_id = f"{group_label}::input::{port_name}"
         proxies.append(
             {
@@ -432,6 +478,8 @@ def _make_boundary_proxy_edges(
         _GN = None
 
     for port_name, bp in getattr(group_node, "_input_boundaries", {}).items():
+        if _is_portlist_boundary(group_node, port_name):
+            continue
         proxy_id = f"{group_label}::input::{port_name}"
 
         # If the internal child is an expanded GroupNode, connect to its
@@ -535,6 +583,8 @@ def _make_exposed_port_edges(
         if child_node is None:
             continue
         if not (isinstance(child_node, _GN) and getattr(child_node, "expanded", False)):
+            continue
+        if _is_portlist_boundary(group_node, gport_name):
             continue
         src_proxy = f"{group_label}::input::{gport_name}"
         tgt_proxy = f"{child_label}::input::{child_port_name}"

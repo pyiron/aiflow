@@ -925,6 +925,23 @@ class PyironFlowWidget:
             elif command.startswith("toggle_reserved_port:"):
                 self._cmd_toggle_reserved_port(command, payload)
 
+            elif command.startswith("add_portlist_port:"):
+                self._cmd_add_portlist_port(command.split(":", 1)[1], payload)
+
+            elif command.startswith("remove_portlist_port:"):
+                self._cmd_remove_portlist_port(command.split(":", 1)[1], payload)
+
+            elif command == "renamePort":
+                # JSON, not the ":"-delimited scheme: both the old and the new
+                # port name are user-supplied and may contain anything.
+                try:
+                    d = json.loads(payload)
+                    self._cmd_rename_port(
+                        d["label"], d["oldPort"], d["newPort"]
+                    )
+                except Exception as e:
+                    self._add_log_entry("error", f"renamePort: {e}")
+
             elif command == "get_module_functions":
                 self._cmd_get_module_functions(payload)
 
@@ -2265,6 +2282,69 @@ class PyironFlowWidget:
                 has_explicit_default=True,
             )
             self._add_log_entry("info", f"Added reserved port '{port_name}' to '{node_label}'")
+        self.update_gui()
+
+    # ------------------------------------------------------------------
+    #  Dynamic (PortList) ports
+    # ------------------------------------------------------------------
+
+    def _resolve_node(self, node_label: str, what: str):
+        """Locate *node_label* and the Graph that directly owns it.
+
+        Uses ``_find_node_and_graph`` rather than ``self.graph.nodes.get`` so
+        nodes inside (possibly nested) groups are reachable — the reserved-port
+        handler uses the plain lookup and therefore silently fails for those.
+        """
+        from core.graph_utils import _find_node_and_graph
+
+        node, host = _find_node_and_graph(self.graph, node_label)
+        if node is None:
+            self._add_log_entry("warning", f"{what}: node '{node_label}' not found")
+        return node, host
+
+    def _cmd_add_portlist_port(self, parent: str, node_label: str):
+        node, host = self._resolve_node(node_label, "add_portlist_port")
+        if node is None:
+            return
+        try:
+            label = host.add_port_list_port(node_label, parent)
+        except Exception as e:
+            self._add_log_entry("error", f"add_portlist_port: {e}")
+            return
+        self._add_log_entry(
+            "info", f"Added port '{label}' to '{node_label}.{parent}'"
+        )
+        self.update_gui()
+
+    def _cmd_remove_portlist_port(self, child: str, node_label: str):
+        node, host = self._resolve_node(node_label, "remove_portlist_port")
+        if node is None:
+            return
+        try:
+            # Routed through the Graph, not the PortCollection, so incoming
+            # edges are deleted too — a raw del would leave them dangling and
+            # validate_gui_consistency would then block every GUI update.
+            host.remove_port_list_port(node_label, child)
+        except Exception as e:
+            self._add_log_entry("error", f"remove_portlist_port: {e}")
+            return
+        self._add_log_entry("info", f"Removed port '{child}' from '{node_label}'")
+        self.update_gui()
+
+    def _cmd_rename_port(self, node_label: str, old: str, new: str):
+        node, host = self._resolve_node(node_label, "renamePort")
+        if node is None:
+            return
+        if old == new:
+            return
+        try:
+            host.rename_port(node_label, old, new)
+        except Exception as e:
+            self._add_log_entry("error", f"renamePort: {e}")
+            return
+        self._add_log_entry(
+            "info", f"Renamed port '{node_label}.{old}' to '{new}'"
+        )
         self.update_gui()
 
     def _cmd_clear_flow(self):

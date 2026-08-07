@@ -8,6 +8,9 @@ Public API
     NotData                 Sentinel for ports without a value
     Port                    Single typed port with value/default/ready state
     PortCollection          Ordered container for ports; supports dot + dict access
+    PortList                Declaration of a variable-length group of input ports
+    get_port_list           Return the PortList a port declares, or None
+    is_port_list_port       True when a port is a PortList declaration
 
 Internal helpers (not exported)
 --------------------------------
@@ -31,6 +34,190 @@ if TYPE_CHECKING:
 
 NotData = "NotData"
 """Sentinel value assigned to ports that have no default and no value yet."""
+
+
+# ---------------------------------------------------------------------------
+# PortList — declaration of a variable number of input ports
+# ---------------------------------------------------------------------------
+
+
+class PortList:
+    """Declares that one function parameter expands into *many* input ports.
+
+    Used as a parameter default (or annotation) on ``@as_function_node`` and
+    ``@group_node`` factories::
+
+        @as_function_node("result")
+        def Combine(c: str, inputs_list: PortList = PortList(["a", "b"])) -> list:
+            # inputs_list == {"a": <value of port a>, "b": <value of port b>}
+            return list(inputs_list.values())
+
+    The declaring parameter becomes a *hidden* parent port; each entry in
+    :attr:`labels` becomes a real, visible input port.  At execution time the
+    parameter receives an ordered ``dict`` mapping child label to child value,
+    in :attr:`labels` order.
+
+    Ports can be appended, renamed and removed at runtime (from the GUI's
+    "+" button, or programmatically via the ``*_port_list_*`` methods on
+    :class:`PortCollection`).  :attr:`labels` is the single source of truth
+    for which children exist and in what order.
+
+    Parameters
+    ----------
+    labels:
+        Initial child port names.  Order is significant and preserved.
+    item_type:
+        Port type given to every child port.  ``None`` renders the children
+        as non-primitive (connection-only, no inline editor) in the GUI; set
+        e.g. ``float`` to get editable fields.
+    prefix:
+        Base name for auto-generated labels.  Defaults to the declaring
+        parameter's name, i.e. ``inputs_list`` yields ``inputs_list_1``.
+    required:
+        When ``True`` (default) each child behaves like an undefaulted
+        parameter: it starts as :data:`NotData` and executing with it unwired
+        raises.  When ``False`` an unwired child arrives as ``None``.
+    """
+
+    def __init__(
+        self,
+        labels: "list[str] | tuple[str, ...] | None" = None,
+        item_type: Any = None,
+        prefix: str | None = None,
+        required: bool = True,
+    ):
+        self.labels: list[str] = list(labels or [])
+        self.item_type = item_type
+        self.prefix = prefix
+        self.required = required
+
+    # ------------------------------------------------------------------ #
+    #  Copying                                                             #
+    # ------------------------------------------------------------------ #
+
+    def copy(self) -> "PortList":
+        """Return an independent copy.
+
+        Signature defaults are evaluated once at ``def`` time and therefore
+        shared by every node instance of a class.  ``_setup_ports`` stores a
+        copy per node so that adding a port to one node cannot mutate its
+        siblings or the class-level declaration.
+        """
+        return PortList(
+            labels=list(self.labels),
+            item_type=self.item_type,
+            prefix=self.prefix,
+            required=self.required,
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Label generation                                                    #
+    # ------------------------------------------------------------------ #
+
+    def next_label(self, taken: "set[str]", parent: str) -> str:
+        """Return the first free ``<prefix|parent>_<n>`` name not in *taken*."""
+        base = self.prefix or parent
+        n = 1
+        while f"{base}_{n}" in taken:
+            n += 1
+        return f"{base}_{n}"
+
+    # ------------------------------------------------------------------ #
+    #  Serialisation                                                       #
+    # ------------------------------------------------------------------ #
+
+    def to_dict(self) -> dict:
+        """JSON-friendly state.  *item_type* becomes a dotted import path."""
+        item_type = self.item_type
+        if isinstance(item_type, type):
+            item_type = f"{item_type.__module__}.{item_type.__qualname__}"
+        elif item_type is not None:
+            item_type = str(item_type)
+        return {
+            "labels": list(self.labels),
+            "item_type": item_type,
+            "prefix": self.prefix,
+            "required": self.required,
+        }
+
+    @classmethod
+    def from_dict(cls, state: dict) -> "PortList":
+        """Inverse of :meth:`to_dict`; unresolvable types are left as strings."""
+        item_type = state.get("item_type")
+        if isinstance(item_type, str) and "." in item_type:
+            module_name, _, qualname = item_type.rpartition(".")
+            try:
+                import importlib
+
+                obj = importlib.import_module(module_name)
+                for part in qualname.split("."):
+                    obj = getattr(obj, part)
+                item_type = obj
+            except Exception:
+                pass  # leave as a string; _type_check tolerates unknown specs
+        elif isinstance(item_type, str):
+            item_type = _resolve_type(item_type)
+        return cls(
+            labels=state.get("labels") or [],
+            item_type=item_type,
+            prefix=state.get("prefix"),
+            required=state.get("required", True),
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Dunder                                                              #
+    # ------------------------------------------------------------------ #
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, PortList):
+            return NotImplemented
+        return (
+            self.labels == other.labels
+            and self.item_type == other.item_type
+            and self.prefix == other.prefix
+            and self.required == other.required
+        )
+
+    def __hash__(self):  # mutable → explicitly unhashable
+        return NotImplemented
+
+    def __len__(self) -> int:
+        return len(self.labels)
+
+    def __iter__(self):
+        return iter(self.labels)
+
+    def __contains__(self, label: str) -> bool:
+        return label in self.labels
+
+    def __repr__(self) -> str:
+        extra = ""
+        if self.item_type is not None:
+            name = getattr(self.item_type, "__name__", self.item_type)
+            extra += f", item_type={name}"
+        if self.prefix is not None:
+            extra += f", prefix={self.prefix!r}"
+        if not self.required:
+            extra += ", required=False"
+        return f"PortList({self.labels!r}{extra})"
+
+
+def get_port_list(port: "Port") -> "PortList | None":
+    """Return the :class:`PortList` *port* declares, or ``None``.
+
+    ``_value`` is checked first because it holds the per-node copy and is the
+    authoritative label list; ``type`` is checked last so that a bare
+    ``x: PortList`` annotation is also recognised.
+    """
+    for candidate in (port._value, port.default, port.type):
+        if isinstance(candidate, PortList):
+            return candidate
+    return None
+
+
+def is_port_list_port(port: "Port") -> bool:
+    """``True`` when *port* is a hidden PortList declaration (not a child)."""
+    return get_port_list(port) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +284,10 @@ def _type_check(value: Any, typ: Any) -> bool:
     from typing import get_origin, get_args, Literal, Union
 
     if typ is None:
+        return True
+
+    # ── PortList declarations carry structure, not a checkable type ───────
+    if typ is PortList or isinstance(typ, PortList):
         return True
 
     # ── Resolve string specs ──────────────────────────────────────────────
@@ -215,7 +406,10 @@ class Port:
         self.ready: bool = False
         self._connected: bool = False
         self._has_explicit_default: bool = has_explicit_default
-        self._injected: bool = False 
+        self._injected: bool = False
+        # Label of the PortList parent this port was generated from; None for
+        # ordinary ports and for the parent itself.
+        self._portlist_parent: str | None = None
 
     # ------------------------------------------------------------------ #
     #  Value property                                                      #
@@ -433,6 +627,164 @@ class PortCollection:
         self.ports[name] = Port(
             name, self.node, port_type, default, value, has_explicit_default
         )
+
+    # ------------------------------------------------------------------ #
+    #  PortList children                                                   #
+    #                                                                      #
+    #  These five methods are the ONLY sanctioned way to mutate the        #
+    #  parent-PortList / child-port pair.  Each one keeps                  #
+    #  ``parent._value.labels`` (the source of truth) in step with         #
+    #  ``self.ports`` and re-establishes port ordering, so no caller has   #
+    #  to remember to do either.                                           #
+    # ------------------------------------------------------------------ #
+
+    def _port_list_parent(self, parent: str) -> PortList:
+        """Return *parent*'s PortList, raising if it isn't one."""
+        if parent not in self.ports:
+            raise ValueError(f"Port '{parent}' not found")
+        port_list = get_port_list(self.ports[parent])
+        if port_list is None:
+            raise ValueError(f"Port '{parent}' is not a PortList declaration")
+        return port_list
+
+    def reserved_names(self, extra: "set[str] | None" = None) -> set[str]:
+        """Names a dynamic port may not take.
+
+        Includes both port collections (a child must not shadow an output
+        handle either), the reserved port names, and every attribute of this
+        class — ``inputs.items`` resolves to the bound ``items()`` method, not
+        to a port, so a port called ``items`` is unreachable by attribute
+        access and must be rejected.
+        """
+        from .node import RESERVED_PORTS
+
+        names = set(self.ports) | set(RESERVED_PORTS) | {"label", "self"}
+        # dir(type(self)) catches methods; __dict__ catches the instance
+        # attributes set in __init__ ("ports", "node"), which dir() on the
+        # class alone would miss.
+        names |= set(dir(type(self))) | set(self.__dict__)
+        node = self.node
+        for attr in ("inputs", "outputs"):
+            other = getattr(node, attr, None)
+            if other is not None and other is not self:
+                names |= set(getattr(other, "ports", {}))
+        return names | (extra or set())
+
+    def _validate_new_port_name(self, name: str, parent: str) -> None:
+        if not isinstance(name, str) or not name.isidentifier():
+            raise ValueError(
+                f"'{name}' is not a valid port name — port names must be "
+                f"valid Python identifiers."
+            )
+        taken = self.reserved_names()
+        # The name being replaced is legitimately "taken" by itself.
+        if name in taken:
+            raise ValueError(
+                f"Cannot name a dynamic port of '{parent}' '{name}': the name "
+                f"is already used by another port or is reserved."
+            )
+
+    def set_port_list(self, parent: str, labels: "list[str]") -> None:
+        """Make *parent*'s children exactly *labels*, in that order.
+
+        Idempotent: existing children keep their values, missing ones are
+        created, extra ones are dropped.  Note this removes ports **without**
+        touching edges — callers holding a :class:`~graph.Graph` must use
+        ``Graph.remove_port_list_port`` so that edges are cleaned up too.
+        """
+        port_list = self._port_list_parent(parent)
+        labels = list(labels)
+        if len(set(labels)) != len(labels):
+            raise ValueError(f"Duplicate port names in {labels!r}")
+
+        for stale in [lbl for lbl in port_list.labels if lbl not in labels]:
+            self.ports.pop(stale, None)
+        port_list.labels = labels
+        for label in labels:
+            if label not in self.ports:
+                self._create_port_list_child(parent, port_list, label)
+            else:
+                self.ports[label]._portlist_parent = parent
+        self._reorder_port_list(parent)
+
+    def add_port_list_port(self, parent: str, label: str | None = None) -> str:
+        """Append one child to *parent*.  Returns the label actually used."""
+        port_list = self._port_list_parent(parent)
+        if label is None:
+            label = port_list.next_label(self.reserved_names(), parent)
+        self._validate_new_port_name(label, parent)
+        self._create_port_list_child(parent, port_list, label)
+        port_list.labels.append(label)
+        self._reorder_port_list(parent)
+        return label
+
+    def remove_port_list_port(self, parent: str, label: str) -> None:
+        """Drop child *label* from *parent* (does not touch edges)."""
+        port_list = self._port_list_parent(parent)
+        if label not in port_list.labels:
+            raise ValueError(f"'{label}' is not a dynamic port of '{parent}'")
+        port_list.labels.remove(label)
+        self.ports.pop(label, None)
+        self._reorder_port_list(parent)
+
+    def rename_port_list_port(self, parent: str, old: str, new: str) -> None:
+        """Rename child *old* to *new*, keeping its position and value."""
+        port_list = self._port_list_parent(parent)
+        if old not in port_list.labels:
+            raise ValueError(f"'{old}' is not a dynamic port of '{parent}'")
+        if new == old:
+            return
+        self._validate_new_port_name(new, parent)
+        port = self.ports.pop(old)
+        port.label = new
+        self.ports[new] = port
+        port_list.labels[port_list.labels.index(old)] = new
+        self._reorder_port_list(parent)
+
+    def _create_port_list_child(
+        self, parent: str, port_list: PortList, label: str
+    ) -> None:
+        """Add one child port matching *port_list*'s item type and requiredness.
+
+        ``required=True`` reproduces an undefaulted function parameter exactly
+        (``NotData`` / ``ready=False``), so the existing readiness checks and
+        the GUI's mandatory marker apply with no special-casing.
+        """
+        self.add(
+            label,
+            port_type=port_list.item_type,
+            default=None,
+            has_explicit_default=not port_list.required,
+        )
+        child = self.ports[label]
+        child._value = NotData if port_list.required else None
+        child.ready = not port_list.required
+        child._portlist_parent = parent
+
+    def _reorder_port_list(self, parent: str) -> None:
+        """Move *parent*'s children to sit directly after it, in label order.
+
+        Ports are stored in a plain dict, so a newly added port lands at the
+        very end — for ``f(c, inputs_list=PortList([...]), d="x")`` that would
+        put a new dynamic port after ``d``.  Rebuilding here keeps each group
+        contiguous and in ``labels`` order while preserving the relative order
+        of every other port, which is what the GUI's parallel arrays, code
+        generation, and positional port indexing all rely on.
+        """
+        port_list = get_port_list(self.ports[parent])
+        if port_list is None:
+            return
+        children = set(port_list.labels)
+        rebuilt: dict[str, Port] = {}
+        for name, port in self.ports.items():
+            if name in children:
+                continue
+            rebuilt[name] = port
+            if name == parent:
+                for label in port_list.labels:
+                    if label in self.ports:
+                        rebuilt[label] = self.ports[label]
+        self.__dict__["ports"] = rebuilt
 
     # ------------------------------------------------------------------ #
     #  Access                                                              #

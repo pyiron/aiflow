@@ -31,6 +31,8 @@ from fixtures.nodes import (
     Mean,
     AddGroup,
     MulAddGroup,
+    Combine,
+    JoinValues,
 )
 
 
@@ -694,6 +696,122 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
         try:
             compile(stub, "<stub>", "exec")
         except SyntaxError as e:
+            self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
+
+
+# =========================================================================== #
+#  PortList persistence through .py save/load                                  #
+# =========================================================================== #
+
+
+class TestPortListPersistence(unittest.TestCase):
+    """Variable-arity ports must survive Workflow.save → Workflow.load."""
+
+    def _exec(self, code: str) -> Workflow:
+        ns: dict = {}
+        exec(compile(code, "<generated>", "exec"), ns)
+        return ns["wf"]
+
+    def test_declared_labels_omitted_when_unchanged(self):
+        """The decorator recreates the declared labels, so don't restate them."""
+        wf = Workflow("pl_declared")
+        wf.j = JoinValues(items={"a": 1, "b": 2})
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_declared")
+
+        self.assertNotIn("items=['a', 'b']", code)
+        self.assertIn("a=1", code)
+        self.assertIn("b=2", code)
+
+    def test_added_label_emitted_inline(self):
+        wf = Workflow("pl_added")
+        wf.j = JoinValues(items=["a"])
+        wf.j.inputs.add_port_list_port("items")
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_added")
+
+        self.assertIn("items=['a', 'items_1']", code)
+
+    def test_declaration_is_never_emitted_as_an_edge(self):
+        wf = Workflow("pl_edge")
+        wf.up = JoinValues(items={"x": 1})
+        wf.down = JoinValues(items=["a"], a=wf.up)
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_edge")
+
+        self.assertIn("a=wf.up", code)
+        self.assertNotIn("items=wf.up", code)
+
+    def test_mixed_signature_roundtrips_through_exec(self):
+        wf = Workflow("pl_mixed")
+        wf.up = JoinValues(items={"x": 1})
+        wf.comb = Combine(c="head", inputs_list=["a", "b"], a=wf.up, b=5, d="tail")
+        wf.comb.inputs.add_port_list_port("inputs_list")
+        wf.comb.inputs["inputs_list_1"].value = 2.5
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_mixed")
+        wf2 = self._exec(code)
+
+        self.assertEqual(
+            list(wf2.comb.inputs.ports),
+            ["c", "inputs_list", "a", "b", "inputs_list_1", "d"],
+        )
+        wf2.run()
+        self.assertEqual(wf2.comb.outputs.result.value, [["x=1"], 5, 2.5])
+
+    def test_renamed_label_roundtrips(self):
+        wf = Workflow("pl_renamed")
+        wf.j = JoinValues(items=["a", "b"])
+        wf._graph.rename_port("j", "b", "beta")
+        wf.j.inputs["a"].value = 1
+        wf.j.inputs["beta"].value = 2
+
+        wf2 = self._exec(graph_to_workflow_code(wf._graph, workflow_name="pl_renamed"))
+
+        self.assertEqual(list(wf2.j.inputs.ports), ["items", "a", "beta"])
+        wf2.run()
+        self.assertEqual(wf2.j.outputs.result.value, ["a=1", "beta=2"])
+
+    def test_roundtrip_py_file(self):
+        import tempfile
+
+        wf = Workflow("pl_file")
+        wf.j = JoinValues(items={"first": 1, "second": 2})
+        wf.j.inputs.add_port_list_port("items")
+        wf.j.inputs["items_1"].value = 3
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+
+        node = wf2._graph.nodes["j"]
+        self.assertEqual(list(node.inputs.ports),
+                         ["items", "first", "second", "items_1"])
+        self.assertEqual(node.run(), ["first=1", "second=2", "items_1=3"])
+
+    def test_portlist_import_only_when_needed(self):
+        wf = Workflow("pl_no_import")
+        wf.j = JoinValues(items=["a", "b"])
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_no_import")
+
+        # Labels are emitted as plain lists, so no PortList reference and
+        # therefore no import.
+        self.assertNotIn("from core import PortList", code)
+
+    def test_stub_source_reconstructs_the_declaration(self):
+        from core.graph_to_workflow import _stub_source_from_node
+
+        node = JoinValues(items=["a", "b"])
+        stub = _stub_source_from_node(node)
+
+        self.assertIn("items=PortList(['a', 'b'])", stub)
+        # The children must not also appear as parameters — they would collide
+        # with the labels the declaration recreates.
+        self.assertNotIn("a=", stub)
+        try:
+            compile(stub, "<stub>", "exec")
+        except SyntaxError as e:  # pragma: no cover
             self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
 
 

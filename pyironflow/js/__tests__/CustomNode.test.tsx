@@ -1,14 +1,6 @@
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 
-// ✅ Mock widget to bypass createRender
-jest.mock("../widget", () => {
-  const React = require("react");
-  return {
-    UpdateDataContext: React.createContext(jest.fn()),
-  };
-});
-
 jest.mock("@xyflow/react", () => ({
   Handle: (props: any) => (
     <div data-testid={`handle-${props.position}-${props.index ?? ""}`} {...props} />
@@ -57,9 +49,10 @@ jest.mock("../Checkbox", () => ({
 
 // ✅ Import after mocks
 import NodeComponent, { unwrapOptionalType, convertInput } from "../CustomNode";
-import { UpdateDataContext } from "../widget";
+import { UpdateDataContext, SendCommandContext } from "../contexts";
 
 const mockContext = jest.fn();
+const mockSendCommand = jest.fn();
 
 function renderNode(extraData?: Partial<any>) {
   const data = {
@@ -78,7 +71,9 @@ function renderNode(extraData?: Partial<any>) {
   };
   return render(
     <UpdateDataContext.Provider value={mockContext}>
-      <NodeComponent data={data} />
+      <SendCommandContext.Provider value={mockSendCommand}>
+        <NodeComponent data={data} />
+      </SendCommandContext.Provider>
     </UpdateDataContext.Provider>
   );
 }
@@ -157,6 +152,128 @@ describe("CustomNode rendering & interactions", () => {
     fireEvent.click(buttons[0]);
     fireEvent.click(buttons[1]);
     fireEvent.click(buttons[2]);
+  });
+});
+
+describe("CustomNode variable-arity (PortList) ports", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // A node declaring one PortList "items" with children in1/in2 and a
+  // trailing static port "sep".
+  function renderPortListNode(extra?: Partial<any>) {
+    return renderNode({
+      target_labels: ["in1", "in2", "sep"],
+      target_types: ["string", "string", "string"],
+      target_values: ["a", "b", ","],
+      target_connected: [false, false, false],
+      target_portlist: ["items", "items", null],
+      portlist_names: ["items"],
+      ...extra,
+    });
+  }
+
+  it("shows the + button only when a PortList is declared", () => {
+    renderPortListNode();
+    expect(screen.getByTitle('Add an input port to "items"')).toBeTruthy();
+  });
+
+  it("hides the + button on a node with no PortList", () => {
+    renderNode();
+    expect(screen.queryByText("+ items")).toBeNull();
+  });
+
+  it("+ sends add_portlist_port with the parent name", () => {
+    renderPortListNode();
+    fireEvent.click(screen.getByTitle('Add an input port to "items"'));
+    expect(mockSendCommand).toHaveBeenCalledWith(
+      "add_portlist_port:items",
+      "Node1",
+    );
+  });
+
+  it("offers a dropdown when several PortLists are declared", () => {
+    renderPortListNode({
+      target_portlist: ["items", "others", null],
+      portlist_names: ["items", "others"],
+    });
+    fireEvent.click(screen.getByText("+ Port ▾"));
+    fireEvent.click(screen.getByText("+ others"));
+    expect(mockSendCommand).toHaveBeenCalledWith(
+      "add_portlist_port:others",
+      "Node1",
+    );
+  });
+
+  it("shows ✕ only on dynamic rows", () => {
+    renderPortListNode();
+    expect(screen.getByTitle('Remove port "in1"')).toBeTruthy();
+    expect(screen.getByTitle('Remove port "in2"')).toBeTruthy();
+    expect(screen.queryByTitle('Remove port "sep"')).toBeNull();
+  });
+
+  it("✕ sends remove_portlist_port with the child name", () => {
+    renderPortListNode();
+    fireEvent.click(screen.getByTitle('Remove port "in2"'));
+    expect(mockSendCommand).toHaveBeenCalledWith(
+      "remove_portlist_port:in2",
+      "Node1",
+    );
+  });
+
+  it("double-click on a dynamic label sends renamePort", () => {
+    renderPortListNode();
+    fireEvent.doubleClick(screen.getByText("in1"));
+    const input = screen.getByDisplayValue("in1");
+    fireEvent.change(input, { target: { value: "alpha" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+
+    expect(mockSendCommand).toHaveBeenCalledWith(
+      "renamePort",
+      JSON.stringify({ label: "Node1", oldPort: "in1", newPort: "alpha" }),
+    );
+  });
+
+  it("double-click on a static label does nothing", () => {
+    renderPortListNode();
+    fireEvent.doubleClick(screen.getByText("sep"));
+    expect(screen.queryByDisplayValue("sep")).toBeNull();
+    expect(mockSendCommand).not.toHaveBeenCalledWith(
+      "renamePort",
+      expect.anything(),
+    );
+  });
+
+  it("an unchanged rename does not send a command", () => {
+    renderPortListNode();
+    fireEvent.doubleClick(screen.getByText("in1"));
+    const input = screen.getByDisplayValue("in1");
+    fireEvent.blur(input);
+    expect(mockSendCommand).not.toHaveBeenCalledWith(
+      "renamePort",
+      expect.anything(),
+    );
+  });
+
+  it("Escape cancels a rename", () => {
+    renderPortListNode();
+    fireEvent.doubleClick(screen.getByText("in1"));
+    const input = screen.getByDisplayValue("in1");
+    fireEvent.change(input, { target: { value: "alpha" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(mockSendCommand).not.toHaveBeenCalledWith(
+      "renamePort",
+      expect.anything(),
+    );
+  });
+
+  it("renders one row per visible port — the declaration has no row", () => {
+    renderPortListNode();
+    expect(screen.getByText("in1")).toBeTruthy();
+    expect(screen.getByText("in2")).toBeTruthy();
+    expect(screen.getByText("sep")).toBeTruthy();
+    expect(screen.queryByText("items")).toBeNull();
   });
 });
 

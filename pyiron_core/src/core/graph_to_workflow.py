@@ -75,6 +75,7 @@ from typing import Dict, List, Literal, Optional, Set, Tuple
 
 from .graph import Graph, GroupNode, BoundaryPort
 from .node import Node, NotData
+from .ports import PortList, get_port_list
 from core import Workflow, Port
 
 # =========================================================================== #
@@ -148,16 +149,46 @@ _RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def _reserved_port_restore_lines(
+def _format_port_list(port_list: PortList) -> str:
+    """Source for a ``PortList(...)`` constructor call.
+
+    ``item_type`` is deliberately dropped: it may be any class, and emitting a
+    dotted path would need an extra import that the caller cannot know about.
+    Labels and requiredness are what the round-trip actually depends on.
+    """
+    parts = [repr(list(port_list.labels))]
+    if port_list.prefix is not None:
+        parts.append(f"prefix={port_list.prefix!r}")
+    if not port_list.required:
+        parts.append("required=False")
+    return f"PortList({', '.join(parts)})"
+
+
+def _port_list_labels_arg(port, port_list) -> Optional[str]:
+    """Literal for a PortList declaration, or ``None`` if it can be omitted.
+
+    Omitted when the node's labels still match the class declaration — the
+    decorator recreates those from the signature, so emitting them would be
+    noise.  ``port.default`` holds the shared declared instance and
+    ``port._value`` the per-node copy, which is what makes the comparison
+    meaningful.
+    """
+    declared = port.default
+    if isinstance(declared, PortList) and declared.labels == port_list.labels:
+        return None
+    return repr(list(port_list.labels))
+
+
+def _dynamic_port_restore_lines(
     node: Node,
     prefix: str,
     label: str,
 ) -> List[str]:
-    """Return ``inputs.add(...)`` source lines for every reserved port on *node*.
+    """Return restore lines for ports that the constructor cannot recreate.
 
-    These lines are emitted after the node constructor call so that
-    ports added dynamically at runtime (e.g. via the GUI "Ports ▾" toggle)
-    survive save/load round-trips.
+    Emitted *after* the node constructor call so ports added dynamically at
+    runtime survive a save/load round-trip: reserved ports toggled via the GUI
+    "Ports ▾" menu, and PortList children added via the "+" button.
     """
     from .node import RESERVED_PORTS
 
@@ -174,7 +205,51 @@ def _reserved_port_restore_lines(
             f'"{port_name}", port_type={type_str}, default={default_str}, '
             f'value={value_str}, has_explicit_default=True)'
         )
+
+    # PortList declarations: restore the labels, then any literal child values
+    # that no edge supplies.  set_port_list is idempotent, so re-emitting the
+    # declared labels unchanged is harmless.
+    for port_name, port in node.inputs.ports.items():
+        port_list = get_port_list(port)
+        if port_list is None:
+            continue
+        owner = getattr(node, "_exposed_input_map", {}).get(port_name)
+        if owner is not None:
+            # A group's surface declaration is a mirror of an inner node's, and
+            # only exists once the alias is bound — the inner node's own
+            # constructor line already carries the labels.  Bound through
+            # input_aliases because assigning to `.inputs.<name>` on a GroupNode
+            # sets a plain attribute rather than creating a boundary port.
+            result.append(
+                f"{prefix}.{label}.input_aliases.{port_name} = "
+                f"{prefix}.{owner[0]}.inputs[{owner[1]!r}]"
+            )
+        else:
+            result.append(
+                f'{prefix}.{label}.inputs.set_port_list('
+                f'"{port_name}", {list(port_list.labels)!r})'
+            )
+        for child_label in port_list.labels:
+            child = node.inputs.ports.get(child_label)
+            if child is None:
+                continue
+            value = child.value
+            if value is NotData or value is None:
+                continue
+            if isinstance(value, (Port, Node)):
+                continue
+            # Bracket form, not attribute form: PortCollection shadows names
+            # like "items", so inputs.items would resolve to the method.
+            result.append(
+                f'{prefix}.{label}.inputs["{child_label}"].value = '
+                f'{_format_literal(value)}'
+            )
     return result
+
+
+# Kept as an alias: the name predates PortList support and is referenced in
+# older generated scripts.
+_reserved_port_restore_lines = _dynamic_port_restore_lines
 
 
 # =========================================================================== #
@@ -276,6 +351,16 @@ def _stub_source_from_node(node: Node) -> str:
     params = []
     for pname, port in node.inputs.ports.items():
         if pname in _SKIP:
+            continue
+        port_list = get_port_list(port)
+        if port_list is not None:
+            # Reconstruct the declaration; _format_literal would emit a
+            # PortList repr that is not valid source.
+            params.append(f"{pname}={_format_port_list(port_list)}")
+            continue
+        if port._portlist_parent:
+            # Dynamic children are not parameters — the declaration recreates
+            # them.  Emitting them would collide with the labels.
             continue
         if port._has_explicit_default:
             params.append(f"{pname}={_format_literal(port.default)}")
@@ -509,6 +594,36 @@ def _node_args(
     arg_parts: List[str] = []
 
     for port_name, port in node.inputs.ports.items():
+        # A PortList declaration is checked before the edge branch because it
+        # can never be an edge target: it carries the child labels, not a
+        # value.  Its children are ordinary ports, so they fall through to the
+        # normal edge/literal logic below.
+        port_list = get_port_list(port)
+        if port_list is not None:
+            param_name = (
+                boundary_inputs.get(f"{node.label}/{port_name}")
+                if boundary_inputs
+                else None
+            )
+            if param_name is not None:
+                # Pass the group's declaration straight through so a caller's
+                # labels reach the inner node; a literal list here would pin the
+                # group to whatever it happened to hold when it was saved.
+                arg_parts.append(f"{port_name}={param_name}")
+                continue
+            labels_arg = _port_list_labels_arg(port, port_list)
+            if labels_arg is not None:
+                arg_parts.append(f"{port_name}={labels_arg}")
+            continue
+
+        if port._portlist_parent and boundary_inputs and boundary_inputs.get(
+            f"{node.label}/{port._portlist_parent}"
+        ):
+            # Inside a @group_node body the declaration arrives as a parameter,
+            # so this child does not exist yet when the constructor runs.  Its
+            # value comes from the group's own boundary port instead.
+            continue
+
         source_info = edge_lookup.get((node.label, port_name))
         if source_info:
             source_label, source_handle = source_info
@@ -656,14 +771,32 @@ def _group_node_decorator_fn_only(
     params: List[str] = []
     emitted_params: Set[str] = set()
 
+    uses_port_list = False
+
     def _add_param(gport: str, node_lbl: str, port_lbl: str) -> None:
+        nonlocal uses_port_list
         if gport in emitted_params:
             return
         emitted_params.add(gport)
         param = gport
         key = f"{node_lbl}/{port_lbl}"
-        boundary_inputs[key] = param
         gport_obj = group_node.inputs.ports.get(gport)
+        # A PortList boundary must keep its declaration: falling through to
+        # the "complex default" branch below would emit a bare required
+        # parameter and the group would lose its dynamic ports entirely.
+        gport_list = get_port_list(gport_obj) if gport_obj is not None else None
+        if gport_list is not None:
+            uses_port_list = True
+            boundary_inputs[key] = param
+            params.append(f"{param}={_format_port_list(gport_list)}")
+            return
+        if gport_obj is not None and gport_obj._portlist_parent:
+            # Children are reached through their parent declaration, and are
+            # deliberately left out of boundary_inputs: recording them would
+            # make the body emit `alpha=alpha` for a parameter that does not
+            # exist.  The caller passes their values as kwargs instead.
+            return
+        boundary_inputs[key] = param
         if gport_obj is not None and gport_obj._has_explicit_default:
             default = gport_obj.default
             if isinstance(default, (str, int, float, bool, type(None))):
@@ -814,6 +947,11 @@ def graph_to_workflow_code(
     if local_sources:
         lines.append("from core import as_function_node")
 
+    # Placeholder: `PortList` is needed only when the generated source actually
+    # names it (a @group_node signature default or a recovered stub), which is
+    # not knowable until the body below is built.  Resolved just before return.
+    port_list_import_at = len(lines)
+
     lines.append("")
 
     if local_sources:
@@ -886,6 +1024,9 @@ def graph_to_workflow_code(
             )
             lines.append("")
 
+    if any("PortList(" in line for line in lines):
+        lines.insert(port_list_import_at, "from core import PortList")
+
     return "\n".join(lines)
 
 
@@ -912,6 +1053,25 @@ def _group_node_instantiation_line(
         if gport in emitted:
             return
         emitted.add(gport)
+
+        # ── PortList declaration: emit the labels, never an edge ──────
+        gp = group_node.inputs.ports.get(gport)
+        gp_list = get_port_list(gp) if gp is not None else None
+        if gp_list is not None:
+            labels_arg = _port_list_labels_arg(gp, gp_list)
+            if labels_arg is not None:
+                call_args.append(f"{gport}={labels_arg}")
+            return
+        # An unconnected dynamic child carries no information the factory
+        # default does not already supply; a connected one must still emit.
+        if (
+            gp is not None
+            and gp._portlist_parent
+            and not (edge_lookup and edge_lookup.get((group_label, gport)))
+        ):
+            val = gp._value
+            if val is None or val is NotData or isinstance(val, (Port, Node)):
+                return
 
         # ── Connected port: emit wf reference ────────────────────────
         if edge_lookup is not None:

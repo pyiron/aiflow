@@ -3,7 +3,7 @@
 ## Imports
 
 ```python
-from core import Workflow, as_function_node, group_node
+from core import Workflow, as_function_node, group_node, PortList
 from core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
 from core.graph import Graph
 from core.edge import Edge
@@ -32,7 +32,7 @@ pyiron_nodes/
                        Range, Sin, Cos, Mean, Sum, Array, Reshape, SVD,
                        DotProduct, Transpose, BSpline, WeightedHistogram, …
   utilities.py         Range, Linspace, Index, Slice, Prepend, Append,
-                       List5, ReadDataFrame, GetItem
+                       ListOf, ReadDataFrame, GetItem
   dataframe.py         ReadDataFrame, GetColumnFromDataFrame,
                        GetRowsFromDataFrame, MergeDataFrames,
                        ApplyFunctionToSeries, DisplayDataFrame
@@ -56,7 +56,7 @@ pyiron_nodes/
     thermodynamics/…      CalphyCalculation, LandauPhase, …
   dpg2026/
     basic/math.py      Multiply, SliceArray, GetVector, Linspace, …
-    basic/list.py      List5
+    basic/list.py      ListOf
     basic/loop.py      IterToDataFrame
     basic/file.py      ReadCSV, ReadDataFrame
     basic/logic.py     Or, …
@@ -204,6 +204,70 @@ def SinCos(theta: float):
   Use a different name (e.g. `title`, `name`, `tag`) if your function needs
   a string label parameter.
 
+### Variable number of inputs — `PortList`
+
+When a node takes "N inputs of the same kind" — several structures to merge,
+an arbitrary number of values to collect — declare **one** parameter with a
+`PortList` default instead of a fixed row of optional parameters
+(`x1, x2=None, x3=None, …`).  A `PortList` parameter expands into a variable
+number of real input ports that the user can grow, rename and remove in the
+GUI with the **+** button on the node and the **✕** on each dynamic row.
+
+```python
+from core import as_function_node, PortList
+
+@as_function_node("result")
+def Combine(c: str, inputs_list: PortList = PortList(["a", "b"]), d: str = "test") -> list:
+    # inputs_list arrives as an ordered dict {port label -> port value}
+    result = list(inputs_list.values())
+    return result
+```
+
+The declaring parameter itself is **not** a port the user sees or connects to;
+the labels it carries are.  `Combine` above shows input ports `c, a, b, d` —
+the dynamic ports appear **in place of the declaration**, so clicking **+**
+gives `c, a, b, inputs_list_1, d` and `d` stays last.
+
+Inside the function body the parameter is an ordered `dict`, never a list and
+never `NotData`.  Iteration order follows the port order, and a declaration
+with no ports yields `{}`.
+
+**Constructing from code.** The declaration accepts three forms; all are
+applied before any child-port value, so keyword order does not matter:
+
+```python
+Combine(inputs_list=["a", "b", "c"])          # set the port labels
+Combine(inputs_list={"a": 1, "b": 2})         # set labels *and* values
+Combine(inputs_list=PortList(["a", "b"]))     # replace the whole declaration
+Combine(a=wf.load, b=2.5)                     # values for existing dynamic ports
+```
+
+Connect an edge to a **dynamic port**, never to the declaration:
+`Combine(a=wf.load)` is right, `Combine(inputs_list=wf.load)` raises.
+
+`PortList(labels, item_type=None, prefix=None, required=True)`:
+
+- `item_type` — optional type applied to every dynamic port.
+- `prefix` — base for auto-generated names; defaults to the parameter name,
+  which is why the **+** button produces `inputs_list_1`.
+- `required=True` (default) makes each dynamic port behave like an undefaulted
+  parameter: unwired it is `NotData`, and running raises.  `required=False`
+  passes `None` instead.
+
+**Rules.**
+- Dynamic port names share one namespace with the static ports, so a declared
+  or renamed label may not collide with another parameter, with
+  `RESERVED_PORTS`, with `label`/`self`, or with a `PortCollection` attribute
+  (`items`, `keys`, `values`, `add`, `node`, `ports`).  Collisions raise at
+  node construction.
+- Outputs are always fixed — `PortList` applies to inputs only.
+- Several `PortList` parameters in one signature are supported; each group of
+  ports stays contiguous.
+- Use `node.inputs["a"].value = 1`, not `node.inputs.a = 1`, for dynamic ports
+  whose names might shadow a `PortCollection` method.
+
+`PortList` also works as a `@group_node` factory parameter — see §3.
+
 ---
 
 ## 2. Workflow construction
@@ -341,6 +405,28 @@ def ComputeEnergies(df, mu):
     inner.formation = SomeNode(df=df)
     return inner.formation
 ```
+
+### Variable number of group inputs — `PortList`
+
+A factory parameter may be a `PortList` (see §1).  Pass it straight to the
+inner node that declares one; the group's surface ports mirror the inner
+node's dynamic ports, so **+**, rename and remove on the group act on both
+sides at once.
+
+```python
+@group_node("result")
+def CombineGroup(inputs_list: PortList = PortList(["a", "b"])):
+    wf = Workflow("CombineGroup")
+    wf.combine = Combine(inputs_list=inputs_list)
+    return wf.combine
+
+wf.g = CombineGroup(inputs_list=["x", "y"], x=1, y=2)   # labels, then values
+```
+
+The declaration is applied before the child values, so `x=1, y=2` in the same
+call reach the ports the `inputs_list=["x", "y"]` argument just created.
+Only the pass-through shape is supported: one `PortList` parameter forwarded
+to exactly one inner `PortList` port.
 
 ### Nesting
 Group nodes can be nested freely:

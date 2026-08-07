@@ -7,7 +7,16 @@
 Graph container and grouping logic for the graph system.
 """
 
-from .node import Node, GroupNode, Port, get_node_from_path, NotData, _is_plain_node_type
+from .node import (
+    Node,
+    GroupNode,
+    Port,
+    get_node_from_path,
+    NotData,
+    _is_plain_node_type,
+    _serialise_port,
+)
+from .ports import PortList, get_port_list, is_port_list_port
 from types import SimpleNamespace
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
@@ -15,12 +24,67 @@ from typing import Union, Any
 from dataclasses import dataclass, field
 import pandas as pd
 import json
+import warnings
 import numpy as np
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
 # Replaces the fragile "node__port" string-splitting convention.
 # ---------------------------------------------------------------------------
+
+
+def _restore_port_lists(node: "Node", nstate: dict) -> None:
+    """Re-apply a node's saved ``portlists`` state.
+
+    Must run *before* the ``"inputs"`` loop in ``Graph.__setstate__`` so the
+    dynamic children already exist — otherwise they fall through to the
+    untyped ``inputs.add(name, None, None, value)`` fallback and lose their
+    item type and requiredness.
+    """
+    for parent, pl_state in (nstate.get("portlists") or {}).items():
+        port_list = PortList.from_dict(pl_state)
+        if parent not in node.inputs.ports:
+            node.inputs.add(
+                parent,
+                port_type=PortList,
+                default=port_list.copy(),
+                has_explicit_default=True,
+            )
+        port = node.inputs.ports[parent]
+        owner = (
+            getattr(node, "_exposed_input_map", {}).get(parent)
+            if isinstance(node, GroupNode)
+            else None
+        )
+
+        if isinstance(port._value, PortList):
+            # Drop the children the freshly constructed node declared before
+            # installing the saved labels.  set_port_list diffs against the
+            # *current* declaration, so assigning port_list first would leave
+            # every superseded child behind.  Guarded on _value because the
+            # fallback declaration in `default` is shared by the whole class.
+            stale = list(port._value.labels)
+            node.inputs.set_port_list(parent, [])
+            if owner is not None:
+                for label in stale:
+                    node._drop_boundary_port(label)
+
+        port.type = PortList
+        port._value = port_list
+        port.ready = True
+        port._has_explicit_default = True
+
+        inner = node.subgraph.nodes.get(owner[0]) if owner is not None else None
+        if inner is None:
+            node.inputs.set_port_list(parent, list(port_list.labels))
+            continue
+
+        # A group's surface list is a mirror, so the ports have to be created
+        # on the inner node — which the factory rebuilt with its own declared
+        # labels — and only then reflected outwards, where each picks up a
+        # BoundaryPort.
+        inner.inputs.set_port_list(owner[1], list(port_list.labels))
+        node._sync_port_list_boundary(parent)
 
 
 @dataclass
@@ -378,6 +442,21 @@ class Graph:
                         f"Target handle '{edge.targetHandle}' not in "
                         f"inputs of '{edge.target}'"
                     )
+
+        # A PortList declaration is a hidden bookkeeping port — it carries the
+        # child labels, not a value — so it can never be an edge target.
+        # Checked outside the block above because it must hold for the first
+        # edge in a graph too.
+        if edge.target in self.nodes:
+            tgt_node = self.nodes[edge.target]
+            tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
+            if tgt_port is not None and is_port_list_port(tgt_port):
+                port_list = get_port_list(tgt_port)
+                raise ValueError(
+                    f"Cannot connect to '{edge.target}.{edge.targetHandle}': it "
+                    f"is a PortList declaration.  Connect one of its dynamic "
+                    f"ports instead ({port_list.labels})."
+                )
 
         # Duplicate-edge detection.
         for existing in self.edges:
@@ -835,6 +914,11 @@ class Graph:
                 continue
             child_port = child_node.inputs.ports.get(child_port_name)
             if child_port is None:
+                continue
+            if is_port_list_port(group_port):
+                # A declaration carries labels, not a value.  Forwarding it
+                # would make both sides share one labels list, so the next
+                # add/remove on either side would silently corrupt the other.
                 continue
             # Only forward when the group port holds a usable value.
             if group_port.ready or group_port._has_explicit_default:
@@ -1391,6 +1475,170 @@ class Graph:
             del node.inputs.ports[port_name]
         else:
             del node.outputs.ports[port_name]
+
+    # ------------------------------------------------------------------
+    #  Dynamic (PortList) ports
+    # ------------------------------------------------------------------
+
+    def add_port_list_port(
+        self, node_name: str, parent: str, label: str | None = None
+    ) -> str:
+        """Append a dynamic port to *parent* on *node_name*; return its label."""
+        if node_name not in self.nodes:
+            raise ValueError(f"Node '{node_name}' not found")
+        node = self.nodes[node_name]
+        owner = self._port_list_owner(node, parent)
+        if owner is not None:
+            # A group's surface PortList is a mirror of an inner node's, so the
+            # port has to be created inside and reflected outwards; adding it
+            # to the surface alone would give it no BoundaryPort and no effect
+            # on execution.
+            inner_node, inner_parent = owner
+            if label is None:
+                # Named after the surface declaration the user clicked, not the
+                # inner port it happens to be wired to, and checked against both
+                # collections so the mirrored name is free on either side.
+                surface_list = get_port_list(node.inputs.ports[parent])
+                label = surface_list.next_label(
+                    node.inputs.reserved_names()
+                    | inner_node.inputs.reserved_names(),
+                    parent,
+                )
+            added = inner_node.inputs.add_port_list_port(inner_parent, label)
+            node._sync_port_list_boundary(parent)
+            return added
+        return node.inputs.add_port_list_port(parent, label)
+
+    @staticmethod
+    def _port_list_owner(node, parent: str):
+        """The ``(node, port_name)`` a group's PortList surface port mirrors.
+
+        ``None`` when *node* owns *parent* itself, which is the ordinary case.
+        """
+        if not isinstance(node, GroupNode):
+            return None
+        owner = getattr(node, "_exposed_input_map", {}).get(parent)
+        if owner is None:
+            return None
+        inner_node = node.subgraph.nodes.get(owner[0])
+        if inner_node is None or owner[1] not in inner_node.inputs.ports:
+            return None
+        return inner_node, owner[1]
+
+    def remove_port_list_port(self, node_name: str, label: str) -> None:
+        """Remove dynamic port *label*, its edges, and its PortList entry.
+
+        Goes through :meth:`delete_port` so that edges are cleaned up; doing
+        the two halves separately is how the port dict and the PortList label
+        list drift apart.
+        """
+        if node_name not in self.nodes:
+            raise ValueError(f"Node '{node_name}' not found")
+        node = self.nodes[node_name]
+        port = node.inputs.ports.get(label)
+        if port is None:
+            raise ValueError(f"Input port '{label}' not found on node '{node_name}'")
+        parent = getattr(port, "_portlist_parent", None)
+        if parent is None:
+            raise ValueError(
+                f"Input port '{node_name}.{label}' is not a dynamic PortList port"
+            )
+        owner = self._port_list_owner(node, parent)
+        # Read before delete_port: the surface port and its boundary record are
+        # what map the outer label back to the inner one.
+        inner_label = getattr(node, "_exposed_input_map", {}).get(
+            label, (None, label)
+        )[1]
+        self.delete_port(node_name, label, is_input=True)
+        # delete_port already removed the Port; drop the label and re-order.
+        port_list = get_port_list(node.inputs.ports[parent])
+        if port_list is not None and label in port_list.labels:
+            port_list.labels.remove(label)
+        node.inputs._reorder_port_list(parent)
+        if owner is not None:
+            # Mirror onto the inner node, otherwise the group keeps forwarding
+            # an input the surface no longer shows.
+            inner_node, inner_parent = owner
+            node._drop_boundary_port(label)
+            inner_node.inputs.remove_port_list_port(inner_parent, inner_label)
+            for edge in list(node.subgraph.edges):
+                if (
+                    edge.target == inner_node.label
+                    and edge.targetHandle == inner_label
+                ):
+                    node.subgraph.edges.remove(edge)
+            node._sync_port_list_boundary(parent)
+
+    def rename_port(
+        self, node_name: str, old: str, new: str, is_input: bool = True
+    ) -> None:
+        """Rename an input port, rewriting every edge that references it.
+
+        A missed edge rewrite leaves a dangling handle, which makes the GUI's
+        consistency check fail and stops the canvas updating — so edges in this
+        graph *and* in any subgraph are rewritten here.
+        """
+        if not is_input:
+            raise NotImplementedError("Only input ports can be renamed")
+        if node_name not in self.nodes:
+            raise ValueError(f"Node '{node_name}' not found")
+        node = self.nodes[node_name]
+        if old not in node.inputs.ports:
+            raise ValueError(f"Input port '{old}' not found on node '{node_name}'")
+        if new == old:
+            return
+
+        port = node.inputs.ports[old]
+        parent = getattr(port, "_portlist_parent", None)
+        owner = self._port_list_owner(node, parent) if parent else None
+        if owner is not None:
+            # Rename inside first: the surface port is rebuilt from the inner
+            # labels, so renaming only the surface would be undone on the next
+            # resync.
+            inner_node, inner_parent = owner
+            inner_old = node._exposed_input_map.get(old, (None, old))[1]
+            inner_node.inputs.rename_port_list_port(inner_parent, inner_old, new)
+            for edge in node.subgraph.edges:
+                if edge.target == inner_node.label and edge.targetHandle == inner_old:
+                    edge.targetHandle = new
+            # The surface port is rebuilt from the inner one, which never saw
+            # the value: a group's inputs are only forwarded inwards at run
+            # time, so without carrying it across a rename would blank it.
+            held_value = port._value
+            held_ready = port.ready
+            node._drop_boundary_port(old)
+            node._sync_port_list_boundary(parent)
+            renamed = node.inputs.ports.get(new)
+            if renamed is not None and held_ready and not renamed.ready:
+                renamed._value = held_value
+                renamed.ready = True
+        elif parent is not None:
+            node.inputs.rename_port_list_port(parent, old, new)
+        else:
+            node.inputs._validate_new_port_name(new, node_name)
+            renamed = node.inputs.ports.pop(old)
+            renamed.label = new
+            node.inputs.ports[new] = renamed
+
+        for edge in self.edges:
+            if edge.target == node_name and edge.targetHandle == old:
+                edge.targetHandle = new
+
+        # A group's surface port and its owning subgraph both record handles.
+        for top_node in self.nodes.values():
+            if not isinstance(top_node, GroupNode):
+                continue
+            for edge in top_node.subgraph.edges:
+                if edge.target == node_name and edge.targetHandle == old:
+                    edge.targetHandle = new
+            for gport, (child_lbl, child_port) in list(
+                getattr(top_node, "_exposed_input_map", {}).items()
+            ):
+                if child_lbl == node_name and child_port == old:
+                    top_node._exposed_input_map[gport] = (child_lbl, new)
+            for bp in getattr(top_node, "_input_boundaries", {}).values():
+                if bp.internal_node_label == node_name and bp.internal_port_name == old:
+                    bp.internal_port_name = new
 
     # Convenience aliases
     def remove_node(self, node_label: str):
@@ -2474,6 +2722,18 @@ class Graph:
                 if hasattr(node, "state"):
                     node_state["state"] = node.state
 
+                # PortList declarations are non-primitive, so the "inputs"
+                # comprehension above skips them.  Record them separately, with
+                # item_type and requiredness, so restore can recreate the child
+                # ports properly typed instead of via the untyped fallback.
+                port_lists = {
+                    name: pl.to_dict()
+                    for name, port in node.inputs.ports.items()
+                    if (pl := get_port_list(port)) is not None
+                }
+                if port_lists:
+                    node_state["portlists"] = port_lists
+
                 if isinstance(node, GroupNode):
                     # Save boundary metadata
                     node_state["input_boundaries"] = {
@@ -2501,31 +2761,6 @@ class Graph:
                     # (type hints, defaults, values) so they can be restored.
                     # Without this, loading produces a GroupNode with empty
                     # PortCollections and the type hints are lost.
-                    def _serialise_port(port) -> dict:
-                        """Convert a Port to a JSON-safe dict."""
-                        type_hint = port.type
-                        if type_hint is not None and not isinstance(type_hint, str):
-                            try:
-                                type_hint = (
-                                    f"{type_hint.__module__}."
-                                    f"{type_hint.__qualname__}"
-                                )
-                            except AttributeError:
-                                type_hint = str(type_hint)
-                        value = port._value
-                        if not isinstance(value, (str, int, float, bool, type(None))):
-                            value = None
-                        default = port.default
-                        if not isinstance(default, (str, int, float, bool, type(None))):
-                            default = None
-                        return {
-                            "type": type_hint,
-                            "value": value,
-                            "default": default,
-                            "has_explicit_default": port._has_explicit_default,
-                            "ready": port.ready,
-                        }
-
                     node_state["group_input_ports"] = {
                         name: _serialise_port(port)
                         for name, port in node.inputs.ports.items()
@@ -2618,6 +2853,7 @@ class Graph:
             # ── Plain Node ─────────────────────────────────────────────────
             elif node_type.endswith(".Node"):
                 node = Node(label)
+                _restore_port_lists(node, nstate)
                 for inp_name, inp_data in nstate.get("inputs", {}).items():
                     if inp_name in node.inputs:
                         node.inputs[inp_name].value = inp_data["value"]
@@ -2646,6 +2882,7 @@ class Graph:
                 # Restore the saved label (get_node_from_path uses class name)
                 node.label = nstate["label"]
 
+                _restore_port_lists(node, nstate)
                 for inp_name, inp_data in nstate.get("inputs", {}).items():
                     if inp_name in node.inputs:
                         node.inputs[inp_name].value = inp_data["value"]
@@ -2736,7 +2973,24 @@ class Graph:
 
             tgt_node = temp_nodes.get(tgt_label)
             if tgt_node is not None:
-                if tgt_handle not in tgt_node.inputs.ports:
+                tgt_port = tgt_node.inputs.ports.get(tgt_handle)
+                if tgt_port is not None and is_port_list_port(tgt_port):
+                    # Legacy or hand-edited state: a PortList declaration is a
+                    # hidden bookkeeping port and can never be an edge target.
+                    # Redirect to a fresh child so the edge stays meaningful
+                    # instead of failing validate_gui_consistency later, which
+                    # would make update_gui silently refuse to push.
+                    new_handle = tgt_node.inputs.add_port_list_port(tgt_handle)
+                    warnings.warn(
+                        f"Edge {src_label}.{src_handle} -> "
+                        f"{tgt_label}.{tgt_handle} targets a PortList "
+                        f"declaration; redirected to new dynamic port "
+                        f"'{new_handle}'.",
+                        stacklevel=2,
+                    )
+                    # Pass 5 re-reads these dicts, so patch in place.
+                    edge_dict["targetHandle"] = new_handle
+                elif tgt_port is None:
                     tgt_node.inputs.add(tgt_handle)
 
         # ----------------------------------------------------------

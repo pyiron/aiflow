@@ -154,6 +154,24 @@ API_KEY = keyring.get_password("openai", "api_key")
 # ------------------------------------------------------------------
 # Helper to turn a Python type into a JSON‑friendly string
 # ------------------------------------------------------------------
+def _as_port_list(default: Any, annotation: Any) -> Any:
+    """The ``PortList`` a parameter declares, or ``None`` for a normal input.
+
+    Imported lazily so the catalog can still be built in an environment where
+    ``core`` is not importable.
+    """
+    try:
+        from core import PortList  # type: ignore
+    except Exception:
+        return None
+
+    if isinstance(default, PortList):
+        return default
+    if annotation is PortList:
+        return PortList()
+    return None
+
+
 def _type_to_str(tp: Any) -> str:
     """Return a readable representation for a type hint."""
     if hasattr(tp, "__origin__"):
@@ -272,6 +290,24 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
         default = (
             param.default if param.default is not inspect.Parameter.empty else None
         )
+
+        # A PortList parameter is a declaration of a variable number of ports,
+        # not an input of its own: it never receives a value, so the catalog
+        # reports its labels and a call passes them as a plain list.
+        port_list = _as_port_list(default, ann)
+        if port_list is not None:
+            raw_inputs.append(
+                {
+                    "name": name,
+                    "type": "PortList",
+                    "default": list(port_list.labels),
+                    "optional": True,
+                    "choices": None,
+                    "portlist": True,
+                }
+            )
+            continue
+
         # Detect Optional[Literal[...]] → expose the literal choices
         choices: Optional[List[Any]] = None
         if getattr(ann, "__origin__", None) is Union:
@@ -301,6 +337,7 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
                 "default": _json_compatible_default(inp["default"]),
                 "optional": inp["optional"],
                 "choices": inp["choices"],
+                "portlist": inp.get("portlist", False),
             }
         )
 
