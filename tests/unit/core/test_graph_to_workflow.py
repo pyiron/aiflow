@@ -22,7 +22,7 @@ from __future__ import annotations
 import textwrap
 import unittest
 
-from core import Workflow
+from core import PortList, Workflow
 from core.graph_to_workflow import graph_to_workflow_code
 
 from fixtures.nodes import (
@@ -33,6 +33,8 @@ from fixtures.nodes import (
     MulAddGroup,
     Combine,
     JoinValues,
+    SumInts,
+    SumIntsGroup,
 )
 
 
@@ -813,6 +815,71 @@ class TestPortListPersistence(unittest.TestCase):
             compile(stub, "<stub>", "exec")
         except SyntaxError as e:  # pragma: no cover
             self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
+
+
+class TestPortListItemTypeCodegen(unittest.TestCase):
+    """``item_type`` decides whether a port has an editor, so it must round-trip.
+
+    Item types are emitted inline for builtins and as a resolvable string for
+    everything else, which keeps the generated file free of extra imports.
+    """
+
+    def _format(self, item_type):
+        from core.graph_to_workflow import _format_port_list
+
+        return _format_port_list(PortList(["a"], item_type=item_type))
+
+    def test_builtin_item_types_are_emitted_inline(self):
+        self.assertEqual(self._format(str), "PortList(['a'], item_type=str)")
+        self.assertEqual(self._format(int), "PortList(['a'], item_type=int)")
+
+    def test_other_item_types_are_emitted_as_a_string_spec(self):
+        from typing import Literal
+
+        self.assertEqual(
+            self._format(Literal["x", "y"]),
+            "PortList(['a'], item_type=\"Literal['x', 'y']\")",
+        )
+
+    def test_an_untyped_declaration_emits_no_item_type(self):
+        self.assertEqual(self._format(None), "PortList(['a'])")
+
+    def test_the_emitted_source_reconstructs_the_type(self):
+        from typing import Literal
+
+        for item_type in (str, int, float, bool, Literal["x", "y"]):
+            with self.subTest(item_type=item_type):
+                ns = {"PortList": PortList, "str": str, "int": int,
+                      "float": float, "bool": bool}
+                rebuilt = eval(self._format(item_type), ns)
+                self.assertEqual(rebuilt.item_type, item_type)
+
+    def test_stub_source_keeps_the_item_type(self):
+        from core.graph_to_workflow import _stub_source_from_node
+
+        stub = _stub_source_from_node(SumInts(a=1, b=2))
+
+        self.assertIn("values=PortList(['a', 'b'], item_type=int)", stub)
+
+    def test_group_decorator_style_keeps_the_item_type(self):
+        from pyironflow.gui_utilities import gui_data
+
+        wf = Workflow("pl_typed_group")
+        wf.g = SumIntsGroup(a=1, b=2)
+        wf._graph.add_port_list_port("g", "values")
+        wf.g.inputs["values_1"].value = 3
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="pl_typed_group", group_style="decorator"
+        )
+        self.assertIn("item_type=int", code)
+
+        ns: dict = {}
+        exec(compile(code, "<generated>", "exec"), ns)
+        rebuilt = ns["wf"]
+
+        self.assertEqual(gui_data(rebuilt.g).target_types, ["int", "int", "int"])
+        self.assertEqual(rebuilt.run(), 6)
 
 
 if __name__ == "__main__":

@@ -32,7 +32,8 @@ pyiron_nodes/
                        Range, Sin, Cos, Mean, Sum, Array, Reshape, SVD,
                        DotProduct, Transpose, BSpline, WeightedHistogram, …
   utilities.py         Range, Linspace, Index, Slice, Prepend, Append,
-                       ListOf, ReadDataFrame, GetItem
+                       ListOf, ListOfStrings, ListOfIntegers, ListOfFloats,
+                       ListOfBooleans, ReadDataFrame, GetItem
   dataframe.py         ReadDataFrame, GetColumnFromDataFrame,
                        GetRowsFromDataFrame, MergeDataFrames,
                        ApplyFunctionToSeries, DisplayDataFrame
@@ -56,7 +57,8 @@ pyiron_nodes/
     thermodynamics/…      CalphyCalculation, LandauPhase, …
   dpg2026/
     basic/math.py      Multiply, SliceArray, GetVector, Linspace, …
-    basic/list.py      ListOf
+    basic/list.py      ListOf, ListOfStrings, ListOfIntegers, ListOfFloats,
+                       ListOfBooleans
     basic/loop.py      IterToDataFrame
     basic/file.py      ReadCSV, ReadDataFrame
     basic/logic.py     Or, …
@@ -217,7 +219,7 @@ GUI with the **+** button on the node and the **✕** on each dynamic row.
 from core import as_function_node, PortList
 
 @as_function_node("result")
-def Combine(c: str, inputs_list: PortList = PortList(["a", "b"]), d: str = "test") -> list:
+def Combine(c: str, inputs_list: PortList = PortList[str](["a", "b"]), d: str = "test") -> list:
     # inputs_list arrives as an ordered dict {port label -> port value}
     result = list(inputs_list.values())
     return result
@@ -245,9 +247,25 @@ Combine(a=wf.load, b=2.5)                     # values for existing dynamic port
 Connect an edge to a **dynamic port**, never to the declaration:
 `Combine(a=wf.load)` is right, `Combine(inputs_list=wf.load)` raises.
 
+**Always give the ports a type.**  `item_type` decides whether the GUI draws an
+input box at all: an untyped `PortList` gives connection-only sockets, so the
+user can wire an edge to a port but cannot type a value into it.  `str` gives a
+text field, `int`/`float` a number field, `bool` a checkbox and
+`Literal["a", "b"]` a dropdown — including on ports added later with **+**.
+Leave `item_type` unset only when the ports really do carry arbitrary objects.
+
+Three equivalent spellings; prefer the shorthand:
+
+```python
+items: PortList = PortList[str](["a", "b"])           # shorthand (preferred)
+items: PortList = PortList(["a", "b"], item_type=str) # explicit keyword
+items: PortList[str] = PortList(["a", "b"])           # type on the annotation
+items: PortList[str]                                  # typed, no ports yet
+```
+
 `PortList(labels, item_type=None, prefix=None, required=True)`:
 
-- `item_type` — optional type applied to every dynamic port.
+- `item_type` — type applied to every dynamic port, as above.
 - `prefix` — base for auto-generated names; defaults to the parameter name,
   which is why the **+** button produces `inputs_list_1`.
 - `required=True` (default) makes each dynamic port behave like an undefaulted
@@ -415,7 +433,7 @@ sides at once.
 
 ```python
 @group_node("result")
-def CombineGroup(inputs_list: PortList = PortList(["a", "b"])):
+def CombineGroup(inputs_list: PortList = PortList[str](["a", "b"])):
     wf = Workflow("CombineGroup")
     wf.combine = Combine(inputs_list=inputs_list)
     return wf.combine
@@ -425,8 +443,10 @@ wf.g = CombineGroup(inputs_list=["x", "y"], x=1, y=2)   # labels, then values
 
 The declaration is applied before the child values, so `x=1, y=2` in the same
 call reach the ports the `inputs_list=["x", "y"]` argument just created.
-Only the pass-through shape is supported: one `PortList` parameter forwarded
-to exactly one inner `PortList` port.
+Give the surface declaration the same `item_type` as the inner one, or the
+group's ports lose their input boxes.  Only the pass-through shape is
+supported: one `PortList` parameter forwarded to exactly one inner `PortList`
+port.
 
 ### Nesting
 Group nodes can be nested freely:

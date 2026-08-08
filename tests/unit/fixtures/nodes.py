@@ -106,3 +106,33 @@ def CombineGroup(inputs_list: PortList = PortList(["a", "b"])):
     wf = Workflow("CombineGroup")
     wf.combine = JoinValues(items=inputs_list)
     return wf.combine
+
+
+# ── Typed PortList nodes (item_type drives the GUI's input widgets) ───────────
+
+
+@as_function_node("result")
+def SumInts(values: PortList = PortList[int](["a", "b"])) -> int:
+    result = sum(values.values())
+    return result
+
+
+@as_function_node("result")
+def JoinTexts(parts: PortList = PortList(["a", "b"], item_type=str)) -> str:
+    result = "-".join(parts.values())
+    return result
+
+
+@as_function_node("result")
+def OptionalFloats(
+    nums: PortList = PortList[float](["a", "b"], required=False)
+) -> list:
+    result = [v for v in nums.values() if v is not None]
+    return result
+
+
+@group_node("result")
+def SumIntsGroup(values: PortList = PortList[int](["a", "b"])):
+    wf = Workflow("SumIntsGroup")
+    wf.total = SumInts(values=values)
+    return wf.total

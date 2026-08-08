@@ -32,6 +32,7 @@ from .ports import (
     Port,
     PortCollection,
     PortList,
+    declared_port_list,
     get_port_list,
     is_port_list_port,
 )
@@ -1732,7 +1733,7 @@ class FunctionNode(Node):
 
             # A PortList parameter becomes a hidden parent port; its labels
             # become the visible input ports.
-            declared = _declared_port_list(param)
+            declared = declared_port_list(param)
             if declared is not None:
                 self._setup_port_list(name, declared, param_names)
                 continue
@@ -1922,28 +1923,6 @@ class FunctionNode(Node):
 # ---------------------------------------------------------------------------
 # Type helpers
 # ---------------------------------------------------------------------------
-
-
-def _declared_port_list(param: inspect.Parameter) -> PortList | None:
-    """Return the :class:`PortList` *param* declares, or ``None``.
-
-    Recognised forms, in precedence order::
-
-        x: PortList = PortList(["a", "b"])   # documented form
-        x=PortList(["a", "b"])               # no annotation
-        x: PortList                          # bare annotation -> no children
-
-    An instance-as-annotation (``x: PortList(["a"])``) is accepted
-    defensively but is not a supported form: it makes ``typing.get_type_hints``
-    raise, which breaks the node catalogue's separate reflection path.
-    """
-    if isinstance(param.default, PortList):
-        return param.default
-    if isinstance(param.annotation, PortList):
-        return param.annotation
-    if param.annotation is PortList:
-        return PortList()
-    return None
 
 
 def _apply_port_list_kwargs(node: "Node", kwargs: dict) -> None:

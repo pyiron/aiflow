@@ -23,7 +23,7 @@ from functools import wraps
 from typing import Any, Optional
 
 from .node import Node, GroupNode, Port
-from .ports import NotData, PortList, get_port_list
+from .ports import NotData, PortList, declared_port_list, get_port_list
 
 __all__ = [
     "GroupPortRegistry",
@@ -251,10 +251,9 @@ class WorkflowGroupFactory:
         # back from the usual scalar/connection split and applied afterwards.
         self._portlist_aliases: dict[str, PortList] = {}
         for pname, param in inspect.signature(fn).parameters.items():
-            if isinstance(param.default, PortList):
-                self._portlist_aliases[pname] = param.default
-            elif param.annotation is PortList:
-                self._portlist_aliases[pname] = PortList()
+            declared = declared_port_list(param)
+            if declared is not None:
+                self._portlist_aliases[pname] = declared
         wraps(fn)(self)
 
     # ================================================================== #

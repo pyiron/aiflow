@@ -157,19 +157,22 @@ API_KEY = keyring.get_password("openai", "api_key")
 def _as_port_list(default: Any, annotation: Any) -> Any:
     """The ``PortList`` a parameter declares, or ``None`` for a normal input.
 
-    Imported lazily so the catalog can still be built in an environment where
-    ``core`` is not importable.
+    Recognises the ``PortList[str]`` shorthand on either the default or the
+    annotation.  Imported lazily so the catalog can still be built in an
+    environment where ``core`` is not importable.
     """
     try:
-        from core import PortList  # type: ignore
+        from core.ports import as_port_list  # type: ignore
     except Exception:
         return None
 
-    if isinstance(default, PortList):
-        return default
-    if annotation is PortList:
-        return PortList()
-    return None
+    declared = as_port_list(default)
+    from_annotation = as_port_list(annotation)
+    if declared is None:
+        return from_annotation
+    if declared.item_type is None and from_annotation is not None:
+        declared.item_type = from_annotation.item_type
+    return declared
 
 
 def _type_to_str(tp: Any) -> str:
@@ -294,12 +297,18 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
         # A PortList parameter is a declaration of a variable number of ports,
         # not an input of its own: it never receives a value, so the catalog
         # reports its labels and a call passes them as a plain list.
+        # ``item_type`` is what every dynamic port is typed as, and therefore
+        # what a caller must supply for each label.
         port_list = _as_port_list(default, ann)
         if port_list is not None:
+            item_type = port_list.item_type
             raw_inputs.append(
                 {
                     "name": name,
                     "type": "PortList",
+                    "item_type": (
+                        _type_to_str(item_type) if item_type is not None else None
+                    ),
                     "default": list(port_list.labels),
                     "optional": True,
                     "choices": None,
@@ -338,6 +347,7 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
                 "optional": inp["optional"],
                 "choices": inp["choices"],
                 "portlist": inp.get("portlist", False),
+                "item_type": inp.get("item_type"),
             }
         )
 

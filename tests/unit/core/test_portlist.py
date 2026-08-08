@@ -21,15 +21,29 @@ from __future__ import annotations
 
 import json
 import pickle
+from typing import Literal, get_type_hints
 
 import pytest
 
 from core import PortList, Workflow
 from core.graph import Graph
 from core.node import Node, as_function_node
-from core.ports import PortCollection, NotData, get_port_list, is_port_list_port
+from core.ports import (
+    PortCollection,
+    NotData,
+    _item_type_to_str,
+    get_port_list,
+    is_port_list_port,
+)
 
-from fixtures.nodes import Combine, JoinValues, TwoPortLists
+from fixtures.nodes import (
+    Combine,
+    JoinTexts,
+    JoinValues,
+    OptionalFloats,
+    SumInts,
+    TwoPortLists,
+)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -109,6 +123,170 @@ class TestPortListObject:
         # Mutable labels list — hashing would be a footgun.
         with pytest.raises(TypeError):
             hash(PortList(["a"]))
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Item types
+# ═══════════════════════════════════════════════════════════════════════
+#
+#  ``item_type`` is what makes a dynamic port editable in the GUI: an untyped
+#  port renders as "NonPrimitive", i.e. connection-only.  This module uses
+#  postponed annotations (see the ``__future__`` import above), so the nodes
+#  defined here also cover the string-annotation path for free.
+
+
+@as_function_node("result")
+def SubscriptDefault(values: PortList = PortList[int](["a", "b"])) -> list:
+    result = list(values.values())
+    return result
+
+
+@as_function_node("result")
+def SubscriptAnnotation(values: PortList[int] = PortList(["a", "b"])) -> list:
+    result = list(values.values())
+    return result
+
+
+@as_function_node("result")
+def AnnotationOnly(values: PortList[int]) -> list:
+    result = list(values.values())
+    return result
+
+
+class TestItemTypeString:
+    """``_item_type_to_str`` / ``_coerce_item_type`` are exact inverses."""
+
+    @pytest.mark.parametrize(
+        "item_type, expected",
+        [
+            (str, "str"),
+            (int, "int"),
+            (float, "float"),
+            (bool, "bool"),
+            (Literal["a", "b"], "Literal['a', 'b']"),
+            (list[int], "list[int]"),
+            (None, None),
+        ],
+    )
+    def test_to_str(self, item_type, expected):
+        assert _item_type_to_str(item_type) == expected
+
+    def test_a_non_builtin_class_becomes_a_dotted_path(self):
+        assert _item_type_to_str(Graph) == "core.graph.Graph"
+
+    @pytest.mark.parametrize(
+        "spec, expected",
+        [
+            ("int", int),
+            ("Literal['a', 'b']", Literal["a", "b"]),
+            ("core.graph.Graph", Graph),
+        ],
+    )
+    def test_a_string_spec_is_resolved_on_construction(self, spec, expected):
+        assert PortList(item_type=spec).item_type == expected
+
+    def test_an_unresolvable_spec_is_kept_as_a_string(self):
+        # Better a port that degrades to untyped than a workflow that will
+        # not load at all in an environment missing the package.
+        assert PortList(item_type="no.such.module.Thing").item_type == (
+            "no.such.module.Thing"
+        )
+
+    def test_dict_roundtrip_with_a_typing_construct(self):
+        pl = PortList(["a"], item_type=Literal["x", "y"])
+        assert PortList.from_dict(pl.to_dict()) == pl
+
+
+class TestSubscriptShorthand:
+    def test_subscript_builds_a_typed_port_list(self):
+        pl = PortList[str](["a", "b"])
+
+        assert isinstance(pl, PortList)
+        assert pl.item_type is str
+        assert pl.labels == ["a", "b"]
+
+    def test_subscript_forwards_the_other_arguments(self):
+        pl = PortList[float]([], prefix="operand", required=False)
+
+        assert pl.prefix == "operand"
+        assert pl.required is False
+
+    def test_the_alias_resolves_a_string_item_type(self):
+        assert PortList["int"]([]).item_type is int
+
+    def test_the_alias_reprs_as_it_is_written(self):
+        assert repr(PortList[str]) == "PortList[str]"
+
+    def test_the_alias_survives_get_type_hints(self):
+        # The catalog's reflection path calls get_type_hints, which rejects a
+        # forward reference that does not evaluate to something type-like.
+        hints = get_type_hints(AnnotationOnly._original_func)
+        assert hints["values"] == PortList[int]
+
+    @pytest.mark.parametrize(
+        "node_class", [SubscriptDefault, SubscriptAnnotation, AnnotationOnly]
+    )
+    def test_every_spelling_types_the_declaration(self, node_class):
+        node = node_class()
+        assert get_port_list(node.inputs.ports["values"]).item_type is int
+
+    @pytest.mark.parametrize("node_class", [SubscriptDefault, SubscriptAnnotation])
+    def test_every_spelling_types_the_children(self, node_class):
+        node = node_class()
+        assert [p.type for p in node.inputs.ports.values() if p._portlist_parent] == [
+            int,
+            int,
+        ]
+
+    def test_an_annotation_only_declaration_starts_empty(self):
+        node = AnnotationOnly()
+        assert list(node.inputs.ports) == ["values"]
+
+    def test_a_port_added_later_inherits_the_item_type(self):
+        node = SubscriptDefault()
+        node.inputs.add_port_list_port("values")
+
+        assert node.inputs.ports["values_1"].type is int
+
+    def test_an_explicit_item_type_wins_over_an_untyped_annotation(self):
+        # PortList[str] on the default, bare PortList on the annotation.
+        node = JoinTexts()
+        assert get_port_list(node.inputs.ports["parts"]).item_type is str
+
+    def test_values_are_coerced_to_the_item_type(self):
+        node = SubscriptDefault()
+        node.inputs["a"].value = "7"
+
+        assert node.inputs["a"].value == 7
+
+
+class TestItemTypeInTheGui:
+    """The reason item types exist: they decide which editor a port gets."""
+
+    def _types(self, node):
+        from pyironflow.gui_utilities import gui_data
+
+        return gui_data(node).target_types
+
+    def test_an_untyped_port_list_gets_no_editor(self):
+        assert self._types(JoinValues()) == ["NonPrimitive", "NonPrimitive"]
+
+    def test_a_typed_port_list_reports_its_item_type(self):
+        assert self._types(SumInts()) == ["int", "int"]
+
+    def test_a_port_added_later_is_typed_too(self):
+        node = SumInts()
+        node.inputs.add_port_list_port("values")
+
+        assert self._types(node) == ["int", "int", "int"]
+
+    def test_a_literal_item_type_stays_dropdown_eligible(self):
+        @as_function_node("result")
+        def Choices(picks: PortList = PortList[Literal["a", "b"]](["p"])) -> list:
+            result = list(picks.values())
+            return result
+
+        assert self._types(Choices()) == ["Literal['a', 'b']"]
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -611,3 +789,51 @@ class TestGraphSerialisation:
         from pyironflow.gui_utilities import validate_gui_consistency
 
         assert validate_gui_consistency(g) == []
+
+
+class TestItemTypeSurvivesEveryRoundTrip:
+    """A lost item type is a lost input box, so assert on what the GUI sees."""
+
+    def _types(self, node):
+        from pyironflow.gui_utilities import gui_data
+
+        return gui_data(node).target_types
+
+    @pytest.fixture
+    def wf(self):
+        w = Workflow("wf")
+        w.total = SumInts(a=1, b=2)
+        w._graph.add_port_list_port("total", "values")
+        w.total.inputs["values_1"].value = 3
+        return w
+
+    def test_baseline(self, wf):
+        assert self._types(wf.total) == ["int"] * 3
+        assert wf.run() == 6
+
+    def test_copy(self, wf):
+        assert self._types(wf.total.copy()) == ["int"] * 3
+
+    def test_pickle(self, wf):
+        assert self._types(pickle.loads(pickle.dumps(wf.total))) == ["int"] * 3
+
+    def test_json_state(self, wf):
+        g = Graph.__new__(Graph)
+        g.__setstate__(json.loads(json.dumps(wf._graph.__getstate__())))
+
+        assert self._types(g.nodes["total"]) == ["int"] * 3
+        assert g.run() == 6
+
+    def test_generated_code(self, wf, tmp_path):
+        path = tmp_path / "wf.py"
+        wf._graph.save_as_code(path)
+        reloaded = Graph.load_from_code(path)
+
+        assert self._types(reloaded.nodes["total"]) == ["int"] * 3
+        assert reloaded.run() == 6
+
+    def test_required_false_children_keep_their_type(self):
+        node = OptionalFloats()
+
+        assert self._types(node) == ["float", "float"]
+        assert self._types(pickle.loads(pickle.dumps(node))) == ["float", "float"]

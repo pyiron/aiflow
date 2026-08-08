@@ -9,6 +9,8 @@ Public API
     Port                    Single typed port with value/default/ready state
     PortCollection          Ordered container for ports; supports dot + dict access
     PortList                Declaration of a variable-length group of input ports
+    as_port_list            Coerce a default/annotation to a PortList, or None
+    declared_port_list      The PortList a function parameter declares, or None
     get_port_list           Return the PortList a port declares, or None
     is_port_list_port       True when a port is a PortList declaration
 
@@ -16,10 +18,13 @@ Internal helpers (not exported)
 --------------------------------
     _resolve_type           Lazily resolve string type specs to real types
     _type_check             isinstance-compatible check supporting typing constructs
+    _coerce_item_type       Normalise a PortList item type (string spec → real type)
+    _item_type_to_str       Inverse of the above, for serialisation and codegen
 """
 
 from __future__ import annotations
 
+import inspect
 import typing
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -69,7 +74,11 @@ class PortList:
     item_type:
         Port type given to every child port.  ``None`` renders the children
         as non-primitive (connection-only, no inline editor) in the GUI; set
-        e.g. ``float`` to get editable fields.
+        e.g. ``float`` to get editable fields.  ``PortList[float]`` is
+        shorthand for exactly this — see :meth:`__class_getitem__`.  A string
+        spec such as ``"Literal['a', 'b']"`` or ``"ase.atoms.Atoms"`` is
+        resolved to a real type where possible, which is how generated code
+        restores an item type without needing an extra import.
     prefix:
         Base name for auto-generated labels.  Defaults to the declaring
         parameter's name, i.e. ``inputs_list`` yields ``inputs_list_1``.
@@ -87,9 +96,25 @@ class PortList:
         required: bool = True,
     ):
         self.labels: list[str] = list(labels or [])
-        self.item_type = item_type
+        self.item_type = _coerce_item_type(item_type)
         self.prefix = prefix
         self.required = required
+
+    # ------------------------------------------------------------------ #
+    #  Typed shorthand                                                     #
+    # ------------------------------------------------------------------ #
+
+    def __class_getitem__(cls, item_type: Any) -> "_PortListAlias":
+        """``PortList[str]`` — a typed factory, also usable as an annotation.
+
+        Equivalent spellings::
+
+            items: PortList = PortList(["a", "b"], item_type=str)
+            items: PortList = PortList[str](["a", "b"])
+            items: PortList[str] = PortList(["a", "b"])
+            items: PortList[str]                      # no default at all
+        """
+        return _PortListAlias(item_type)
 
     # ------------------------------------------------------------------ #
     #  Copying                                                             #
@@ -127,15 +152,10 @@ class PortList:
     # ------------------------------------------------------------------ #
 
     def to_dict(self) -> dict:
-        """JSON-friendly state.  *item_type* becomes a dotted import path."""
-        item_type = self.item_type
-        if isinstance(item_type, type):
-            item_type = f"{item_type.__module__}.{item_type.__qualname__}"
-        elif item_type is not None:
-            item_type = str(item_type)
+        """JSON-friendly state.  *item_type* becomes a resolvable string."""
         return {
             "labels": list(self.labels),
-            "item_type": item_type,
+            "item_type": _item_type_to_str(self.item_type),
             "prefix": self.prefix,
             "required": self.required,
         }
@@ -143,23 +163,9 @@ class PortList:
     @classmethod
     def from_dict(cls, state: dict) -> "PortList":
         """Inverse of :meth:`to_dict`; unresolvable types are left as strings."""
-        item_type = state.get("item_type")
-        if isinstance(item_type, str) and "." in item_type:
-            module_name, _, qualname = item_type.rpartition(".")
-            try:
-                import importlib
-
-                obj = importlib.import_module(module_name)
-                for part in qualname.split("."):
-                    obj = getattr(obj, part)
-                item_type = obj
-            except Exception:
-                pass  # leave as a string; _type_check tolerates unknown specs
-        elif isinstance(item_type, str):
-            item_type = _resolve_type(item_type)
         return cls(
             labels=state.get("labels") or [],
-            item_type=item_type,
+            item_type=state.get("item_type"),  # __init__ resolves the string
             prefix=state.get("prefix"),
             required=state.get("required", True),
         )
@@ -193,8 +199,7 @@ class PortList:
     def __repr__(self) -> str:
         extra = ""
         if self.item_type is not None:
-            name = getattr(self.item_type, "__name__", self.item_type)
-            extra += f", item_type={name}"
+            extra += f", item_type={_item_type_to_str(self.item_type)}"
         if self.prefix is not None:
             extra += f", prefix={self.prefix!r}"
         if not self.required:
@@ -202,16 +207,124 @@ class PortList:
         return f"PortList({self.labels!r}{extra})"
 
 
+class _PortListAlias:
+    """``PortList[str]`` — a typed :class:`PortList` factory.
+
+    Also valid as an annotation: ``items: PortList[str]`` declares a portlist
+    of strings with no labels yet.  The class is deliberately *callable* so
+    that :func:`typing.get_type_hints` accepts it when annotations are
+    postponed (``from __future__ import annotations``) — a forward reference
+    must evaluate to something type-like, and a callable qualifies.
+    """
+
+    __slots__ = ("item_type",)
+
+    def __init__(self, item_type: Any):
+        self.item_type = _coerce_item_type(item_type)
+
+    def __call__(
+        self,
+        labels: "list[str] | tuple[str, ...] | None" = None,
+        *,
+        prefix: str | None = None,
+        required: bool = True,
+    ) -> "PortList":
+        return PortList(
+            labels, item_type=self.item_type, prefix=prefix, required=required
+        )
+
+    def to_port_list(self) -> "PortList":
+        """The empty :class:`PortList` this alias declares as an annotation."""
+        return PortList(item_type=self.item_type)
+
+    def __eq__(self, other: Any) -> bool:
+        if not isinstance(other, _PortListAlias):
+            return NotImplemented
+        return self.item_type == other.item_type
+
+    def __hash__(self):
+        return hash(("_PortListAlias", str(self.item_type)))
+
+    def __repr__(self) -> str:
+        return f"PortList[{_item_type_to_str(self.item_type)}]"
+
+
+def as_port_list(candidate: Any) -> "PortList | None":
+    """The :class:`PortList` *candidate* stands for, or ``None``.
+
+    Accepts a ``PortList`` instance, the bare ``PortList`` class, a
+    ``PortList[T]`` alias and the string forms of the latter two (annotations
+    are strings when the defining module uses ``from __future__ import
+    annotations``), so callers that inspect a parameter's default or
+    annotation only need this one test.
+    """
+    if isinstance(candidate, PortList):
+        return candidate
+    if isinstance(candidate, _PortListAlias):
+        return candidate.to_port_list()
+    if candidate is PortList:
+        return PortList()
+    if isinstance(candidate, str):
+        text = candidate.strip()
+        if text == "PortList":
+            return PortList()
+        if text.startswith("PortList[") and text.endswith("]"):
+            return PortList(item_type=text[len("PortList[") : -1].strip())
+    return None
+
+
+def declared_port_list(param: "inspect.Parameter") -> "PortList | None":
+    """Return the :class:`PortList` a function parameter declares, or ``None``.
+
+    Recognised forms::
+
+        x: PortList = PortList(["a", "b"], item_type=str)   # documented form
+        x: PortList = PortList[str](["a", "b"])             # typed shorthand
+        x: PortList[str] = PortList(["a", "b"])             # type on the annotation
+        x=PortList(["a", "b"])                              # no annotation
+        x: PortList[str]                                    # no children yet
+        x: PortList                                         # untyped, no children
+
+    The default wins where both carry information, except for ``item_type``:
+    an untyped default takes the annotation's item type, so the second and
+    third spellings above are equivalent.
+
+    An instance-as-annotation (``x: PortList(["a"])``) is accepted
+    defensively but is not a supported form: it makes ``typing.get_type_hints``
+    raise, which breaks the node catalogue's separate reflection path.
+    """
+    empty = inspect.Parameter.empty
+    from_default = as_port_list(param.default) if param.default is not empty else None
+    from_annotation = (
+        as_port_list(param.annotation) if param.annotation is not empty else None
+    )
+    if from_default is None:
+        return from_annotation
+    if (
+        from_default.item_type is None
+        and from_annotation is not None
+        and from_annotation.item_type is not None
+    ):
+        # Mutates the class-shared declared instance, which is normally the
+        # thing to avoid — but the value comes from the same signature and is
+        # therefore identical on every call, so the declaration stays the
+        # single stable object that ``__reduce__`` compares against.
+        from_default.item_type = from_annotation.item_type
+    return from_default
+
+
 def get_port_list(port: "Port") -> "PortList | None":
     """Return the :class:`PortList` *port* declares, or ``None``.
 
     ``_value`` is checked first because it holds the per-node copy and is the
     authoritative label list; ``type`` is checked last so that a bare
-    ``x: PortList`` annotation is also recognised.
+    ``x: PortList`` or ``x: PortList[str]`` annotation is also recognised.
     """
-    for candidate in (port._value, port.default, port.type):
+    for candidate in (port._value, port.default):
         if isinstance(candidate, PortList):
             return candidate
+    if isinstance(port.type, (PortList, _PortListAlias)):
+        return as_port_list(port.type)
     return None
 
 
@@ -223,6 +336,56 @@ def is_port_list_port(port: "Port") -> bool:
 # ---------------------------------------------------------------------------
 # Internal type helpers
 # ---------------------------------------------------------------------------
+
+
+def _coerce_item_type(spec: Any) -> Any:
+    """Normalise a :class:`PortList` item type.
+
+    Real types and :mod:`typing` constructs pass through untouched.  A string
+    is resolved — first as a dotted import path (``"ase.atoms.Atoms"``), then
+    through :func:`_resolve_type` (``"int"``, ``"Literal['a', 'b']"``).  An
+    unresolvable string is returned as-is; :func:`_type_check` treats an
+    unknown spec as "skip validation", so a workflow referring to a type this
+    interpreter cannot import still loads.
+    """
+    if not isinstance(spec, str):
+        return spec
+
+    if "." in spec:
+        module_name, _, qualname = spec.rpartition(".")
+        try:
+            import importlib
+
+            obj = importlib.import_module(module_name)
+            for part in qualname.split("."):
+                obj = getattr(obj, part)
+            return obj
+        except Exception:
+            pass  # fall through: might still be a typing construct
+    return _resolve_type(spec)
+
+
+def _item_type_to_str(item_type: Any) -> str | None:
+    """Inverse of :func:`_coerce_item_type`, for serialisation and codegen.
+
+    Builtins give their bare name (``"int"``), other classes a dotted import
+    path, and :mod:`typing` constructs their repr without the ``typing.``
+    prefix — ``_resolve_type`` resolves ``"Literal['a', 'b']"`` but not
+    ``"typing.Literal['a', 'b']"``.
+
+    Near-duplicates ``type_to_str`` in ``pyironflow.gui_utilities``, which
+    cannot be reused here: ``core`` must not import the GUI package.
+    """
+    if item_type is None:
+        return None
+    if isinstance(item_type, str):
+        return item_type
+    if isinstance(item_type, type):
+        if item_type.__module__ == "builtins":
+            return item_type.__name__
+        return f"{item_type.__module__}.{item_type.__qualname__}"
+    text = str(item_type)
+    return text[len("typing.") :] if text.startswith("typing.") else text
 
 
 def _resolve_type(type_spec: Any) -> Any:

@@ -71,11 +71,11 @@ import ast
 import inspect
 import textwrap
 import types as _types
-from typing import Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
 from .graph import Graph, GroupNode, BoundaryPort
 from .node import Node, NotData
-from .ports import PortList, get_port_list
+from .ports import PortList, _item_type_to_str, get_port_list
 from core import Workflow, Port
 
 # =========================================================================== #
@@ -149,14 +149,28 @@ _RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def _format_port_list(port_list: PortList) -> str:
-    """Source for a ``PortList(...)`` constructor call.
+def _format_item_type(item_type: Any) -> Optional[str]:
+    """Source for a ``PortList`` *item_type* argument, or ``None`` if untyped.
 
-    ``item_type`` is deliberately dropped: it may be any class, and emitting a
-    dotted path would need an extra import that the caller cannot know about.
-    Labels and requiredness are what the round-trip actually depends on.
+    Builtins are emitted bare (``item_type=str``); everything else becomes a
+    string spec (``item_type="Literal['a', 'b']"``, ``item_type="ase.atoms.Atoms"``)
+    because ``PortList.__init__`` resolves those, so no import has to be added
+    to the generated file.  An unresolvable spec stays a string and the ports
+    degrade to untyped rather than failing to load.
     """
+    if item_type is None:
+        return None
+    spec = _item_type_to_str(item_type)
+    if spec in ("str", "int", "float", "bool"):
+        return f"item_type={spec}"
+    return f"item_type={spec!r}"
+
+
+def _format_port_list(port_list: PortList) -> str:
+    """Source for a ``PortList(...)`` constructor call."""
     parts = [repr(list(port_list.labels))]
+    if (item_type := _format_item_type(port_list.item_type)) is not None:
+        parts.append(item_type)
     if port_list.prefix is not None:
         parts.append(f"prefix={port_list.prefix!r}")
     if not port_list.required:
