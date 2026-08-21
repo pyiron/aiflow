@@ -222,6 +222,7 @@ const CMD = {
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
   DB_OPEN_WORKFLOW: "db_open_workflow",
+  OPEN_WORKFLOW_FILE: "open_workflow_file",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -1819,6 +1820,9 @@ function AppInner({ model, dbg }: AppProps) {
                         setGroupStyle={setGroupStyle}
                         inlineLocalNodes={inlineLocalNodes}
                         setInlineLocalNodes={setInlineLocalNodes}
+                        onOpenWorkflowFile={(path) =>
+                          sendCommand(CMD.OPEN_WORKFLOW_FILE, path)
+                        }
                       />
                     )}
                     {appState.selectedPanel === "log" && (

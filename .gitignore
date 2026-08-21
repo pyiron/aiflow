@@ -22,3 +22,8 @@ package-lock.json
 *.json
 *.csv
 pyiron_nodes_old/
+# scratch directories written by the agentic workflow-generation benchmark
+bench_runs/
+# calphy simulation output (working_directory parameter in calphy nodes)
+calphy_workdir/
+calphy/

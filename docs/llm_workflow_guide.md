@@ -31,43 +31,175 @@ pyiron_nodes/
   math_utils.py        Add, Subtract, Multiply, Divide, Linspace, Arange,
                        Range, Sin, Cos, Mean, Sum, Array, Reshape, SVD,
                        DotProduct, Transpose, BSpline, WeightedHistogram, …
-  utilities.py         Range, Linspace, Index, Slice, Prepend, Append,
-                       ListOf, ListOfStrings, ListOfIntegers, ListOfFloats,
-                       ListOfBooleans, ReadDataFrame, GetItem
-  dataframe.py         ReadDataFrame, GetColumnFromDataFrame,
+  utilities.py         Index, Prepend, Append, GetItem, ListOf,
+                       ListOfStrings, ListOfIntegers, ListOfFloats,
+                       ListOfBooleans
+  dataframe.py         ReadDataFrame, ReadCSV, GetColumnFromDataFrame,
                        GetRowsFromDataFrame, MergeDataFrames,
                        ApplyFunctionToSeries, DisplayDataFrame
   plotting.py          Plot, MultiPlot, Scatter, Histogram, PlotDataFrame,
                        PlotDataFrameXY, ShowArray, LinearFittingCurve,
                        Subplot, Title, MergePlots
   executors.py         ThreadPoolExecutor, ProcessPoolExecutor,
-                       SingleNodeExecutor, SlurmExecutor,
-                       SubgraphExecutorNode
+                       SingleNodeExecutor, FluxClusterExecutor,
+                       SlurmExecutor, SubgraphExecutorNode
   databases/
     node_hash_db.py    CreateDB, ShowTable, GetNode, GetUpstreamGraph,
                        GetHash, DeleteDB
   atomistic/
-    structure/build.py    BulkStructure, SurfaceStructure, …
-    engine/lammps.py      LammpsEngine, RunLammps, …
-    engine/ase.py         AseEngine, …
-    calculator/ase.py     AseCalculator, …
-    calculator/data.py    (inp/out dataclass nodes for calculator I/O)
-    property/elastic.py   ElasticConstants, …
-    property/phonons.py   PhononCalculation, …
-    thermodynamics/…      CalphyCalculation, LandauPhase, …
-  dpg2026/
-    basic/math.py      Multiply, SliceArray, GetVector, Linspace, …
-    basic/list.py      ListOf, ListOfStrings, ListOfIntegers, ListOfFloats,
-                       ListOfBooleans
-    basic/loop.py      IterToDataFrame
-    basic/file.py      ReadCSV, ReadDataFrame
-    basic/logic.py     Or, …
-    atomistic/…        (newer versions of structure/engine/calculator nodes)
+    structure/build.py       Bulk, Surface, CubicBulkCell, HighIndexSurface
+    structure/transform.py   Repeat, RepeatXYZ, ApplyStrain, CreateVacancy,
+                             RotateAxisAngle, FixAtoms, FixSpecies,
+                             LayerShift, Stack, Rattle, RattleLoop, Stretch,
+                             StretchLoop, GenerateStrainedStructures
+    engine/ase.py            EMT, M3GNet, GRACE, Ace, LammpsEngine
+    engine/lammps.py         ListPotentials, CreateLammpsStructure,
+                             CreateLammpsMDInput, RunLammpsCalculation,
+                             ParseLammpsOutput
+    engine/quantumespresso.py  calculate_qe, converge_energy_cutoff
+    calculator/ase.py        Static, Relax, Minimize, StaticEnergy,
+                             MapCalculatorOnStructures,
+                             GenericOptimizerSettings
+    calculator/data.py       (inp/out dataclass nodes for calculator I/O)
+    property/elastic.py      ComputeElasticConstants,
+                             StressStrainElasticConstants, ApplyVoigtStrain
+    property/bulk.py         CalculateEVCurve, FitBirchMurnaghanEOS,
+                             PlotEVCurve
+    property/phonons.py      GenerateSupercells, phonopy, GetTotalDos,
+                             GetThermalProperties, HasImaginaryModes, …
+    property/calphy.py       SolidFreeEnergyWithTemp,
+                             LiquidFreeEnergyWithTemp, FindMeltingTemperature,
+                             PlotSolidLiquidFreeEnergy, InputClass,
+                             CalphyDiagnostics, CalphyDiagnosticsTable,
+                             PlotCalphyHysteresis,
+                             EstimateCalphyTemperatureRange,
+                             CalphyMeltingTemperature,
+                             SuggestTemperatureWindow,
+                             CalphyMeltingFromTrajectory, …
+    thermodynamics/landau/   LinePhase, TemperatureLinePhase, IdealSolution,
+                             PhasesFromDataFrame, CalcPhaseDiagram,
+                             TransitionTemperature, PlotConcPhaseDiagram, …
+    ml_potentials/fitting/linearfit.py
+                             RunLinearFit, SplitTrainingAndTesting,
+                             PredictEnergiesAndForces, SavePotential, …
+    assyst2/                 ElementInput, FilterSize, SpaceGroupSampling,
+                             CombineStructureSets, SaveStructures
+  experiment/
+    youngs_modulus.py    ConvertLoadToStress, CalculateYoungsModulus,
+                         PlotStressStrain
   thermodynamics/
     cp_models.py       fit_G, compute_entropy, compute_cp, LoadGibbsData, …
   scipy_nodes/
     interpolate/…      BSpline interpolation nodes
 ```
+
+### Domain note — calphy melting temperatures
+
+**For a melting point, use `CalphyMeltingTemperature`, not a hand-wired pair of
+free-energy legs.**  The temperature window is fragile in both directions at
+once: reversible scaling holds the thermostat at `temperature` and reaches
+`temperature_stop` by scaling the potential, so the solid leg is superheated at
+the top of the window and the liquid undercooled at the bottom.  A window that
+contains `T_m` necessarily pushes both phases into metastability, and calphy
+does not degrade gracefully when either gives up — it aborts with `MeltedError`
+or `SolidifiedError`, saying nothing about where the window should have been.
+`CalphyMeltingTemperature` turns each outcome into a bound on `T_m` and places
+the next window inside the running bracket, which is calphy's own
+`mode: melting_temperature` algorithm with the diagnostics kept and a `converged`
+flag instead of an exception when it runs out of attempts.  Feed it a starting
+window from `EstimateCalphyTemperatureRange` and check `converged` before using
+`T_melt`: `False` means the number is an extrapolation, and
+`temperature_min` / `temperature_max` are then the window to re-run in.
+`Workflows/calphy_melt_auto_window.py` is the complete pipeline.
+
+**A window can miss the melting point without anything failing at all.**  Above
+`T_m` the liquid is the stable phase and sits at `temperature_min` quite happily,
+while a defect-free periodic solid superheats past `temperature_max`; both legs
+finish clean and produce two `G(T)` curves that never cross.  This is not rare —
+`EstimateCalphyTemperatureRange` reports a *superheating* limit and leaves a 15 %
+margin below it, which for `1995--Angelo-J-E--Ni-Al-H` is not enough and puts the
+whole window above `T_m`.  `FindMeltingTemperature` returns the curves' closest
+approach for this, i.e. a window endpoint, with a warning and no way to tell it
+from a result.
+
+The fix is a second pass, not a wider window (widening pushes both phases further
+into metastability until one aborts).  `SuggestTemperatureWindow(temp_solid,
+fe_solid, temp_liquid, fe_liquid)` takes any pair of legs and returns `T_melt`
+plus `temperature_min` / `temperature_max` — named to match
+`EstimateCalphyTemperatureRange`, so they drop straight into a fresh
+`InputClass(temperature=…, temperature_stop=…)` — and a `bracketed` flag that is
+`False` when `T_melt` is an extrapolation.  It refuses rather than guessing when
+the curves are parallel or when the crossing lands more than
+`max_extrapolation` (default 0.5) window-spans outside the sampled range.
+`CalphyMeltingTemperature` uses it internally; wire it in explicitly when
+running the manual `SolidFreeEnergyWithTemp` / `LiquidFreeEnergyWithTemp` route.
+
+The manual route — `SolidFreeEnergyWithTemp` + `LiquidFreeEnergyWithTemp` +
+`FindMeltingTemperature` — is still right when the window is already known, e.g.
+for a phase diagram at fixed conditions.  `FindMeltingTemperature` intersects the
+fitted `G_solid(T)` and `G_liquid(T)` curves and cannot tell a physical crossing
+from an artefact, so two `InputClass` settings decide whether the answer means
+anything:
+
+- **The temperature window must bracket the expected melting point.**
+  `temperature` / `temperature_stop` define the reversible-scaling sweep.  A
+  window far below `T_m` still produces a crossing — of a solid against a
+  "liquid" that is not a physical phase — and it is returned without a warning.
+- **Keep the window narrow, too.**  Reversible scaling holds the thermostat at
+  `temperature` and scales the potential by λ = `temperature`/T, so a low
+  `temperature` means a small λ and a badly converged sweep.  Measured for fcc
+  Al with `1999--Mishin-Y--Al`: 700→1100 K (λ = 0.64) gives a switching
+  hysteresis of 2.2e-03 eV/atom, 100→1100 K (λ = 0.09) gives 5.6e-02 — 550×
+  calphy's 1e-4 threshold, biasing `G` by +18 meV/atom.  Keep
+  `temperature/temperature_stop ≳ 0.5`.  Do not go as wide as that bound
+  allows, though: the liquid leg is anchored at `temperature`, so a window
+  spanning λ = 0.5 asks for a liquid at half the melting point, which freezes
+  and aborts with `SolidifiedError` (measured for Cu with
+  `1985--Foiles-S-M--Ni-Cu`).  `EstimateCalphyTemperatureRange` keeps
+  `temperature/temperature_stop` at `window_fraction` = 0.85 for that reason.
+  It must be given an ASE-style `engine`, not a LAMMPS potential name; use
+  `LammpsEngine(potential=...)` so the window is measured with the *same*
+  potential calphy then runs — a window is only valid for the potential it came
+  from.
+- **Keep `melting_cycle=True` for the liquid leg** (the default).  It is what
+  makes calphy melt the input structure at `temperature_high` and check that it
+  actually melted.  With it off, the liquid free energy is computed for whatever
+  configuration was handed in.
+- **calphy can only issue one `pair_coeff` command**, because its
+  reversible-scaling routine rewrites that single line into a
+  `pair_style hybrid/scaled` pair to apply λ.  A `pair_style eam` (funcfl)
+  catalogue entry instead carries one diagonal `pair_coeff i i <file>` line per
+  element.  Such an entry works for a *single-element* structure — the node keeps
+  the one file that structure needs and renumbers it onto type 1 — but a
+  multi-element structure on a funcfl potential raises with a list of
+  alternatives.  Prefer `eam/alloy`, `eam/fs` or `meam`, which map every type in
+  one line.  Note that `GetPotential(structure=...)` returns the *first* matching
+  catalogue entry, which is often an alloy potential: for Cu it picks
+  `1985--Foiles-S-M--Ni-Cu`, for Al a Ni-Al-H potential whose Al melts near
+  400 K.  Check `ListPotentials(structure=...)` and name the potential
+  explicitly for anything quantitative.
+
+Both free-energy nodes emit a third `diagnostics` port carrying a
+`CalphyDiagnostics` bundle.  Wire it into `CalphyDiagnosticsTable` (scalars and
+calphy's own WARNING lines) and `PlotCalphyHysteresis` (forward vs. backward
+`G(T)`) to check a run.  `rs_max_dissipation` above calphy's 1e-4 eV/atom
+threshold means the switching was too fast or the structure changed — raise
+`n_switching_steps` / `n_equilibration_steps`.  See `demo_workflows/calphy.json`
+for the complete wiring.
+
+**When a solid leg fails with `MeltedError`, do not re-run MD to find out why.**
+calphy dumps the sweep trajectory every `n_print_steps` and only checks for
+melting *after* the sweep, so the frames are all on disk.  The exception carries
+the run directory both as a note and as an `exc.simfolder` attribute (which is
+how `CalphyMeltingTemperature` reads it from inside its own `except` block); pass
+it to `CalphyMeltingFromTrajectory(simfolder=...)` and it maps each frame onto
+`T = temperature/λ`, classifies it with the same pyscal q6 test calphy uses, and
+returns the temperature at which the solid fraction crossed 0.7 — at no
+simulation cost.  Cap `temperature_stop` below that.  Run it on *successful*
+solid legs too: partial melting biases `G` without raising anything, and a large
+`rs_max_dissipation` cannot say where along the sweep it happened.  It needs
+`n_print_steps > 0` (the default 1000 is fine) and a two-temperature (`ts`-mode)
+run — an `fe`-mode failure has no temperature axis to place the event on.
 
 ### How to search for a node
 
@@ -89,28 +221,31 @@ grep -rn "Atoms\|pd.DataFrame\|np.ndarray" pyiron_nodes/ --include="*.py" -l
 # Import by full module path — the node name is the class name (PascalCase)
 from pyiron_nodes.controls      import IterToDataFrame, loop_until
 from pyiron_nodes.math_utils    import Linspace, Add, Mean
-from pyiron_nodes.plotting      import Plot, Scatter
+from pyiron_nodes.plotting      import Plot, PlotDataFrame
 from pyiron_nodes.executors     import ThreadPoolExecutor
-from pyiron_nodes.dataframe     import ReadDataFrame, MergeDataFrames
-from pyiron_nodes.atomistic.structure.build  import BulkStructure
-from pyiron_nodes.atomistic.engine.lammps    import LammpsEngine
-from pyiron_nodes.atomistic.calculator.data  import LammpsInput  # inp dataclass
+from pyiron_nodes.dataframe     import ReadDataFrame, GetColumnFromDataFrame
+from pyiron_nodes.atomistic.structure.build     import Bulk
+from pyiron_nodes.atomistic.engine.ase          import EMT
+from pyiron_nodes.atomistic.calculator.data     import OutputSEFS
+from pyiron_nodes.atomistic.calculator.generic  import ApplyEngine, CreateSEFSContainer
 
 from core import Workflow
 
-wf = Workflow("parameter_sweep")
-wf.temperatures  = Linspace(start=300.0, stop=1200.0, num=10)
-wf.bulk_fe       = BulkStructure(element="Fe", crystalstructure="bcc", a=2.87)
-wf.lammps_engine = LammpsEngine()
-wf.sweep_results = IterToDataFrame(
-    node=wf.lammps_engine,
-    input_label="temperature",
-    values=wf.temperatures.outputs.linspace,
+# Energy vs. lattice constant for fcc Al with the EMT potential.
+wf = Workflow("lattice_scan")
+wf.engine            = EMT()
+wf.lattice_constants = Linspace(x_min=3.9, x_max=4.2, num_points=10)
+# `Bulk` acts as a *template*: `a` is left unset and IterToDataFrame supplies
+# one value per iteration, collecting the resulting structures in a DataFrame.
+wf.bulk       = Bulk(name="Al", crystalstructure="fcc", cubic=True)
+wf.scan       = IterToDataFrame(
+    node=wf.bulk, input_label="a", values=wf.lattice_constants
 )
-wf.result_plot = Plot(
-    x=wf.temperatures.outputs.linspace,
-    y=wf.sweep_results.outputs.df,
-)
+wf.structures = GetColumnFromDataFrame(df=wf.scan, column_name="structure")
+wf.container  = CreateSEFSContainer(structures=wf.structures)
+wf.calculated = ApplyEngine(sefs_container=wf.container, engine=wf.engine)
+wf.results    = OutputSEFS(input=wf.calculated)
+wf.plot       = Plot(x=wf.lattice_constants, y=wf.results.outputs.energies)
 ```
 
 ---

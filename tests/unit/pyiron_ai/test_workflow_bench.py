@@ -1,0 +1,1287 @@
+"""
+Unit tests for the agentic workflow-generation benchmark.
+
+No LLM is called: every Claude Code invocation is monkeypatched.  What is
+exercised for real is the validation ladder — including its child process and
+timeout — because that is what turns a generated file into a benchmark number.
+"""
+
+import json
+import pathlib
+import subprocess
+
+import pandas as pd
+import pytest
+
+from pyiron_ai import workflow_bench as wb
+
+
+FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
+
+
+# --------------------------------------------------------------------------- #
+#  Validation ladder                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_syntax_tier_rejects_unparsable_file():
+    result = wb.validate_workflow_file(FIXTURES / "bad_syntax.py", timeout_s=120)
+
+    assert result.stage == "syntax_fail"
+    assert not result.syntax_ok
+    assert "SyntaxError" in result.error
+
+
+def test_constructs_tier_catches_bad_import():
+    result = wb.validate_workflow_file(FIXTURES / "bad_import.py", timeout_s=120)
+
+    assert result.syntax_ok
+    assert result.stage == "constructs_fail"
+    assert not result.constructs_ok
+    assert "ThisNodeDoesNotExist" in result.error
+
+
+def test_constructs_tier_requires_module_level_wf():
+    result = wb.validate_workflow_file(FIXTURES / "no_wf.py", timeout_s=120)
+
+    assert result.stage == "constructs_fail"
+    assert "no module-level `wf`" in result.error
+
+
+def test_executes_tier_catches_runtime_error():
+    result = wb.validate_workflow_file(FIXTURES / "runtime_error.py", timeout_s=120)
+
+    assert result.constructs_ok
+    assert result.stage == "executes_fail"
+    assert not result.executes_ok
+    assert "deliberate failure inside the node body" in result.error
+    # The graph was still built, so its size is measurable even though it fails.
+    assert result.n_nodes == 2
+    assert result.n_edges == 1
+
+
+def test_full_ladder_passes_including_roundtrip():
+    result = wb.validate_workflow_file(FIXTURES / "good.py", timeout_s=120)
+
+    assert result.stage == "complete"
+    assert (result.syntax_ok, result.constructs_ok, result.executes_ok, result.roundtrip_ok) == (
+        True, True, True, True,
+    )
+    assert result.error == ""
+    assert result.wf_name == "bench_good"
+    assert result.n_nodes == 2
+
+
+def test_timeout_kills_the_validator_child():
+    result = wb.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=5)
+
+    assert result.stage == "executes_fail"
+    assert "TimeoutError" in result.error
+    # Nothing of the child survives the kill.
+    assert subprocess.run(
+        ["pgrep", "-f", "workflow_bench --validate"], capture_output=True
+    ).returncode != 0
+
+
+def test_missing_file_is_a_construct_failure(tmp_path):
+    result = wb.validate_workflow_file(tmp_path / "nope.py", timeout_s=5)
+
+    assert result.stage == "constructs_fail"
+    assert "no such file" in result.error
+
+
+def test_check_syntax_is_pure():
+    assert wb.check_syntax("a = 1\n") == (True, "")
+    ok, err = wb.check_syntax("def f(:\n")
+    assert not ok and "SyntaxError" in err
+
+
+# --------------------------------------------------------------------------- #
+#  Plausibility tier                                                           #
+# --------------------------------------------------------------------------- #
+
+
+BARRIER = {"barrier_eV": (0.1, 1.2)}
+
+
+def test_check_plausible_accepts_the_closed_interval():
+    assert wb.check_plausible({"x": 0.5}, {"x": (0.1, 1.2)}) == (True, "")
+    assert wb.check_plausible({"x": 0.1}, {"x": (0.1, 1.2)})[0]      # inclusive lower
+    assert wb.check_plausible({"x": 1.2}, {"x": (0.1, 1.2)})[0]      # inclusive upper
+
+
+def test_check_plausible_rejects_out_of_range_missing_and_non_numeric():
+    ok, why = wb.check_plausible({"x": 4000.0}, {"x": (0.1, 1.2)})
+    assert not ok and "outside" in why and "4000" in why
+
+    ok, why = wb.check_plausible({}, {"x": (0.1, 1.2)})
+    assert not ok and "not found" in why
+
+    ok, why = wb.check_plausible({"x": None}, {"x": (0.1, 1.2)})
+    assert not ok and "not found" in why
+
+    ok, why = wb.check_plausible({"x": "quite low"}, {"x": (0.1, 1.2)})
+    assert not ok and "not a number" in why
+
+
+def test_check_plausible_passes_unscored_tasks():
+    """No acceptance range means nothing to judge — it must not fail the tier."""
+    assert wb.check_plausible({}, {}) == (True, "")
+    assert wb.check_plausible({"anything": 1e30}, {}) == (True, "")
+
+
+def test_plausible_tier_rejects_a_workflow_that_runs_but_lies():
+    result = wb.validate_workflow_file(
+        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER
+    )
+
+    assert result.executes_ok, "it does run — that is exactly the point"
+    assert result.stage == "plausible_fail"
+    assert not result.plausible_ok
+    assert result.measured == {"barrier_eV": 4000.0}
+    assert "outside the physically expected range" in result.error
+
+
+def test_plausible_tier_is_skipped_without_an_expectation():
+    result = wb.validate_workflow_file(FIXTURES / "implausible.py", timeout_s=120)
+
+    assert result.stage == "complete"
+    assert result.plausible_ok
+
+
+def test_extract_named_results_reads_the_node_labelled_like_the_result():
+    core = pytest.importorskip("core")
+    module = _load_fixture_module("implausible.py")
+    module.wf.run()
+
+    found = wb.extract_named_results_aiflow(module.wf, ["barrier_eV"])
+    assert found == {"barrier_eV": 4000.0}
+    assert isinstance(module.wf, core.Workflow)
+
+    # A name no node carries is simply absent, which check_plausible reports.
+    assert wb.extract_named_results_aiflow(module.wf, ["not_a_node"]) == {}
+
+
+def _load_fixture_module(name):
+    import importlib.util
+
+    path = FIXTURES / name
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# --------------------------------------------------------------------------- #
+#  The from-scratch arm                                                        #
+# --------------------------------------------------------------------------- #
+
+
+def test_scratch_ladder_passes_a_clean_solution():
+    result = wb.validate_workflow_file(
+        FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
+    )
+
+    assert result.stage == "complete"
+    assert (result.syntax_ok, result.constructs_ok, result.executes_ok,
+            result.plausible_ok, result.roundtrip_ok) == (True,) * 5
+    assert result.measured["barrier_eV"] == pytest.approx(0.5838, abs=1e-3)
+
+
+def test_scratch_constructs_tier_requires_a_callable_main():
+    result = wb.validate_workflow_file(
+        FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
+    )
+
+    assert result.stage == "constructs_fail"
+    assert "no callable `main`" in result.error
+
+
+def test_scratch_constructs_tier_rejects_the_framework_statically():
+    result = wb.validate_workflow_file(
+        FIXTURES / "scratch_uses_aiflow.py", timeout_s=120, arm="scratch", expect=BARRIER
+    )
+
+    assert result.stage == "constructs_fail"
+    assert "Forbidden import `core`" in result.error
+    # Caught by AST, so the file is never imported and never gets to run.
+    assert not result.stdout_tail
+
+
+def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
+    result = wb.validate_workflow_file(
+        FIXTURES / "scratch_nondeterministic.py", timeout_s=120,
+        arm="scratch", expect=BARRIER,
+    )
+
+    assert result.executes_ok and result.plausible_ok
+    assert result.stage == "roundtrip_fail"
+    assert "fresh process gave a different answer" in result.error
+
+
+def test_check_no_framework_imports_names_the_offender():
+    assert wb.check_no_framework_imports("import numpy as np") == (True, "")
+    assert wb.check_no_framework_imports("from ase.build import bulk") == (True, "")
+
+    ok, why = wb.check_no_framework_imports("import pyiron_nodes.atomistic")
+    assert not ok and "pyiron_nodes" in why
+
+    ok, why = wb.check_no_framework_imports("from core import Workflow")
+    assert not ok and "core" in why
+
+    # A module whose name merely starts with a forbidden one is fine.
+    assert wb.check_no_framework_imports("import corefoundation")[0]
+
+
+def test_count_loc_ignores_blanks_and_comments():
+    source = "import os\n\n# a comment\n\n   \nx = 1\n    # indented comment\ny = 2\n"
+    assert wb.count_loc(source) == 3
+
+
+# --------------------------------------------------------------------------- #
+#  Task suite                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_get_tasks_by_tier_and_limit():
+    everything = wb.get_tasks("all")
+    assert len(everything) == sum(len(v) for v in wb.TASK_SUITE.values())
+    assert wb.get_tasks("generic", limit=2) == wb.TASK_SUITE["generic"][:2]
+    assert len(wb.get_tasks("all", limit=3)) == 3
+
+
+def test_get_tasks_rejects_unknown_tier():
+    with pytest.raises(ValueError, match="Unknown tier"):
+        wb.get_tasks("nonsense")
+
+
+def test_tier_of_round_trips_and_falls_back():
+    assert wb.tier_of(wb.TASK_SUITE["atomistic"][0]) == "atomistic"
+    assert wb.tier_of("something the user typed") == "custom"
+
+
+def test_task_suite_is_a_faithful_view_of_the_specs():
+    assert set(wb.TASK_SUITE) == set(wb.TASK_SPECS)
+    for tier, specs in wb.TASK_SPECS.items():
+        assert wb.TASK_SUITE[tier] == [s.prompt for s in specs]
+
+
+def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
+    specs = wb.TASK_SPECS["atomistic_hard"]
+    assert len(specs) >= 5
+
+    for spec in specs:
+        assert spec.expect, f"unscored hard task: {spec.prompt[:60]}"
+        assert spec.timeout_s >= 300, "a real simulation needs more than the toy timeout"
+        for name, (low, high) in spec.expect.items():
+            assert low < high
+            # The prompt must name the result, or neither arm can expose it.
+            assert name in spec.prompt
+
+
+def test_spec_and_expect_lookup_by_prompt():
+    task = wb.TASK_SUITE["atomistic_hard"][0]
+    spec = wb.spec_of(task)
+
+    assert spec is not None and spec.prompt == task
+    assert wb.expect_of(task) == spec.expect
+    assert wb.spec_of("a task nobody curated") is None
+    assert wb.expect_of("a task nobody curated") == {}
+
+
+def test_easy_atomistic_tier_survived_the_addition():
+    """The old tier stays as a low-difficulty anchor for the ladder."""
+    assert len(wb.TASK_SPECS["atomistic"]) == 4
+    assert all(not s.expect for s in wb.TASK_SPECS["atomistic"])
+
+
+# --------------------------------------------------------------------------- #
+#  Contamination control                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_mirror_hides_the_reference_workflows_but_keeps_the_library(tmp_path):
+    mirror = wb.build_node_library_mirror(dest=tmp_path)
+
+    assert mirror.is_dir()
+    assert not (mirror / "Workflows").exists(), (
+        "Workflows/ holds worked solutions to benchmark tasks; exposing it would "
+        "turn the aiflow arm into a retrieval test"
+    )
+    assert (mirror / "atomistic").is_dir()
+    assert (mirror / "controls.py").is_file()
+    assert not list(mirror.rglob("__pycache__"))
+
+
+def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
+    assert wb.build_node_library_mirror(allow_reference_workflows=True) == wb.PYIRON_NODES_ROOT
+
+
+# --------------------------------------------------------------------------- #
+#  Node index                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def _toy_library(root: pathlib.Path) -> pathlib.Path:
+    lib = root / "pyiron_nodes"
+    (lib / "atomistic").mkdir(parents=True)
+    (lib / "Workflows").mkdir()
+    (lib / "atomistic" / "engine.py").write_text(
+        "from core import as_function_node, group_node\n"
+        "@as_function_node('engine')\n"
+        "def Emt(fix: bool = True):\n"
+        "    '''The ASE EMT potential. Second line is not indexed.'''\n"
+        "    return 1\n"
+        "@as_function_node\n"
+        "def Pair(a: int = 1):\n"
+        "    return a, a\n"
+        "@group_node('out')\n"
+        "def Combo(x: int = 0):\n"
+        "    return x\n"
+        "def not_a_node(x):\n"
+        "    return x\n"
+    )
+    (lib / "broken.py").write_text(
+        "import a_package_that_is_not_installed\n"
+        "from core import as_function_node\n"
+        "@as_function_node('y')\n"
+        "def Survivor(x: int = 0):\n"
+        "    return x\n"
+    )
+    (lib / "Workflows" / "solved.py").write_text(
+        "from core import as_function_node\n"
+        "@as_function_node('answer')\n"
+        "def TheAnswer():\n"
+        "    return 42\n"
+    )
+    return lib
+
+
+def test_node_index_lists_every_node_with_its_ports(tmp_path):
+    index = wb.build_node_index(_toy_library(tmp_path))
+
+    assert "## pyiron_nodes.atomistic.engine" in index
+    assert "`Emt(fix: bool=True)` -> engine" in index
+    assert "The ASE EMT potential." in index
+    assert "`Pair(a: int=1)` -> a, a" in index, "labels come from the return statement"
+    assert "[group]" in index and "Combo" in index
+    assert "not_a_node" not in index, "only decorated nodes are nodes"
+
+
+def test_node_index_survives_a_module_whose_dependency_is_missing(tmp_path):
+    """Pure ``ast``: the index must not inherit the library's import problems.
+
+    This is the whole reason it is parsed rather than imported — the drift that
+    broke ``M3GNet`` would otherwise have taken the catalogue down with it.
+    """
+    index = wb.build_node_index(_toy_library(tmp_path))
+
+    assert "`Survivor(x: int=0)` -> y" in index
+
+
+def test_node_index_hides_the_reference_workflows(tmp_path):
+    index = wb.build_node_index(_toy_library(tmp_path))
+
+    assert "TheAnswer" not in index, (
+        "Workflows/ holds worked solutions; indexing them would leak the answers"
+    )
+
+
+def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
+    index = wb.build_node_index(wb.PYIRON_NODES_ROOT)
+
+    for probe in ("RunLammpsCalculation", "ListPotentials", "Bulk", "GRACE"):
+        assert probe in index, f"{probe} is missing — the agent would grep for it"
+    assert len(index) < 150_000, "the index has to fit in one Read, that is its point"
+
+
+def test_write_node_index_lands_in_the_agents_workdir_not_the_library(tmp_path):
+    lib = _toy_library(tmp_path)
+    workdir = tmp_path / "run"
+
+    target = wb.write_node_index(lib, workdir)
+
+    assert target == workdir / wb.NODE_INDEX_NAME
+    assert target.is_file() and "Emt" in target.read_text()
+    assert not (lib / wb.NODE_INDEX_NAME).exists(), (
+        "the contaminated condition points at the live repo; never write into it"
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Blame                                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_blame_skips_third_party_frames_and_names_the_library_node():
+    """The matgl rename: deepest frame in matgl, defect in the node above it."""
+    error = (
+        'Traceback (most recent call last):\n'
+        '  File "/tmp/run/workflow.py", line 12, in <module>\n'
+        '    wf.run()\n'
+        f'  File "{wb.PYIRON_NODES_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
+        '    from matgl.ext.ase import M3GNetCalculator\n'
+        '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
+        "ImportError: cannot import name 'M3GNetCalculator'\n"
+    )
+    assert wb.blame_error(error, "/tmp/run/workflow.py") == "library"
+
+
+def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
+    error = (
+        'Traceback (most recent call last):\n'
+        '  File "/tmp/run/workflow.py", line 88, in Isf\n'
+        '    path = resource_path.join(filename)\n'
+        "AttributeError: 'str' object has no attribute 'join'\n"
+    )
+    assert wb.blame_error(error, "/tmp/run/workflow.py") == "agent"
+
+
+def test_blame_of_a_wrong_number_is_the_agents_even_without_a_traceback():
+    assert wb.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
+    assert wb.blame_error("") == "", "a task that passed is nobody's fault"
+
+
+# --------------------------------------------------------------------------- #
+#  Static analysis                                                             #
+# --------------------------------------------------------------------------- #
+
+
+def test_count_node_reuse_separates_imported_from_defined():
+    source = (
+        "from pyiron_nodes.math_utils import Linspace, Arange\n"
+        "from pyiron_nodes.plotting import Plot\n"
+        "from core import as_function_node, group_node, Workflow\n"
+        "@as_function_node('y')\n"
+        "def Mine(x=1.0):\n"
+        "    return x\n"
+        "@group_node('out')\n"
+        "def MyGroup(x=1.0):\n"
+        "    return x\n"
+        "def helper():\n"          # undecorated → not a node
+        "    return 1\n"
+    )
+    assert wb.count_node_reuse(source) == (3, 2)
+
+
+def test_count_node_reuse_survives_broken_source():
+    assert wb.count_node_reuse("def f(:") == (0, 0)
+
+
+def test_count_node_reuse_on_the_good_fixture():
+    reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
+    assert (reused, new) == (1, 1)
+
+
+# --------------------------------------------------------------------------- #
+#  Claude Code driver                                                          #
+# --------------------------------------------------------------------------- #
+
+
+CLAUDE_JSON = {
+    "type": "result",
+    "is_error": False,
+    "result": "wrote workflow.py",
+    "session_id": "sess-123",
+    "total_cost_usd": 0.42,
+    "num_turns": 7,
+}
+
+
+def _fake_claude(monkeypatch, payload=None, record=None):
+    """Replace ``subprocess.run`` inside workflow_bench with a canned reply."""
+
+    def fake_run(cmd, **kwargs):
+        if record is not None:
+            record.append((cmd, kwargs))
+        return subprocess.CompletedProcess(
+            cmd, 0, stdout=json.dumps(payload if payload is not None else CLAUDE_JSON), stderr=""
+        )
+
+    monkeypatch.setattr(wb.shutil, "which", lambda _: "/usr/bin/claude")
+    monkeypatch.setattr(wb.subprocess, "run", fake_run)
+
+
+def test_run_claude_code_parses_the_json_result(monkeypatch, tmp_path):
+    _fake_claude(monkeypatch)
+
+    run = wb.run_claude_code("do the thing", workdir=tmp_path, model="sonnet")
+
+    assert run.text == "wrote workflow.py"
+    assert run.session_id == "sess-123"
+    assert run.cost_usd == 0.42
+    assert run.num_turns == 7
+    assert not run.is_error
+
+
+def test_run_claude_code_withholds_bash_and_passes_the_prompt_on_stdin(monkeypatch, tmp_path):
+    calls = []
+    _fake_claude(monkeypatch, record=calls)
+
+    wb.run_claude_code("prompt text", workdir=tmp_path, model="opus", resume="sess-abc")
+
+    cmd, kwargs = calls[0]
+    tools = cmd[cmd.index("--tools") + 1]
+    assert "Bash" not in tools, "the agent must not be able to run the workflow itself"
+    assert {"Read", "Write"} <= set(tools.split(","))
+    assert cmd[cmd.index("--model") + 1] == "opus"
+    assert cmd[cmd.index("--resume") + 1] == "sess-abc"
+    assert kwargs["input"] == "prompt text"
+    assert kwargs["cwd"] == str(tmp_path)
+
+
+def test_run_claude_code_reports_a_missing_cli(monkeypatch, tmp_path):
+    monkeypatch.setattr(wb.shutil, "which", lambda _: None)
+
+    run = wb.run_claude_code("x", workdir=tmp_path)
+
+    assert run.is_error and "not found" in run.error
+
+
+def test_run_claude_code_reports_unparsable_output(monkeypatch, tmp_path):
+    monkeypatch.setattr(wb.shutil, "which", lambda _: "/usr/bin/claude")
+    monkeypatch.setattr(
+        wb.subprocess, "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="not json", stderr="boom"),
+    )
+
+    run = wb.run_claude_code("x", workdir=tmp_path)
+
+    assert run.is_error and "unparsable" in run.error
+
+
+def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
+    gen = wb.generation_prompt("plot a sine wave", exec_timeout_s=42)
+    assert "plot a sine wave" in gen
+    assert "llm_workflow_guide.md" in gen
+    assert "pyiron_nodes" in gen
+    assert "42 seconds" in gen
+    assert "must NOT call `wf.run()`" in gen
+
+    fix = wb.repair_prompt("executes", "ValueError: Input 'x' is not ready")
+    assert "executes" in fix
+    assert "Input 'x' is not ready" in fix
+    assert wb.STAGE_HINTS["executes"] in fix
+
+
+def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
+    task = "Compute the barrier_eV for something hard."
+    gen = wb.generation_prompt(task, arm="scratch")
+
+    assert task in gen
+    assert "main()" in gen
+    assert "pyiron_nodes" in gen and "core" in gen      # named, in order to be banned
+    assert "llm_workflow_guide.md" not in gen, "the scratch arm gets no aiflow guide"
+    assert "wf.run()" not in gen
+
+    fix = wb.repair_prompt("plausible", "Implausible result: `barrier_eV` = 4000", arm="scratch")
+    assert "plausible" in fix
+    assert "4000" in fix
+    assert wb.SCRATCH_STAGE_HINTS["plausible"] in fix
+
+
+def test_generation_prompt_tells_both_arms_where_to_put_the_answer():
+    task = wb.TASK_SUITE["atomistic_hard"][0]
+    name = next(iter(wb.expect_of(task)))
+
+    aiflow = wb.generation_prompt(task, arm="aiflow")
+    scratch = wb.generation_prompt(task, arm="scratch")
+
+    assert f"`{name}`" in aiflow and f"`{name}`" in scratch
+    # Unscored tasks get no contract at all rather than an empty one.
+    assert "labelled exactly" not in wb.generation_prompt("do anything", arm="aiflow")
+
+
+def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
+    calls = []
+    _fake_claude(monkeypatch, record=calls)
+    mirror = tmp_path / "mirror"
+
+    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow", lib_dir=mirror)
+    wb.run_claude_code("p", workdir=tmp_path, arm="scratch")
+
+    def added(cmd):
+        return {cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--add-dir"}
+
+    aiflow_dirs, scratch_dirs = added(calls[0][0]), added(calls[1][0])
+
+    assert str(mirror) in aiflow_dirs
+    assert str(wb.PYIRON_NODES_ROOT) not in aiflow_dirs, "the mirror replaces the real repo"
+    assert any("docs" in d for d in aiflow_dirs)
+
+    assert scratch_dirs == {str(wb.SITE_PACKAGES)}, (
+        "the scratch arm may read installed packages, and nothing of aiflow"
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Aggregation                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def _synthetic_results(arm="aiflow"):
+    """Four tasks: solved cold, solved after 1 repair, after 2, never solved."""
+    rows = []
+    for tier, repairs, solved in [
+        ("generic", 0, True),
+        ("generic", 1, True),
+        ("pyiron_nodes", 2, True),
+        ("atomistic", 3, False),
+    ]:
+        rows.append(
+            {
+                "task": f"{tier}-{repairs}",
+                "tier": tier,
+                "model": "sonnet",
+                "arm": arm,
+                "syntax_ok_first": True,
+                "constructs_ok_first": repairs == 0,
+                "executes_ok_first": repairs == 0,
+                "roundtrip_ok_first": repairs == 0,
+                "syntax_ok": True,
+                "constructs_ok": solved,
+                "executes_ok": solved,
+                "roundtrip_ok": solved,
+                "final_stage": "complete" if solved else "executes_fail",
+                "repair_cycles": repairs,
+                "hit_repair_cap": not solved,
+                "n_reused_nodes": 3,
+                "n_new_nodes": 1,
+                "loc": 20,
+                "total_seconds": 10.0,
+                "cost_usd": 0.5,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _two_arm_results():
+    """The same four tasks in both arms; scratch solves one fewer and is scored."""
+    aiflow = _synthetic_results("aiflow")
+    scratch = _synthetic_results("scratch")
+    scratch.loc[2, ["executes_ok", "roundtrip_ok"]] = False
+    scratch["loc"] = 60
+
+    both = pd.concat([aiflow, scratch], ignore_index=True)
+    # Only the atomistic rows are range-checked, as in a real run.
+    both["scored"] = both["tier"] == "atomistic"
+    both["plausible_ok_first"] = False
+    both["plausible_ok"] = both["scored"] & (both["arm"] == "aiflow")
+    return both
+
+
+def test_summarize_reports_ladder_and_repair_curve():
+    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    overall = stats[stats["group"] == "overall"].iloc[0]
+
+    assert overall["n_tasks"] == 4
+    assert overall["syntax_first_pct"] == 100.0
+    assert overall["executes_first_pct"] == 25.0     # only the cold-solve
+    assert overall["executes_final_pct"] == 75.0     # three of four end up running
+
+    # Cumulative: 1 solved with 0 repairs, 2 with <=1, 3 with <=2, still 3 with <=3.
+    assert overall["executes_le_0_repairs_pct"] == 25.0
+    assert overall["executes_le_1_repairs_pct"] == 50.0
+    assert overall["executes_le_2_repairs_pct"] == 75.0
+    assert overall["executes_le_3_repairs_pct"] == 75.0
+
+    assert overall["mean_repairs_when_solved"] == 1.0
+    assert overall["hit_repair_cap"] == 1
+    assert overall["node_reuse_pct"] == 75.0
+    assert overall["cost_usd"] == 2.0
+
+
+def test_summarize_adds_one_row_per_tier():
+    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+
+    assert set(stats["group"]) == {"overall", "generic", "pyiron_nodes", "atomistic"}
+    generic = stats[stats["group"] == "generic"].iloc[0]
+    assert generic["n_tasks"] == 2
+    assert generic["executes_final_pct"] == 100.0
+
+
+def test_summarize_splits_the_two_arms():
+    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    groups = set(stats["group"])
+
+    assert {"arm=aiflow", "arm=scratch"} <= groups
+    assert "aiflow/generic" in groups and "scratch/atomistic" in groups
+
+    aiflow = stats[stats["group"] == "arm=aiflow"].iloc[0]
+    scratch = stats[stats["group"] == "arm=scratch"].iloc[0]
+
+    assert aiflow["n_tasks"] == scratch["n_tasks"] == 4, "same tasks in both arms"
+    assert aiflow["executes_final_pct"] == 75.0
+    assert scratch["executes_final_pct"] == 50.0
+    assert aiflow["mean_loc"] == 20.0 and scratch["mean_loc"] == 60.0
+
+
+def test_summarize_scores_plausibility_over_scored_tasks_only():
+    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    overall = stats[stats["group"] == "overall"].iloc[0]
+
+    # 8 rows, of which 2 (one atomistic per arm) carry an acceptance range.
+    assert overall["n_tasks"] == 8
+    assert overall["n_scored"] == 2
+    # One of those two passed — 50 %, not 1/8, which is what makes the number mean
+    # "of the tasks we could judge".
+    assert overall["plausible_final_pct"] == 50.0
+
+    aiflow = stats[stats["group"] == "arm=aiflow"].iloc[0]
+    assert aiflow["n_scored"] == 1 and aiflow["plausible_final_pct"] == 100.0
+
+
+def test_summarize_omits_the_arm_rows_for_a_single_arm_run():
+    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    assert not any(str(g).startswith("arm=") for g in stats["group"])
+
+
+def test_format_summary_prints_the_arm_comparison():
+    df = _two_arm_results()
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    assert "aiflow vs. from scratch" in text
+    assert "mean LOC" in text
+    for stage in wb.STAGES:
+        assert stage in text
+
+
+def test_summarize_handles_an_empty_frame():
+    assert len(wb.summarize(pd.DataFrame())) == 0
+    assert wb.format_summary(pd.DataFrame()) == "no results"
+
+
+def test_format_summary_mentions_every_tier():
+    df = _synthetic_results()
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    for stage in wb.STAGES:
+        assert stage in text
+    assert "<= 1 repair(s)" in text
+    assert "sonnet" in text
+
+
+# --------------------------------------------------------------------------- #
+#  The agent loop, driven through the aiflow nodes                             #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def bench_nodes():
+    return pytest.importorskip("pyiron_nodes.Workflows.workflow_agent_benchmark")
+
+
+def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow"):
+    """Make ``claude`` a scripted writer: attempt *n* writes ``scripted_sources[n]``."""
+    attempts = {"n": 0}
+
+    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
+        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[kwargs.get("arm", arm)]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        idx = min(attempts["n"], len(scripted_sources) - 1)
+        target.write_text(scripted_sources[idx])
+        attempts["n"] += 1
+        return wb.ClaudeRun(
+            text="ok", session_id="sess-1", cost_usd=0.1, num_turns=2, seconds=1.0
+        )
+
+    monkeypatch.setattr(module, "run_claude_code", fake_claude)
+    return attempts
+
+
+def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tmp_path):
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3,
+        workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "complete"
+    assert out.stage_first == "complete"
+    assert out.repair_cycles == 0
+    assert not out.hit_repair_cap
+    assert out.executes_ok and out.roundtrip_ok
+    assert (out.n_reused_nodes, out.n_new_nodes) == (1, 1)
+    assert out.cost_usd == pytest.approx(0.1)
+
+
+def test_workflow_agent_counts_the_repair_that_fixed_it(bench_nodes, monkeypatch, tmp_path):
+    broken = (FIXTURES / "runtime_error.py").read_text()
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [broken, good], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3,
+        workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.stage_first == "executes_fail"        # first attempt was broken …
+    assert not out.executes_ok_first
+    assert out.final_stage == "complete"             # … and the repair fixed it
+    assert out.repair_cycles == 1
+    assert not out.hit_repair_cap
+    assert "deliberate failure" in out.first_error
+    assert out.last_error == ""
+    assert out.cost_usd == pytest.approx(0.2)        # generation + one repair
+    assert out.num_turns == 4
+
+
+def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_path):
+    broken = (FIXTURES / "runtime_error.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [broken], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=2,
+        workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "executes_fail"
+    assert out.repair_cycles == 2
+    assert out.hit_repair_cap
+    assert out.constructs_ok and not out.executes_ok
+
+
+def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        bench_nodes, "run_claude_code",
+        lambda *a, **kw: wb.ClaudeRun(is_error=True, error="claude timed out", seconds=1.0),
+    )
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "no_file"
+    assert out.repair_cycles == 0
+    assert "claude timed out" in out.last_error
+    assert out.timed_out
+    assert out.blamed_on == "harness", (
+        "running out of wall clock says nothing about the framework under test"
+    )
+
+
+def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """Three of six hard tasks died on the wall clock having written nothing."""
+    good = (FIXTURES / "good.py").read_text()
+    calls = {"n": 0}
+
+    def flaky(prompt, workdir, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return wb.ClaudeRun(
+                is_error=True, error="claude timed out after 1800s", seconds=1800.0
+            )
+        (pathlib.Path(workdir) / "workflow.py").write_text(good)
+        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=2, seconds=30.0)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", flaky)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert calls["n"] == 2, "a timed-out generation is retried once"
+    assert out.final_stage == "complete"
+    assert not out.timed_out, "the retry succeeded, so the run did not time out"
+    assert out.gen_seconds == pytest.approx(1830.0), "both attempts are charged"
+
+
+def test_both_arms_get_the_same_ceilings(bench_nodes, monkeypatch, tmp_path):
+    """An asymmetric ceiling measures the harness, not the framework."""
+    good = (FIXTURES / "good.py").read_text()
+    scratch_good = (FIXTURES / "scratch_good.py").read_text()
+    seen = []
+
+    def record(prompt, workdir, **kwargs):
+        seen.append(kwargs)
+        arm = kwargs.get("arm", "aiflow")
+        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(good if arm == "aiflow" else scratch_good)
+        return wb.ClaudeRun(session_id="s", seconds=1.0)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", record)
+
+    for arm in ("aiflow", "scratch"):
+        node = bench_nodes.WorkflowAgent(
+            task="anything", workdir=str(tmp_path), exec_timeout_s=120,
+            arm=arm, verbose=False,
+        )
+        node.run()
+
+    assert len(seen) == 2
+    for kwargs in seen:
+        assert kwargs["timeout_s"] == wb.AGENT_TIMEOUT_S == 1800
+        assert kwargs["max_budget_usd"] == wb.AGENT_BUDGET_USD == 4.0
+
+
+def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
+    bench_nodes, monkeypatch, tmp_path
+):
+    good = (FIXTURES / "good.py").read_text()
+    scratch_good = (FIXTURES / "scratch_good.py").read_text()
+
+    def writer(prompt, workdir, **kwargs):
+        arm = kwargs.get("arm", "aiflow")
+        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(good if arm == "aiflow" else scratch_good)
+        return wb.ClaudeRun(session_id="s", seconds=1.0)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", writer)
+
+    for arm in ("aiflow", "scratch"):
+        bench_nodes.WorkflowAgent(
+            task="anything", workdir=str(tmp_path), exec_timeout_s=120,
+            arm=arm, verbose=False,
+        ).run()
+
+    indexes = list(pathlib.Path(tmp_path).rglob(wb.NODE_INDEX_NAME))
+    assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
+    assert indexes[0].parent.parent.name == "aiflow"
+    assert "## pyiron_nodes." in indexes[0].read_text()
+
+
+def test_a_single_node_workflow_is_not_counted_as_composition(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """A lone ``@as_function_node`` is a script wearing a decorator."""
+    monolith = (
+        "from core import Workflow, as_function_node\n"
+        "@as_function_node('answer')\n"
+        "def Everything(x: float = 1.0):\n"
+        "    return x * 2\n"
+        "wf = Workflow('mono')\n"
+        "wf.everything = Everything(x=2.0)\n"
+    )
+    _scripted_agent(monkeypatch, bench_nodes, [monolith], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "complete", "it runs — that is exactly the problem"
+    assert out.n_nodes == 1 and not out.composed
+
+
+def test_every_hard_task_asks_a_second_question(bench_nodes):
+    """The claim is about the second question; every hard task has to pose one."""
+    for spec in wb.TASK_SPECS["atomistic_hard"]:
+        assert spec.variant, f"no follow-up edit for {spec.prompt[:50]!r}"
+        variant, expect = wb.variant_of(spec.prompt)
+        assert variant == spec.variant
+        # A variant that keeps a range must keep one that is actually right for
+        # it; where the physics moves, the range is dropped rather than faked.
+        for name, (low, high) in expect.items():
+            assert low < high
+
+
+def test_variant_prompt_is_the_same_shape_in_both_arms():
+    aiflow = wb.variant_prompt("Now do the same for copper.", arm="aiflow")
+    scratch = wb.variant_prompt("Now do the same for copper.", arm="scratch")
+
+    assert "workflow.py" in aiflow and "solution.py" in scratch
+    assert "Now do the same for copper." in aiflow
+    assert "in place" in aiflow and "in place" in scratch
+    assert wb.NODE_INDEX_NAME in aiflow
+    assert "pyiron_nodes" not in scratch.replace("`core` / `pyiron_nodes` remain", "")
+    assert abs(len(aiflow) - len(scratch)) < 400, (
+        "what is timed is the edit; a lopsided prompt would be measured instead"
+    )
+
+
+def test_count_edit_measures_the_diff_not_the_length():
+    before = "a\nb\nc\n"
+    assert wb.count_edit(before, before) == 0
+    assert wb.count_edit(before, "a\nB\nc\n") == 2            # one line swapped
+    assert wb.count_edit(before, "a\nb\nc\nd\n") == 1         # one line appended
+    # A rewrite that happens to preserve the line count is not a small edit.
+    assert wb.count_edit(before, "x\ny\nz\n") == 6
+
+
+def test_the_follow_up_edit_is_measured_in_both_arms(
+    bench_nodes, monkeypatch, tmp_path
+):
+    good = (FIXTURES / "good.py").read_text()
+    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    prompts = []
+
+    def agent(prompt, workdir, **kwargs):
+        prompts.append(prompt)
+        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[kwargs.get("arm", "aiflow")]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # First turn writes the solution; the follow-up turn edits two lines.
+        target.write_text(good if len(prompts) == 1 else good + "# varied\n# twice\n")
+        return wb.ClaudeRun(session_id="s", cost_usd=0.1, num_turns=1, seconds=5.0)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", agent)
+    # The real task's ranges would fail this stand-in fixture; the follow-up
+    # machinery is what is under test here, not the physics.
+    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+
+    node = bench_nodes.WorkflowAgent(
+        task=task, workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "complete"
+    assert out.variant_attempted and out.variant_ok
+    assert out.variant_diff_loc == 2
+    assert out.variant_seconds == pytest.approx(5.0)
+    assert out.cost_usd == pytest.approx(0.2), "the follow-up turn is charged too"
+    assert "palladium" in prompts[-1], "the follow-up prompt states the change"
+
+
+def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
+    good = (FIXTURES / "good.py").read_text()
+    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+
+    node = bench_nodes.WorkflowAgent(
+        task=task, workdir=str(tmp_path), exec_timeout_s=120,
+        run_variant=False, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "complete"
+    assert not out.variant_attempted and out.variant_diff_loc == 0
+
+
+def test_a_task_that_never_passed_gets_no_follow_up(bench_nodes, monkeypatch, tmp_path):
+    """The follow-up asks "now change it"; there has to be an *it*."""
+    broken = (FIXTURES / "runtime_error.py").read_text()
+    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    _scripted_agent(monkeypatch, bench_nodes, [broken], tmp_path)
+    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+
+    node = bench_nodes.WorkflowAgent(
+        task=task, workdir=str(tmp_path), max_repairs=0, exec_timeout_s=120,
+        verbose=False,
+    )
+    node.run()
+
+    assert not node.outputs.result.value.variant_attempted
+
+
+def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
+    df = pd.DataFrame([
+        {"task": "a", "tier": "atomistic_hard", "arm": "aiflow", "scored": True,
+         "variant_attempted": True, "variant_ok": True, "variant_diff_loc": 4,
+         "variant_seconds": 10.0},
+        {"task": "b", "tier": "atomistic_hard", "arm": "aiflow", "scored": True,
+         "variant_attempted": False, "variant_ok": False, "variant_diff_loc": 0,
+         "variant_seconds": 0.0},
+    ])
+    row = wb.summarize(df).iloc[0]
+
+    assert row["n_variants"] == 1
+    assert row["variant_ok_pct"] == 100.0
+    assert row["mean_variant_diff_loc"] == 4.0, (
+        "averaging over the task that never got a follow-up would reward failing early"
+    )
+
+
+def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path):
+    good = (FIXTURES / "scratch_good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path, arm="scratch")
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3, workdir=str(tmp_path),
+        exec_timeout_s=120, arm="scratch", verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.arm == "scratch"
+    assert out.final_stage == "complete"
+    assert out.workflow_path.endswith("solution.py")
+    assert "scratch" in out.workflow_path, "the arms must not share a directory"
+    assert out.loc > 0
+    # Node-reuse counting is meaningless when the library is forbidden.
+    assert (out.n_reused_nodes, out.n_new_nodes) == (0, 0)
+
+
+def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp_path):
+    banned = (FIXTURES / "scratch_uses_aiflow.py").read_text()
+    good = (FIXTURES / "scratch_good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [banned, good], tmp_path, arm="scratch")
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3, workdir=str(tmp_path),
+        exec_timeout_s=120, arm="scratch", verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.stage_first == "constructs_fail"
+    assert "Forbidden import" in out.first_error
+    assert out.final_stage == "complete"
+    assert out.repair_cycles == 1
+
+
+def test_workflow_agent_honours_a_hard_tasks_own_timeout(bench_nodes, monkeypatch, tmp_path):
+    """A 900 s NEB must not be failed by a timeout meant for toy graphs."""
+    seen = []
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    real_validate = wb.validate_workflow_file
+    monkeypatch.setattr(
+        bench_nodes, "validate_workflow_file",
+        lambda path, timeout_s=300, **kw: (
+            seen.append(timeout_s) or real_validate(path, timeout_s=timeout_s, **kw)
+        ),
+    )
+
+    task = wb.TASK_SUITE["atomistic_hard"][0]
+    node = bench_nodes.WorkflowAgent(
+        task=task, workdir=str(tmp_path), exec_timeout_s=30, verbose=False,
+    )
+    node.run()
+
+    assert seen and seen[0] == wb.spec_of(task).timeout_s > 30
+
+
+def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="an unscored task", workdir=str(tmp_path), exec_timeout_s=120, verbose=False,
+    )
+    node.run()
+
+    assert not node.outputs.result.value.scored
+
+
+def test_node_library_mirror_node_hides_the_reference_workflows(bench_nodes):
+    node = bench_nodes.NodeLibraryMirror(allow_reference_workflows=False)
+    node.run()
+
+    lib = pathlib.Path(node.outputs.lib_dir.value)
+    assert lib.is_dir() and not (lib / "Workflows").exists()
+
+
+def test_stack_results_concatenates_the_arms(bench_nodes):
+    node = bench_nodes.StackResults(
+        df_aiflow=_synthetic_results("aiflow"),
+        df_scratch=_synthetic_results("scratch"),
+        workdir="",
+    )
+    node.run()
+    df = node.outputs.df.value
+
+    assert len(df) == 8
+    assert set(df["arm"]) == {"aiflow", "scratch"}
+    assert list(df.index) == list(range(8)), "index must be reset, not duplicated"
+
+
+def test_stack_results_tolerates_a_single_arm(bench_nodes):
+    node = bench_nodes.StackResults(
+        df_aiflow=_synthetic_results(), df_scratch=None, workdir=""
+    )
+    node.run()
+
+    assert len(node.outputs.df.value) == 4
+    assert len(
+        bench_nodes.StackResults(df_aiflow=None, df_scratch=None, workdir="").pull()
+    ) == 0
+
+
+def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
+    bench_nodes, tmp_path
+):
+    """A GUI run costs hours and dollars; its numbers must outlive the kernel."""
+    node = bench_nodes.StackResults(
+        df_aiflow=_synthetic_results("aiflow"),
+        df_scratch=_synthetic_results("scratch"),
+        workdir=str(tmp_path / "run"),
+    )
+    node.run()
+
+    written = pd.read_csv(tmp_path / "run" / "results.csv")
+    assert len(written) == 8
+    assert set(written["arm"]) == {"aiflow", "scratch"}
+
+
+def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
+    wf = bench_nodes.wf
+    graph = wf._graph
+
+    assert set(graph.nodes) == {
+        "task_suite", "mirror", "pool", "agent_aiflow", "agent_scratch",
+        "bench_aiflow", "bench_scratch", "results", "report", "figure",
+    }
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+
+    for arm in ("aiflow", "scratch"):
+        assert (f"agent_{arm}", f"bench_{arm}", "node") in wiring   # template handle
+        assert ("task_suite", f"bench_{arm}", "values") in wiring   # a node, not a list literal
+        assert ("pool", f"bench_{arm}", "executor") in wiring
+        assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
+        assert (f"bench_{arm}", "results", f"df_{arm}") in wiring
+
+    assert ("results", "report", "df") in wiring
+    assert ("results", "figure", "df") in wiring
+
+    # Both arms must see the same tasks, or it is not a controlled comparison.
+    assert wf.agent_aiflow.inputs.arm.value == "aiflow"
+    assert wf.agent_scratch.inputs.arm.value == "scratch"
+
+    # WorkflowAgent is an IterToDataFrame template, so it must not expose `store`.
+    assert "store" not in wf.agent_aiflow.inputs.keys()
+    assert "store" not in wf.agent_scratch.inputs.keys()
+
+
+def test_task_suite_node_returns_the_curated_tasks(bench_nodes):
+    node = bench_nodes.TaskSuite(tier="generic", limit=2)
+    node.run()
+
+    assert node.outputs.tasks.value == wb.TASK_SUITE["generic"][:2]
+
+
+def test_task_list_node_drops_blank_slots(bench_nodes):
+    node = bench_nodes.TaskList(task_1="first", task_2="", task_3="third")
+    node.run()
+
+    assert node.outputs.tasks.value == ["first", "third"]
+
+
+def test_report_and_plot_nodes_consume_the_results_frame(bench_nodes):
+    df = _synthetic_results()
+
+    report = bench_nodes.BenchmarkReport(df=df, max_repairs=3)
+    report.run()
+    assert "benchmark summary" in report.outputs.summary.value
+    assert len(report.outputs.stats.value) == 4
+
+    plot = bench_nodes.PlotBenchmark(df=df, max_repairs=3)
+    plot.run()
+    figure = plot.outputs.figure.value
+    assert len(figure.axes) == 2
+
+
+def test_plot_gains_the_comparison_panel_only_with_two_arms(bench_nodes):
+    plot = bench_nodes.PlotBenchmark(df=_two_arm_results(), max_repairs=3)
+    plot.run()
+
+    assert len(plot.outputs.figure.value.axes) == 3

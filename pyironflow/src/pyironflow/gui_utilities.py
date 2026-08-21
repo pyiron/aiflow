@@ -1485,6 +1485,91 @@ def _is_matplotlib_figure(obj) -> bool:
         return False
 
 
+# DataFrame columns whose absolute .py paths become clickable canvas-tab links.
+WORKFLOW_LINK_COLUMNS = ("workflow_path",)
+
+# Above this many rows the table is rendered the plain way — building an anchor
+# per row is only worth it for result tables a human is going to click through.
+MAX_LINKED_ROWS = 200
+
+
+def _workflow_link_column(df) -> Optional[str]:
+    """Return the first WORKFLOW_LINK_COLUMNS entry present in *df*, else None."""
+    try:
+        columns = list(df.columns)
+    except Exception:
+        return None
+    for name in WORKFLOW_LINK_COLUMNS:
+        if name in columns:
+            return name
+    return None
+
+
+def _dataframe_html_with_links(obj) -> Optional[dict]:
+    """
+    Render a DataFrame that carries workflow paths as HTML with clickable links.
+
+    A leading ``workflow`` column is inserted whose cells are anchors tagged
+    ``data-pf-workflow="<abs path>"``.  The frontend (``DataFrameView`` in
+    ``OutputPanel.tsx``) listens for clicks on that attribute and asks the
+    backend to open the file — as a new canvas tab when it is a workflow, in
+    the source editor otherwise.
+
+    Returns a ``text/html`` MIME part, or ``None`` when *obj* is not a
+    DataFrame, carries no path column, or is too large to be worth linking —
+    in which case the caller falls back to the plain ``_repr_html_`` path.
+    """
+    import html as _html
+    import os as _os
+
+    if type(obj).__name__ != "DataFrame":
+        return None
+    path_column = _workflow_link_column(obj)
+    if path_column is None:
+        return None
+    try:
+        if len(obj) > MAX_LINKED_ROWS:
+            return None
+
+        def _link(value) -> str:
+            path = "" if value is None else str(value).strip()
+            if not path or path.lower() in ("nan", "none"):
+                return ""
+            escaped = _html.escape(path, quote=True)
+            label = _html.escape(_os.path.basename(path) or path, quote=True)
+            return (
+                f'<a href="#" data-pf-workflow="{escaped}" title="{escaped}" '
+                'style="color:#2563eb;text-decoration:none;font-weight:600;'
+                f'cursor:pointer">↗ {label}</a>'
+            )
+
+        linked = obj.copy()
+        links = [_link(v) for v in linked[path_column]]
+        if not any(links):
+            return None
+
+        def _escape_labels(labels) -> list:
+            return [
+                _html.escape(v) if isinstance(v, str) else v for v in labels
+            ]
+
+        # ``to_html(escape=False)`` below is what makes the anchors live — but it
+        # applies to the whole table, so everything that is *not* an anchor has
+        # to be escaped here, or a cell holding markup would be rendered as HTML.
+        for column in linked.columns:
+            if str(linked[column].dtype) == "object":
+                linked[column] = _escape_labels(linked[column])
+        linked.columns = _escape_labels([str(c) for c in linked.columns])
+        linked.index = _escape_labels(list(linked.index))
+
+        # Leading column so pandas' column elision can never hide it.
+        linked.insert(0, "workflow", links)
+        html = linked.to_html(escape=False, border=0)
+    except Exception:
+        return None
+    return {"mime_type": "text/html", "data": html, "metadata": {}}
+
+
 def _capture_rich_output(callable_fn) -> tuple:
     import re as _re
 
@@ -1524,6 +1609,11 @@ def _capture_rich_output(callable_fn) -> tuple:
                 ], result
         except Exception:
             pass
+
+    # ── Fast path: DataFrame carrying workflow paths → clickable table ────
+    linked_part = _dataframe_html_with_links(result)
+    if linked_part is not None:
+        return [linked_part], result
 
     # ── Fast path: HTML table ─────────────────────────────────────────────
     html_repr_fn = getattr(result, "_repr_html_", None)

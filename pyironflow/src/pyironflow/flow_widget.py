@@ -42,6 +42,37 @@ from .gui_utilities import (
 )
 
 
+#: Variable names ``workflow_code_to_graph`` looks for when extracting a graph.
+_WORKFLOW_VARIABLE_NAMES = frozenset({"wf", "graph", "workflow", "g"})
+
+
+def _looks_like_workflow_source(source: str) -> bool:
+    """
+    Return True if *source* binds a module-level ``wf``/``graph``/``workflow``/``g``.
+
+    A cheap pre-check for ``backend_api.load_workflow``, which has to *exec* the
+    file to find out.  Plain Python that merely happens to live in a ``.py``
+    file — a from-scratch benchmark solution, say — is rejected here and shown
+    as source instead of being executed.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return False
+    for stmt in tree.body:
+        targets = []
+        if isinstance(stmt, ast.Assign):
+            targets = stmt.targets
+        elif isinstance(stmt, (ast.AnnAssign, ast.AugAssign)):
+            targets = [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name) and target.id in _WORKFLOW_VARIABLE_NAMES:
+                return True
+    return False
+
+
 def _merge_graph_into_target(source: Graph, target: Graph) -> None:
     """Merge all nodes and edges from *source* into *target*.
 
@@ -733,27 +764,95 @@ class PyironFlowWidget:
             if not graph.label:
                 graph.label = f"Upstream_{node_index}"
 
-            if self.main_widget is not None:
-                main_gui = self.main_widget
-                main_gui.add_tab()
-                main_gui.wf_widgets[-1].graph = graph.copy()
-                main_gui.wf_widgets[-1].graph.force_module_reload = (
-                    main_gui.force_module_reload
-                )
-                main_gui.graph = main_gui.wf_widgets[-1].graph
-                self.flow_widget.output_mime = "[]"
-                self.flow_widget.output_data = ""
-                self._hide_ipy_output()
-                main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
-                main_gui._broadcast_app_state()
-                self._add_log_entry(
-                    "info", f"Graph added as new tab: {graph.label}"
-                )
-            else:
-                self.graph = graph.copy()
-                self.update_gui()
+            self._open_graph_in_new_tab(graph)
         except Exception as e:
             self._add_log_entry("error", f"db_open_workflow: {e}")
+
+    def _open_graph_in_new_tab(self, graph, label: Optional[str] = None) -> None:
+        """
+        Add *graph* as a new canvas tab, or replace this widget's graph when
+        there is no tabbed parent GUI.
+
+        Shared by every "open a graph the user just produced" path: the
+        database panel's upstream restore, a node that returns a Graph, and the
+        results-table workflow links.  *label* names the tab when the graph
+        itself carries no label, and is what the log line reports.
+        """
+        if label and not graph.label:
+            graph.label = label
+
+        if self.main_widget is None:
+            self.graph = graph.copy()
+            self.update_gui()
+            return
+
+        main_gui = self.main_widget
+        main_gui.add_tab()
+        main_gui.wf_widgets[-1].graph = graph.copy()
+        main_gui.wf_widgets[-1].graph.force_module_reload = (
+            main_gui.force_module_reload
+        )
+        main_gui.graph = main_gui.wf_widgets[-1].graph
+        self.flow_widget.output_mime = "[]"
+        self.flow_widget.output_data = ""
+        self._hide_ipy_output()
+        main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+        main_gui._broadcast_app_state()
+        self._add_log_entry(
+            "info", f"Graph added as new tab: {label or graph.label}"
+        )
+
+    def _cmd_open_workflow_file(self, path_str: str):
+        """
+        Open the ``.py`` file at *path_str* — as a new canvas tab when it builds
+        a workflow, otherwise in the Output panel's source editor.
+
+        Reached from a workflow link in a rendered DataFrame (see
+        ``_dataframe_html_with_links`` in ``gui_utilities``), which is how the
+        agentic benchmark's results table exposes the code its agents wrote.
+        Generated code comes in both flavours: an aiflow ``workflow.py`` becomes
+        a graph, a from-scratch ``solution.py`` only has source to show.
+        """
+        try:
+            path = pathlib.Path(path_str.strip()).expanduser()
+            try:
+                path = path.resolve()
+            except OSError:
+                pass
+            if not path.is_file() or path.suffix != ".py":
+                self._add_log_entry(
+                    "error", f"open_workflow_file: not a .py file: {path}"
+                )
+                return
+
+            source = path.read_text(encoding="utf-8")
+            if not _looks_like_workflow_source(source):
+                self._add_log_entry(
+                    "info",
+                    f"open_workflow_file: {path.name} defines no workflow, "
+                    "showing its source.",
+                )
+                self._show_file_source(path)
+                return
+
+            self._add_log_entry("info", f"open_workflow_file: loading {path.name} …")
+            graph = backend_api.load_workflow(
+                path, force_module_reload=self._force_reload()
+            )
+            graph._db = self.db
+            if not graph.label:
+                graph.label = path.parent.name
+            self._open_graph_in_new_tab(graph)
+        except Exception as e:
+            self._add_log_entry("warning", f"open_workflow_file: {e}")
+            try:
+                self._show_file_source(pathlib.Path(path_str.strip()).expanduser())
+            except Exception as inner:
+                self._add_log_entry("error", f"open_workflow_file: {inner}")
+
+    def _show_file_source(self, path: pathlib.Path) -> None:
+        """Show the source of *path* in the Output panel's (locked) editor."""
+        self._cmd_edit_module_file(json.dumps({"file_path": str(path)}))
 
     def _inject_remote_section(self, header_name: str, items: list) -> None:
         """
@@ -1082,6 +1181,9 @@ class PyironFlowWidget:
 
             elif command == "db_open_workflow":
                 self._cmd_db_open_workflow(payload)
+
+            elif command == "open_workflow_file":
+                self._cmd_open_workflow_file(payload)
 
             elif command == "search_catalog":
                 self._cmd_search_catalog(payload)
@@ -2119,41 +2221,12 @@ class PyironFlowWidget:
                                 )
                             else:
                                 # No matching tab yet — create one with the given label.
-                                main_gui.add_tab()
-                                main_gui.wf_widgets[-1].graph = out.copy()
-                                main_gui.wf_widgets[-1].graph.force_module_reload = (
-                                    self.main_widget.force_module_reload
-                                )
-                                main_gui.graph = main_gui.wf_widgets[-1].graph
-                                self.flow_widget.output_mime = "[]"
-                                self.flow_widget.output_data = ""
-                                self._hide_ipy_output()
-                                main_gui.wf_widgets[-1].update_gui(
-                                    export_data=True, sleep_time=0
-                                )
-                                main_gui._broadcast_app_state()
-                                self._add_log_entry(
-                                    "info",
-                                    f"Graph added as new tab: {target_workflow}",
+                                self._open_graph_in_new_tab(
+                                    out, label=target_workflow
                                 )
                         else:
                             # Default: always open a fresh tab.
-                            main_gui.add_tab()
-                            main_gui.wf_widgets[-1].graph = out.copy()
-                            main_gui.wf_widgets[-1].graph.force_module_reload = (
-                                self.main_widget.force_module_reload
-                            )
-                            main_gui.graph = main_gui.wf_widgets[-1].graph
-                            self.flow_widget.output_mime = "[]"
-                            self.flow_widget.output_data = ""
-                            self._hide_ipy_output()
-                            main_gui.wf_widgets[-1].update_gui(
-                                export_data=True, sleep_time=0
-                            )
-                            main_gui._broadcast_app_state()
-                            self._add_log_entry(
-                                "info", f"Graph added as new tab: {out.label}"
-                            )
+                            self._open_graph_in_new_tab(out)
                     else:
                         self.graph = out.copy()
                         self.update_gui()
