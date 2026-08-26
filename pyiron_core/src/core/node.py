@@ -1653,6 +1653,15 @@ class GroupNode(Node):
         # dicts, and calls node.parent = label for all subgraph children.
         GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
 
+        # __init__ computes _module_path from self.__class__, which is the base
+        # GroupNode class (e.g. "core.node.GroupNode") when restored via
+        # object.__new__(GroupNode).  Overwrite with the original path recorded
+        # at construction time (e.g. "__main__.LammpsMiniimze") so that
+        # node_to_jsongroup produces the correct qualname/module and the hash
+        # matches the one computed from the live node.
+        if "type" in state:
+            self._module_path = state["type"]
+
         self.parent = state.get("parent")
         self.expanded = state.get("expanded", False)
 
