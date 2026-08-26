@@ -863,6 +863,10 @@ class GroupNode(Node):
         self._output_boundaries: dict[str, "BoundaryPort"] = {}
         self._exposed_input_map: dict[str, tuple] = {}
         self._exposed_output_map: dict[str, tuple] = {}
+        # Extra child ports sharing the same alias as the primary boundary port.
+        # Populated by WorkflowGroupFactory when the same parameter is wired into
+        # more than one child node; _forward_inputs pushes values into all of them.
+        self._extra_exposed_input_map: dict[str, list] = {}
 
         # Named alias registries — lazy import to avoid circular dependency
         from .groups import GroupPortRegistry
@@ -1239,6 +1243,16 @@ class GroupNode(Node):
                 child_port._connected = False
                 child_port._injected = True
 
+        for extras in self._extra_exposed_input_map.values():
+            for child_label, child_port_name in extras:
+                child_node = self.subgraph.nodes.get(child_label)
+                if child_node is None:
+                    continue
+                child_port = child_node.inputs.ports.get(child_port_name)
+                if child_port is not None:
+                    child_port._connected = False
+                    child_port._injected = True
+
     # ------------------------------------------------------------------ #
     #  Private helpers                                                     #
     # ------------------------------------------------------------------ #
@@ -1264,6 +1278,16 @@ class GroupNode(Node):
                 "inputs",
                 child_port_name,
             )
+
+        for gport_name, extras in self._extra_exposed_input_map.items():
+            gport = self.inputs.ports.get(gport_name)
+            for child_label, child_port_name in extras:
+                self._push_value(
+                    gport,
+                    self.subgraph.nodes.get(child_label),
+                    "inputs",
+                    child_port_name,
+                )
 
     def _collect_subgraph_outputs(self) -> None:
         """Pull subgraph output values back onto GroupNode ports."""
@@ -1343,7 +1367,11 @@ class GroupNode(Node):
         import hashlib
         import json
 
-        exposed_child_ports = set(self._exposed_input_map.values())
+        exposed_child_ports = set(self._exposed_input_map.values()) | {
+            pair
+            for extras in self._extra_exposed_input_map.values()
+            for pair in extras
+        }
 
         def _node_identity(n):
             base = getattr(
@@ -1522,6 +1550,11 @@ class GroupNode(Node):
                 if port and gport not in wg.inputs.ports:
                     wg._bind_input_alias(gport, port)
 
+        for gport, extras in self._extra_exposed_input_map.items():
+            wg._extra_exposed_input_map[gport] = [
+                (nl, pl) for nl, pl in extras if nl in node_map
+            ]
+
         # Copy auto-exposed boundary output ports
         for gport, bp in self._output_boundaries.items():
             if bp.internal_node_label in node_map:
@@ -1579,6 +1612,10 @@ class GroupNode(Node):
             "exposed_output_map": {
                 k: list(v) for k, v in self._exposed_output_map.items()
             },
+            "extra_exposed_input_map": {
+                k: [list(pair) for pair in vs]
+                for k, vs in self._extra_exposed_input_map.items()
+            },
             # Registry aliases
             "input_aliases": {
                 alias: (port.node.label, port.label)
@@ -1633,6 +1670,10 @@ class GroupNode(Node):
         }
         self._exposed_output_map = {
             k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
+        }
+        self._extra_exposed_input_map = {
+            k: [tuple(pair) for pair in vs]
+            for k, vs in state.get("extra_exposed_input_map", {}).items()
         }
 
         # Group surface ports — handle both key naming conventions

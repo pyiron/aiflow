@@ -73,9 +73,12 @@ pyiron_nodes/
                              CalphyDiagnostics, CalphyDiagnosticsTable,
                              PlotCalphyHysteresis,
                              EstimateCalphyTemperatureRange,
-                             CalphyMeltingTemperature,
+                             MeltingTemperature [group],
+                             CalphyMeltingTemperatureSearch,
                              SuggestTemperatureWindow,
-                             CalphyMeltingFromTrajectory, …
+                             CalphyMeltingFromTrajectory,
+                             CalphySystem, BuildCalphySystem,
+                             ApplyTemperatureWindow, …
     thermodynamics/landau/   LinePhase, TemperatureLinePhase, IdealSolution,
                              PhasesFromDataFrame, CalcPhaseDiagram,
                              TransitionTemperature, PlotConcPhaseDiagram, …
@@ -95,22 +98,39 @@ pyiron_nodes/
 
 ### Domain note — calphy melting temperatures
 
-**For a melting point, use `CalphyMeltingTemperature`, not a hand-wired pair of
-free-energy legs.**  The temperature window is fragile in both directions at
-once: reversible scaling holds the thermostat at `temperature` and reaches
-`temperature_stop` by scaling the potential, so the solid leg is superheated at
-the top of the window and the liquid undercooled at the bottom.  A window that
-contains `T_m` necessarily pushes both phases into metastability, and calphy
-does not degrade gracefully when either gives up — it aborts with `MeltedError`
-or `SolidifiedError`, saying nothing about where the window should have been.
-`CalphyMeltingTemperature` turns each outcome into a bound on `T_m` and places
-the next window inside the running bracket, which is calphy's own
-`mode: melting_temperature` algorithm with the diagnostics kept and a `converged`
-flag instead of an exception when it runs out of attempts.  Feed it a starting
-window from `EstimateCalphyTemperatureRange` and check `converged` before using
-`T_melt`: `False` means the number is an extrapolation, and
-`temperature_min` / `temperature_max` are then the window to re-run in.
-`Workflows/calphy_melt_auto_window.py` is the complete pipeline.
+**For a melting point, use `MeltingTemperature` (group node).**  It takes only a
+`structure` and a `potential` string, then runs the complete two-pass protocol
+automatically: an NPT superheating ramp to find a safe starting window, a first
+calphy pass to locate the crossing, and a second pass centred on that estimate.
+The search bounds are fixed internally (100–6000 K) and wide enough to cover
+everything from light metals to refractory metals such as W — do not add
+`t_start` or `t_stop` arguments, those parameters no longer exist on this node.
+Check `bracketed` before trusting `T_melt`: `True` means the crossing was measured
+inside the sampled window; `False` means the second pass still missed and `T_melt`
+is an extrapolation (escalate to `CalphyMeltingTemperatureSearch` with a manual
+window in that case).  `Workflows/calphy_melt_auto_window.py` shows a complete
+pipeline.
+
+**Do not pick the temperature window yourself.**  The window is fragile in both
+directions at once: reversible scaling holds the thermostat at `temperature` and
+reaches `temperature_stop` by scaling the potential, so the solid leg is superheated
+at the top and the liquid undercooled at the bottom.  A window that contains `T_m`
+necessarily pushes both phases into metastability, and calphy does not degrade
+gracefully when either gives up — it aborts with `MeltedError` or `SolidifiedError`,
+saying nothing about where the window should have been.  `MeltingTemperature`
+measures the window with `EstimateCalphyTemperatureRange` (an NPT ramp with the
+*same* potential calphy will use) so you never guess.
+
+**`CalphyMeltingTemperatureSearch` is the underlying search loop**, not the entry
+point.  It takes a pre-built `InputClass` (with a manually chosen `temperature` and
+`temperature_stop`), runs the solid and liquid legs, and turns every outcome into a
+bound on `T_m`, then places the next window inside the resulting bracket — but it
+cannot find a safe starting window on its own.  Use it only when `MeltingTemperature`
+is not flexible enough: e.g., you already have a tight window from
+`EstimateCalphyTemperatureRange` and need full control over sampling settings.
+Check `converged` before using `T_melt`: `False` means the number is an
+extrapolation, and `temperature_min` / `temperature_max` are then the window to
+re-run in.
 
 **A window can miss the melting point without anything failing at all.**  Above
 `T_m` the liquid is the stable phase and sits at `temperature_min` quite happily,
@@ -131,7 +151,7 @@ plus `temperature_min` / `temperature_max` — named to match
 `False` when `T_melt` is an extrapolation.  It refuses rather than guessing when
 the curves are parallel or when the crossing lands more than
 `max_extrapolation` (default 0.5) window-spans outside the sampled range.
-`CalphyMeltingTemperature` uses it internally; wire it in explicitly when
+`CalphyMeltingTemperatureSearch` uses it internally; wire it in explicitly when
 running the manual `SolidFreeEnergyWithTemp` / `LiquidFreeEnergyWithTemp` route.
 
 The manual route — `SolidFreeEnergyWithTemp` + `LiquidFreeEnergyWithTemp` +
@@ -191,7 +211,7 @@ for the complete wiring.
 calphy dumps the sweep trajectory every `n_print_steps` and only checks for
 melting *after* the sweep, so the frames are all on disk.  The exception carries
 the run directory both as a note and as an `exc.simfolder` attribute (which is
-how `CalphyMeltingTemperature` reads it from inside its own `except` block); pass
+how `CalphyMeltingTemperatureSearch` reads it from inside its own `except` block); pass
 it to `CalphyMeltingFromTrajectory(simfolder=...)` and it maps each frame onto
 `T = temperature/λ`, classifies it with the same pyscal q6 test calphy uses, and
 returns the temperature at which the solid fraction crossed 0.7 — at no
@@ -559,6 +579,33 @@ def ComputeEnergies(df, mu):
     return inner.formation
 ```
 
+### Pitfall: name scalar parameters after the inner port they feed
+
+A group binds a **scalar** parameter to its inner port by *name* first; when no
+inner node has a port of that name, it falls back to searching the subgraph for
+a port that happens to hold the *same value*.  That fallback is what makes a
+renamed parameter dangerous: `potential_index=0` finds any boolean port
+(`0 == False`), so the regenerated workflow code wires the parameter to an
+unrelated port and the group silently changes meaning.
+
+```python
+# BAD — no inner port is called "potential_index"; the binding is guessed
+@group_node("system")
+def SystemWithPotential(potential_index=0, cubic=True):
+    inner.crystal   = Bulk(name="Al", cubic=cubic)          # has orthorhombic=False
+    inner.catalogue = GetPotential(structure=inner.crystal, index=potential_index)
+
+# GOOD — the parameter is named for the port it feeds
+@group_node("system")
+def SystemWithPotential(index=0, cubic=True):
+    inner.catalogue = GetPotential(structure=inner.crystal, index=index)
+```
+
+Port values (external Node/Port inputs) are unaffected — they are bound through
+sentinels, by position in the body, not by value.  Two inner nodes needing the
+same *scalar* parameter is also fine at build time, but only the first is
+recorded, so regenerated code hardcodes the literal in the second.
+
 ### Variable number of group inputs — `PortList`
 
 A factory parameter may be a `PortList` (see §1).  Pass it straight to the
@@ -845,6 +892,282 @@ outputs.
 template is run once per loop iteration; caching per-iteration results is
 almost never the intent and breaks gracefully only if `store` is absent.
 
+### Why template nodes cannot receive outer-workflow inputs via edges
+
+Template nodes are **reference-only**: the execution engine detects that all
+their outgoing edges carry `sourceHandle="self"` and **skips them** during
+graph execution.  This means any data edge wired from the outer workflow INTO
+a template node's input ports is **never processed** — the template is not
+executed in the outer graph, so its outer ports are never updated from those
+edges.
+
+```python
+# WRONG — the edge wf.engine → wf.template.inputs.engine is skipped at runtime
+wf.engine   = LammpsEngine(...)
+wf.template = my_group_node(engine=wf.engine)   # creates an edge that is NEVER resolved
+wf.result   = my_sweep(node=wf.template, ...)   # template's engine port stays None/NotData
+```
+
+There are two correct patterns for supplying fixed inputs to a template.
+
+#### Pattern A — Encapsulate fixed inputs inside the `@group_node`
+
+Move computations that produce fixed inputs (potential lookup, engine creation,
+reference structure, etc.) *inside* the factory function.  They are driven by
+the factory's own parameters, which **are** forwarded correctly via
+`_forward_inputs` when the template is called.
+
+This pattern also enforces the **single-source-of-truth** principle: each
+material parameter (element, crystal structure) appears exactly once — in the
+factory signature — and all derived quantities flow from it internally.  The
+outer workflow has no duplicate copies that could diverge.
+
+```python
+@group_node("vacancy_formation_energy_eV")
+def vacancy_energy(
+    element: str = "Al",
+    crystalstructure: str = "fcc",
+    repeat_scalar: int = 2,
+):
+    inner = Workflow("vac_energy")
+    # element and crystalstructure have one source; potential and engine are derived here
+    inner.unit_cell = Bulk(name=element, crystalstructure=crystalstructure, cubic=True)
+    inner.potential = GetPotential(structure=inner.unit_cell, type_filter="eam", index=0)
+    inner.engine    = LammpsEngine(potential=inner.potential.outputs.potential_name)
+    inner.supercell = Repeat(structure=inner.unit_cell, repeat_scalar=repeat_scalar)
+    inner.vacancy   = CreateVacancy(structure=inner.supercell, index=0)
+    ...
+    return inner.vfe
+
+# outer workflow: element and crystalstructure appear exactly once
+wf.template = vacancy_energy(element="Al", crystalstructure="fcc", repeat_scalar=2)
+wf.result   = converge_vacancy_size(vacancy_node=wf.template, threshold_eV=0.001)
+```
+
+#### Pattern B — Pass fixed inputs to the consumer, not the template
+
+When fixed inputs come from other outer-workflow nodes and cannot be moved
+inside the group node, accept them as **data inputs on the consumer
+`@as_function_node`** and set them on the template's outer ports inside the
+function body.  Setting `port.value = x` marks the port ready (`ready=True`)
+and the value is forwarded to the inner nodes by `_forward_inputs` when the
+template is next called.
+
+```python
+@as_function_node("df")
+def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, values):
+    # Set fixed inputs on the template's outer ports — not via outer-workflow edges
+    node.inputs.reference_surface.value = reference_surface
+    node.inputs.reference_energy.value  = reference_energy
+    node.inputs.engine.value            = engine
+    records = []
+    for sv in values:
+        node.inputs.shift_y.value = sv       # update the sweep variable
+        gsfe = node()
+        records.append({"shift_y": sv, "gsfe_mJ_per_m2": gsfe})
+    return pd.DataFrame(records)
+
+wf = Workflow("gsfe_line_scan")
+# element appears once — in wf.ref_surface — and everything else is derived from it
+wf.ref_surface  = Surface(element="Al", surface_type="fcc111",
+                           size="1 2 10", vacuum=20, orthogonal=True)
+wf.potential    = GetPotential(structure=wf.ref_surface, type_filter="eam", index=0)
+wf.engine       = LammpsEngine(potential=wf.potential.outputs.potential_name)
+wf.ref_energy   = StaticEnergy(structure=wf.ref_surface, engine=wf.engine)
+wf.shift_values = Linspace(x_min=0.0, x_max=1.0, num_points=21)
+
+wf.template     = stacking_fault_at_shift()   # no outer-workflow inputs wired here
+wf.gsfe_results = gsfe_sweep(
+    node=wf.template,
+    reference_surface=wf.ref_surface,             # wired to consumer, not template
+    reference_energy=wf.ref_energy.outputs.energy,
+    engine=wf.engine,                              # wired to consumer, not template
+    values=wf.shift_values,
+)
+```
+
+Note: `GetPotential` only needs the chemical species, so any structure containing
+the right element (surface, bulk, supercell) works.  Use the structure you already
+have rather than creating a separate bulk node purely for the potential lookup.
+
+### For-loop pattern — custom sweep node
+
+When `IterToDataFrame` is not sufficient (multiple fixed inputs, structured
+output, or logic beyond a simple sweep), write a custom `@as_function_node`
+sweep.  Use Pattern B above: fixed inputs as data ports on the consumer,
+sweep variable mutated directly on the template.
+
+Checklist:
+- Annotate the template parameter as `: Node` so the framework creates a
+  `"self"` edge rather than a data edge.
+- The return value of a DataFrame is not a bare variable name — supply an
+  explicit output label: `@as_function_node("df")`.
+- Mutate only the sweep variable (`node.inputs.<label>.value = val`) on each
+  iteration; fixed inputs are set once before the loop.
+- Call the template with `node()` and collect the scalar return value.
+
+```python
+@as_function_node("df")
+def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, values):
+    import pandas as pd
+    node.inputs.reference_surface.value = reference_surface   # fixed — set once
+    node.inputs.reference_energy.value  = reference_energy
+    node.inputs.engine.value            = engine
+    records = []
+    for sv in values:
+        node.inputs.shift_y.value = sv   # sweep variable — updated each iteration
+        records.append({"shift_y": sv, "gsfe_mJ_per_m2": node()})
+    return pd.DataFrame(records)
+```
+
+### While-loop pattern — convergence node
+
+Use a custom `@as_function_node` with an internal while/for loop and a break
+condition.  The template is called repeatedly, and a convergence variable on
+the template's outer port is updated each iteration.
+
+Checklist:
+- **Pattern A is preferred**: move fixed inputs (potential, engine) inside the
+  `@group_node` so the convergence function only receives `node: Node` and
+  numeric control parameters (`threshold_eV`, `max_repeat`).  The function
+  body becomes simpler and cannot accidentally forget to re-set a fixed input.
+- Read the starting value of the convergence variable before the loop:
+  `n = node.inputs.repeat_scalar.value`.
+- Update it before each call: `node.inputs.repeat_scalar.value = n`.
+- Collect both the output values and the corresponding parameter values for
+  later inspection; return them as named outputs.
+- Return multiple outputs with inferred names: `return converged, final_n,
+  history` — no explicit label needed when all return expressions are valid
+  Python identifiers.
+
+```python
+@as_function_node
+def converge_vacancy_size(
+    vacancy_node: Node,
+    threshold_eV: float = 0.001,
+    max_repeat: int = 6,
+):
+    n = vacancy_node.inputs.repeat_scalar.value   # read starting size
+    energy_lst = [vacancy_node()]                  # evaluate at starting size
+    size_lst   = [n]
+    for _ in range(max_repeat):
+        n += 1
+        vacancy_node.inputs.repeat_scalar.value = n
+        energy_lst.append(vacancy_node())
+        size_lst.append(n)
+        if abs(energy_lst[-2] - energy_lst[-1]) < threshold_eV:
+            break
+    converged_vfe = energy_lst[-1]
+    final_n = n
+    return converged_vfe, final_n, energy_lst, size_lst   # ports named by identifier
+
+wf = Workflow("vacancy_convergence")
+wf.template = vacancy_energy(element="Al", crystalstructure="fcc", repeat_scalar=2)
+wf.result   = converge_vacancy_size(vacancy_node=wf.template, threshold_eV=0.001)
+```
+
+### Single-source-of-truth principle
+
+Every piece of data should have **one source node** in the outer workflow.  All
+consumers derive from it via edges.  Duplicating a literal (e.g. `element="Al"`
+in two separate nodes) creates an inconsistency risk that is invisible to the
+framework.
+
+The structural solution is Pattern A: if two consumers need the same input, let
+one be a factory parameter of a `@group_node` that encapsulates both consumers.
+When that is not possible (the consumers live at the outer workflow level),
+create one node that computes or holds the shared value, and wire it to all
+consumers that need it.
+
+```python
+# WRONG — element appears in two places that can silently diverge
+wf.bulk      = Bulk(name="Al", crystalstructure="fcc", cubic=True)
+wf.potential = GetPotential(structure=wf.bulk, ...)
+wf.template  = vacancy_energy(element="Al", ...)   # duplicate — can get out of sync
+
+# CORRECT — element is a single factory parameter; potential is derived internally
+wf.template  = vacancy_energy(element="Al", crystalstructure="fcc", repeat_scalar=2)
+
+# CORRECT — for the outer workflow, derive everything from one structure node
+wf.ref_surface = Surface(element="Al", ...)
+wf.potential   = GetPotential(structure=wf.ref_surface, ...)   # derived from ref_surface
+wf.ref_energy  = StaticEnergy(structure=wf.ref_surface, ...)   # same ref_surface
+```
+
+### Generalizability principle — never hardcode element names inside node bodies
+
+A workflow is generic when switching from one material system to another requires
+changing **one value**, not editing many node bodies.  The most common violation
+is embedding a chemical element symbol, crystal structure type, or surface
+orientation as a string literal *inside* a custom node function body.
+
+**Rule:** Every system-specific string that could vary between materials must be a
+**parameter** of the node, not a literal inside the body.  This applies to:
+- Chemical element symbols (`"Ga"`, `"Al"`, `"N"`)
+- Crystal structure names (`"fcc"`, `"wurtzite"`)
+- Surface orientations (`"fcc111"`, `"(0001)"`)
+- Any other per-material identifier
+
+**Diagnostic check:** scan every `@as_function_node` and `@group_node` body you
+write.  If you see a string literal that is an element symbol or structure type,
+it should be a parameter instead.
+
+```python
+# WRONG — "Ga" is hardcoded in the body; switching to Al requires editing the function
+@as_function_node
+def AddGaAdatoms(slab, n_adatoms: int = 1):
+    for i in range(n_adatoms):
+        atoms.append("Ga")           # hardcoded element — must change for every system
+        ...
+
+# CORRECT — cation is a parameter; switching to Al only requires passing cation="Al"
+@as_function_node
+def AddCationAdatoms(slab, cation: str = "Ga", n_adatoms: int = 1):
+    for i in range(n_adatoms):
+        atoms.append(cation)         # generic — works for any cation
+        ...
+```
+
+**Node naming:** use generic names (`AddCationAdatoms`, `RemoveCationSurfaceAtom`)
+rather than element-specific ones (`AddGaAdatoms`) so the node name itself does
+not need to change when the material changes.
+
+**Workflow level — single-source-of-truth for element strings:**
+
+Once all nodes accept `cation`/`anion` as parameters, apply the single-source-of-truth
+principle: use `Identity` nodes at the top of the workflow so each element string
+appears exactly once.  Wire the output to every downstream node.
+
+```python
+# WRONG — "Ga" appears in every node call; switching to Al requires N edits
+wf.bulk_struct = BuildBinaryWurtziteBulk(cation="Ga", anion="N", ...)
+wf.pristine    = BuildBinaryWurtziteSlab(cation="Ga", anion="N", ...)
+wf.slab_plus1  = AddCationAdatoms(slab=wf.pristine, cation="Ga", ...)
+wf.slab_minus1 = RemoveCationSurfaceAtom(slab=wf.pristine, cation="Ga")
+
+# CORRECT — "Ga" appears once; change Identity(x="Ga") → Identity(x="Al") to switch
+wf.cation      = Identity(x="Ga")
+wf.anion       = Identity(x="N")
+
+wf.bulk_struct = BuildBinaryWurtziteBulk(
+    cation=wf.cation.outputs.x, anion=wf.anion.outputs.x, ...
+)
+wf.pristine    = BuildBinaryWurtziteSlab(
+    cation=wf.cation.outputs.x, anion=wf.anion.outputs.x, ...
+)
+wf.slab_plus1  = AddCationAdatoms(
+    slab=wf.pristine, cation=wf.cation.outputs.x, ...
+)
+wf.slab_minus1 = RemoveCationSurfaceAtom(
+    slab=wf.pristine, cation=wf.cation.outputs.x
+)
+```
+
+After this redesign, the entire workflow switches from GaN to AlN by changing
+`Identity(x="Ga")` to `Identity(x="Al")` (and updating lattice constants, which
+are unavoidably system-specific).  A reference implementation is in
+`demos/surface_phase_diagram.py`.
+
 ---
 
 ## 8. Dataclass nodes
@@ -906,9 +1229,16 @@ class PotentialConfig:
 
 @as_inp_dataclass_node
 class RunConfig:
-    potential: PotentialConfig = PotentialConfig.pure_dataclass()
-    steps:     int             = 1000
+    potential: Optional[PotentialConfig] = None
+    steps:     int                       = 1000
 ```
+
+The nested field defaults to `None` and is filled by wiring the inner node in
+(`wf.run_config = RunConfig(potential=wf.potential_config, steps=5000)`) — this
+is how `InputClass` in `property/calphy.py` carries `md`, `tolerance`,
+`nose_hoover` and `berendsen`.  Do **not** try
+`PotentialConfig.pure_dataclass()` as the default: that helper exists only on
+`@as_out_dataclass_node` classes (see below).
 
 ### `@as_out_dataclass_node` — result splitter
 
@@ -934,9 +1264,10 @@ wf.lammps_output = LammpsOutput(input=wf.lammps_runner.outputs.result)  # explic
 
 ### `pure_dataclass(**kwargs)` helper
 
-Available on both node classes.  Returns a **raw dataclass instance**
-(not a node).  Use this inside `@as_function_node` bodies to construct
-the return value:
+**`@as_out_dataclass_node` classes only** — an `@as_inp_dataclass_node` class
+has no `pure_dataclass` (nor `dataclass`), and calling it raises
+`AttributeError`.  Returns a **raw dataclass instance** (not a node).  Use this
+inside `@as_function_node` bodies to construct the return value:
 
 ```python
 @as_function_node
@@ -944,6 +1275,33 @@ def RunLammps(inp: LammpsInput) -> LammpsOutput:
     # ... run simulation ...
     result = LammpsOutput.pure_dataclass(energy=-1.5, volume=66.3, stress=[0.0]*6)
     return result    # aiflow distributes fields to output ports automatically
+```
+
+Field distribution depends on the **output label**: with labels inferred (as
+above) each field becomes its own port, but an *explicit* label keeps the whole
+instance on one port — which is what to use when the bundle should travel as a
+unit and be split later by the out-dataclass node itself:
+
+```python
+@as_function_node("system")               # explicit label → a single port
+def BuildCalphySystem(structure: Atoms, liquid_structure: Atoms, potential: str):
+    return CalphySystem.pure_dataclass(structure=structure, ...)
+
+wf.parts = CalphySystem(input=wf.bundle.outputs.system)   # split it again
+```
+
+**Modifying an inp dataclass value:** use `dataclasses.replace()`.  It returns a
+copy, so one settings node can feed several consumers that each need one field
+changed, without any of them mutating the shared value:
+
+```python
+from dataclasses import replace
+
+@as_function_node("inp")                  # explicit: the copy stays one port
+def ApplyTemperatureWindow(inp: InputClass, temperature_min: float = 0.0,
+                           temperature_max: float = 0.0):
+    return replace(inp, temperature=temperature_min,
+                   temperature_stop=temperature_max)
 ```
 
 ### Rule: structured return types must be module-level `@as_out_dataclass_node` classes

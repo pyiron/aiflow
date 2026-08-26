@@ -31,10 +31,12 @@ from fixtures.nodes import (
     Mean,
     AddGroup,
     MulAddGroup,
+    BroadcastGroup,
     Combine,
     JoinValues,
     SumInts,
     SumIntsGroup,
+    UpperBoundGroup,
 )
 
 
@@ -120,6 +122,25 @@ class TestRoundtripEquivalence(unittest.TestCase):
         regenerated = ns["wf"]
         regenerated.run()
         self.assertEqual(regenerated.grp.outputs["sum"].value, original_sum)
+
+    def test_alias_off_a_multi_output_node_keeps_its_port(self):
+        """``@group_node`` refuses a bare node with more than one output, so an
+        unqualified ``return inner_wf.node`` makes the regenerated code
+        unloadable for any group whose alias names one port of several."""
+        wf = Workflow("bound_demo")
+        wf.grp = UpperBoundGroup(x=10.0, width=2.0)
+        wf.run()
+
+        code, ns = regenerate(
+            wf._graph, workflow_name="bound_demo", group_style="decorator"
+        )
+        self.assertIn("return inner_wf.span.outputs.high", code)
+
+        regenerated = ns["wf"]
+        regenerated.run()
+        self.assertEqual(
+            regenerated.grp.outputs["upper"].value, wf.grp.outputs["upper"].value
+        )
 
 
 # =========================================================================== #
@@ -456,6 +477,38 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             wf2 = Workflow.load(saved)
             wf2.run()
             self.assertEqual(wf2.grp.outputs["sum"].value, original)
+
+    def test_boundary_input_fanout_roundtrip(self):
+        """A boundary param that connects to multiple inner nodes must appear in
+        all of them in the generated factory code, not just the first one.
+
+        Regression for a bug where _add_param returned early on the second sink
+        and left boundary_inputs without an entry for the later nodes, causing
+        those ports to be emitted as literals rather than parameters.
+        """
+        import tempfile
+
+        # x=7: shifted = 7+1 = 8, scaled = 7*2 = 14, combined = 8+14 = 22
+        wf = Workflow("fanout_rt")
+        wf.grp = BroadcastGroup(x=7.0)
+        wf.run()
+        original = wf.grp.outputs["result"].value
+        self.assertAlmostEqual(original, 22.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            # Check the factory body: x=x must appear for both inner nodes.
+            import pathlib
+            code = pathlib.Path(saved).read_text()
+            # Extract just the factory function body (after the def line, before
+            # the outer wf = Workflow(...) call that follows it).
+            factory_body = code.split("def BroadcastGroup")[1].split("\nwf = Workflow")[0]
+            # Both shifted and scaled must reference x as a parameter, not as 7.0
+            self.assertNotIn("x=7.0", factory_body)
+            # Round-trip must produce the same answer
+            wf2 = Workflow.load(saved)
+            wf2.run()
+            self.assertAlmostEqual(wf2.grp.outputs["result"].value, original)
 
 
 # =========================================================================== #

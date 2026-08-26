@@ -147,7 +147,7 @@ def test_threshold_choice_moves_the_answer_monotonically(tmp_path):
 def test_the_last_iteration_written_is_the_one_read(tmp_path):
     """A run that aborted did so in whichever iteration it had reached.
 
-    ``CalphyMeltingTemperature`` calls this on a leg that raised, from inside a
+    ``CalphyMeltingTemperatureSearch`` calls this on a leg that raised, from inside a
     ``except`` block that has no way to know how many iterations got through, so
     the default has to work that out from what is on disk.
     """

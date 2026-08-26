@@ -366,6 +366,14 @@ class WorkflowGroupFactory:
                 wg.inputs.ports[alias]._value = external_connections[alias]
                 wg.inputs.ports[alias].ready = True
 
+        # Register extra child ports that share an alias with the primary port.
+        # These are not wired as group-surface boundary ports (the primary handles
+        # that), but _forward_inputs must push the value into all of them.
+        for alias, extra_ports in self._extra_sentinel_ports.items():
+            wg._extra_exposed_input_map[alias] = [
+                (p.node.label, p.label) for p in extra_ports
+            ]
+
         # Kwargs naming a dynamic child of a PortList boundary.  These surface
         # ports only came into existence with the alias binding above, which is
         # why they could not be resolved with the rest.
@@ -470,8 +478,14 @@ class WorkflowGroupFactory:
             for node in local_wf._graph.nodes.values():
                 port = node.inputs.ports.get(alias)
                 if port is not None and port._value == value:
-                    matched = port
-                    break
+                    if matched is None:
+                        matched = port
+                    else:
+                        # Additional sinks for the same scalar alias: track so
+                        # _extra_exposed_input_map is populated (via __call__'s
+                        # _extra_sentinel_ports transfer) and save_as_code emits
+                        # `alias=alias` for all of them.
+                        self._extra_sentinel_ports.setdefault(alias, []).append(port)
 
             if matched is None:
                 matched = self._find_port_by_value(
@@ -540,6 +554,7 @@ class WorkflowGroupFactory:
         self, local_wf, portlist_overrides: Optional[dict] = None
     ) -> None:
         self._sentinel_port_map = {}
+        self._extra_sentinel_ports: dict[str, list] = {}
         portlist_overrides = portlist_overrides or {}
 
         sig = inspect.signature(self._fn)
@@ -559,7 +574,13 @@ class WorkflowGroupFactory:
                 sentinel = port._value
                 alias = sentinel.alias
 
-                self._sentinel_port_map[alias] = port
+                # First port seen for this alias becomes the boundary representative;
+                # additional ports sharing the same alias are tracked separately so
+                # _forward_inputs can push the value into all of them.
+                if alias not in self._sentinel_port_map:
+                    self._sentinel_port_map[alias] = port
+                else:
+                    self._extra_sentinel_ports.setdefault(alias, []).append(port)
 
                 if alias in self._portlist_aliases:
                     self._materialise_port_list(

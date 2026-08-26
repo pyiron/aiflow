@@ -470,15 +470,9 @@ class GraphExecutor:
                 tgt_port = node.inputs.ports.get(edge.targetHandle)
                 
                 if edge.sourceHandle == "self":
-                    # Pass the source node itself if expected type is Node
-                    expected_type = tgt_port.type
-                    if isinstance(expected_type, str):
-                        from .node import _resolve_type
-                        expected_type = _resolve_type(expected_type)
-                    
-                    if isinstance(expected_type, type) and issubclass(expected_type, Node):
-                        tgt_port.value = src_node
-                        tgt_port.ready = True
+                    # self-edges always carry the source Node itself.
+                    tgt_port.value = src_node
+                    tgt_port.ready = True
                 else:
                     src_port = src_node.outputs.ports.get(edge.sourceHandle)
                     if src_port is not None:
@@ -497,15 +491,9 @@ class GraphExecutor:
                 target_port = target_node.inputs.ports[edge.targetHandle]
                 
                 if edge.sourceHandle == "self":
-                    # Target expects a Node; assign the source node itself
-                    expected_type = target_port.type
-                    if isinstance(expected_type, str):
-                        from .node import _resolve_type
-                        expected_type = _resolve_type(expected_type)
-                    
-                    if isinstance(expected_type, type) and issubclass(expected_type, Node):
-                        target_port.value = node
-                        target_port.ready = True
+                    # self-edges always carry the source Node itself.
+                    target_port.value = node
+                    target_port.ready = True
                 else:
                     source_port = node.outputs.ports.get(edge.sourceHandle)
                     if source_port is not None:

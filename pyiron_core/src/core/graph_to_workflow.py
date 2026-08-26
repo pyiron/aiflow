@@ -789,20 +789,21 @@ def _group_node_decorator_fn_only(
 
     def _add_param(gport: str, node_lbl: str, port_lbl: str) -> None:
         nonlocal uses_port_list
-        if gport in emitted_params:
-            return
-        emitted_params.add(gport)
         param = gport
         key = f"{node_lbl}/{port_lbl}"
+        already_emitted = gport in emitted_params
         gport_obj = group_node.inputs.ports.get(gport)
         # A PortList boundary must keep its declaration: falling through to
         # the "complex default" branch below would emit a bare required
         # parameter and the group would lose its dynamic ports entirely.
         gport_list = get_port_list(gport_obj) if gport_obj is not None else None
         if gport_list is not None:
-            uses_port_list = True
+            # Always register all inner-node keys; only emit the param once.
             boundary_inputs[key] = param
-            params.append(f"{param}={_format_port_list(gport_list)}")
+            if not already_emitted:
+                uses_port_list = True
+                emitted_params.add(gport)
+                params.append(f"{param}={_format_port_list(gport_list)}")
             return
         if gport_obj is not None and gport_obj._portlist_parent:
             # Children are reached through their parent declaration, and are
@@ -810,20 +811,27 @@ def _group_node_decorator_fn_only(
             # make the body emit `alpha=alpha` for a parameter that does not
             # exist.  The caller passes their values as kwargs instead.
             return
+        # Always register all inner-node keys so every node that receives this
+        # boundary input emits `port=param` in the factory body, not a literal.
         boundary_inputs[key] = param
-        if gport_obj is not None and gport_obj._has_explicit_default:
-            default = gport_obj.default
-            if isinstance(default, (str, int, float, bool, type(None))):
-                params.append(f"{param}={_format_literal(default)}")
+        if not already_emitted:
+            emitted_params.add(gport)
+            if gport_obj is not None and gport_obj._has_explicit_default:
+                default = gport_obj.default
+                if isinstance(default, (str, int, float, bool, type(None))):
+                    params.append(f"{param}={_format_literal(default)}")
+                else:
+                    params.append(param)  # complex default: emit as required parameter
             else:
-                params.append(param)  # complex default: emit as required parameter
-        else:
-            params.append(param)
+                params.append(param)
 
     for gport, bp in getattr(group_node, "_input_boundaries", {}).items():
         _add_param(gport, bp.internal_node_label, bp.internal_port_name)
     for gport, (nl, pl) in getattr(group_node, "_exposed_input_map", {}).items():
         _add_param(gport, nl, pl)
+    for gport, extras in getattr(group_node, "_extra_exposed_input_map", {}).items():
+        for nl, pl in extras:
+            _add_param(gport, nl, pl)
 
     alias_names = ", ".join(f'"{a}"' for a, _, _ in output_aliases)
     lines.append(f"@group_node({alias_names})")
@@ -880,12 +888,24 @@ def _group_node_decorator_fn_only(
             child_callable = child.__class__.__name__
         body.append(f"{inner_wf}.{child.label} = {child_callable}({args})")
 
+    def _return_expr(ret_node: str, ret_port: str) -> str:
+        # Name the port, not just the node: @group_node refuses a bare node with
+        # more than one output ("Return a specific port explicitly"), so an
+        # unqualified return makes the regenerated code unloadable for any group
+        # whose alias comes off a multi-output node.
+        node = group_node.subgraph.nodes.get(ret_node)
+        if node is not None and ret_port and ret_port.isidentifier():
+            if ret_port in getattr(node.outputs, "ports", {}):
+                return f"{inner_wf}.{ret_node}.outputs.{ret_port}"
+        return f"{inner_wf}.{ret_node}"
+
     if len(output_aliases) == 1:
-        _, ret_node, _ = output_aliases[0]
-        body.append(f"return {inner_wf}.{ret_node}")
+        _, ret_node, ret_port = output_aliases[0]
+        body.append(f"return {_return_expr(ret_node, ret_port)}")
     elif len(output_aliases) > 1:
         ret_parts = ", ".join(
-            f"{inner_wf}.{ret_node}" for _, ret_node, _ in output_aliases
+            _return_expr(ret_node, ret_port)
+            for _, ret_node, ret_port in output_aliases
         )
         body.append(f"return {ret_parts}")
 

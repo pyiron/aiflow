@@ -708,6 +708,12 @@ class Graph:
         output_port_map: dict[tuple, str] = {}
         input_port_map: dict[tuple, str] = {}
 
+        # Maps (source_node, source_handle, target_handle) → group_port_name
+        # to detect when the same external source fans out to multiple internal
+        # ports with the same name — those should share ONE boundary port, with
+        # the additional child ports registered in _extra_exposed_input_map.
+        source_to_gport: dict[tuple, str] = {}
+
         # Track which internal ports are already wired via cross-group
         # edges so that steps 6a and 6b do not double-expose them.
         wired_internal_inputs: set[tuple] = set()
@@ -748,6 +754,22 @@ class Graph:
             else:
                 # Input boundary: external node → internal node
                 key = (edge.target, edge.targetHandle)
+
+                # Check if the same external source already owns a boundary
+                # port whose preferred name matches this edge's target port name.
+                # If so, merge: register the extra child in _extra_exposed_input_map
+                # rather than creating a redundant boundary port.
+                source_key = (edge.source, edge.sourceHandle, edge.targetHandle)
+                if source_key in source_to_gport:
+                    existing_gport = source_to_gport[source_key]
+                    group_node._extra_exposed_input_map.setdefault(
+                        existing_gport, []
+                    ).append((edge.target, edge.targetHandle))
+                    wired_internal_inputs.add(key)
+                    # The rewired edge (source → group.existing_gport) was
+                    # already appended for the first occurrence — skip it.
+                    continue
+
                 if key not in input_port_map:
                     preferred = edge.targetHandle
                     fallback = f"{edge.target}__{edge.targetHandle}"
@@ -755,6 +777,7 @@ class Graph:
                         preferred, fallback, allocated_input_names
                     )
                     input_port_map[key] = gport
+                    source_to_gport[source_key] = gport
                     bp = BoundaryPort(
                         gport,
                         edge.target,
@@ -904,6 +927,31 @@ class Graph:
         group_node:
             The :class:`GroupNode` whose exposed inputs should be synced.
         """
+        def _forward_port_value(group_port, child_node, child_port_name):
+            """Copy group surface value + source hash into one child port."""
+            child_port = child_node.inputs.ports.get(child_port_name)
+            if child_port is None:
+                return
+            child_port._value = group_port._value
+            child_port.ready = group_port.ready
+            _src_hash = None
+            _src_node = None
+            if group_port.connected and hasattr(group_port, "connections") and group_port.connections:
+                try:
+                    import pyiron_database as _pyd
+                    conn = group_port.connections[0]
+                    _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
+                    _src_node = conn.owner
+                except Exception:
+                    pass
+            elif getattr(group_port, "_source_hash", None):
+                _src_hash = group_port._source_hash
+                _src_node = getattr(group_port, "_source_node", None)
+            if _src_hash:
+                child_port._source_hash = _src_hash
+            if _src_node is not None:
+                child_port._source_node = _src_node
+
         exposed_map = getattr(group_node, "_exposed_input_map", {})
         for gport_name, (child_label, child_port_name) in exposed_map.items():
             group_port = group_node.inputs.ports.get(gport_name)
@@ -912,9 +960,6 @@ class Graph:
             child_node = group_node.subgraph.nodes.get(child_label)
             if child_node is None:
                 continue
-            child_port = child_node.inputs.ports.get(child_port_name)
-            if child_port is None:
-                continue
             if is_port_list_port(group_port):
                 # A declaration carries labels, not a value.  Forwarding it
                 # would make both sides share one labels list, so the next
@@ -922,29 +967,24 @@ class Graph:
                 continue
             # Only forward when the group port holds a usable value.
             if group_port.ready or group_port._has_explicit_default:
-                child_port._value = group_port._value
-                child_port.ready = group_port.ready
-                # Propagate the source hash so resolve_connections can produce a
-                # proper hash reference (e.g. "d45e6617...@out") even for ports
-                # whose value was forwarded through the GroupNode boundary rather
-                # than wired via a direct graph edge.
-                _src_hash = None
-                _src_node = None
-                if group_port.connected and hasattr(group_port, "connections") and group_port.connections:
-                    try:
-                        import pyiron_database as _pyd
-                        conn = group_port.connections[0]
-                        _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
-                        _src_node = conn.owner
-                    except Exception:
-                        pass
-                elif getattr(group_port, "_source_hash", None):
-                    _src_hash = group_port._source_hash
-                    _src_node = getattr(group_port, "_source_node", None)
-                if _src_hash:
-                    child_port._source_hash = _src_hash
-                if _src_node is not None:
-                    child_port._source_node = _src_node
+                _forward_port_value(group_port, child_node, child_port_name)
+
+        # Also flush extra child ports that share the same alias
+        # (populated when the same @group_node parameter feeds multiple children).
+        extra_map = getattr(group_node, "_extra_exposed_input_map", {})
+        for gport_name, extras in extra_map.items():
+            group_port = group_node.inputs.ports.get(gport_name)
+            if group_port is None:
+                continue
+            if is_port_list_port(group_port):
+                continue
+            if not (group_port.ready or group_port._has_explicit_default):
+                continue
+            for child_label, child_port_name in extras:
+                child_node = group_node.subgraph.nodes.get(child_label)
+                if child_node is None:
+                    continue
+                _forward_port_value(group_port, child_node, child_port_name)
 
     @staticmethod
     def _sync_exposed_outputs(group_node: "GroupNode") -> None:
@@ -1267,6 +1307,19 @@ class Graph:
                         bp.internal_port_name,
                     )
                 )
+                # Also wire to extra child ports sharing the same alias
+                # (same @group_node parameter forwarded to multiple children).
+                for extra_child_label, extra_child_port_name in getattr(
+                    group_node, "_extra_exposed_input_map", {}
+                ).get(edge.targetHandle, []):
+                    rewired.append(
+                        Edge(
+                            edge.source,
+                            edge.sourceHandle,
+                            extra_child_label,
+                            extra_child_port_name,
+                        )
+                    )
 
         # ----------------------------------------------------------
         # 5. Restore child nodes to top-level (single residency
@@ -2401,19 +2454,9 @@ class Graph:
                         continue
 
                     if edge.sourceHandle == "self":
-                        expected_type = target_port.type
-                        if isinstance(expected_type, str):
-                            try:
-                                from .node import _resolve_type
-
-                                expected_type = _resolve_type(expected_type)
-                            except Exception:
-                                expected_type = None
-                        if isinstance(expected_type, type) and issubclass(
-                            expected_type, Node
-                        ):
-                            target_port.value = node
-                            target_port.ready = True
+                        # self-edges always carry the source Node itself.
+                        target_port.value = node
+                        target_port.ready = True
                         continue
 
                     source_port = node.outputs.ports.get(edge.sourceHandle)
@@ -2455,19 +2498,9 @@ class Graph:
                     continue
 
                 if edge.sourceHandle == "self":
-                    expected_type = tgt_port.type
-                    if isinstance(expected_type, str):
-                        try:
-                            from .node import _resolve_type
-
-                            expected_type = _resolve_type(expected_type)
-                        except Exception:
-                            expected_type = None
-                    if isinstance(expected_type, type) and issubclass(
-                        expected_type, Node
-                    ):
-                        tgt_port.value = src_node
-                        tgt_port.ready = True
+                    # self-edges always carry the source Node itself.
+                    tgt_port.value = src_node
+                    tgt_port.ready = True
                     continue
                 else:
                     src_port = src_node.outputs.ports.get(edge.sourceHandle)
@@ -2566,19 +2599,9 @@ class Graph:
                     continue
 
                 if edge.sourceHandle == "self":
-                    expected_type = target_port.type
-                    if isinstance(expected_type, str):
-                        try:
-                            from .node import _resolve_type
-
-                            expected_type = _resolve_type(expected_type)
-                        except Exception:
-                            expected_type = None
-                    if isinstance(expected_type, type) and issubclass(
-                        expected_type, Node
-                    ):
-                        target_port.value = node
-                        target_port.ready = True
+                    # self-edges always carry the source Node itself.
+                    target_port.value = node
+                    target_port.ready = True
                     continue
 
                 source_port = node.outputs.ports.get(edge.sourceHandle)

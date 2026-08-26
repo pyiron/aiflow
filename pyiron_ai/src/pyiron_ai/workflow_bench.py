@@ -58,8 +58,8 @@ GUI-loadable workflow that wires it into aiflow nodes lives in
 Command line
 ------------
     python -m pyiron_ai.workflow_bench --validate FILE --out VERDICT.json
-    python -m pyiron_ai.workflow_bench --smoke --tier generic --limit 2
-    python -m pyiron_ai.workflow_bench --smoke --tier atomistic_hard --limit 1 --arms both
+    python -m pyiron_ai.workflow_bench --run --tier generic --limit 2
+    python -m pyiron_ai.workflow_bench --run --tier atomistic_hard --arms both
 """
 
 from __future__ import annotations
@@ -215,72 +215,52 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
     # researcher would recognise as a day of work, and every one is scored.
     "atomistic_hard": [
         _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
-           "nickel, hopping between two neighbouring interstitial sites (for example "
-           "octahedral to tetrahedral). Build a nickel supercell, insert the hydrogen "
-           "atom, relax the initial and final states, and obtain the barrier with a "
-           "nudged elastic band calculation. An EAM potential covering Ni-H is "
-           "available in the LAMMPS potential database, and a universal machine-learning "
-           "potential is also available; either is acceptable. Report the barrier in "
+           "nickel. Use an EAM or ML potential. Report the barrier in "
            "electronvolts as `barrier_eV`.",
            expect={"barrier_eV": (0.1, 1.2)}, timeout_s=900,
            variant="Now compute the same barrier in fcc palladium instead of nickel, "
-                   "keeping everything else about the calculation the same. Report it "
-                   "again as `barrier_eV`."),
-        _t("Estimate the melting temperature of aluminium with molecular dynamics using "
-           "a LAMMPS EAM potential. Any established approach is acceptable — for "
-           "instance solid-liquid coexistence in an elongated cell, or a heating sweep "
-           "that locates the latent-heat jump in the energy-temperature curve. Report "
-           "the melting temperature in kelvin as `melting_temperature_K`.",
+                   "but this time use the GRACE universal machine-learning potential "
+                   "instead of EAM. Report it again as `barrier_eV`."),
+        _t("Estimate the melting temperature of aluminium using "
+           "the Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report "
+           "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
            expect={"melting_temperature_K": (700.0, 1300.0)}, timeout_s=1800,
-           variant="Now do the same for copper instead of aluminium. Report the value "
+           variant="Now do the same for copper instead of aluminium. Use the Mishin 2001 "
+                   "EAM potential (`2001--Mishin-Y--Cu-1--LAMMPS--ipr1`). Report the value "
                    "again as `melting_temperature_K`."),
-        _t("Compute a surface phase diagram for the GaN (0001) surface as a function of "
-           "the gallium chemical potential. Build a wurtzite GaN slab with vacuum, "
-           "enumerate the pristine surface plus a gallium vacancy, a nitrogen vacancy, a "
-           "gallium adatom and a nitrogen adatom, relax each one, and compute their "
-           "formation energies against mu_Ga, using the bulk GaN stoichiometry "
-           "constraint mu_Ga + mu_N = mu_GaN to fix the nitrogen chemical potential. "
-           "Determine which configurations are stable (lowest formation energy) somewhere "
-           "in the accessible mu_Ga window and plot the diagram. A universal "
-           "machine-learning interatomic potential is available and is the practical "
-           "choice here. Report the number of distinct stable configurations as "
+        _t("Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
+           "the gallium chemical potential. Use a GRACE universal "
+           "machine-learning interatomic potential. Report the number of distinct stable configurations as "
            "`n_stable_phases`.",
            expect={"n_stable_phases": (2, 6)}, timeout_s=1800,
-           variant="Now add a second gallium adatom configuration at a different "
-                   "adsorption site to the set of surface structures considered, and "
-                   "report `n_stable_phases` for the enlarged set."),
+           variant="Now do the same for AlN"),
         _t("Compute the vacancy formation energy of fcc aluminium with a LAMMPS EAM "
-           "potential. Build a supercell, relax the pristine reference, remove one atom, "
-           "relax the defective cell at fixed volume, and combine the energies with the "
-           "correct per-atom reference. Report the value in electronvolts as "
+           "potential. Report the value in electronvolts as "
            "`vacancy_formation_energy_eV`.",
            expect={"vacancy_formation_energy_eV": (0.4, 1.1)}, timeout_s=600,
-           variant="Now repeat the calculation for three supercell sizes (2x2x2, 3x3x3 "
-                   "and 4x4x4 conventional cells) and report the largest cell's value "
-                   "as `vacancy_formation_energy_eV`.",
+           variant="Now converge the result with respect to supercell size: starting from a "
+                   "2×2×2 supercell until the vacancy formation energy changes by less than "
+                   "0.1 meV between consecutive sizes. Report the converged value as "
+                   "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
            variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)}),
-        _t("Compute the intrinsic stacking fault energy of fcc aluminium with a LAMMPS "
-           "EAM potential. Build a slab stacked along [111], shear the upper half by the "
-           "Shockley partial displacement to create the fault, relax both the perfect and "
-           "the faulted cell allowing relaxation perpendicular to the fault plane only, "
-           "and divide the energy difference by the fault area. Report the result in "
+        _t("Compute the intrinsic stacking fault energy of fcc aluminium with the Mishin 1999 "
+           "EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report the result in "
            "millijoule per square metre as `isf_energy_mJ_per_m2`.",
-           expect={"isf_energy_mJ_per_m2": (60.0, 220.0)}, timeout_s=600,
-           variant="Now compute the unstable stacking fault energy as well, by shearing "
-                   "to half the Shockley partial displacement, and report it as "
-                   "`usf_energy_mJ_per_m2` alongside the intrinsic value.",
-           variant_expect={"isf_energy_mJ_per_m2": (60.0, 220.0),
-                           "usf_energy_mJ_per_m2": (100.0, 400.0)}),
-        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with a "
-           "LAMMPS EAM potential. Relax the unit cell, apply small positive and negative "
-           "strains of each independent type, obtain the resulting stresses, and fit the "
-           "elastic constants from the stress-strain slopes. Report them in gigapascal as "
+           expect={"isf_energy_mJ_per_m2": (50.0, 220.0)}, timeout_s=600,
+           variant="Now compute the full generalised stacking fault energy curve: evaluate "
+                   "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
+                   "[11-2] direction. Report the intrinsic and unstable stacking fault "
+                   "energy in `mJ_per_m2`.",
+           variant_expect={"isf_energy_mJ_per_m2": (50.0, 300.0),
+                           "usf_energy_mJ_per_m2": (400.0, 1200.0)}),
+        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with the "
+           "Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report them in gigapascal as "
            "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
            expect={"C11_GPa": (90.0, 140.0), "C12_GPa": (45.0, 85.0),
                    "C44_GPa": (20.0, 45.0)}, timeout_s=600,
            variant="Now compute the same three elastic constants for fcc copper as "
-                   "well, reporting the copper values as `C11_GPa`, `C12_GPa` and "
-                   "`C44_GPa`.",
+                   "well, using the EAM potential with the best available description of copper. "
+                   "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
            variant_expect={"C11_GPa": (140.0, 200.0), "C12_GPa": (90.0, 160.0),
                            "C44_GPa": (55.0, 100.0)}),
     ],
@@ -806,6 +786,14 @@ class ClaudeRun:
     session_id: str = ""
     cost_usd: float = 0.0
     num_turns: int = 0
+    #: ``usage.input_tokens`` — fresh (non-cached) input tokens for this turn
+    tokens_in: int = 0
+    #: ``usage.cache_creation_input_tokens`` — tokens written to the prompt cache
+    tokens_cache_created: int = 0
+    #: ``usage.cache_read_input_tokens`` — tokens read from the prompt cache
+    tokens_cache_read: int = 0
+    #: ``usage.output_tokens`` — output tokens generated
+    tokens_out: int = 0
     seconds: float = 0.0
     is_error: bool = False
     error: str = ""
@@ -873,6 +861,11 @@ def run_claude_code(
         "--permission-mode", "acceptEdits",
         "--max-budget-usd", str(max_budget_usd),
     ]
+    # Prevent the scratch arm from discovering the aiflow CLAUDE.md (which
+    # describes @as_function_node, @group_node, and the whole aiflow API surface)
+    # via upward directory traversal from bench_runs/ inside the repo.
+    if arm == "scratch":
+        cmd.append("--bare")
     for d in arm_dirs(arm, lib_dir):
         cmd += ["--add-dir", d]
     for d in extra_dirs:
@@ -880,17 +873,47 @@ def run_claude_code(
     if resume:
         cmd += ["--resume", resume]
 
+    # Scratch arm: run in a fresh OS temp dir that has no connection to the aiflow
+    # or pyiron_nodes repos, so the agent cannot browse its way to API hints.
+    # --bare (added above) prevents auto-loading CLAUDE.md; this prevents any
+    # filesystem tool from reaching repo files via the initial working directory.
+    scratch_cwd: Path | None = None
+    if arm == "scratch":
+        scratch_cwd = Path(tempfile.mkdtemp(prefix="bench_scratch_"))
+        # Repair sessions need to see the file the agent wrote previously.
+        if resume is not None:
+            _a = ARM_ARTIFACT["scratch"]
+            _s = workdir / _a
+            if _s.is_file():
+                shutil.copy2(_s, scratch_cwd / _a)
+        effective_cwd = scratch_cwd
+    else:
+        effective_cwd = workdir
+
+    timed_out = False
     t0 = time.time()
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(workdir),
+            cwd=str(effective_cwd),
             input=prompt,
             capture_output=True,
             text=True,
             timeout=timeout_s,
         )
     except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        # Copy the artifact back to workdir (where the rest of the pipeline
+        # expects it) and discard the isolated temp dir.
+        if scratch_cwd is not None:
+            _artifact = ARM_ARTIFACT["scratch"]
+            _written = scratch_cwd / _artifact
+            if _written.is_file():
+                shutil.copy2(_written, workdir / _artifact)
+            shutil.rmtree(scratch_cwd, ignore_errors=True)
+
+    if timed_out:
         return ClaudeRun(
             seconds=round(time.time() - t0, 1),
             is_error=True,
@@ -910,11 +933,16 @@ def run_claude_code(
             f"{(proc.stderr or proc.stdout)[-500:]}",
         )
 
+    usage = payload.get("usage") or {}
     return ClaudeRun(
         text=str(payload.get("result", "")),
         session_id=str(payload.get("session_id", "")),
         cost_usd=float(payload.get("total_cost_usd") or 0.0),
         num_turns=int(payload.get("num_turns") or 0),
+        tokens_in=int(usage.get("input_tokens") or 0),
+        tokens_cache_created=int(usage.get("cache_creation_input_tokens") or 0),
+        tokens_cache_read=int(usage.get("cache_read_input_tokens") or 0),
+        tokens_out=int(usage.get("output_tokens") or 0),
         seconds=seconds,
         is_error=bool(payload.get("is_error")),
         error=str(payload.get("api_error_status") or ""),
@@ -1839,6 +1867,22 @@ class BenchOutcome:
     cost_usd: float = 0.0
     num_turns: int = 0
 
+    #: cost of the generation turn alone (excluding repairs and variant)
+    gen_cost_usd: float = 0.0
+    #: token breakdown for the generation turn
+    gen_tokens_in: int = 0            # fresh (non-cached) input tokens
+    gen_tokens_cache_created: int = 0  # tokens written to prompt cache
+    gen_tokens_out: int = 0            # output tokens
+    #: cumulative token breakdown across all turns (generation + repairs + variant)
+    total_tokens_in: int = 0
+    total_tokens_cache_created: int = 0
+    total_tokens_cache_read: int = 0
+    total_tokens_out: int = 0
+    #: per-repair-cycle detail: JSON list of {cycle, stage_before, stage_after,
+    #: seconds, cost_usd, tokens_in, tokens_cache_created, tokens_cache_read,
+    #: tokens_out, snapshot_file, error_file}
+    repair_details_json: str = "[]"
+
     #: the follow-up edit ("now do the same for copper"), applied to a solution
     #: that already passed.  ``variant_stage`` climbs the same ladder; the edit
     #: cost is ``variant_diff_loc``, lines added plus lines removed.  This is the
@@ -2099,11 +2143,12 @@ def _main(argv: list[str]) -> int:
                         help="internal: which ladder to apply to --validate FILE")
     parser.add_argument("--expect", metavar="JSON", default="",
                         help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier")
-    parser.add_argument("--smoke", action="store_true", help="live end-to-end run")
+    parser.add_argument("--run", "--smoke", dest="smoke", action="store_true",
+                        help="live end-to-end run")
     parser.add_argument("--arms", default="aiflow", choices=[*ARMS, "both"],
-                        help="which arm(s) the smoke run exercises")
+                        help="which arm(s) to run")
     parser.add_argument("--tier", default="generic", choices=[*TASK_SUITE, "all"])
-    parser.add_argument("--limit", type=int, default=2)
+    parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--model", default="sonnet")
     parser.add_argument("--max-repairs", type=int, default=3)
     parser.add_argument("--exec-timeout", type=int, default=300)

@@ -1,4 +1,4 @@
-"""Checks for the self-correcting temperature window in ``CalphyMeltingTemperature``.
+"""Checks for the self-correcting temperature window in ``CalphyMeltingTemperatureSearch``.
 
 A melting-point window has to contain the melting point, which means the solid
 leg is superheated at the top of it and the liquid undercooled at the bottom.
@@ -29,7 +29,7 @@ from calphy.errors import MeltedError, SolidifiedError  # noqa: E402
 from pyiron_nodes.atomistic.property import calphy as calphy_nodes  # noqa: E402
 from pyiron_nodes.atomistic.property.calphy import (  # noqa: E402
     CalphyDiagnostics,
-    CalphyMeltingTemperature,
+    CalphyMeltingTemperatureSearch,
     InputClass,
 )
 
@@ -123,7 +123,7 @@ def melts_at(monkeypatch):
     return install
 
 
-#: Output port order of CalphyMeltingTemperature, so the tests below name what
+#: Output port order of CalphyMeltingTemperatureSearch, so the tests below name what
 #: they read instead of indexing a twelve-tuple.
 _PORTS = (
     "T_melt T_melt_error converged report temperature_min temperature_max "
@@ -133,7 +133,7 @@ _PORTS = (
 
 
 def _run(inp=None, **node_kwargs):
-    node = CalphyMeltingTemperature(
+    node = CalphyMeltingTemperatureSearch(
         inp=inp if inp is not None else _inp(),
         structure=None,
         potential="fake",

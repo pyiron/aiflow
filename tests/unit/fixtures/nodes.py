@@ -77,6 +77,21 @@ def MulAddGroup(x: float = 1.0, y: float = 1.0, z: float = 0.0):
     return wf.mul, wf.add
 
 
+@as_function_node
+def SplitRange(x: float = 0.0, width: float = 1.0):
+    low = x - width
+    high = x + width
+    return low, high
+
+
+@group_node("upper")
+def UpperBoundGroup(x: float = 0.0, width: float = 1.0):
+    """A group whose alias comes off *one port* of a multi-output inner node."""
+    wf = Workflow("inner")
+    wf.span = SplitRange(x=x, width=width)
+    return wf.span.outputs.high
+
+
 # ── PortList (variable-arity input) nodes ─────────────────────────────────────
 
 
@@ -136,3 +151,13 @@ def SumIntsGroup(values: PortList = PortList[int](["a", "b"])):
     wf = Workflow("SumIntsGroup")
     wf.total = SumInts(values=values)
     return wf.total
+
+
+@group_node("result")
+def BroadcastGroup(x: float = 0.0):
+    """A single boundary parameter fans out to two inner nodes."""
+    wf = Workflow("inner")
+    wf.shifted = Add(x=x, y=1.0)
+    wf.scaled = Mul(x=x, y=2.0)
+    wf.combined = Add(x=wf.shifted, y=wf.scaled)
+    return wf.combined

@@ -508,6 +508,37 @@ def _make_boundary_proxy_edges(
         )
         eid += 1
 
+    # Extra child ports sharing the same alias as the primary boundary port
+    # (populated when the same @group_node parameter feeds multiple children).
+    for port_name, extras in getattr(group_node, "_extra_exposed_input_map", {}).items():
+        if _is_portlist_boundary(group_node, port_name):
+            continue
+        proxy_id = f"{group_label}::input::{port_name}"
+        for child_label, child_port_name in extras:
+            child_node = group_node.subgraph.nodes.get(child_label)
+            if (
+                _GN is not None
+                and isinstance(child_node, _GN)
+                and getattr(child_node, "expanded", False)
+            ):
+                tgt_node = f"{child_label}::input::{child_port_name}"
+                tgt_handle = "in"
+            else:
+                tgt_node = child_label
+                tgt_handle = child_port_name
+
+            synthetic.append(
+                {
+                    "id": str(eid),
+                    "source": proxy_id,
+                    "sourceHandle": "out",
+                    "target": tgt_node,
+                    "targetHandle": tgt_handle,
+                    "style": PROXY_STYLE,
+                }
+            )
+            eid += 1
+
     for port_name, bp in getattr(group_node, "_output_boundaries", {}).items():
         proxy_id = f"{group_label}::output::{port_name}"
 
