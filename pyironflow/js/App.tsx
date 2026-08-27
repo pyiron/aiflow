@@ -202,6 +202,9 @@ const CMD = {
   ADD_EDGE: "add_edge",
   DELETE_NODE: "delete_node",
   DELETE_EDGE: "delete_edge",
+  PASTE_NODES: "pasteNodes",
+  CUT_NODES: "cutNodes",
+  COPY_NODES: "copyNodes",
   REFRESH_GRAPH_VIEW: "refreshGraphView",
   SAVE_FLOW: "saveFlow",
   RESTORE_FLOW: "restoreFlow",
@@ -541,6 +544,7 @@ interface WorkflowNameInputProps {
   onCommit: (value: string) => void;
   onFocusIn: () => void;
   onFocusOut: () => void;
+  onPasteNodes: () => void;
   dbg: PersistentDebugLog;
 }
 
@@ -549,6 +553,7 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   onCommit,
   onFocusIn,
   onFocusOut,
+  onPasteNodes,
   dbg,
 }: WorkflowNameInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -559,6 +564,7 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   const onCommitRef = useRef(onCommit);
   const onFocusInRef = useRef(onFocusIn);
   const onFocusOutRef = useRef(onFocusOut);
+  const onPasteNodesRef = useRef(onPasteNodes);
   const dbgRef = useRef(dbg);
   const placeholderRef = useRef(placeholder);
 
@@ -571,6 +577,9 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   useEffect(() => {
     onFocusOutRef.current = onFocusOut;
   }, [onFocusOut]);
+  useEffect(() => {
+    onPasteNodesRef.current = onPasteNodes;
+  }, [onPasteNodes]);
   useEffect(() => {
     dbgRef.current = dbg;
   }, [dbg]);
@@ -626,6 +635,21 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
     // keydown: fires for regular characters; may or may not fire for Enter
     // depending on the host. Log it either way — useful for diagnostics.
     const onKeyDown = (e: KeyboardEvent) => {
+      // This field has no legitimate use for a raw clipboard-text paste,
+      // and Ctrl/Cmd+V is reserved app-wide for pasting a copied node.
+      // Below, every other key stops propagation so it can't reach the
+      // canvas handler — without this check that would silently let the
+      // browser's native paste overwrite the workflow name with whatever
+      // text happens to be on the OS clipboard.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        dbgRef.current.log(
+          "info",
+          "[workflowInput/native] Ctrl/Cmd+V — routing to node paste",
+        );
+        onPasteNodesRef.current();
+        return;
+      }
       e.stopImmediatePropagation();
       e.stopPropagation();
       dbgRef.current.log(
@@ -807,6 +831,9 @@ function AppInner({ model, dbg }: AppProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<HTMLDivElement>(null);
   const selectedNodesRef = useRef<Node[]>([]);
+  const clipboardRef = useRef<
+    { id: string; x: number; y: number }[]
+  >([]);
   const mountedRef = useRef(true);
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
@@ -1256,7 +1283,64 @@ function AppInner({ model, dbg }: AppProps) {
         t.isContentEditable
       )
         return;
-      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const isCopy = mod && key === "c";
+      const isCut = mod && key === "x";
+      const isPaste = mod && key === "v";
+      const isDelete = e.key === "Delete" || e.key === "Backspace";
+
+      // Copy/Cut both snapshot the current selection to the clipboard, and
+      // tell the backend to snapshot each node's *current* values right
+      // now rather than re-reading them at paste time — otherwise pasting
+      // after editing the original (or a not-yet-committed in-progress
+      // edit) would silently clone the wrong value instead of what was
+      // actually copied.
+      if (isCopy || isCut) {
+        const sel = selectedNodesRef.current.filter(
+          (n) => !n.id.includes("::"),
+        );
+        if (!sel.length) return;
+        e.preventDefault();
+        clipboardRef.current = sel.map((n) => ({
+          id: n.id,
+          x: n.position?.x ?? 0,
+          y: n.position?.y ?? 0,
+        }));
+
+        if (isCut) {
+          sendCommand(
+            CMD.CUT_NODES,
+            JSON.stringify({ nodes: clipboardRef.current }),
+          );
+          setNodes((nds) => nds.filter((n) => !sel.some((s) => s.id === n.id)));
+          setEdges((eds) =>
+            eds.filter(
+              (ed) => !sel.some((s) => s.id === ed.source || s.id === ed.target),
+            ),
+          );
+          selectedNodesRef.current = [];
+          keyboardRef.current?.focus();
+        } else {
+          sendCommand(
+            CMD.COPY_NODES,
+            JSON.stringify({ nodes: clipboardRef.current }),
+          );
+        }
+        return;
+      }
+
+      if (isPaste) {
+        if (!clipboardRef.current.length) return;
+        e.preventDefault();
+        sendCommand(
+          CMD.PASTE_NODES,
+          JSON.stringify({ nodes: clipboardRef.current }),
+        );
+        return;
+      }
+
+      if (!isDelete) return;
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
       e.preventDefault();
@@ -1268,6 +1352,10 @@ function AppInner({ model, dbg }: AppProps) {
         ),
       );
       selectedNodesRef.current = [];
+      // Deleting the focused node's DOM element makes the browser drop
+      // focus to <body>, outside this handler's element — Ctrl+V right
+      // after a Cut would then go unheard. Reclaim focus explicitly.
+      keyboardRef.current?.focus();
     },
     [sendCommand],
   );
@@ -1471,6 +1559,13 @@ function AppInner({ model, dbg }: AppProps) {
     () => jupyterKM.enable(),
     [jupyterKM],
   );
+  const handleWorkflowPasteNodes = useCallback(() => {
+    if (!clipboardRef.current.length) return;
+    sendCommand(
+      CMD.PASTE_NODES,
+      JSON.stringify({ nodes: clipboardRef.current }),
+    );
+  }, [sendCommand]);
   const workflowPlaceholder =
     appState.tabs[appState.activeTabIndex]?.label ?? "Workflow name…";
 
@@ -1550,6 +1645,7 @@ function AppInner({ model, dbg }: AppProps) {
               onCommit={handleWorkflowCommit}
               onFocusIn={handleWorkflowFocusIn}
               onFocusOut={handleWorkflowFocusOut}
+              onPasteNodes={handleWorkflowPasteNodes}
               dbg={dbg}
             />
 
@@ -1939,6 +2035,7 @@ function AppInner({ model, dbg }: AppProps) {
                 onEdgesChange={onEdgesChangeHandler}
                 onConnect={onConnectHandler}
                 onEdgesDelete={onEdgesDelete}
+                onPaneClick={() => keyboardRef.current?.focus()}
                 nodeTypes={NODE_TYPES}
                 fitView
                 style={{ background: SURFACE.canvas }}
