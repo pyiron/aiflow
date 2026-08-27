@@ -264,7 +264,17 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
 
     inputs_jg = node_inputs_to_jsongroup(node)
 
-    connected_inputs = [input.label for input in node.inputs if input.connected]
+    try:
+        from core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS_ci
+    except ImportError:
+        _HASH_EXCLUDED_PORTS_ci = frozenset({"store", "executor", "debug"})
+    # Hash-excluded ports must also be excluded from connected_inputs: they are
+    # never written to the inputs JSON field and never reconnected on restore,
+    # so including them would make the pre-store and post-restore hashes diverge.
+    connected_inputs = [
+        input.label for input in node.inputs
+        if input.connected and input.label not in _HASH_EXCLUDED_PORTS_ci
+    ]
     # Also include ports whose value was resolved to a hash reference via graph-edge
     # tracing (port.connected=False after pull(), but the graph has the edge).
     # A hash reference has the form "<64-char-hex>@<port>".
@@ -517,6 +527,35 @@ def node_outputs_to_dict(node: Node) -> JSONGroup:
     return output
 
 
+def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
+    """Return a JSON-safe provenance record for a non-primitive port value.
+
+    Looks up the upstream source node via port connections to record its label
+    and DB hash. Falls back gracefully when no source is found.
+    """
+    port = node.inputs.ports.get(port_name)
+    src_label, src_hash, src_port = None, None, None
+
+    if port is not None and hasattr(port, "connections") and port.connections:
+        conn = port.connections[0]
+        src_label = getattr(conn.owner, "label", None)
+        src_port = conn.label
+        try:
+            src_hash = get_hash(conn.owner)
+        except Exception:
+            pass
+
+    type_name = f"{type(val).__module__}.{type(val).__qualname__}"
+    record: dict = {"type": type_name}
+    if src_label:
+        record["source_node"] = src_label
+    if src_hash:
+        record["source_hash"] = src_hash
+    if src_port:
+        record["source_port"] = src_port
+    return record
+
+
 def store_node_in_database(
     db: InstanceDatabase,
     node: Node,
@@ -671,17 +710,28 @@ def store_node_in_database(
         from core.node import RESERVED_PORTS as _RESERVED
     except ImportError:
         _RESERVED = frozenset({"store", "executor", "debug"})
-    _reserved_vals = {
-        k: node.inputs[k].value
-        for k in _RESERVED
-        if k in node.inputs and node.inputs[k].value != node.inputs[k].default
-    }
+    _reserved_vals: dict = {}
+    _provenance_vals: dict = {}
+    for k in _RESERVED:
+        if k not in node.inputs:
+            continue
+        val = node.inputs[k].value
+        if val == node.inputs[k].default:
+            continue
+        if isinstance(val, (bool, int, float, str, type(None))):
+            _reserved_vals[k] = val
+        else:
+            # Non-primitive runtime resource (e.g. a SlurmClusterExecutor):
+            # record provenance (type + source node hash) rather than the object.
+            _provenance_vals[k] = _provenance_for_port(node, k, val)
 
     definition = None
     if isinstance(node, GroupNode):
         defn_dict = node.__getstate__()
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
+        if _provenance_vals:
+            defn_dict["resource_provenance"] = _provenance_vals
         definition = json.dumps(defn_dict, default=str)
     elif getattr(node, "_source", None) and node_dict["node"]["module"] == "__main__":
         # Node defined in a notebook cell: source code is the only way to
@@ -689,10 +739,17 @@ def store_node_in_database(
         defn_dict = {"source": node._source, "qualname": node_dict["node"]["qualname"]}
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
+        if _provenance_vals:
+            defn_dict["resource_provenance"] = _provenance_vals
         definition = json.dumps(defn_dict)
-    elif _reserved_vals:
+    elif _reserved_vals or _provenance_vals:
         # Importable node (not __main__) but has non-default reserved ports.
-        definition = json.dumps({"reserved_inputs": _reserved_vals})
+        defn_dict = {}
+        if _reserved_vals:
+            defn_dict["reserved_inputs"] = _reserved_vals
+        if _provenance_vals:
+            defn_dict["resource_provenance"] = _provenance_vals
+        definition = json.dumps(defn_dict)
 
     node_data = InstanceDatabase.NodeData(
         hash=node_hash,
