@@ -111,6 +111,12 @@ is an extrapolation (escalate to `CalphyMeltingTemperatureSearch` with a manual
 window in that case).  `Workflows/calphy_melt_auto_window.py` shows a complete
 pipeline.
 
+**Supercell size for calphy**: use at least `repeat_scalar=5` with `Repeat` (giving
+500 atoms for an FCC conventional cell).  Smaller cells — 3×3×3 (108 atoms) —
+can stochastically solidify or melt during the averaging phase and cause
+`SolidifiedError` / `MeltedError` at temperatures where a larger cell would be
+stable.  This is not a window-placement problem; it is a finite-size effect.
+
 **Do not pick the temperature window yourself.**  The window is fragile in both
 directions at once: reversible scaling holds the thermostat at `temperature` and
 reaches `temperature_stop` by scaling the potential, so the solid leg is superheated
@@ -193,11 +199,18 @@ anything:
   the one file that structure needs and renumbers it onto type 1 — but a
   multi-element structure on a funcfl potential raises with a list of
   alternatives.  Prefer `eam/alloy`, `eam/fs` or `meam`, which map every type in
-  one line.  Note that `GetPotential(structure=...)` returns the *first* matching
-  catalogue entry, which is often an alloy potential: for Cu it picks
-  `1985--Foiles-S-M--Ni-Cu`, for Al a Ni-Al-H potential whose Al melts near
-  400 K.  Check `ListPotentials(structure=...)` and name the potential
-  explicitly for anything quantitative.
+  one line.  `GetPotential(structure=...)` without filters returns the *first* catalogue
+  entry, which is often an alloy potential (for Cu: `1985--Foiles-S-M--Ni-Cu`;
+  for Al: a Ni-Al-H potential whose Al melts near 400 K).  Use `name_filter`
+  to select a specific family:
+  `GetPotential(structure=wf.bulk, type_filter="eam", name_filter="Mishin-Y--Cu", index=0)`
+  If the task names a specific potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`),
+  pass it as a literal string to `LammpsEngine(potential=...)`.  For a variant
+  that changes the element, prefer `GetPotential` with `name_filter` over
+  guessing an analogous potential name string — name strings are not
+  predictable from one element to another (e.g. Cu adds a `-1` suffix:
+  `2001--Mishin-Y--Cu-1--LAMMPS--ipr1`).  Never guess a potential name; use
+  `ListPotentials(structure=...)` or `GetPotential` with `name_filter`.
 
 Both free-energy nodes emit a third `diagnostics` port carrying a
 `CalphyDiagnostics` bundle.  Wire it into `CalphyDiagnosticsTable` (scalars and

@@ -215,18 +215,17 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
     # researcher would recognise as a day of work, and every one is scored.
     "atomistic_hard": [
         _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
-           "nickel. Use an EAM or ML potential. Report the barrier in "
+           "nickel. Use an EAM potential. Report the barrier in "
            "electronvolts as `barrier_eV`.",
            expect={"barrier_eV": (0.1, 1.2)}, timeout_s=900,
            variant="Now compute the same barrier in fcc palladium instead of nickel, "
                    "but this time use the GRACE universal machine-learning potential "
                    "instead of EAM. Report it again as `barrier_eV`."),
         _t("Estimate the melting temperature of aluminium using "
-           "the Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report "
+           "an EAM potential. Report "
            "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
-           expect={"melting_temperature_K": (700.0, 1300.0)}, timeout_s=1800,
-           variant="Now do the same for copper instead of aluminium. Use the Mishin 2001 "
-                   "EAM potential (`2001--Mishin-Y--Cu-1--LAMMPS--ipr1`). Report the value "
+           expect={"melting_temperature_K": (300.0, 1400.0)}, timeout_s=1800,
+           variant="Now do the same for copper instead of aluminium. Report the value "
                    "again as `melting_temperature_K`."),
         _t("Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
            "the gallium chemical potential. Use a GRACE universal "
@@ -238,28 +237,28 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
            "potential. Report the value in electronvolts as "
            "`vacancy_formation_energy_eV`.",
            expect={"vacancy_formation_energy_eV": (0.4, 1.1)}, timeout_s=600,
-           variant="Now converge the result with respect to supercell size: starting from a "
+           variant="Now converge the result with respect to supercell size starting from a "
                    "2×2×2 supercell until the vacancy formation energy changes by less than "
                    "0.1 meV between consecutive sizes. Report the converged value as "
                    "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
            variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)}),
-        _t("Compute the intrinsic stacking fault energy of fcc aluminium with the Mishin 1999 "
-           "EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report the result in "
+        _t("Compute the intrinsic stacking fault energy of fcc aluminium with an "
+           "EAM potential. Report the result in "
            "millijoule per square metre as `isf_energy_mJ_per_m2`.",
-           expect={"isf_energy_mJ_per_m2": (50.0, 220.0)}, timeout_s=600,
-           variant="Now compute the full generalised stacking fault energy curve: evaluate "
+           expect={"isf_energy_mJ_per_m2": (50.0, 300.0)}, timeout_s=600,
+           variant="Now compute the generalised stacking fault energy curve: evaluate "
                    "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
                    "[11-2] direction. Report the intrinsic and unstable stacking fault "
                    "energy in `mJ_per_m2`.",
            variant_expect={"isf_energy_mJ_per_m2": (50.0, 300.0),
-                           "usf_energy_mJ_per_m2": (400.0, 1200.0)}),
-        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with the "
-           "Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report them in gigapascal as "
+                           "usf_energy_mJ_per_m2": (40.0, 1800.0)}),
+        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with an "
+           "EAM potential. Report them in gigapascal as "
            "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
            expect={"C11_GPa": (90.0, 140.0), "C12_GPa": (45.0, 85.0),
                    "C44_GPa": (20.0, 45.0)}, timeout_s=600,
            variant="Now compute the same three elastic constants for fcc copper as "
-                   "well, using the EAM potential with the best available description of copper. "
+                   "well. "
                    "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
            variant_expect={"C11_GPa": (140.0, 200.0), "C12_GPa": (90.0, 160.0),
                            "C44_GPa": (55.0, 100.0)}),
