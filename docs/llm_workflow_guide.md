@@ -40,7 +40,7 @@ pyiron_nodes/
   plotting.py          Plot, MultiPlot, Scatter, Histogram, PlotDataFrame,
                        PlotDataFrameXY, ShowArray, LinearFittingCurve,
                        Subplot, Title, MergePlots
-  executors.py         ThreadPoolExecutor, ProcessPoolExecutor,
+  executors.py         ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor,
                        SingleNodeExecutor, FluxClusterExecutor,
                        SlurmExecutor, SubgraphExecutorNode
   databases/
@@ -738,6 +738,55 @@ are **excluded from hash computation**.
 | `store` | `bool` | `False` | When `True` and a DB is attached, node outputs are cached by hash |
 | `executor` | `object` | `None` | When set to a `concurrent.futures`-compatible executor and not declared in the function signature, the function is dispatched via `executor.submit()` |
 | `debug` | `bool` | `False` | Reserved for future use |
+
+**Making a slow node stoppable.**  Pressing Stop in the GUI cancels a run
+*between* nodes: the node already executing runs to completion, because Python
+cannot interrupt a call in progress.  Two tools close that gap.
+
+- A node that shells out to an engine should call `core.run_external()` instead
+  of `subprocess.run()`.  It runs the command in its own process group and kills
+  the group on Stop, so the MPI ranks die too rather than being orphaned by a
+  signal that only reached `/bin/sh`.  The LAMMPS, VASP and Quantum ESPRESSO
+  nodes already do this.
+- A node that does its long work *inside* the interpreter — an ASE MD loop, a
+  `calphy` routine, a long relaxation — has no child process to kill.  Mark it
+  **isolated** and the node body runs in a forked child that Stop can kill
+  outright.  From the GUI: the node's `Ports ▾` menu, *Run isolated
+  (stoppable)*; nodes with it on carry a `⧉` mark in their header.  In a node
+  definition, `@as_function_node(..., isolate=True)` — `RunASEMD`, `RunNEB`,
+  `Minimize` and the `calphy` free-energy nodes already ship this way.
+
+```python
+@as_function_node("out", isolate=True)
+def Minimize(structure, engine, ...):
+    ...
+```
+
+  The flag is inert outside a stoppable run: `wf.run()` from a script or
+  notebook never forks, so breakpoints, prints and unpicklable return values
+  keep working.  It only takes effect when a Stop button exists to press.  When
+  it does apply, the node's *return value* must be picklable — fine for arrays
+  and dataclasses, not for a node returning a live widget or an open file.
+  Because it forks rather than spawning, unpicklable *inputs* (a loaded GRACE or
+  MACE calculator) never cross the process boundary and the model is not
+  reloaded.  POSIX only.
+
+  Wiring a `ForkExecutor` node into the `executor` port still works and is the
+  escape hatch when you want the executor to be visible on the canvas; an
+  explicitly wired executor always wins over the flag.
+
+- A node running on a **cluster executor** (`SlurmExecutor`,
+  `FluxClusterExecutor`) is stopped by cancelling its job — `scancel` via pysqa
+  — which `pyiron_nodes/executors.py` registers with `core.attach_stopper()`.
+  Note that this cancels every job in that executor's cache directory.
+- On an executor that can neither be killed nor cancelled — a
+  `ThreadPoolExecutor`, say — Stop cannot interrupt work already in progress.
+  The run then *waits for that node to finish* and says so in the log, rather
+  than abandoning a future that would later write into the node's output port.
+  Turn on *Run isolated* for such a node to make it stoppable.
+
+Either way the stopped node is reported as `Cancelled`, not `Failed`, and every
+node still queued behind it is marked `Cancelled` too.
 
 **Adding reserved ports dynamically** (e.g. from the GUI):
 ```python

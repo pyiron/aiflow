@@ -610,3 +610,39 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
         "return False (the computed sub-path does not exist), confirming the "
         "bug that _handle_node_storage previously triggered."
     )
+
+
+# =========================================================================== #
+# Test #6: Run status on a cache hit
+# =========================================================================== #
+
+
+def test_a_restored_node_reports_loaded_from_cache(tmp_path):
+    """
+    A second run that comes back from storage must be distinguishable on the
+    canvas from one that actually computed — the GUI paints LoadedFromCache
+    amber rather than Success green.
+    """
+    from core import NodeStatus, Workflow
+
+    storage = tmp_path / "cache_status"
+    storage.mkdir(exist_ok=True)
+    db = MockInstanceDatabase(storage_path=storage)
+
+    def _build():
+        wf = Workflow("cache_status", db=db)
+        wf.add = Add(x=7.0, y=8.0, store=True)
+        return wf
+
+    first = _build()
+    first.run()
+    assert first.add.last_run_status == NodeStatus.SUCCESS
+
+    # Same inputs → same hash → the second workflow restores instead of running.
+    second = _build()
+    seen = []
+    second._graph.run(status_cb=lambda label, status: seen.append((label, status)))
+
+    assert second.add.last_run_status == NodeStatus.CACHED
+    assert ("add", NodeStatus.CACHED) in seen
+    assert ("add", NodeStatus.SUCCESS) not in seen

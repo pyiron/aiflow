@@ -1,0 +1,378 @@
+"""The tool registry the workflow assistant acts through.
+
+Everything here runs against a real ``PyironFlowWidget`` on an in-memory graph —
+no LLM, no network.  What is being checked is that a model calling these tools
+by name can build a working workflow, that a wrong call gets a message it can
+recover from, and that a destructive call cannot slip past the user.
+"""
+
+import threading
+
+import pytest
+
+from pyiron_ai import graph_tools as gt
+from pyiron_ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
+
+
+BULK = "pyiron_nodes.atomistic.structure.build.Bulk"
+
+
+@pytest.fixture
+def widget(tmp_path):
+    from pyironflow.flow_widget import PyironFlowWidget
+    from pyironflow.reactflow import ReactFlowWidget
+
+    return PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path="pyiron_nodes",
+        flow_widget=ReactFlowWidget(),
+    )
+
+
+@pytest.fixture
+def ctx(widget):
+    """A context that approves destructive calls without asking."""
+    return GraphToolContext(widget, auto_approve=True)
+
+
+# --------------------------------------------------------------------------- #
+#  The registry itself                                                         #
+# --------------------------------------------------------------------------- #
+
+
+def test_every_spec_has_a_handler_and_a_schema(widget):
+    ctx = GraphToolContext(widget)
+    for spec in TOOL_SPECS:
+        assert hasattr(ctx, f"_tool_{spec.name}"), f"{spec.name} has no handler"
+        assert spec.parameters["type"] == "object"
+        assert spec.description.strip()
+        for name, prop in spec.parameters["properties"].items():
+            assert "type" in prop, f"{spec.name}.{name} has no type"
+
+
+def test_tool_names_are_unique():
+    assert len(TOOLS_BY_NAME) == len(TOOL_SPECS)
+
+
+def test_openai_schema_wraps_every_tool():
+    schema = gt.openai_tool_schema()
+    assert {t["function"]["name"] for t in schema} == set(TOOLS_BY_NAME)
+    assert all(t["type"] == "function" for t in schema)
+
+
+# --------------------------------------------------------------------------- #
+#  Building a graph through the tools                                          #
+# --------------------------------------------------------------------------- #
+
+
+def test_add_node_reports_the_ports_the_model_can_wire(ctx):
+    out = ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    assert "Added 'al'" in out
+    assert "name" in out                     # Bulk's element input
+    assert "al" in ctx.graph.nodes
+
+
+def test_a_workflow_built_by_tool_calls_round_trips_through_code(ctx):
+    from core.workflow_to_graph import workflow_code_to_graph
+
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.call("set_node_input", {"label": "al", "port": "name", "value": '"Al"'})
+    ctx.call(
+        "add_node",
+        {
+            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "label": "energy",
+        },
+    )
+    edge = ctx.call(
+        "add_edge",
+        {
+            "source": "al",
+            "source_port": "structure",
+            "target": "energy",
+            "target_port": "structure",
+        },
+    )
+    assert "Connected" in edge, edge
+
+    code = ctx.call("get_workflow_code", {})
+    rebuilt = workflow_code_to_graph(code)
+
+    assert set(rebuilt.nodes) == {"al", "energy"}
+    assert len(rebuilt.edges) == 1
+
+
+def test_set_node_input_parses_json_and_falls_back_to_the_raw_string(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    assert "= 'Al'" in ctx.call(
+        "set_node_input", {"label": "al", "port": "name", "value": '"Al"'}
+    )
+    # A model that forgets the JSON quotes still gets the string it meant.
+    ctx.call("set_node_input", {"label": "al", "port": "name", "value": "Cu"})
+    assert ctx.graph.nodes["al"].inputs["name"].value == "Cu"
+
+    ctx.call("set_node_input", {"label": "al", "port": "cubic", "value": "true"})
+    assert ctx.graph.nodes["al"].inputs["cubic"].value is True
+
+
+def test_list_nodes_and_list_edges_describe_the_canvas(ctx):
+    assert "empty" in ctx.call("list_nodes", {})
+    assert "no connections" in ctx.call("list_edges", {})
+
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.call("set_node_input", {"label": "al", "port": "name", "value": '"Al"'})
+
+    listing = ctx.call("list_nodes", {})
+    assert listing.startswith("al: ")
+    assert "name='Al'" in listing
+    assert "-> structure" in listing
+
+
+def test_rename_node_keeps_the_connection(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.call(
+        "add_node",
+        {
+            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "label": "energy",
+        },
+    )
+    ctx.call(
+        "add_edge",
+        {"source": "al", "source_port": "structure",
+         "target": "energy", "target_port": "structure"},
+    )
+
+    assert "Renamed" in ctx.call(
+        "rename_node", {"old_label": "al", "new_label": "aluminium"}
+    )
+    assert ctx.graph.edges[0].source == "aluminium"
+
+
+# --------------------------------------------------------------------------- #
+#  Wrong calls come back as text the model can act on                          #
+# --------------------------------------------------------------------------- #
+
+
+def test_an_unknown_tool_lists_the_real_ones(ctx):
+    out = ctx.call("delete_everything", {})
+
+    assert out.startswith("Error: no tool named")
+    assert "clear_workflow" in out
+
+
+def test_a_missing_node_names_the_ones_that_exist(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    out = ctx.call("delete_node", {"label": "typo"})
+
+    assert "no node labelled 'typo'" in out
+    assert "Nodes on the canvas: al" in out
+
+
+def test_a_wrong_port_lists_the_ports_that_are_there(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.call(
+        "add_node",
+        {
+            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "label": "energy",
+        },
+    )
+
+    out = ctx.call(
+        "add_edge",
+        {"source": "al", "source_port": "atoms",
+         "target": "energy", "target_port": "structure"},
+    )
+
+    assert "no output port 'atoms'" in out
+    assert "structure" in out
+    assert len(ctx.graph.edges) == 0
+
+
+def test_missing_arguments_are_reported_with_the_schema(ctx):
+    out = ctx.call("add_node", {"node_path": BULK})
+
+    assert out.startswith("Error calling add_node")
+    assert "label" in out
+
+
+def test_malformed_json_arguments_do_not_raise(ctx):
+    out = ctx.call("add_node", "{not json")
+
+    assert "not valid JSON" in out
+
+
+def test_an_unimportable_node_path_is_reported(ctx):
+    out = ctx.call("add_node", {"node_path": "nope.not.a.Node", "label": "x"})
+
+    assert "could not be added" in out
+    assert "x" not in ctx.graph.nodes
+
+
+def test_apply_workflow_code_reports_a_parse_failure_without_touching_the_canvas(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    out = ctx.call("apply_workflow_code", {"code": "this is not a workflow at all"})
+
+    assert "could not be turned into a graph" in out
+    assert "al" in ctx.graph.nodes
+
+
+# --------------------------------------------------------------------------- #
+#  Search and validation                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_search_node_library_finds_a_node_by_name(ctx):
+    out = ctx.call("search_node_library", {"query": "Bulk"})
+
+    assert "Bulk(" in out
+    assert "pyiron_nodes.atomistic.structure.build" in out
+
+
+def test_search_node_library_says_so_when_nothing_matches(ctx):
+    out = ctx.call("search_node_library", {"query": "zzzznosuchnode"})
+
+    assert "No node matches" in out
+
+
+def test_validate_workflow_checks_code_without_applying_it(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    code = ctx.call("get_workflow_code", {})
+
+    out = ctx.call("validate_workflow", {"code": code, "stop_after": "constructs"})
+
+    assert out.startswith("OK")
+    # Still exactly the one node — validation happens in a child process.
+    assert set(ctx.graph.nodes) == {"al"}
+
+
+def test_validate_workflow_reports_the_tier_that_failed(ctx):
+    out = ctx.call("validate_workflow", {"code": "wf = (", "stop_after": "constructs"})
+
+    assert "Failed at syntax_fail" in out
+
+
+# --------------------------------------------------------------------------- #
+#  Guardrails                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_destructive_call_waits_for_approval_and_then_runs(widget):
+    answered = threading.Event()
+
+    def approve(pending):
+        # Answer from another thread, exactly as the GUI does when the user clicks.
+        def respond():
+            answered.wait(5)
+            ctx.resolve(pending.id, True)
+
+        threading.Thread(target=respond, daemon=True).start()
+
+    ctx = GraphToolContext(widget, confirm=approve)
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    answered.set()
+    out = ctx.call("delete_node", {"label": "al"})
+
+    assert "Deleted 'al'" in out
+    assert "al" not in ctx.graph.nodes
+
+
+def test_a_declined_call_leaves_the_graph_alone(widget):
+    ctx = GraphToolContext(widget, confirm=lambda p: ctx.resolve(p.id, False))
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    out = ctx.call("delete_node", {"label": "al"})
+
+    assert "declined" in out
+    assert "al" in ctx.graph.nodes
+
+
+def test_without_anyone_to_ask_a_destructive_call_is_refused(widget):
+    ctx = GraphToolContext(widget)          # no confirm callback, no auto_approve
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    assert "declined" in ctx.call("clear_workflow", {})
+    assert "al" in ctx.graph.nodes
+
+
+def test_a_safe_call_never_asks(widget):
+    asked = []
+    ctx = GraphToolContext(widget, confirm=asked.append)
+
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.call("list_nodes", {})
+    ctx.call("search_node_library", {"query": "bulk"})
+
+    assert asked == []
+
+
+def test_saving_a_new_name_is_not_destructive_but_overwriting_is(widget, tmp_path):
+    asked = []
+
+    def confirm(pending):
+        asked.append(pending.tool)
+        ctx.resolve(pending.id, True)
+
+    ctx = GraphToolContext(widget, confirm=confirm)
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    ctx.call("save_workflow", {"name": "demo"})
+    assert (tmp_path / "demo.py").is_file()
+    assert asked == []                       # nothing existed, nothing to lose
+
+    ctx.call("save_workflow", {"name": "demo"})
+    assert asked == ["save_workflow"]         # second time it would overwrite
+
+
+def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
+    """A fresh "build me a workflow" run should not end in a pointless prompt."""
+    asked = []
+
+    def confirm(pending):
+        asked.append(pending.tool)
+        ctx.resolve(pending.id, True)
+
+    ctx = GraphToolContext(widget, confirm=confirm)
+    code = (
+        "from core import Workflow\n"
+        f"from {BULK.rsplit('.', 1)[0]} import {BULK.rsplit('.', 1)[1]}\n"
+        'wf = Workflow("w")\n'
+        f"wf.al = {BULK.rsplit('.', 1)[1]}(name='Al')\n"
+    )
+
+    ctx.call("apply_workflow_code", {"code": code})
+    assert asked == []
+    assert "al" in ctx.graph.nodes
+
+    # But replacing a canvas the user has worked on does ask.
+    ctx.call("apply_workflow_code", {"code": code})
+    assert asked == ["apply_workflow_code"]
+
+
+def test_cancel_all_releases_a_waiting_call(widget):
+    ctx = GraphToolContext(widget, confirm=lambda p: None)   # never answered
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+
+    result: list[str] = []
+    worker = threading.Thread(
+        target=lambda: result.append(ctx.call("clear_workflow", {})), daemon=True
+    )
+    worker.start()
+    while not ctx.pending:
+        pass
+    ctx.cancel_all()
+    worker.join(timeout=5)
+
+    assert result == ["The user declined clear_workflow. Do not retry it; ask "
+                      "what they would like instead."]
+    assert "al" in ctx.graph.nodes
+
+
+def test_resolve_ignores_an_unknown_id(widget):
+    assert GraphToolContext(widget).resolve("no-such-id", True) is False

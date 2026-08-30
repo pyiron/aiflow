@@ -1,0 +1,588 @@
+"""The widget commands behind the AI chat panel.
+
+These cover the boundary between the GUI and the assistant: that a request runs
+off the kernel's main thread, that Stop reaches it, that a destructive tool's
+confirmation makes it into the chat and back, and that the settings the control
+bar sends are the ones the run uses.  The assistant itself is stubbed — its loop
+is tested in ``tests/unit/pyiron_ai/test_workflow_assistant.py``.
+"""
+
+import json
+import pathlib
+import threading
+import time
+
+import pytest
+
+from pyiron_ai import workflow_assistant as wa
+from pyiron_ai.workflow_assistant import AssistantConfig, AssistantResult
+
+
+@pytest.fixture
+def widget(tmp_path, monkeypatch):
+    """A widget whose assistant settings live in a throwaway config file."""
+    import pyironflow.settings_manager as sm
+    from pyironflow.flow_widget import PyironFlowWidget
+    from pyironflow.reactflow import ReactFlowWidget
+
+    monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
+    return PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path="pyiron_nodes",
+        flow_widget=ReactFlowWidget(),
+    )
+
+
+def messages(widget) -> list[dict]:
+    return json.loads(widget.flow_widget.ai_data or "[]")
+
+
+def ai_state(widget) -> dict:
+    return json.loads(widget.flow_widget.ai_state or "{}")
+
+
+def wait_for(predicate, timeout=10.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+# --------------------------------------------------------------------------- #
+#  Running a request                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_request_runs_off_the_main_thread_and_reports_when_it_is_done(
+    widget, monkeypatch
+):
+    ran_on = {}
+    release = threading.Event()
+
+    def fake(widget_, prompt, config, cancel):
+        ran_on["thread"] = threading.current_thread().name
+        ran_on["prompt"] = prompt
+        release.wait(5)
+        return AssistantResult(stage="complete")
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "build me a workflow"}))
+
+    # The command returned while the work is still going.
+    assert wait_for(lambda: "thread" in ran_on)
+    assert ai_state(widget)["running"] is True
+    assert ran_on["thread"] != threading.current_thread().name
+    assert ran_on["prompt"] == "build me a workflow"
+
+    release.set()
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+
+
+def test_the_prompt_is_echoed_into_the_chat_immediately(widget, monkeypatch):
+    monkeypatch.setattr(
+        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="complete")
+    )
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "hello"}))
+
+    assert messages(widget)[0]["role"] == "user"
+    assert messages(widget)[0]["content"] == "hello"
+
+
+def test_a_second_request_while_one_is_running_is_refused(widget, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def fake(widget_, prompt, config, cancel):
+        started.set()
+        release.wait(5)
+        return AssistantResult()
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "first"}))
+    assert started.wait(5)
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "second"}))
+
+    assert any("still working" in m["content"] for m in messages(widget))
+    assert not any(m["content"] == "second" for m in messages(widget))
+    release.set()
+
+
+def test_an_empty_request_is_ignored(widget, monkeypatch):
+    called = []
+    monkeypatch.setattr(wa, "handle_ai_request", lambda *a, **k: called.append(1))
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "   "}))
+
+    assert called == []
+    assert messages(widget) == []
+
+
+def test_a_bare_string_payload_is_treated_as_the_prompt(widget, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        wa,
+        "handle_ai_request",
+        lambda w, p, c, x: seen.setdefault("prompt", p) or AssistantResult(),
+    )
+
+    widget.dispatch_command("ai_request", "just some text")
+
+    assert wait_for(lambda: seen.get("prompt") == "just some text")
+
+
+def test_a_failing_assistant_is_reported_in_the_chat_not_raised(widget, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("no API key")
+
+    monkeypatch.setattr(wa, "handle_ai_request", boom)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+
+    assert wait_for(
+        lambda: any("no API key" in m["content"] for m in messages(widget))
+    )
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+
+
+# --------------------------------------------------------------------------- #
+#  Settings                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
+    widget, monkeypatch
+):
+    seen = {}
+    monkeypatch.setattr(
+        wa,
+        "handle_ai_request",
+        lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
+    )
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps(
+            {"prompt": "x", "backend": "openai", "mode": "edit",
+             "verify": "constructs", "max_repairs": 1}
+        ),
+    )
+
+    assert wait_for(lambda: "config" in seen)
+    config = seen["config"]
+    assert (config.backend, config.mode, config.verify, config.max_repairs) == (
+        "openai", "edit", "constructs", 1
+    )
+
+
+def test_the_options_are_remembered_for_the_next_request(widget, monkeypatch):
+    monkeypatch.setattr(wa, "handle_ai_request", lambda *a, **k: AssistantResult())
+
+    widget.dispatch_command(
+        "ai_request", json.dumps({"prompt": "x", "verify": "constructs"})
+    )
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+
+    assert wa.load_config().verify == "constructs"
+
+
+def test_ai_get_config_publishes_the_saved_settings(widget):
+    wa.save_config(AssistantConfig(backend="openai", max_repairs=2))
+
+    widget.dispatch_command("ai_get_config", "")
+
+    state = ai_state(widget)
+    assert state["config"]["backend"] == "openai"
+    assert state["config"]["max_repairs"] == 2
+    assert state["running"] is False
+
+
+def test_ai_set_config_saves_without_starting_a_run(widget):
+    widget.dispatch_command("ai_set_config", json.dumps({"model": "opus"}))
+
+    assert wa.load_config().model == "opus"
+    assert messages(widget) == []
+
+
+def test_an_unreadable_config_payload_is_logged_not_raised(widget):
+    widget.dispatch_command("ai_set_config", "{oops")
+
+    assert wa.load_config() == AssistantConfig()
+
+
+# --------------------------------------------------------------------------- #
+#  Stopping                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_stop_sets_the_cancel_event_the_assistant_watches(widget, monkeypatch):
+    seen = {}
+    stopped = threading.Event()
+
+    def fake(widget_, prompt, config, cancel):
+        seen["cancel"] = cancel
+        cancel.wait(5)
+        stopped.set()
+        return AssistantResult(cancelled=True)
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+    assert wait_for(lambda: "cancel" in seen)
+    widget.dispatch_command("ai_stop", "")
+
+    assert stopped.wait(5)
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+
+
+def test_stop_with_nothing_running_just_clears_the_state(widget):
+    widget.dispatch_command("ai_stop", "")
+
+    assert ai_state(widget)["running"] is False
+
+
+def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
+    """The tool's five-minute confirmation timeout must not outlive a Stop."""
+    from pyiron_ai.graph_tools import GraphToolContext
+
+    outcome = {}
+
+    def fake(widget_, prompt, config, cancel):
+        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
+        widget_._ai_ctx = ctx
+        ctx.call("add_node", {"node_path": "pyiron_nodes.atomistic.structure.build.Bulk",
+                              "label": "al"})
+        outcome["result"] = ctx.call("clear_workflow", {})
+        return AssistantResult()
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+    assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
+
+    widget.dispatch_command("ai_stop", "")
+
+    assert wait_for(lambda: "result" in outcome)
+    assert "declined" in outcome["result"]
+    assert "al" in widget.graph.nodes
+
+
+# --------------------------------------------------------------------------- #
+#  Confirmation                                                                #
+# --------------------------------------------------------------------------- #
+
+
+def _confirming_widget(widget, monkeypatch, tool, args):
+    """Start a run that immediately asks to run *tool*, and return its result box."""
+    from pyiron_ai.graph_tools import GraphToolContext
+
+    outcome = {}
+
+    def fake(widget_, prompt, config, cancel):
+        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
+        widget_._ai_ctx = ctx
+        outcome["result"] = ctx.call(tool, args)
+        return AssistantResult()
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+    return outcome
+
+
+def test_a_destructive_tool_asks_in_the_chat_and_runs_once_approved(
+    widget, monkeypatch
+):
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+    outcome = _confirming_widget(widget, monkeypatch, "delete_node", {"label": "al"})
+
+    assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
+    ask = next(m for m in messages(widget) if m["role"] == "confirm")
+    assert ask["tool"] == "delete_node"
+    assert json.loads(ask["toolArgs"]) == {"label": "al"}
+    assert ask["status"] == "pending"
+    assert "al" in widget.graph.nodes          # nothing happened yet
+
+    widget.dispatch_command(
+        "ai_confirm", json.dumps({"id": ask["pendingId"], "approve": True})
+    )
+
+    assert wait_for(lambda: "result" in outcome)
+    assert "Deleted 'al'" in outcome["result"]
+    assert "al" not in widget.graph.nodes
+    # The chat message is marked, so the buttons stop being live.
+    assert next(m for m in messages(widget) if m["role"] == "confirm")["status"] == "approved"
+
+
+def test_declining_leaves_the_graph_alone_and_tells_the_model_so(widget, monkeypatch):
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+    outcome = _confirming_widget(widget, monkeypatch, "delete_node", {"label": "al"})
+
+    assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
+    ask = next(m for m in messages(widget) if m["role"] == "confirm")
+
+    widget.dispatch_command(
+        "ai_confirm", json.dumps({"id": ask["pendingId"], "approve": False})
+    )
+
+    assert wait_for(lambda: "result" in outcome)
+    assert "declined" in outcome["result"]
+    assert "al" in widget.graph.nodes
+    assert next(m for m in messages(widget) if m["role"] == "confirm")["status"] == "declined"
+
+
+def test_confirming_an_unknown_id_is_logged_not_raised(widget):
+    widget.dispatch_command("ai_confirm", json.dumps({"id": "ghost", "approve": True}))
+
+    log = json.loads(widget.flow_widget.log_data or "[]")
+    assert any("nothing waiting" in entry["message"] for entry in log)
+
+
+# --------------------------------------------------------------------------- #
+#  The real entry point                                                        #
+# --------------------------------------------------------------------------- #
+#
+#  Everything above stubs handle_ai_request.  These two drive the real one with
+#  only the LLM replaced, which is what catches the wiring it does on the way in
+#  — the session directory, the tool context, the bridge, the canvas update.
+
+
+class ScriptedBackend:
+    """Returns prepared code instead of calling a model."""
+
+    def __init__(self, code: str):
+        self.code = code
+        self.task = ""
+
+    def generate(self, task):
+        from pyiron_ai.workflow_assistant import Reply
+
+        self.task = task
+        return Reply(text="here you go", code=self.code)
+
+    def repair(self, stage, error):  # pragma: no cover - these fixtures pass
+        from pyiron_ai.workflow_assistant import Reply
+
+        return Reply(text="", code=self.code)
+
+
+GOOD_WORKFLOW = (
+    "from core import Workflow\n"
+    "from pyiron_nodes.atomistic.structure.build import Bulk\n"
+    "\n"
+    'wf = Workflow("demo")\n'
+    'wf.al = Bulk(name="Al", cubic=True)\n'
+)
+
+
+def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
+    import pyiron_ai.workflow_assistant as assistant
+
+    backend = ScriptedBackend(GOOD_WORKFLOW)
+    monkeypatch.setattr(assistant, "make_backend", lambda *a, **k: backend)
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps(
+            {"prompt": "give me aluminium", "verify": "constructs",
+             "backend": "openai", "use_tools": False}
+        ),
+    )
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+    assert "give me aluminium" in backend.task
+    assert "al" in widget.graph.nodes
+    assert not any(m.get("status") == "error" for m in messages(widget))
+
+
+def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
+    """The default engine, end to end, with only the CLI replaced."""
+    from pyiron_ai import workflow_bench
+    from pyiron_ai.workflow_bench import ClaudeRun
+
+    seen = {}
+
+    def run_claude_code(prompt, workdir, **kwargs):
+        seen["prompt"] = prompt
+        seen["kwargs"] = kwargs
+        (pathlib.Path(workdir) / "workflow.py").write_text(GOOD_WORKFLOW)
+        return ClaudeRun(text="Done.", session_id="s-1")
+
+    monkeypatch.setattr(workflow_bench, "run_claude_code", run_claude_code)
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps({"prompt": "give me aluminium", "backend": "claude_code",
+                    "verify": "constructs"}),
+    )
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+    assert "give me aluminium" in seen["prompt"]
+    # The bridge was up, so the agent could have called graph tools …
+    assert seen["kwargs"]["allowed_tools"] == "mcp__aiflow"
+    assert "AIFLOW_TOOL_SOCKET" in seen["kwargs"]["env"]
+    # … and it is taken down again when the run ends.
+    assert widget._ai_bridge is None
+    assert "al" in widget.graph.nodes
+    assert not any(m.get("status") == "error" for m in messages(widget))
+
+
+def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch):
+    import pyiron_ai.workflow_assistant as assistant
+
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
+    backend = ScriptedBackend(GOOD_WORKFLOW)
+    monkeypatch.setattr(assistant, "make_backend", lambda *a, **k: backend)
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps(
+            {"prompt": "swap it for aluminium", "mode": "edit",
+             "verify": "constructs", "backend": "openai", "use_tools": False}
+        ),
+    )
+
+    # Replacing a canvas that has work on it is not done behind the user's back.
+    assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)),
+                    timeout=120)
+    ask = next(m for m in messages(widget) if m["role"] == "confirm")
+    assert ask["tool"] == "apply_workflow_code"
+    assert "cu" in widget.graph.nodes
+
+    widget.dispatch_command(
+        "ai_confirm", json.dumps({"id": ask["pendingId"], "approve": True})
+    )
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+    assert "cu" not in widget.graph.nodes
+    assert "al" in widget.graph.nodes
+
+
+# --------------------------------------------------------------------------- #
+#  Concurrency                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
+    widget, monkeypatch
+):
+    """The command lock is what keeps the two threads out of each other's way."""
+    from pyiron_ai.graph_tools import GraphToolContext
+
+    def fake(widget_, prompt, config, cancel):
+        ctx = GraphToolContext(widget_, auto_approve=True)
+        for i in range(15):
+            ctx.call(
+                "add_node",
+                {"node_path": "pyiron_nodes.atomistic.structure.build.Bulk",
+                 "label": f"ai{i}"},
+            )
+        return AssistantResult()
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+
+    for _ in range(15):
+        widget.dispatch_command("add_node", "pyiron_nodes.atomistic.structure.build.Bulk")
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=60)
+    labels = set(widget.graph.nodes)
+    assert {f"ai{i}" for i in range(15)} <= labels
+    # Every GUI node landed too — none was lost to a half-applied edit.
+    assert len(labels) == 30
+
+
+# --------------------------------------------------------------------------- #
+#  Saving and loading the conversation                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def ai_storage(tmp_path, monkeypatch):
+    """Somewhere throwaway for saved chats to live."""
+    storage = tmp_path / "storage"
+    monkeypatch.setattr(wa, "_ai_storage", lambda: storage)
+    return storage
+
+
+def test_a_saved_conversation_comes_back_as_it_was(widget, ai_storage):
+    widget._ai_emit("user", "bulk energy of aluminium")
+    widget._ai_emit("thinking", "Reading the node index", tool="Read")
+    widget._ai_emit("assistant", "Done.")
+    written = messages(widget)
+
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "al energy"}))
+    widget.dispatch_command("clearAI", "")
+    assert messages(widget) == []
+
+    widget.dispatch_command("ai_load_conversation", json.dumps({"name": "al energy"}))
+
+    assert messages(widget) == written
+
+
+def test_saving_tells_the_user_where_it_went_and_offers_it_back(widget, ai_storage):
+    widget._ai_emit("user", "a question")
+
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "chat one"}))
+
+    assert messages(widget)[-1]["content"] == "Saved as **chat one**."
+    assert ai_state(widget)["conversations"] == ["chat one"]
+
+
+def test_an_empty_chat_is_not_worth_saving(widget, ai_storage):
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "nothing"}))
+
+    assert messages(widget)[-1]["content"] == "There is nothing to save yet."
+    assert wa.list_conversations() == []
+
+
+def test_loading_a_conversation_that_is_gone_says_so_in_the_chat(widget, ai_storage):
+    widget._ai_emit("user", "still here")
+
+    widget.dispatch_command("ai_load_conversation", json.dumps({"name": "no such"}))
+
+    # The chat the user has is left alone; only a message is added.
+    assert messages(widget)[0]["content"] == "still here"
+    assert "Could not load" in messages(widget)[-1]["content"]
+
+
+def test_loading_restores_the_settings_the_conversation_was_held_under(
+    widget, ai_storage
+):
+    wa.save_conversation(
+        "an edit session",
+        [{"id": "1", "role": "user", "content": "add a sweep"}],
+        AssistantConfig(mode="edit", verify="constructs", backend="openai"),
+    )
+
+    widget.dispatch_command("ai_load_conversation", "an edit session")
+
+    config = ai_state(widget)["config"]
+    assert (config["mode"], config["verify"], config["backend"]) == (
+        "edit", "constructs", "openai",
+    )
+    assert wa.load_config().mode == "edit"       # and it is what the next run uses
+
+
+def test_the_panel_is_told_which_conversations_it_can_offer(widget, ai_storage):
+    wa.save_conversation("one", [{"content": "a"}])
+    wa.save_conversation("two", [{"content": "b"}])
+
+    widget.dispatch_command("ai_get_config", "")
+
+    assert sorted(ai_state(widget)["conversations"]) == ["one", "two"]
+
+
+def test_a_new_conversation_empties_the_panel_without_touching_the_saved_ones(
+    widget, ai_storage
+):
+    widget._ai_emit("user", "something")
+    wa.save_conversation("keep me", [{"content": "a"}])
+
+    widget.dispatch_command("ai_new_conversation", "")
+
+    assert messages(widget) == []
+    assert wa.list_conversations() == ["keep me"]

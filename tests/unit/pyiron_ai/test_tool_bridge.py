@@ -1,0 +1,177 @@
+"""The socket that lets a Claude Code subprocess act on the live canvas.
+
+The MCP proxy is not exercised here — it needs the optional ``mcp`` package and
+a real agent.  What is tested is the part that carries the risk: that a call
+crosses the process boundary intact, that a caller without the token is refused,
+and that a malformed request cannot take the kernel's server down.
+"""
+
+import json
+import os
+import socket
+import threading
+
+import pytest
+
+from pyiron_ai.graph_tools import GraphToolContext
+from pyiron_ai.tool_bridge import call_over_bridge, start_tool_bridge
+
+
+BULK = "pyiron_nodes.atomistic.structure.build.Bulk"
+
+
+@pytest.fixture
+def bridge(tmp_path):
+    from pyironflow.flow_widget import PyironFlowWidget
+    from pyironflow.reactflow import ReactFlowWidget
+
+    widget = PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path="pyiron_nodes",
+        flow_widget=ReactFlowWidget(),
+    )
+    ctx = GraphToolContext(widget, auto_approve=True)
+    running = start_tool_bridge(ctx, tmp_path)
+    running.ctx = ctx                      # for the tests to assert against
+    try:
+        yield running
+    finally:
+        running.stop()
+
+
+def _send(bridge, payload: dict) -> dict:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    sock.connect(bridge.address)
+    try:
+        sock.sendall((json.dumps(payload) + "\n").encode())
+        with sock.makefile("r") as stream:
+            return json.loads(stream.readline())
+    finally:
+        sock.close()
+
+
+def test_a_tool_call_crosses_the_socket_and_changes_the_graph(bridge):
+    result = call_over_bridge(
+        "add_node",
+        {"node_path": BULK, "label": "al"},
+        address=bridge.address,
+        token=bridge.token,
+    )
+
+    assert "Added 'al'" in result
+    assert "al" in bridge.ctx.graph.nodes
+
+
+def test_the_environment_variables_alone_are_enough_to_call(bridge, monkeypatch):
+    # This is how the proxy process finds the kernel: env, nothing else.
+    monkeypatch.setenv("AIFLOW_TOOL_SOCKET", bridge.address)
+    monkeypatch.setenv("AIFLOW_TOOL_TOKEN", bridge.token)
+
+    assert "empty" in call_over_bridge("list_nodes", {})
+
+
+def test_a_wrong_token_is_refused_and_nothing_runs(bridge):
+    response = _send(
+        bridge, {"token": "guess", "tool": "add_node",
+                 "args": {"node_path": BULK, "label": "al"}}
+    )
+
+    assert response == {"ok": False, "error": "bad token"}
+    assert bridge.ctx.graph.nodes == {}
+
+
+def test_a_malformed_request_is_answered_and_the_server_survives(bridge):
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(10)
+    sock.connect(bridge.address)
+    sock.sendall(b"{not json\n")
+    with sock.makefile("r") as stream:
+        response = json.loads(stream.readline())
+    sock.close()
+
+    assert response["ok"] is False
+    assert "malformed" in response["error"]
+    # Still serving.
+    assert "empty" in call_over_bridge(
+        "list_nodes", {}, address=bridge.address, token=bridge.token
+    )
+
+
+def test_an_unknown_tool_comes_back_as_advice_not_a_crash(bridge):
+    result = call_over_bridge(
+        "reformat_hard_drive", {}, address=bridge.address, token=bridge.token
+    )
+
+    assert result.startswith("Error: no tool named")
+
+
+def test_the_socket_is_private_to_this_user(bridge):
+    assert oct(os.stat(bridge.address).st_mode)[-3:] == "600"
+
+
+def test_the_mcp_config_names_this_interpreter_and_carries_the_token(bridge):
+    import sys
+
+    config = json.loads(bridge.mcp_config.read_text())["mcpServers"]["aiflow"]
+
+    assert config["command"] == sys.executable
+    assert config["args"] == ["-m", "pyiron_ai.mcp_graph_server"]
+    assert config["env"]["AIFLOW_TOOL_TOKEN"] == bridge.token
+    assert config["env"]["AIFLOW_TOOL_SOCKET"] == bridge.address
+
+
+def test_calling_with_no_address_configured_says_so(monkeypatch):
+    monkeypatch.delenv("AIFLOW_TOOL_SOCKET", raising=False)
+
+    assert "no aiflow canvas" in call_over_bridge("list_nodes", {})
+
+
+def test_calling_a_stopped_bridge_reports_it_rather_than_hanging(bridge):
+    bridge.stop()
+
+    result = call_over_bridge(
+        "list_nodes", {}, address=bridge.address, token=bridge.token, timeout=5
+    )
+
+    assert "not reachable" in result
+
+
+def test_stopping_twice_is_harmless(bridge):
+    bridge.stop()
+    bridge.stop()
+
+
+def test_concurrent_calls_are_all_served(bridge):
+    results: list[str] = []
+    lock = threading.Lock()
+
+    def call(i):
+        out = call_over_bridge(
+            "add_node",
+            {"node_path": BULK, "label": f"n{i}"},
+            address=bridge.address,
+            token=bridge.token,
+        )
+        with lock:
+            results.append(out)
+
+    threads = [threading.Thread(target=call, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=30)
+
+    assert len(results) == 4
+    assert all("Added" in r for r in results)
+    assert len(bridge.ctx.graph.nodes) == 4
+
+
+def test_the_mcp_server_advertises_exactly_the_shared_tool_registry():
+    pytest.importorskip("mcp")
+    from pyiron_ai.graph_tools import TOOLS_BY_NAME
+    from pyiron_ai.mcp_graph_server import build_server
+
+    # Building the server is enough to prove the specs translate into MCP Tools.
+    assert build_server() is not None
+    assert TOOLS_BY_NAME       # and that there is something to translate

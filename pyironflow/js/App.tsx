@@ -38,8 +38,11 @@ import {
 
 import { getLayoutedNodes } from "./useElkLayout";
 import { PersistentDebugLog } from "./widget";
-import { UpdateDataContext, SendCommandContext } from "./contexts";
+import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
+import type { RunState } from "./contexts";
 import {
+  AIConfig,
+  AIState,
   AppState,
   ChatMessage,
   DbData,
@@ -68,6 +71,7 @@ import {
   FONT,
   GLOBAL_CSS,
   ERROR_CARD_STYLE,
+  nodeStatusStyle,
 } from "./theme";
 import logoImage from "./og-logo-281c44f14f2114ed3fe50e666618ff96341055a2f8ce31aa0fd70471a30ca9ed.jpg";
 
@@ -217,12 +221,22 @@ const CMD = {
   CLEAR_LOG: "clearLog",
   CLEAR_AI: "clearAI",
   AI_SEND: "ai_send",
+  AI_REQUEST: "ai_request",
+  AI_STOP: "ai_stop",
+  AI_CONFIRM: "ai_confirm",
+  AI_GET_CONFIG: "ai_get_config",
+  AI_SET_CONFIG: "ai_set_config",
+  AI_SAVE_CONVERSATION: "ai_save_conversation",
+  AI_LOAD_CONVERSATION: "ai_load_conversation",
   UPDATE_SETTINGS: "updateSettings",
   DROP_NODE: "dropNode",
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
   DB_OPEN_WORKFLOW: "db_open_workflow",
   OPEN_WORKFLOW_FILE: "open_workflow_file",
+  // Cancels the run in flight.  Answered before the command lock is taken, so
+  // it never waits on the run it is ending.
+  STOP_NODE: "stop",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -250,7 +264,15 @@ function normaliseNodes(nodes: Node[]): Node[] {
       position: n.position ?? { x: 0, y: 0 },
       width,
       height,
-      style: { ...n.style, width, height: isGroup ? undefined : height },
+      // The run-status ring lives on the wrapper so it lines up with the node's
+      // own border.  Set from the payload here and refreshed in place by the
+      // node_status listener while a run is in flight.
+      style: {
+        ...n.style,
+        width,
+        height: isGroup ? undefined : height,
+        ...nodeStatusStyle((n.data as { status?: string })?.status),
+      },
     };
   });
 }
@@ -785,6 +807,16 @@ function AppInner({ model, dbg }: AppProps) {
   const [outputMime, setOutputMime] = useState<string>("[]");
   const [logData, setLogData] = useState<LogEntry[]>([]);
   const [aiData, setAIData] = useState<ChatMessage[]>([]);
+  const [aiState, setAIState] = useState<AIState>({});
+  // Node run state — drives the toolbar Run/Stop swap.  Kept out of `nodes` on
+  // purpose: it changes twice per run and is the same for every node, so
+  // pushing it through a context avoids touching the node array at all.
+  const [runState, setRunState] = useState<RunState>({
+    running: false,
+    node: null,
+    executing: null,
+    stopping: false,
+  });
   const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
 
   // ── Settings ───────────────────────────────────────────────────────
@@ -905,6 +937,13 @@ function AppInner({ model, dbg }: AppProps) {
 
   useEffect(() => {
     sendCommandRef.current = sendCommand;
+  }, [sendCommand]);
+
+  // ── AI settings ────────────────────────────────────────────────────
+  // Ask once for the saved assistant settings, so the control bar opens on
+  // what the user last chose rather than on the defaults.
+  useEffect(() => {
+    sendCommand(CMD.AI_GET_CONFIG, "");
   }, [sendCommand]);
 
   // ── updateData ─────────────────────────────────────────────────────
@@ -1067,6 +1106,29 @@ function AppInner({ model, dbg }: AppProps) {
         dbg.log("error", `onAIData: ${e}`);
       }
     };
+    const onAIState = () => {
+      try {
+        const raw = model.get("ai_state");
+        if (!raw || raw === "") return;
+        setAIState(JSON.parse(raw) as AIState);
+      } catch (e) {
+        dbg.log("error", `onAIState: ${e}`);
+      }
+    };
+    const onRunState = () => {
+      try {
+        const raw = model.get("run_state");
+        const s = raw ? (JSON.parse(raw) as Partial<RunState>) : {};
+        setRunState({
+          running: !!s.running,
+          node: s.node ?? null,
+          executing: s.executing ?? null,
+          stopping: !!s.stopping,
+        });
+      } catch (e) {
+        dbg.log("error", `onRunState: ${e}`);
+      }
+    };
     const onAppState = () => {
       try {
         const raw = model.get("app_state");
@@ -1126,32 +1188,72 @@ function AppInner({ model, dbg }: AppProps) {
       }
     };
 
+    // Per-node run status.  Merged straight into `nodes` — deliberately *not*
+    // through applyGraphData, which would re-run the ELK layout and fitView and
+    // make the canvas jump on every progress tick.  Nodes whose status is
+    // unchanged keep their identity, so the memo-wrapped CustomNode skips them.
+    const onNodeStatus = () => {
+      try {
+        const map = JSON.parse(model.get("node_status") || "{}") as Record<
+          string,
+          string
+        >;
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.type !== "customNode") return n; // boundary port proxies
+            const s = map[n.id] ?? "NotRun";
+            return n.data?.status === s
+              ? n
+              : {
+                  ...n,
+                  // nodeStatusStyle() always returns every key it owns, so
+                  // spreading it here clears the previous ring rather than
+                  // layering a new one on top of it.
+                  style: { ...n.style, ...nodeStatusStyle(s) },
+                  data: { ...n.data, status: s },
+                };
+          }),
+        );
+      } catch (e) {
+        dbg.log("error", `onNodeStatus: ${e}`);
+      }
+    };
+
     model.on("change:mydata", onMyData);
+    model.on("change:node_status", onNodeStatus);
     model.on("change:tree_data", onTreeData);
     model.on("change:output_data", onOutputData);
     model.on("change:output_mime", onOutputMime);
     model.on("change:log_data", onLogData);
     model.on("change:ai_data", onAIData);
+    model.on("change:ai_state", onAIState);
+    model.on("change:run_state", onRunState);
     model.on("change:app_state", onAppState);
     model.on("change:settings_data", onSettingsData);
     model.on("change:db_data", onDbData);
 
     onMyData();
+    onNodeStatus();
     onTreeData();
     onOutputData();
     onOutputMime();
     onLogData();
     onAIData();
+    onAIState();
+    onRunState();
     onAppState();
     onSettingsData();
 
     return () => {
       model.off("change:mydata", onMyData);
+      model.off("change:node_status", onNodeStatus);
       model.off("change:tree_data", onTreeData);
       model.off("change:output_data", onOutputData);
       model.off("change:output_mime", onOutputMime);
       model.off("change:log_data", onLogData);
       model.off("change:ai_data", onAIData);
+      model.off("change:ai_state", onAIState);
+      model.off("change:run_state", onRunState);
       model.off("change:app_state", onAppState);
       model.off("change:settings_data", onSettingsData);
       model.off("change:db_data", onDbData);
@@ -1379,7 +1481,9 @@ function AppInner({ model, dbg }: AppProps) {
     sendCommand(CMD.CLEAR_AI);
   }, [sendCommand]);
   const handleSendAIMessage = useCallback(
-    (message: string) => {
+    (message: string, config?: AIConfig) => {
+      // Shown at once so the prompt does not sit in limbo while the kernel
+      // starts the run; Python re-sends the whole history a moment later.
       setAIData((prev) => [
         ...prev,
         {
@@ -1389,7 +1493,38 @@ function AppInner({ model, dbg }: AppProps) {
           timestamp: new Date().toISOString(),
         } as ChatMessage,
       ]);
-      sendCommand(CMD.AI_SEND, message);
+      setAIState((prev) => ({ ...prev, running: true }));
+      sendCommand(
+        CMD.AI_REQUEST,
+        JSON.stringify({ ...(config ?? {}), prompt: message }),
+      );
+    },
+    [sendCommand],
+  );
+  const handleStopAI = useCallback(() => {
+    sendCommand(CMD.AI_STOP, "");
+  }, [sendCommand]);
+  const handleConfirmAI = useCallback(
+    (pendingId: string, approve: boolean) => {
+      sendCommand(CMD.AI_CONFIRM, JSON.stringify({ id: pendingId, approve }));
+    },
+    [sendCommand],
+  );
+  const handleAIConfigChange = useCallback(
+    (config: AIConfig) => {
+      sendCommand(CMD.AI_SET_CONFIG, JSON.stringify(config));
+    },
+    [sendCommand],
+  );
+  const handleSaveConversation = useCallback(
+    (name: string) => {
+      sendCommand(CMD.AI_SAVE_CONVERSATION, JSON.stringify({ name }));
+    },
+    [sendCommand],
+  );
+  const handleLoadConversation = useCallback(
+    (name: string) => {
+      sendCommand(CMD.AI_LOAD_CONVERSATION, JSON.stringify({ name }));
     },
     [sendCommand],
   );
@@ -1506,6 +1641,7 @@ function AppInner({ model, dbg }: AppProps) {
   return (
     <UpdateDataContext.Provider value={updateData}>
       <SendCommandContext.Provider value={sendCommand}>
+        <RunStateContext.Provider value={runState}>
         <div
           ref={containerRef}
           style={{
@@ -1520,6 +1656,15 @@ function AppInner({ model, dbg }: AppProps) {
             background: SURFACE.canvas,
           }}
         >
+          {/* Also rendered here, not only injected into document.head by the
+              effect above.  A <style> inside the widget's own subtree reaches
+              the canvas whatever tree the host mounts us into, which is what
+              the node status animations depend on: an inline
+              `animation: aiflow-ring-pulse …` is inert if its @keyframes never
+              made it to the same root.  Duplicate identical rules are
+              harmless. */}
+          <style>{GLOBAL_CSS}</style>
+
           {/* ── Tab bar ─────────────────────────────────────────── */}
           <div
             style={{
@@ -1836,7 +1981,13 @@ function AppInner({ model, dbg }: AppProps) {
                     {appState.selectedPanel === "ai" && (
                       <AIChat
                         aiData={aiData}
+                        aiState={aiState}
                         onSendMessage={handleSendAIMessage}
+                        onStop={handleStopAI}
+                        onConfirm={handleConfirmAI}
+                        onConfigChange={handleAIConfigChange}
+                        onSaveConversation={handleSaveConversation}
+                        onLoadConversation={handleLoadConversation}
                         onClear={handleClearAI}
                         title="AI Assistant"
                         maxHeight={`${panelHeight}px`}
@@ -1982,6 +2133,7 @@ function AppInner({ model, dbg }: AppProps) {
             </CanvasDropZone>
           </div>
         </div>
+        </RunStateContext.Provider>
       </SendCommandContext.Provider>
     </UpdateDataContext.Provider>
   );

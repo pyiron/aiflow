@@ -36,21 +36,114 @@ export const COLOR = Object.freeze({
   errorText:          "#f87171",
 
   success:            "#16a34a",
-  successLight:       "green",
+  successLight:       "#22c55e",
   warning:            "#ca8a04",
-  warningBg:          "yellow",
+  warningBg:          "#f59e0b",
 
   canvas:             "#f1f5f9", 
   canvasDot:          "#cbd5e1",
   minimapMask:        "rgba(241,245,249,0.88)",
 });
 
-// ─── Node execution state → indicator color ───────────────────────────────
+// ─── Node execution state ─────────────────────────────────────────────────
+// Keys are the string values of core.node.NodeStatus — adding a member there
+// requires an entry in each of the maps below.
+//
+// Note which hues are NOT available here: gui_utilities.py already colours the
+// node *border* by node kind — amber for a GroupNode, emerald for an output
+// dataclass, blue for an input dataclass.  A status ring in one of those hues
+// sitting flush against a border of the same hue is invisible, which is exactly
+// what went wrong before.  So the ring is separated from the border by a gap
+// (RING_GAP) and LoadedFromCache reuses the Success green with a dashed stroke
+// rather than claiming amber, which would collide with every group node.
+
+/** Indicator colour: the self-handle dot and the header badge. */
 export const NODE_STATE_COLOR: Record<string, string> = {
   NotRun:          COLOR.gray300,
+  Queued:          COLOR.gray400,
+  Running:         COLOR.accent,
   Success:         COLOR.successLight,
+  LoadedFromCache: COLOR.successLight,
   Failed:          COLOR.error,
-  LoadedFromCache: COLOR.warningBg,
+  Cancelled:       COLOR.gray400,
+};
+
+/**
+ * Width of the status ring, in px.  `0` for the two idle states so a graph that
+ * has never run stays visually quiet — only nodes that actually did something
+ * get a ring.
+ */
+export const NODE_STATE_RING_WIDTH: Record<string, number> = {
+  NotRun:          0,
+  Queued:          0,
+  Running:         3,
+  Success:         3,
+  LoadedFromCache: 3,
+  Failed:          3,
+  Cancelled:       3,
+};
+
+/**
+ * Stroke style of the ring.  Cached and freshly-computed both mean "this
+ * output is valid", so they share the green; the dashes are what say the
+ * result was reused rather than recomputed.
+ */
+const NODE_STATE_RING_STYLE: Record<string, string> = {
+  LoadedFromCache: "dashed",
+  // Dotted, and grey rather than red: the run was stopped, nothing failed.
+  // Distinct from the cached dashes so the two reused-vs-skipped cases do not
+  // read the same at a glance.
+  Cancelled:       "dotted",
+};
+
+/** Gap in px between the node's own border and the status ring. */
+const RING_GAP = 2;
+
+/**
+ * Inline style for the React Flow node *wrapper* — the element that carries
+ * the node's own border.
+ *
+ * The ring is an `outline`, so it follows the wrapper's border-radius and the
+ * two roundings agree.  It is applied inline rather than through a stylesheet
+ * class because the wrapper's `style` is the one channel React Flow always
+ * honours: no injected `<style>` has to reach the canvas and no rule from
+ * React Flow's own sheet can outrank it.
+ *
+ * Every key is always present so that spreading the result over a previous
+ * node style *clears* the old ring instead of leaving it behind.
+ */
+export function nodeStatusStyle(status?: string): {
+  outline: string | undefined;
+  outlineOffset: string | undefined;
+  animation: string | undefined;
+} {
+  const width = (status && NODE_STATE_RING_WIDTH[status]) || 0;
+  if (!width) {
+    return { outline: undefined, outlineOffset: undefined, animation: undefined };
+  }
+  const stroke = NODE_STATE_RING_STYLE[status as string] ?? "solid";
+  return {
+    outline: `${width}px ${stroke} ${NODE_STATE_COLOR[status as string]}`,
+    outlineOffset: `${RING_GAP}px`,
+    // Keyframes live in GLOBAL_CSS.  A running animation outranks an inline
+    // declaration in the cascade, so it drives outline-color and
+    // outline-offset on its own for as long as it runs.
+    animation:
+      status === "Running"
+        ? "aiflow-ring-pulse 1.4s ease-in-out infinite"
+        : undefined,
+  };
+}
+
+/** Tooltip text for the header badge. */
+export const NODE_STATE_LABEL: Record<string, string> = {
+  NotRun:          "Not run",
+  Queued:          "Queued",
+  Running:         "Running…",
+  Success:         "Finished successfully",
+  LoadedFromCache: "Loaded from cache — not recomputed",
+  Failed:          "Failed — see the Log panel",
+  Cancelled:       "Stopped before it ran",
 };
 
 // ─── Handle colors ────────────────────────────────────────────────────────
@@ -164,6 +257,25 @@ export const ERROR_CARD_STYLE = Object.freeze({
 
 // ─── Global CSS string (injected once into <head>) ────────────────────────
 export const GLOBAL_CSS = `
+  /* ── Node run status ───────────────────────────────────────────────────
+     Only the keyframes live here.  The ring itself is set inline on the node
+     wrapper by nodeStatusStyle(), so it still shows even if this stylesheet
+     never reaches the canvas.  Declared here rather than in a .css file
+     because the esbuild bundle is built with --loader:.css=text, which makes
+     CSS imports inert.
+
+     Only the ring pulses, not the node — animating the wrapper's opacity would
+     fade its contents too.  The ring holds its position: a fade in place reads
+     as "working" without the node appearing to change size.
+
+     It fades to translucent, not to a neighbouring shade.  An earlier version
+     went accent -> accentLight, two adjacent indigos, which on a 3px line read
+     as one static ring.  Alpha is what makes the fade legible at this size. */
+  @keyframes aiflow-ring-pulse {
+    0%, 100% { outline-color: ${COLOR.accent}; }
+    50%      { outline-color: ${COLOR.accentGlowStrong}; }
+  }
+
   .pf-sidebar ::-webkit-scrollbar       { width: 4px; height: 4px; }
   .pf-sidebar ::-webkit-scrollbar-track { background: ${COLOR.gray100}; }
   .pf-sidebar ::-webkit-scrollbar-thumb {

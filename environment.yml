@@ -47,3 +47,6 @@ dependencies:
 - executorlib =1.8.1
 - chromadb
 - openai
+# Lets the GUI assistant expose its graph tools to headless Claude Code
+# (pyiron_ai.mcp_graph_server); the assistant degrades to code-only without it.
+- mcp

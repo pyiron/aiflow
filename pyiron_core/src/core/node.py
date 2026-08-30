@@ -347,6 +347,31 @@ _RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
 }
 
 # ---------------------------------------------------------------------------
+# Execution status
+# ---------------------------------------------------------------------------
+
+
+class NodeStatus:
+    """Execution state of a node, recorded on ``Node.last_run_status``.
+
+    Plain strings rather than an ``Enum``: the values travel verbatim through
+    the GUI data payload to the React canvas, where ``NODE_STATE_COLOR`` in
+    ``theme.ts`` maps them to an indicator colour.  Any new member here needs a
+    matching entry there.
+    """
+
+    NOT_RUN = "NotRun"
+    QUEUED = "Queued"
+    RUNNING = "Running"
+    SUCCESS = "Success"
+    CACHED = "LoadedFromCache"
+    FAILED = "Failed"
+    #: Queued, but the run was stopped before this node started.  Distinct from
+    #: FAILED: nothing went wrong, the user simply asked the run to end.
+    CANCELLED = "Cancelled"
+
+
+# ---------------------------------------------------------------------------
 # Node
 # ---------------------------------------------------------------------------
 
@@ -361,6 +386,11 @@ class Node:
     parent:
         Parent :class:`GroupNode` when nested; ``None`` for top-level nodes.
     """
+
+    #: Execution state of the most recent run — see :class:`NodeStatus`.
+    #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
+    #: have it without an ``__init__`` pass.
+    last_run_status: str = NodeStatus.NOT_RUN
 
     def __init__(self, label: str, parent: Optional["GroupNode"] = None):
         self.label = label
@@ -428,13 +458,21 @@ class Node:
             try:
                 restored = pyiron_database.restore_node_outputs(self, db)
                 if restored:
+                    self.last_run_status = NodeStatus.CACHED
                     return self._collect_outputs()
             except Exception:
                 pass
 
         # ── Execute ───────────────────────────────────────────────────────
+        # Status is also driven by Graph._execute_nodes() when this node runs
+        # as part of a graph; setting it here covers standalone node.run().
         self._start_time = datetime.now()
-        self.execute()
+        try:
+            self.execute()
+        except Exception:
+            self.last_run_status = NodeStatus.FAILED
+            raise
+        self.last_run_status = NodeStatus.SUCCESS
         out = self._collect_outputs()
         self._execution_time = (datetime.now() - self._start_time).total_seconds()
         self._user = getpass.getuser()
@@ -1208,6 +1246,9 @@ class GroupNode(Node):
         outer_db = getattr(self._graph, "_db", None)
         if outer_db is not None:
             self.subgraph._db = outer_db
+        # The run-status callback that lets child nodes report individually on
+        # the canvas is lent to self.subgraph by the driving graph — see
+        # Graph._status_reporting_subgraph_of.  Nothing to do here.
         self.subgraph.run()
         self._collect_subgraph_outputs()
 
@@ -1764,7 +1805,36 @@ class FunctionNode(Node):
     ):
         super().__init__(name or func.__name__, parent)
         self.func = func
+        #: Run this node in a killable child process so Stop can reach it.
+        #: Configuration rather than data, hence an attribute and not a port:
+        #: it has to be settable from the GUI without drawing an edge.  See
+        #: :meth:`_executor_for_this_run` for when it actually takes effect.
+        self.isolate: bool = False
         self._setup_ports(output_labels)
+
+    def _executor_for_this_run(self, external_executor):
+        """The executor this call should run on, or ``None`` to run in-process.
+
+        An explicitly wired ``executor`` port always wins — the user asked for
+        that executor, and silently forking instead would be wrong.
+
+        Otherwise :attr:`isolate` forks, but *only* while a run has published a
+        cancel event.  Outside a stoppable run — ``wf.run()`` from a script or a
+        notebook — there is nobody to press Stop, so isolation would buy nothing
+        and cost a fork, the requirement that the result be picklable, and the
+        ability to reach the node with a debugger.  The flag is free until it
+        can pay off.
+        """
+        if external_executor is not None:
+            return external_executor
+        if not getattr(self, "isolate", False):
+            return None
+
+        from .cancellation import ForkExecutor, current_cancel
+
+        if current_cancel() is None:
+            return None
+        return ForkExecutor()
 
     def _setup_ports(self, output_labels: list[str] | str | None) -> None:
         # Reserved port names that conflict with Node/Workflow internals
@@ -1952,8 +2022,11 @@ class FunctionNode(Node):
                 if label in values
             }
 
-        if external_executor is not None:
-            result = external_executor.submit(self.func, **inputs).result()
+        executor = self._executor_for_this_run(external_executor)
+        if executor is not None:
+            from .cancellation import submit_and_wait
+
+            result = submit_and_wait(executor, self.func, inputs, label=self.label)
         else:
             result = self.func(**inputs)
 
@@ -2146,7 +2219,7 @@ def _reconstruct_dataclass_node(
 # ---------------------------------------------------------------------------
 
 
-def as_function_node(output_label=None):
+def as_function_node(output_label=None, *, isolate: bool = False):
     """Decorator that converts a function into a :class:`FunctionNode` class.
 
     Can be used with or without arguments::
@@ -2163,6 +2236,14 @@ def as_function_node(output_label=None):
     ----------
     output_label:
         Output port label(s) or the decorated function itself (bare decorator).
+    isolate:
+        Start the node with *Run isolated* switched on, so that pressing Stop
+        in the GUI kills it instead of waiting for it to finish.  For nodes that
+        spend minutes or hours in one uninterruptible call — an MD loop, a
+        ``calphy`` routine.  Only for nodes whose **return value is picklable**:
+        it is sent back from a child process, so a node returning a widget, an
+        open file or a loaded calculator must leave this off.  Users can flip it
+        per node from the node's toolbar menu.
     """
 
     def actual_decorator(func):
@@ -2206,6 +2287,10 @@ def as_function_node(output_label=None):
         class FunctionNodeClass(FunctionNode):
             def __init__(self, *pos_args, label: str | None = None, **kwargs):
                 super().__init__(func, output_labels=final_output, name=label)
+
+                # The node author's default; the GUI toggle and generated
+                # workflow code both overwrite it afterwards.
+                self.isolate = isolate
 
                 # Use the decoration-time capture; avoids linecache misses
                 # that occur when nodes are instantiated after the source cell
@@ -2320,6 +2405,9 @@ def as_function_node(output_label=None):
         FunctionNodeClass.__doc__ = func.__doc__
         FunctionNodeClass.node_type = "function_node"
         FunctionNodeClass._original_func = func
+        # What the node author declared, so code generation can tell a
+        # user's toggle apart from the library's own default.
+        FunctionNodeClass._isolate_default = isolate
         return FunctionNodeClass
 
     if callable(output_label):
