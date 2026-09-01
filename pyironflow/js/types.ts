@@ -299,8 +299,15 @@ export interface ChatMessage {
 
   /** Name of the graph tool, for "tool" and "confirm" messages */
   tool?: string;
-  /** The tool's arguments, JSON-encoded */
+  /** The tool's arguments, JSON-encoded, with any `code` lifted out */
   toolArgs?: string;
+  /**
+   * Python source carried by this message — the workflow the assistant wrote.
+   * Python pulls it out of the tool arguments and formats it with black, so
+   * the panel can render it as a listing instead of a one-line JSON string.
+   * Every message that has one is a version the user can go back to.
+   */
+  code?: string;
   /** What the tool returned; absent while the call is still running */
   toolResult?: string;
   /** Identifies the waiting call, echoed back with the ai_confirm command */

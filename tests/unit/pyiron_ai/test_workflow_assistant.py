@@ -120,8 +120,9 @@ def test_it_gives_up_at_the_repair_budget_and_reports_the_last_error():
     assert result.stage == "syntax_fail"
     assert not result.applied
     assert "Gave up after 2 repair cycles" in emit.text()
-    # The user still gets the code, so nothing is silently thrown away.
-    assert "```python" in emit.text()
+    # The user still gets the code, so nothing is silently thrown away — as a
+    # code field the chat renders as a listing, not as fenced text.
+    assert any(extra.get("code") for _, _, extra in emit.messages)
 
 
 def test_zero_repairs_means_one_attempt_and_no_repair_turn():

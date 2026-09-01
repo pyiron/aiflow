@@ -939,6 +939,24 @@ def _group_node_decorator_fn_only(
     return lines
 
 
+def group_node_definition_code(
+    group_node: GroupNode,
+    group_label: Optional[str] = None,
+    inline_local_nodes: bool = True,
+    wf_var: str = "inner_wf",
+) -> str:
+    """Return source for a standalone ``@group_node`` factory function."""
+    label = group_label or group_node.label
+    fn_lines = _group_node_decorator_fn_only(
+        group_node, label, wf_var=wf_var, inline_local=inline_local_nodes
+    )
+    header = ["from core import group_node"]
+    if inline_local_nodes and _collect_local_node_sources(group_node.subgraph):
+        header.append("from core import as_function_node")
+    header.append("")
+    return "\n".join(header + fn_lines)
+
+
 def graph_to_workflow_code(
     graph: Graph,
     workflow_name: str = "example",

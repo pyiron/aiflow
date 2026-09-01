@@ -224,6 +224,7 @@ const CMD = {
   AI_REQUEST: "ai_request",
   AI_STOP: "ai_stop",
   AI_CONFIRM: "ai_confirm",
+  AI_APPLY_CODE: "ai_apply_code",
   AI_GET_CONFIG: "ai_get_config",
   AI_SET_CONFIG: "ai_set_config",
   AI_SAVE_CONVERSATION: "ai_save_conversation",
@@ -806,6 +807,8 @@ function AppInner({ model, dbg }: AppProps) {
   const [outputData, setOutputData] = useState<string>("");
   const [outputMime, setOutputMime] = useState<string>("[]");
   const [logData, setLogData] = useState<LogEntry[]>([]);
+  const [logFilterLevel, setLogFilterLevel] = useState<"all" | "info" | "warning" | "error">("all");
+  const prevErrorCountRef = useRef<number>(0);
   const [aiData, setAIData] = useState<ChatMessage[]>([]);
   const [aiState, setAIState] = useState<AIState>({});
   // Node run state — drives the toolbar Run/Stop swap.  Kept out of `nodes` on
@@ -1091,7 +1094,14 @@ function AppInner({ model, dbg }: AppProps) {
         const raw = model.get("log_data");
         if (!raw || raw === "") return;
         const p = JSON.parse(raw);
-        if (Array.isArray(p)) setLogData(p as LogEntry[]);
+        if (!Array.isArray(p)) return;
+        const newErrorCount = (p as LogEntry[]).filter(e => e.level === "error").length;
+        if (newErrorCount > prevErrorCountRef.current) {
+          setAppState(prev => ({ ...prev, selectedPanel: "log" }));
+          setLogFilterLevel("error");
+        }
+        prevErrorCountRef.current = newErrorCount;
+        setLogData(p as LogEntry[]);
       } catch {
         /* ignore */
       }
@@ -1474,6 +1484,8 @@ function AppInner({ model, dbg }: AppProps) {
   }, [sendCommand]);
   const handleClearLog = useCallback(() => {
     setLogData([]);
+    prevErrorCountRef.current = 0;
+    setLogFilterLevel("all");
     sendCommand(CMD.CLEAR_LOG);
   }, [sendCommand]);
   const handleClearAI = useCallback(() => {
@@ -1507,6 +1519,15 @@ function AppInner({ model, dbg }: AppProps) {
   const handleConfirmAI = useCallback(
     (pendingId: string, approve: boolean) => {
       sendCommand(CMD.AI_CONFIRM, JSON.stringify({ id: pendingId, approve }));
+    },
+    [sendCommand],
+  );
+  // Roll back to a workflow further up the transcript.  The chat keeps every
+  // version the assistant produced, so a bad last run is undone by picking the
+  // one before it rather than by asking the model to try again.
+  const handleApplyAICode = useCallback(
+    (code: string) => {
+      sendCommand(CMD.AI_APPLY_CODE, JSON.stringify({ code }));
     },
     [sendCommand],
   );
@@ -1976,6 +1997,8 @@ function AppInner({ model, dbg }: AppProps) {
                         onClear={handleClearLog}
                         title="Log"
                         maxHeight={`${panelHeight}px`}
+                        filterLevel={logFilterLevel}
+                        onFilterChange={setLogFilterLevel}
                       />
                     )}
                     {appState.selectedPanel === "ai" && (
@@ -1985,6 +2008,7 @@ function AppInner({ model, dbg }: AppProps) {
                         onSendMessage={handleSendAIMessage}
                         onStop={handleStopAI}
                         onConfirm={handleConfirmAI}
+                        onApplyCode={handleApplyAICode}
                         onConfigChange={handleAIConfigChange}
                         onSaveConversation={handleSaveConversation}
                         onLoadConversation={handleLoadConversation}

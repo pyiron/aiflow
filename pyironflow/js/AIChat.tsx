@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
 import { AIConfig, AIState, ChatMessage } from "./types";
+import CodeBlock from "./CodeBlock";
 
 interface AIChatProps {
   aiData: ChatMessage[];
@@ -12,6 +13,8 @@ interface AIChatProps {
   onStop?: () => void;
   /** Answer a pending confirmation for a destructive tool call */
   onConfirm?: (pendingId: string, approve: boolean) => void;
+  /** Put an earlier version of the workflow back on the canvas */
+  onApplyCode?: (code: string) => void;
   /** Persist a control-bar change without sending a request */
   onConfigChange?: (config: AIConfig) => void;
   /** Write the whole transcript to disk under this name */
@@ -58,6 +61,30 @@ export function groupMessages(messages: ChatMessage[]): ChatGroup[] {
     }
   });
   return groups;
+}
+
+/**
+ * Number the workflow listings in the transcript, oldest first.
+ *
+ * The chat is the version history: every workflow the assistant produced stays
+ * in it, so a run that ended worse than it started is undone by going back up
+ * and restoring an earlier one.  Numbering them gives the user something to
+ * name the version by ("v2 was the good one") rather than a wall of code.
+ *
+ * The same code twice in a row — the assistant re-applying what is already on
+ * the canvas — counts once, so re-checks do not inflate the numbering.
+ */
+export function codeVersions(messages: ChatMessage[]): Map<string, number> {
+  const versions = new Map<string, number>();
+  let n = 0;
+  let previous = "";
+  messages.forEach((message, index) => {
+    if (!message.code) return;
+    if (message.code !== previous) n += 1;
+    previous = message.code;
+    versions.set(message.id || String(index), n);
+  });
+  return versions;
 }
 
 /** A name to offer when saving: the first few words the user asked for. */
@@ -211,6 +238,7 @@ export default function AIChat({
   aiState,
   onStop,
   onConfirm,
+  onApplyCode,
   onConfigChange,
   onSaveConversation,
   onLoadConversation,
@@ -281,6 +309,8 @@ export default function AIChat({
   };
 
   const groups = groupMessages(aiData);
+  const versions = codeVersions(aiData);
+  const latestVersion = Math.max(0, ...versions.values());
   const activityGroups = groups.filter(
     (g): g is Extract<ChatGroup, { kind: "activity" }> => g.kind === "activity"
   );
@@ -311,6 +341,32 @@ export default function AIChat({
 
   const hasDebugInfo = (message: ChatMessage): boolean => {
     return message.role === "assistant" && !!message.debugInfo && message.debugInfo.trim().length > 0;
+  };
+
+  /**
+   * The workflow listing a message carries, if it carries one.
+   *
+   * The Restore button is offered on every version except the one that is
+   * already on the canvas (the newest), and never while a confirmation for it
+   * is still open — there the Apply/Discard buttons below are the answer.
+   */
+  const renderCode = (message: ChatMessage, index: number) => {
+    if (!message.code) return null;
+    const version = versions.get(message.id || String(index));
+    const isLatest = version === latestVersion;
+    const pending = message.status === "pending";
+    return (
+      <CodeBlock
+        code={message.code}
+        title={version ? `Workflow v${version}` : "Workflow"}
+        onApply={
+          onApplyCode && !pending && !isLatest
+            ? () => onApplyCode(message.code as string)
+            : undefined
+        }
+        initiallyCollapsed={message.role === "tool"}
+      />
+    );
   };
 
   /** One chat message, in whatever shape its role calls for. */
@@ -345,7 +401,7 @@ export default function AIChat({
                   </div>
                 ) : message.role === "tool" ? (
                   // One graph tool call, collapsed to a single line by default
-                  <div className="tool-message" style={{ width: "90%" }}>
+                  <div className="tool-message" style={{ width: "95%" }}>
                     <button
                       onClick={() => toggleExpand(message.id || String(index))}
                       style={{
@@ -363,24 +419,31 @@ export default function AIChat({
                     >
                       {message.toolResult === undefined ? "⏳" : "🔧"}{" "}
                       {message.tool || message.content}
-                      {message.toolArgs ? ` ${message.toolArgs.slice(0, 60)}` : ""}
+                      {message.code
+                        ? ` — workflow v${versions.get(message.id || String(index))}`
+                        : message.toolArgs
+                          ? ` ${message.toolArgs.slice(0, 60)}`
+                          : ""}
                     </button>
                     {expandedMessages.has(message.id || String(index)) && (
-                      <pre style={{
-                        margin: "4px 0 0",
-                        padding: "8px",
-                        background: "#f8f9fa",
-                        border: "1px solid #e9ecef",
-                        borderRadius: "4px",
-                        fontSize: "11px",
-                        whiteSpace: "pre-wrap",
-                        wordBreak: "break-word",
-                        maxHeight: "240px",
-                        overflowY: "auto",
-                      }}>
-                        {message.toolArgs || "{}"}
-                        {message.toolResult ? `\n\n${message.toolResult}` : ""}
-                      </pre>
+                      <>
+                        {renderCode(message, index)}
+                        <pre style={{
+                          margin: "4px 0 0",
+                          padding: "8px",
+                          background: "#f8f9fa",
+                          border: "1px solid #e9ecef",
+                          borderRadius: "4px",
+                          fontSize: "11px",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                          maxHeight: "240px",
+                          overflowY: "auto",
+                        }}>
+                          {message.toolArgs || "{}"}
+                          {message.toolResult ? `\n\n${message.toolResult}` : ""}
+                        </pre>
+                      </>
                     )}
                   </div>
                 ) : message.role === "confirm" ? (
@@ -389,7 +452,7 @@ export default function AIChat({
                   <div
                     className="confirm-message"
                     style={{
-                      width: "90%",
+                      width: "95%",
                       padding: "8px 10px",
                       background: "#fff8e1",
                       border: "1px solid #ffe0a3",
@@ -399,9 +462,22 @@ export default function AIChat({
                     }}
                   >
                     <div style={{ fontWeight: 600 }}>
-                      Allow <code>{message.tool}</code>?
+                      {message.code ? (
+                        <>
+                          Put this workflow on the canvas?{" "}
+                          <span style={{ fontWeight: 400, fontStyle: "italic" }}>
+                            (replaces what is there now)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Allow <code>{message.tool}</code>?
+                        </>
+                      )}
                     </div>
-                    {message.toolArgs && (
+                    {renderCode(message, index)}
+                    {/* Anything the call carries besides the code itself. */}
+                    {message.toolArgs && message.toolArgs !== "{}" && (
                       <pre style={{
                         margin: "6px 0",
                         fontSize: "11px",
@@ -474,7 +550,12 @@ export default function AIChat({
                     >
                       {message.content}
                     </div>
-                    
+
+                    {/* The workflow this reply produced, if it produced one */}
+                    {message.code && (
+                      <div style={{ width: "95%" }}>{renderCode(message, index)}</div>
+                    )}
+
                     {/* Expandable Reasoning Section */}
                     {hasReasoning(message) && (
                       <div style={{ width: "80%", marginTop: "4px" }}>

@@ -902,7 +902,9 @@ def run_assistant(
             f"at {stage}. The code is below — the canvas was left untouched.",
             status="error",
         )
-        emit("assistant", f"```python\n{code}\n```")
+        # As its own field rather than a fenced block: the panel renders it as
+        # a listing the user can read, copy, and apply by hand once fixed.
+        emit("assistant", "The last version it produced:", code=code)
 
     result.seconds = round(time.time() - t0, 1)
     return result

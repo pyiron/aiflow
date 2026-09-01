@@ -126,7 +126,7 @@ _RUN_BLOCKED_COMMANDS = frozenset({
     "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
     "applyWorkflowCode", "runWorkflowCode",
     "db_open_workflow", "open_workflow_file",
-    "ai_send", "ai_request",
+    "ai_send", "ai_request", "ai_apply_code",
     "toggle_isolate",
 })
 
@@ -144,6 +144,72 @@ def _is_blocked_during_run(command: str) -> bool:
     return command in _RUN_BLOCKED_COMMANDS or command.startswith(
         _RUN_BLOCKED_PREFIXES
     )
+
+
+#: Tool arguments that hold Python source rather than a plain value.
+_CODE_ARGUMENTS = ("code", "source")
+
+#: Ceiling on a chat message's code field.  Generous enough that no workflow
+#: the assistant has produced comes close — the point is to bound the traitlet,
+#: not to shorten the listing, and anything cut off says so.
+_MAX_CHAT_CODE_CHARS = 200_000
+
+
+def format_python(source: str) -> str:
+    """Run *source* through black, or hand it back untouched.
+
+    The assistant's output is only as readable as its formatting, and black is
+    already how the code panel presents a workflow.  Broken code still has to
+    reach the chat — that is exactly the code a user needs to look at — so a
+    parse failure falls through to the original text rather than raising.
+    """
+    try:
+        import black
+
+        return black.format_str(source, mode=black.Mode())
+    except Exception:
+        return source
+
+
+def _lift_code_out_of_tool_args(message: dict) -> dict:
+    """Move a tool call's Python argument into the message's ``code`` field.
+
+    ``apply_workflow_code`` carries a whole workflow in its arguments, and JSON
+    renders it as one enormous line with every newline spelled out — unreadable
+    exactly where it matters most.  Pulling it into its own field lets the panel
+    draw it as a syntax-highlighted listing, and leaves the remaining arguments
+    short enough to show in full.
+
+    Mutates and returns *message*.
+    """
+    if isinstance(message.get("code"), str):
+        # Already carried directly — it still wants formatting.
+        message["code"] = format_python(message["code"])
+        return message
+
+    raw = message.get("toolArgs")
+    if not isinstance(raw, str):
+        return message
+    try:
+        args = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return message
+    if not isinstance(args, dict):
+        return message
+
+    for key in _CODE_ARGUMENTS:
+        code = args.get(key)
+        if isinstance(code, str) and code.strip():
+            del args[key]
+            if len(code) > _MAX_CHAT_CODE_CHARS:
+                code = (
+                    code[:_MAX_CHAT_CODE_CHARS]
+                    + "\n# … truncated, the workflow was too long to show in full"
+                )
+            message["code"] = format_python(code)
+            message["toolArgs"] = json.dumps(args)
+            break
+    return message
 
 
 class PyironFlowWidget:
@@ -1433,6 +1499,8 @@ class PyironFlowWidget:
                 self._cmd_ai_stop()
             elif command == "ai_confirm":
                 self._cmd_ai_confirm(payload)
+            elif command == "ai_apply_code":
+                self._cmd_ai_apply_code(payload)
             elif command == "ai_get_config":
                 self._cmd_ai_get_config()
             elif command == "ai_set_config":
@@ -1510,6 +1578,9 @@ class PyironFlowWidget:
             settings = ControlSettings.from_dict(json.loads(payload))
             self.main_widget.update_settings(settings)
             self._cmd_get_settings()
+            self._refresh_tree_data()
+            self.update_gui()
+            self.main_widget._broadcast_app_state()
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
 
@@ -1870,7 +1941,14 @@ class PyironFlowWidget:
             add_to_g = opts.get("add_to_graph", False)
 
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not file_path.resolve().is_relative_to(nodes_root):
+            workflow_roots = [pathlib.Path(self.workflow_path).resolve()] + [
+                p.resolve() for p in self.extra_workflow_paths
+            ]
+            in_nodes = file_path.resolve().is_relative_to(nodes_root)
+            in_workflows = any(
+                file_path.resolve().is_relative_to(wr) for wr in workflow_roots
+            )
+            if not in_nodes and not in_workflows:
                 self._add_log_entry(
                     "error", f"saveNodeSource: '{file_path}' is outside nodes_path"
                 )
@@ -1879,6 +1957,10 @@ class PyironFlowWidget:
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.write_text(code, encoding="utf-8")
             self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
+
+            if in_workflows:
+                self._cmd_apply_workflow_code(code)
+                return
 
             try:
                 rel = file_path.resolve().relative_to(nodes_root.parent)
@@ -2363,11 +2445,9 @@ class PyironFlowWidget:
         if command == "source":
             if isinstance(node, GroupNode):
                 try:
-                    from core.graph_to_workflow import graph_to_workflow_code
+                    from core.graph_to_workflow import group_node_definition_code
 
-                    code = graph_to_workflow_code(
-                        node.subgraph, workflow_name=node.label
-                    )
+                    code = group_node_definition_code(node, group_label=node.label)
                     self._add_log_entry(
                         "info",
                         f"Generated source for GroupNode '{node.label}'.",
@@ -2737,6 +2817,12 @@ class PyironFlowWidget:
                 self._add_log_entry("info", f"Restored ← {p}")
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
+                if p.suffix == ".py":
+                    self._add_log_entry(
+                        "info",
+                        "Source opened for editing — fix the error and click Apply to reload.",
+                    )
+                    self._show_file_source(p)
         else:
             searched = ", ".join(str(d) for d in candidate_dirs)
             self._add_log_entry("warning", f"No file '{label}.py/.json' found in: {searched}")
@@ -2762,6 +2848,12 @@ class PyironFlowWidget:
             except Exception as e:
                 self._add_log_entry("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", traceback.format_exc()[:600])
+                if p.suffix == ".py":
+                    self._add_log_entry(
+                        "info",
+                        "Source opened for editing — fix the error and click Apply to reload.",
+                    )
+                    self._show_file_source(p)
         else:
             self._add_log_entry("warning", f"[load] not found: {p}")
         self.update_gui()
@@ -3011,6 +3103,7 @@ class PyironFlowWidget:
             "timestamp": datetime.datetime.now().isoformat(),
         }
         message.update({k: v for k, v in extra.items() if v is not None})
+        _lift_code_out_of_tool_args(message)
         self.flow_widget.ai_data = json.dumps(self._ai_messages() + [message])
 
     def _push_ai_state(self, **changes):
@@ -3032,7 +3125,7 @@ class PyironFlowWidget:
             "confirm",
             f"The assistant wants to run **{pending.tool}**.",
             tool=pending.tool,
-            toolArgs=json.dumps(pending.args, default=repr)[:2000],
+            toolArgs=json.dumps(pending.args, default=repr),
             pendingId=pending.id,
             status="pending",
         )
@@ -3138,6 +3231,39 @@ class PyironFlowWidget:
             return
         self._mark_ai_message(
             pending_id, status="approved" if approve else "declined"
+        )
+
+    def _cmd_ai_apply_code(self, payload: str):
+        """Put a workflow from further up the chat back on the canvas.
+
+        Every version the assistant produced stays in the transcript, so a run
+        that ended worse than it started is undone by restoring an earlier one
+        instead of asking the model to try again.
+        """
+        try:
+            code = json.loads(payload).get("code", "")
+        except (json.JSONDecodeError, AttributeError):
+            code = payload
+        if not str(code).strip():
+            self._add_log_entry("warning", "ai_apply_code: no code in the payload")
+            return
+
+        before = self.graph
+        self._cmd_apply_workflow_code(str(code))
+        if self.graph is before:
+            # _cmd_apply_workflow_code logs the parse error and leaves the graph
+            # alone; an unchanged object is how that shows up here.
+            self._ai_emit(
+                "system",
+                "That version could not be applied — see the Log panel.",
+                status="error",
+            )
+            return
+        self._ai_emit(
+            "system",
+            f"Restored a workflow from the chat: {len(self.graph.nodes)} nodes, "
+            f"{len(self.graph.edges)} connections.",
+            status="ok",
         )
 
     def _mark_ai_message(self, pending_id: str, **changes):

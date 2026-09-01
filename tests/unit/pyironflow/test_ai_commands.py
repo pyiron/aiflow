@@ -586,3 +586,107 @@ def test_a_new_conversation_empties_the_panel_without_touching_the_saved_ones(
 
     assert messages(widget) == []
     assert wa.list_conversations() == ["keep me"]
+
+
+# --------------------------------------------------------------------------- #
+#  Showing the workflow, and going back to an earlier one                      #
+# --------------------------------------------------------------------------- #
+
+WORKFLOW = (
+    "from core import Workflow\n"
+    "from pyiron_nodes.atomistic.structure.build import Bulk\n"
+    'wf = Workflow("demo")\n'
+    'wf.al = Bulk(name="Al")\n'
+)
+
+
+def test_a_workflow_in_a_tool_call_becomes_a_code_field_not_a_json_blob(widget):
+    widget._ai_emit(
+        "tool",
+        "apply_workflow_code",
+        tool="apply_workflow_code",
+        toolArgs=json.dumps({"code": WORKFLOW, "note": "first try"}),
+    )
+
+    message = messages(widget)[-1]
+    assert "wf.al = Bulk" in message["code"]
+    # The code is gone from the arguments, so it is not shown twice.
+    assert json.loads(message["toolArgs"]) == {"note": "first try"}
+
+
+def test_the_code_reaches_the_chat_black_formatted(widget):
+    widget._ai_emit(
+        "tool",
+        "apply_workflow_code",
+        tool="apply_workflow_code",
+        toolArgs=json.dumps({"code": "x   =   1\ny=[1,  2]\n"}),
+    )
+
+    assert messages(widget)[-1]["code"] == "x = 1\ny = [1, 2]\n"
+
+
+def test_code_emitted_directly_is_formatted_too(widget):
+    widget._ai_emit("assistant", "here it is", code="x   =   1\n")
+
+    assert messages(widget)[-1]["code"] == "x = 1\n"
+
+
+def test_a_long_workflow_is_not_cut_off(widget):
+    long_workflow = WORKFLOW + "".join(
+        f'wf.n{i} = Bulk(name="Al")\n' for i in range(400)
+    )
+
+    widget._ai_emit(
+        "confirm",
+        "apply?",
+        tool="apply_workflow_code",
+        toolArgs=json.dumps({"code": long_workflow}),
+        pendingId="p1",
+        status="pending",
+    )
+
+    # The last line survives — the old 2000-character cap lost everything past
+    # the first few nodes.
+    assert 'wf.n399 = Bulk(name="Al")' in messages(widget)[-1]["code"]
+
+
+def test_unparsable_code_still_reaches_the_chat(widget):
+    widget._ai_emit(
+        "tool", "apply", tool="apply", toolArgs=json.dumps({"code": "def broken(:\n"})
+    )
+
+    assert messages(widget)[-1]["code"] == "def broken(:\n"
+
+
+def test_arguments_that_carry_no_code_are_left_alone(widget):
+    widget._ai_emit(
+        "tool", "delete_node", tool="delete_node", toolArgs=json.dumps({"label": "al"})
+    )
+
+    message = messages(widget)[-1]
+    assert "code" not in message
+    assert json.loads(message["toolArgs"]) == {"label": "al"}
+
+
+def test_a_workflow_from_the_chat_can_be_put_back_on_the_canvas(widget):
+    widget.dispatch_command("ai_apply_code", json.dumps({"code": WORKFLOW}))
+
+    assert "al" in widget.graph.nodes
+    assert messages(widget)[-1]["status"] == "ok"
+    assert "Restored a workflow" in messages(widget)[-1]["content"]
+
+
+def test_restoring_a_broken_version_says_so_and_leaves_the_canvas_alone(widget):
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "keep_me")
+
+    widget.dispatch_command("ai_apply_code", json.dumps({"code": "this is not python"}))
+
+    assert "keep_me" in widget.graph.nodes
+    assert messages(widget)[-1]["status"] == "error"
+
+
+def test_restoring_nothing_is_logged_not_raised(widget):
+    widget.dispatch_command("ai_apply_code", json.dumps({"code": "   "}))
+
+    log = json.loads(widget.flow_widget.log_data or "[]")
+    assert any("no code in the payload" in entry["message"] for entry in log)

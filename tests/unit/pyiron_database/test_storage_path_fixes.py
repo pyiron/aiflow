@@ -646,3 +646,101 @@ def test_a_restored_node_reports_loaded_from_cache(tmp_path):
     assert second.add.last_run_status == NodeStatus.CACHED
     assert ("add", NodeStatus.CACHED) in seen
     assert ("add", NodeStatus.SUCCESS) not in seen
+
+
+# =========================================================================== #
+# Test #7: deserialize_obj handles objects that have __getstate__ but not
+#           __setstate__ (e.g. ASE Atoms) without raising AttributeError
+# =========================================================================== #
+
+
+def test_deserialize_obj_getstate_only_object():
+    """
+    Objects with __getstate__ but no __setstate__ must not raise AttributeError
+    when deserializing old-format HDF5 entries that used the __getstate__ path.
+
+    serialize_obj must NOT emit the __getstate__ dict format for such objects
+    (fix for Bug 2).  But existing files might already contain that format,
+    so deserialize_obj must handle it gracefully via __dict__.update (fix for
+    Bug 1).
+    """
+    from pyiron_database.obj_reconstruction.util import serialize_obj, deserialize_obj
+    import types
+
+    # Build a class with __getstate__ but NO __setstate__ — like ASE Atoms.
+    GetStateOnly = type(
+        "GetStateOnly",
+        (),
+        {
+            "__init__": lambda self, x=0: setattr(self, "x", x),
+            "__getstate__": lambda self: {"x": self.x},
+            # __setstate__ intentionally absent
+        },
+    )
+    obj = GetStateOnly(x=42)
+
+    # serialize_obj must fall through to the raw-object path (not __getstate__ dict)
+    serialized = serialize_obj(obj)
+    assert not isinstance(serialized, dict) or "__getstate__" not in serialized, (
+        "serialize_obj must not use __getstate__ format for objects without __setstate__"
+    )
+
+    # Simulate an old HDF5 entry that was written before the fix using the
+    # __getstate__ dict format.  deserialize_obj must return the object, not raise.
+    import importlib, sys
+
+    # Register the ephemeral class so recreate_type can import it.
+    mod = types.ModuleType("_test_getstate_only_mod")
+    mod.GetStateOnly = GetStateOnly
+    sys.modules["_test_getstate_only_mod"] = mod
+    GetStateOnly.__module__ = "_test_getstate_only_mod"
+    GetStateOnly.__qualname__ = "GetStateOnly"
+
+    old_format = {
+        "__import_path__": {
+            "module": "_test_getstate_only_mod",
+            "qualname": "GetStateOnly",
+            "version": "not_defined",
+        },
+        "__getstate__": {"x": 99},
+    }
+
+    result = deserialize_obj(old_format)
+    assert result is not None, (
+        "deserialize_obj must not return None for a recoverable __getstate__-only object"
+    )
+    assert result.x == 99, "deserialize_obj must restore field values via __dict__.update"
+
+    # Clean up the ephemeral module.
+    del sys.modules["_test_getstate_only_mod"]
+
+
+# =========================================================================== #
+# Test #8: Same workflow object run twice uses cache on second run
+# =========================================================================== #
+
+
+def test_same_workflow_object_second_run_loads_from_cache(tmp_path):
+    """
+    Running the same Workflow instance a second time with identical inputs must
+    restore outputs from the cache rather than re-executing the node.
+
+    This is the regression that was reported: store=True nodes appeared in the
+    DB on first run but re-executed on the second run instead of being restored.
+    """
+    from core import NodeStatus, Workflow
+
+    storage = tmp_path / "same_obj_cache"
+    storage.mkdir(exist_ok=True)
+    db = MockInstanceDatabase(storage_path=storage)
+
+    wf = Workflow("same_obj", db=db)
+    wf.add = Add(x=5.0, y=6.0, store=True)
+
+    wf.run()
+    assert wf.add.last_run_status == NodeStatus.SUCCESS
+
+    wf.run()
+    assert wf.add.last_run_status == NodeStatus.CACHED, (
+        "Second run with identical inputs must restore from cache, not re-execute"
+    )
