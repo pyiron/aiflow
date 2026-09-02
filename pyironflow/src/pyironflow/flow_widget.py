@@ -146,6 +146,16 @@ def _is_blocked_during_run(command: str) -> bool:
     )
 
 
+def _fmt_node_list(labels: list[str]) -> str:
+    """Human-readable summary of a node label list, e.g. for log messages.
+
+    One label -> "node 'X'". Several -> "3 nodes: 'X', 'Y', 'Z'".
+    """
+    if len(labels) == 1:
+        return f"node '{labels[0]}'"
+    return f"{len(labels)} nodes: " + ", ".join(f"'{l}'" for l in labels)
+
+
 #: Tool arguments that hold Python source rather than a plain value.
 _CODE_ARGUMENTS = ("code", "source")
 
@@ -1332,7 +1342,12 @@ class PyironFlowWidget:
             )
             return
 
-        self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
+        # copyNodes/cutNodes/pasteNodes each log their own friendly one-liner
+        # once they've actually run (see _cmd_copy_nodes etc. below) — skip
+        # the generic raw-JSON line here so the log shows one clear message
+        # per action instead of a technical one followed by a nice one.
+        if command not in ("copyNodes", "cutNodes", "pasteNodes"):
+            self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
 
         try:
             if command == "refreshGraphView":
@@ -2539,6 +2554,7 @@ class PyironFlowWidget:
             }
             if labels:
                 self._snapshot_to_clipboard(labels)
+                self._add_log_entry("info", f"Copied {_fmt_node_list(sorted(labels))}")
         except Exception as e:
             self._add_log_entry("error", f"copyNodes: {e}")
 
@@ -2570,7 +2586,8 @@ class PyironFlowWidget:
                         "warning", f"cutNodes: could not remove '{label}' ({e})"
                     )
 
-            self._add_log_entry("info", f"cutNodes: removed {removed}")
+            if removed:
+                self._add_log_entry("info", f"Cut {_fmt_node_list(removed)}")
             self.update_gui()
         except Exception as e:
             self._add_log_entry("error", f"cutNodes: {e}")
@@ -2632,9 +2649,10 @@ class PyironFlowWidget:
                             "warning", f"pasteNodes: edge skipped ({e})"
                         )
 
-            self._add_log_entry(
-                "info", f"pasteNodes: created {list(label_map.values())}"
-            )
+            if label_map:
+                self._add_log_entry(
+                    "info", f"Pasted {_fmt_node_list(list(label_map.values()))}"
+                )
             self.update_gui()
         except Exception as e:
             self._add_log_entry("error", f"pasteNodes: {e}")
