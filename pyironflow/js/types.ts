@@ -259,6 +259,8 @@ export interface DbRow {
   cpu_time: number;
   has_output: boolean;
   is_terminal: boolean;
+  /** Hash of the upstream executor node (e.g. SlurmExecutor), empty string if none. */
+  executor: string;
 }
 
 /** Shape of the db_data traitlet payload. */

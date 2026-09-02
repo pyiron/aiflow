@@ -725,6 +725,33 @@ def store_node_in_database(
             # record provenance (type + source node hash) rather than the object.
             _provenance_vals[k] = _provenance_for_port(node, k, val)
 
+    # Compute the executor column value: hash of the upstream node connected to
+    # the executor port (e.g. the SlurmExecutor node), so the full executor
+    # subgraph (including any AdvancedSettings nodes above it) is addressable
+    # from this row via GetUpstreamGraph.
+    executor_hash: str | None = None
+    _executor_port = node.inputs.ports.get("executor")
+    if _executor_port is not None:
+        _executor_connections = getattr(_executor_port, "connections", [])
+        if _executor_connections:
+            try:
+                _src_owner = _executor_connections[0].owner
+                # group_nodes() rewires cross-group edges via .append() (not
+                # add_edge), so port.connections[0].owner stays as the internal
+                # child node even when that child is now inside a GroupNode. Walk
+                # the parent graph to detect this and substitute the GroupNode so
+                # its hash is stored rather than the internal node's hash.
+                _parent_graph = getattr(node, "_graph", None)
+                if _parent_graph is not None:
+                    for _candidate in _parent_graph.nodes.values():
+                        _sub = getattr(_candidate, "subgraph", None)
+                        if _sub is not None and _src_owner.label in getattr(_sub, "nodes", {}):
+                            _src_owner = _candidate
+                            break
+                executor_hash = get_hash(_src_owner)
+            except Exception:
+                pass
+
     definition = None
     if isinstance(node, GroupNode):
         defn_dict = node.__getstate__()
@@ -763,6 +790,7 @@ def store_node_in_database(
         master_hash=node_dict["node"]["master_hash"],
         start_time=node_dict["node"].get("start_time", None),
         cpu_time=node_dict["node"].get("execution_time", None),
+        executor=executor_hash,
         user=node_dict["node"].get("user", None),
         definition=definition,
         is_terminal=is_terminal,
@@ -949,8 +977,37 @@ def restore_node_from_database(
         if hasattr(port, "_has_explicit_default"):
             port._has_explicit_default = False
 
+    # Restore the executor branch. The executor port is excluded from
+    # connected_inputs (reserved port), so it is not wired by the loop above.
+    # The dedicated executor column holds the hash of the upstream executor node
+    # (e.g. SlurmExecutor) — restore it recursively and wire it back.
+    if getattr(db_result, "executor", None):
+        try:
+            executor_node, parent = restore_node_from_database(
+                db, db_result.executor, parent, verbose, _seen
+            )
+            executor_out_ports = list(executor_node.outputs.ports.keys())
+            if executor_out_ports:
+                if "executor" not in node.inputs.ports:
+                    node.inputs.add(
+                        "executor",
+                        port_type=object,
+                        default=None,
+                        value=None,
+                        has_explicit_default=True,
+                    )
+                parent.add_edge(Edge(
+                    target=node.label,
+                    targetHandle="executor",
+                    source=executor_node.label,
+                    sourceHandle=executor_out_ports[0],
+                ))
+        except Exception as _exc:
+            if verbose:
+                print(f"  [DB] Warning: could not restore executor branch: {_exc}")
+
     if verbose:
         print(f"  [DB] ✓ Restored: {db_result.qualname}")
         logger.info(f"[DB] Successfully restored node '{db_result.qualname} ({node_hash[:16]}...)'")
-    
+
     return node, parent

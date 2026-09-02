@@ -1017,6 +1017,7 @@ class PyironFlowWidget:
                         "cpu_time": 0.0 if pd.isna(row.get("cpu_time")) else float(row.get("cpu_time")),
                         "has_output": bool(row.get("output_path")),
                         "is_terminal": bool(row.get("is_terminal", False)),
+                        "executor": str(row.get("executor", "") or ""),
                     }
                 )
             self.flow_widget.db_data = json.dumps({"status": "ok", "rows": rows})

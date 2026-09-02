@@ -51,10 +51,11 @@ const COLUMNS: Array<{ label: string; key: keyof DbRow | null; sortable: boolean
   { label: "cpu (s)",    key: "cpu_time",     sortable: true  },
   { label: "output",     key: "has_output",   sortable: true  },
   { label: "terminal",   key: "is_terminal",  sortable: true  },
+  { label: "executor",   key: "executor",     sortable: true  },
   { label: "",           key: null,           sortable: false },
 ];
 
-const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 96];
+const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 90, 52];
 
 export default function DatabasePanel({
   dbData,
@@ -402,6 +403,12 @@ export default function DatabasePanel({
                     ) : (
                       <span style={{ color: TEXT.muted }}>—</span>
                     )}
+                  </td>
+                  <td
+                    style={{ ...CELL, color: TEXT.secondary, fontSize: `${FONT.smallUI}px`, fontFamily: "monospace" }}
+                    title={row.executor || undefined}
+                  >
+                    {row.executor ? row.executor.slice(0, 8) + "..." : "—"}
                   </td>
                   <td style={{ ...CELL, padding: "2px 4px" }}>
                     <button
