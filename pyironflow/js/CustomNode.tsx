@@ -685,6 +685,10 @@ const PortRow: React.FC<PortRowProps> = ({
                   step={baseType === "float" ? "any" : undefined}
                   value={String(displayValue)}
                   placeholder={isMandatory ? "mandatory" : ""}
+                  // Undo/redo focus targeting (see the window-level undo/redo
+                  // effect in App.tsx) looks this input up by node+port so
+                  // it can put the cursor back in it after a value change.
+                  data-node-port={`${data.label}::${inputLabel}`}
                   onChange={(e) =>
                     context(data.label, rowIndex, e.target.value, inputLabel)
                   }
