@@ -5,7 +5,7 @@ import {
   NodeToolbar,
   Position,
 } from "@xyflow/react";
-import { UpdateDataContext, SendCommandContext } from "./contexts";
+import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
 import { OptionalLiteralSelect } from "./OptionalLiteralSelect";
 import { parseLiteralType } from "./utils";
 import { Checkbox } from "./Checkbox";
@@ -16,6 +16,7 @@ import {
   HANDLE,
   NODE_LAYOUT,
   NODE_STATE_COLOR,
+  NODE_STATE_LABEL,
   ERROR_CARD_STYLE,
 } from "./theme";
 import "./CustomNode.css";
@@ -34,9 +35,28 @@ interface NodeData {
   expanded: boolean;
   is_group: boolean;
   target_connected: boolean[];
+  /**
+   * Execution state of the last run — a core.node.NodeStatus value.
+   * Arrives either inside a full `mydata` push or, while a run is in flight,
+   * incrementally via the `node_status` traitlet.
+   */
+  status?: string;
   forceToolbarVisible?: boolean;
   toolbarPosition?: Position;
   reserved_ports_active?: string[];
+  /**
+   * "Run isolated": the node runs in a child process that Stop can kill.
+   * A node attribute rather than a port, so it has no row in the table.
+   */
+  isolate?: boolean;
+  /**
+   * Parallel to target_labels: the PortList declaration a row belongs to, or
+   * null for an ordinary static port.  Rows with a parent can be renamed and
+   * removed; static rows cannot.
+   */
+  target_portlist?: (string | null)[];
+  /** PortList declaration names on this node — drives the "+" button. */
+  portlist_names?: string[];
   [key: string]: unknown;
 }
 
@@ -49,15 +69,22 @@ const ALL_RESERVED_PORTS = ["store", "executor", "debug"] as const;
 interface ReservedPortsMenuProps {
   active: string[];
   onToggle: (port: string) => void;
+  isolate: boolean;
+  onToggleIsolate: () => void;
 }
 
-function ReservedPortsMenu({ active, onToggle }: ReservedPortsMenuProps) {
+function ReservedPortsMenu({
+  active,
+  onToggle,
+  isolate,
+  onToggleIsolate,
+}: ReservedPortsMenuProps) {
   const [open, setOpen] = React.useState(false);
   return (
     <div style={{ position: "relative", display: "inline-block" }}>
       <button
         onClick={() => setOpen((v) => !v)}
-        title="Toggle reserved ports (store / executor / debug)"
+        title="Node options: reserved ports (store / executor / debug) and isolated execution"
       >
         Ports ▾
       </button>
@@ -95,6 +122,110 @@ function ReservedPortsMenu({ active, onToggle }: ReservedPortsMenuProps) {
               />
               {port}
             </label>
+          ))}
+          <div
+            style={{
+              borderTop: "1px solid #e2e8f0",
+              margin: "4px 0",
+            }}
+          />
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 6,
+              fontSize: 13,
+              cursor: "pointer",
+              padding: "2px 0",
+              whiteSpace: "nowrap",
+            }}
+            title="Runs this node in a separate process so Stop can kill it. The node's result must be picklable."
+          >
+            <input
+              type="checkbox"
+              checked={isolate}
+              onChange={() => onToggleIsolate()}
+            />
+            Run isolated (stoppable)
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Variable-arity (PortList) ports
+// ---------------------------------------------------------------------------
+
+interface PortListMenuProps {
+  /** Ordered PortList declaration names on the node */
+  names: string[];
+  onAdd: (parent: string) => void;
+}
+
+/**
+ * "+" affordance for appending a dynamic input port.
+ *
+ * Lives in the NodeToolbar rather than as an extra row so the node height
+ * formula (and its Python counterpart in _get_node_height) needs no new term.
+ * With a single declaration it is a plain button; with several it becomes a
+ * dropdown, since the click has to say *which* list to grow.
+ */
+function PortListMenu({ names, onAdd }: PortListMenuProps) {
+  const [open, setOpen] = React.useState(false);
+
+  if (names.length === 0) return null;
+
+  if (names.length === 1) {
+    return (
+      <button
+        onClick={() => onAdd(names[0])}
+        title={`Add an input port to "${names[0]}"`}
+      >
+        {`+ ${names[0]}`}
+      </button>
+    );
+  }
+
+  return (
+    <div style={{ position: "relative", display: "inline-block" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        title="Add an input port"
+      >
+        + Port ▾
+      </button>
+      {open && (
+        <div
+          style={{
+            position: "absolute",
+            top: "100%",
+            left: 0,
+            background: "#fff",
+            border: "1px solid #cbd5e1",
+            borderRadius: 6,
+            padding: "6px 10px",
+            zIndex: 9999,
+            minWidth: 130,
+            boxShadow: "0 4px 12px rgba(0,0,0,0.15)",
+          }}
+        >
+          {names.map((name) => (
+            <div
+              key={name}
+              style={{
+                fontSize: 13,
+                cursor: "pointer",
+                padding: "2px 0",
+              }}
+              onClick={() => {
+                setOpen(false);
+                onAdd(name);
+              }}
+            >
+              {`+ ${name}`}
+            </div>
           ))}
         </div>
       )}
@@ -149,10 +280,113 @@ function isNodeTypePort(t: string): boolean {
 interface NodeLabelProps {
   text: string;
   isGroup: boolean;
+  status: string;
+  /** "Run isolated" is on — Stop can kill this node. Drawn as a header mark. */
+  isolate: boolean;
   onRename: (s: string) => void;
 }
 
-const NodeLabel: React.FC<NodeLabelProps> = ({ text, isGroup, onRename }) => {
+// ---------------------------------------------------------------------------
+// StatusBadge
+// ---------------------------------------------------------------------------
+
+/** Diameter of the badge, and of the space reserved for it in the header. */
+const BADGE_D = 12;
+
+/**
+ * Run-state indicator shown at the left of the node header.
+ *
+ * A filled dot for the settled states; a rotating arc while the node is
+ * executing, so a long-running node is distinguishable from a finished one at
+ * a glance without reading the colour.
+ *
+ * The rotation is an SVG <animateTransform>, not a CSS animation, precisely
+ * because this is the one indicator that must never be mistaken for a settled
+ * state: a CSS animation is inert unless its @keyframes reached the same DOM
+ * tree, and a spinner frozen mid-arc reads as "finished, oddly drawn".  SMIL
+ * carries its own timing, so nothing outside this element can stop it.
+ */
+const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
+  const color = NODE_STATE_COLOR[status] ?? COLOR.gray300;
+  const title = NODE_STATE_LABEL[status] ?? status;
+
+  if (status === "Running") {
+    return (
+      <svg width={BADGE_D} height={BADGE_D} viewBox="0 0 24 24" style={{ flexShrink: 0 }}>
+        <title>{title}</title>
+        <g>
+          <circle
+            cx="12"
+            cy="12"
+            r="9"
+            fill="none"
+            stroke={color}
+            strokeWidth="4"
+            strokeLinecap="round"
+            strokeDasharray="40 17"
+          />
+          {/* Rotate about the viewBox centre, so the arc turns in place. */}
+          <animateTransform
+            attributeName="transform"
+            attributeType="XML"
+            type="rotate"
+            from="0 12 12"
+            to="360 12 12"
+            dur="1s"
+            repeatCount="indefinite"
+          />
+        </g>
+      </svg>
+    );
+  }
+
+  // Hollow for the two states where nothing was computed: Queued (scheduled,
+  // nothing has happened yet) and LoadedFromCache (a valid result, but reused
+  // rather than recomputed — it shares the Success green, so the ring outline
+  // and this dot are what tell the two apart).
+  const hollow = status === "Queued" || status === "LoadedFromCache";
+
+  return (
+    <span
+      title={title}
+      style={{
+        flexShrink: 0,
+        width: hollow ? BADGE_D - 4 : BADGE_D - 2,
+        height: hollow ? BADGE_D - 4 : BADGE_D - 2,
+        borderRadius: "50%",
+        background: hollow ? "transparent" : color,
+        border: hollow ? `2px solid ${color}` : "none",
+        boxSizing: "border-box",
+      }}
+    />
+  );
+};
+
+interface EditableLabelProps {
+  text: string;
+  /** Called with the trimmed new value; not called for no-op edits */
+  onRename: (s: string) => void;
+  /** When false the label is plain text and double-click does nothing */
+  editable?: boolean;
+  textStyle?: React.CSSProperties;
+  inputStyle?: React.CSSProperties;
+  title?: string;
+}
+
+/**
+ * Double-click-to-rename text.
+ *
+ * Shared by the node header and by dynamic port rows so the two cannot drift
+ * apart; both commit on blur and on Enter, and both discard empty input.
+ */
+const EditableLabel: React.FC<EditableLabelProps> = ({
+  text,
+  onRename,
+  editable = true,
+  textStyle,
+  inputStyle,
+  title,
+}) => {
   const [editing, setEditing] = useState(false);
   const [value, setValue] = useState(text);
   useEffect(() => {
@@ -164,60 +398,124 @@ const NodeLabel: React.FC<NodeLabelProps> = ({ text, isGroup, onRename }) => {
     if (value.trim() && value.trim() !== text) onRename(value.trim());
   };
 
+  if (editing) {
+    return (
+      <input
+        className="nodrag"
+        autoFocus
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") {
+            setValue(text);
+            setEditing(false);
+          }
+        }}
+        style={{
+          boxSizing: "border-box",
+          border: "1px solid #6366f1",
+          outline: "none",
+          borderRadius: "3px",
+          ...inputStyle,
+        }}
+      />
+    );
+  }
+
   return (
-    <div
+    <span
+      title={title}
+      onDoubleClick={editable ? () => setEditing(true) : undefined}
       style={{
-        height: HEADER_H,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        // Right padding reserves visual space for the self handle
-        padding: `0 ${SELF_R * 2 + SELF_INSET + 4}px 0 8px`,
-        background: isGroup ? "rgba(251,191,36,0.14)" : "rgba(99,102,241,0.07)",
-        borderBottom: isGroup
-          ? "1px solid rgba(251,191,36,0.25)"
-          : "1px solid rgba(99,102,241,0.12)",
-        borderRadius: "6px 6px 0 0",
-        cursor: "pointer",
+        userSelect: "none",
+        cursor: editable ? "text" : "inherit",
+        ...textStyle,
       }}
-      onDoubleClick={() => setEditing(true)}
     >
-      {editing ? (
-        <input
-          autoFocus
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") commit();
-          }}
-          style={{
-            width: "100%",
-            fontSize: "12px",
-            fontWeight: 600,
-            textAlign: "center",
-            boxSizing: "border-box",
-            border: "1px solid #6366f1",
-            outline: "none",
-            borderRadius: "3px",
-          }}
-        />
-      ) : (
-        <span
-          style={{
-            fontWeight: 600,
-            fontSize: "12px",
-            letterSpacing: "0.01em",
-            color: "#1e293b",
-            userSelect: "none",
-          }}
-        >
-          {text}
-        </span>
-      )}
-    </div>
+      {text}
+    </span>
   );
 };
+
+const NodeLabel: React.FC<NodeLabelProps> = ({
+  text,
+  isGroup,
+  status,
+  isolate,
+  onRename,
+}) => (
+  <div
+    style={{
+      position: "relative",
+      height: HEADER_H,
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      // Right padding reserves visual space for the self handle; the left
+      // padding mirrors it so the centred label does not shift when the status
+      // badge appears.
+      padding: `0 ${SELF_R * 2 + SELF_INSET + 4}px`,
+      background: isGroup ? "rgba(251,191,36,0.14)" : "rgba(99,102,241,0.07)",
+      borderBottom: isGroup
+        ? "1px solid rgba(251,191,36,0.25)"
+        : "1px solid rgba(99,102,241,0.12)",
+      borderRadius: "6px 6px 0 0",
+      cursor: "pointer",
+    }}
+  >
+    {/* Mirrors the self handle on the right: same distance from the border,
+        same centre line. */}
+    <div
+      style={{
+        position: "absolute",
+        left: SELF_INSET + SELF_R - BADGE_D / 2,
+        top: "50%",
+        transform: "translateY(-50%)",
+        display: "flex",
+        alignItems: "center",
+        pointerEvents: "none",
+      }}
+    >
+      <StatusBadge status={status} />
+    </div>
+    {/* Next to the status badge, so a glance at the header answers both
+        "how did it go" and "can I stop it". */}
+    {isolate && (
+      <div
+        title="Run isolated: this node runs in a separate process, so Stop can cancel it"
+        style={{
+          position: "absolute",
+          left: SELF_INSET + SELF_R + BADGE_D / 2 + 3,
+          top: "50%",
+          transform: "translateY(-50%)",
+          fontSize: 11,
+          lineHeight: 1,
+          color: "#64748b",
+        }}
+      >
+        ⧉
+      </div>
+    )}
+    <EditableLabel
+      text={text}
+      onRename={onRename}
+      textStyle={{
+        fontWeight: 600,
+        fontSize: "12px",
+        letterSpacing: "0.01em",
+        color: "#1e293b",
+      }}
+      inputStyle={{
+        width: "100%",
+        fontSize: "12px",
+        fontWeight: 600,
+        textAlign: "center",
+      }}
+    />
+  </div>
+);
 
 // ---------------------------------------------------------------------------
 // PortRow — visual only, no Handle components
@@ -236,6 +534,10 @@ interface PortRowProps {
   outputLabel?: string;
   outputHighlighted?: boolean;
   onOutputHover?: (s: boolean) => void;
+  /** PortList declaration this row belongs to; undefined for static ports */
+  portlistParent?: string | null;
+  onRemove?: () => void;
+  onRename?: (newName: string) => void;
 }
 
 const PortRow: React.FC<PortRowProps> = ({
@@ -252,7 +554,11 @@ const PortRow: React.FC<PortRowProps> = ({
   outputLabel,
   outputHighlighted = false,
   onOutputHover,
+  portlistParent,
+  onRemove,
+  onRename,
 }) => {
+  const isDynamic = !!portlistParent;
   const { optional, options, mode, baseType } = parseLiteralType(inputType);
   const isLiteral = options.length > 0;
   const isNodeInput = isNodeTypePort(inputType);
@@ -380,7 +686,7 @@ const PortRow: React.FC<PortRowProps> = ({
                   value={String(displayValue)}
                   placeholder={isMandatory ? "mandatory" : ""}
                   onChange={(e) =>
-                    context(data.label, rowIndex, e.target.value)
+                    context(data.label, rowIndex, e.target.value, inputLabel)
                   }
                   onBlur={(e) => push(e.target.value.trim())}
                   style={{
@@ -416,7 +722,20 @@ const PortRow: React.FC<PortRowProps> = ({
               flexShrink: 1,
             }}
           >
-            {inputLabel}
+            <EditableLabel
+              text={inputLabel}
+              editable={isDynamic && !!onRename}
+              onRename={(n) => onRename?.(n)}
+              title={
+                isDynamic ? "Double-click to rename this port" : undefined
+              }
+              textStyle={{ fontSize: FONT.inputSize }}
+              inputStyle={{
+                width: Math.max(48, inputLabel.length * 7 + 12),
+                fontSize: FONT.inputSize,
+                height: ROW_H - 8,
+              }}
+            />
             {isMandatory && (
               <span style={{ color: COLOR.error, marginLeft: 2 }}> *</span>
             )}
@@ -426,6 +745,30 @@ const PortRow: React.FC<PortRowProps> = ({
               </span>
             )}
           </span>
+
+          {/* Remove button — dynamic ports only */}
+          {isDynamic && onRemove && (
+            <button
+              className="nodrag"
+              title={`Remove port "${inputLabel}"`}
+              onClick={onRemove}
+              style={{
+                marginLeft: 4,
+                flexShrink: 0,
+                width: 12,
+                height: 12,
+                lineHeight: "10px",
+                padding: 0,
+                fontSize: 9,
+                border: "none",
+                background: "transparent",
+                color: COLOR.gray500,
+                cursor: "pointer",
+              }}
+            >
+              ✕
+            </button>
+          )}
         </div>
       ) : (
         <div style={{ flex: 1 }} />
@@ -462,6 +805,15 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
   const updateNodeInternals = useUpdateNodeInternals();
   const sendCommand = useContext(SendCommandContext);
   const context = useContext(UpdateDataContext);
+  const runState = useContext(RunStateContext);
+
+  // Stop sits on the node actually executing, falling back to the node whose
+  // Run button started the run while nothing is executing yet.  Every other
+  // node greys out, matching the backend, which refuses graph edits for the
+  // duration.
+  const stopTarget = runState.executing ?? runState.node;
+  const isRunningNode = runState.running && stopTarget === data.label;
+  const busy = runState.running;
 
   const numHandles = Math.max(
     data.source_labels.length,
@@ -490,8 +842,16 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
     );
 
   const selfIdx = data.source_labels.findIndex((l) => l === "self");
-  const selfStatus =
-    selfIdx !== -1 ? String(data.source_values[selfIdx]) : "NotRun";
+  // `data.status` is the live value, merged in by the `node_status` traitlet
+  // listener in App.tsx.  The self port's value is the fallback for a payload
+  // built before that field existed.
+  const status =
+    data.status ??
+    (selfIdx !== -1 ? String(data.source_values[selfIdx]) : "NotRun");
+
+  // The status ring is not drawn here: it is an outline on the React Flow
+  // wrapper, applied by App.tsx via nodeStatusStyle() so that it lines up with
+  // the node's own border.  See theme.ts.
 
   // Total node height — must match gui_utilities.py _get_node_height()
   const totalH = HEADER_H + numHandles * ROW_H + BOTTOM_P;
@@ -502,6 +862,8 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
       <NodeLabel
         text={data.label}
         isGroup={data.is_group}
+        status={status}
+        isolate={Boolean(data.isolate)}
         onRename={sendRename}
       />
 
@@ -540,7 +902,7 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
               width: SELF_R,
               height: SELF_R,
               borderRadius: "50%",
-              backgroundColor: NODE_STATE_COLOR[selfStatus] ?? COLOR.white,
+              backgroundColor: NODE_STATE_COLOR[status] ?? COLOR.white,
               pointerEvents: "none",
             }}
           />
@@ -651,13 +1013,31 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
             onInputHover={(s) =>
               setHoverState((p) => ({ ...p, [`left-${index}`]: s }))
             }
-            onInputChange={(val) => context(data.label, index, val)}
+            onInputChange={(val) =>
+              context(data.label, index, val, data.target_labels[index])
+            }
             data={data}
             context={context}
             outputLabel={data.source_labels[index]}
             outputHighlighted={hoverState[`right-${index}`] ?? false}
             onOutputHover={(s) =>
               setHoverState((p) => ({ ...p, [`right-${index}`]: s }))
+            }
+            portlistParent={data.target_portlist?.[index] ?? null}
+            onRemove={() =>
+              sendCmd(`remove_portlist_port:${data.target_labels[index]}`)
+            }
+            onRename={(newName) =>
+              sendCommand(
+                "renamePort",
+                // JSON, not the ":"-delimited form: port names are
+                // user-supplied and may contain anything.
+                JSON.stringify({
+                  label: data.label,
+                  oldPort: data.target_labels[index],
+                  newPort: newName,
+                }),
+              )
             }
           />
         ))}
@@ -668,21 +1048,57 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
         isVisible={data.forceToolbarVisible || undefined}
         position={data.toolbarPosition}
       >
-        <button onClick={() => sendCmd("run")}>Run</button>
+        {isRunningNode ? (
+          <button
+            onClick={() => sendCmd("stop")}
+            // Disabled once the request has landed: pressing it again would do
+            // nothing, and the label is the acknowledgement that it arrived.
+            disabled={runState.stopping}
+            title={
+              runState.stopping
+                ? "Stop requested \u2014 waiting for the node currently executing to finish"
+                : "Stop after the node currently executing has finished"
+            }
+            style={{ color: COLOR.error, borderColor: COLOR.error }}
+          >
+            {runState.stopping ? "Stopping\u2026" : "Stop"}
+          </button>
+        ) : (
+          <button
+            onClick={() => sendCmd("run")}
+            disabled={busy}
+            title={
+              busy
+                ? `'${runState.node}' is still running \u2014 stop it first`
+                : undefined
+            }
+          >
+            Run
+          </button>
+        )}
         <button onClick={() => sendCmd("source")}>Source</button>
         {data.is_group && (
           <>
             <button
+              disabled={busy}
               onClick={() => sendCmd(data.expanded ? "collapse" : "expand")}
             >
               {data.expanded ? "Collapse" : "Expand"}
             </button>
-            <button onClick={() => sendCmd("ungroup")}>Ungroup</button>
+            <button disabled={busy} onClick={() => sendCmd("ungroup")}>
+              Ungroup
+            </button>
           </>
         )}
         <ReservedPortsMenu
           active={(data.reserved_ports_active as string[]) ?? []}
           onToggle={(port) => sendCmd(`toggle_reserved_port:${port}`)}
+          isolate={Boolean(data.isolate)}
+          onToggleIsolate={() => sendCmd("toggle_isolate")}
+        />
+        <PortListMenu
+          names={(data.portlist_names as string[]) ?? []}
+          onAdd={(parent) => sendCmd(`add_portlist_port:${parent}`)}
         />
       </NodeToolbar>
     </div>

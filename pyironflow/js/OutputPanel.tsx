@@ -38,6 +38,8 @@ export interface OutputPanelProps {
   setGroupStyle: (v: "list" | "decorator") => void;
   inlineLocalNodes: boolean;
   setInlineLocalNodes: (v: boolean) => void;
+  /** Open the .py file behind a workflow link in a rendered DataFrame. */
+  onOpenWorkflowFile?: (path: string) => void;
 }
 
 type PanelMode = "view" | "edit" | "node";
@@ -213,7 +215,10 @@ function hashStr(s: string): string {
   return Math.abs(h).toString(36);
 }
 
-const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
+const DataFrameView: React.FC<{
+  html: string;
+  onOpenPath?: (path: string) => void;
+}> = ({ html, onOpenPath }) => {
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -235,10 +240,23 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
       styleEl.remove();
     });
 
-    if (containerRef.current) {
-      containerRef.current.innerHTML = doc.body.innerHTML;
-    }
-  }, [html]);
+    const container = containerRef.current;
+    if (!container) return;
+    container.innerHTML = doc.body.innerHTML;
+
+    // Cells tagged data-pf-workflow (see _dataframe_html_with_links in
+    // gui_utilities.py) open the workflow file they point at.
+    const handleClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const link = target?.closest?.("[data-pf-workflow]");
+      if (!link) return;
+      e.preventDefault();
+      const path = link.getAttribute("data-pf-workflow") ?? "";
+      if (path) onOpenPath?.(path);
+    };
+    container.addEventListener("click", handleClick);
+    return () => container.removeEventListener("click", handleClick);
+  }, [html, onOpenPath]);
 
   return (
     <div
@@ -265,7 +283,8 @@ const DataFrameView: React.FC<{ html: string }> = ({ html }) => {
 const MimeView: React.FC<{
   outputMime: string;
   outputData: string;
-}> = ({ outputMime, outputData }) => {
+  onOpenWorkflowFile?: (path: string) => void;
+}> = ({ outputMime, outputData, onOpenWorkflowFile }) => {
   let parts: Array<{
     mime_type: string;
     data: string;
@@ -292,11 +311,37 @@ const MimeView: React.FC<{
     );
   }
 
+  const hasWidget = parts.some((p) => p.mime_type === "application/x-widget-html");
+
   return (
-    <div style={{ overflowY: "auto", flex: 1, minHeight: 0 }}>
+    <div
+      style={{
+        flex: 1,
+        minHeight: 0,
+        display: "flex",
+        flexDirection: "column",
+        overflowY: hasWidget ? "hidden" : "auto",
+      }}
+    >
       {parts.map((part, i) => {
+        if (part.mime_type === "application/x-widget-html") {
+          return (
+            <iframe
+              key={i}
+              srcDoc={part.data}
+              style={{ width: "100%", flex: 1, border: "none", display: "block", minHeight: 0 }}
+              sandbox="allow-scripts allow-same-origin"
+            />
+          );
+        }
         if (part.mime_type === "text/html") {
-          return <DataFrameView key={i} html={part.data} />;
+          return (
+            <DataFrameView
+              key={i}
+              html={part.data}
+              onOpenPath={onOpenWorkflowFile}
+            />
+          );
         }
         if (part.mime_type === "image/png" || part.mime_type === "image/jpeg") {
           return (
@@ -447,6 +492,7 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
   setGroupStyle,
   inlineLocalNodes,
   setInlineLocalNodes,
+  onOpenWorkflowFile,
 }) => {
   const sendCommand = useContext(SendCommandContext);
 
@@ -1403,6 +1449,7 @@ const OutputPanel: React.FC<OutputPanelProps> = ({
               <MimeView
                 outputMime={currentViewMime}
                 outputData={outputData}
+                onOpenWorkflowFile={onOpenWorkflowFile}
               />
             )}
           </div>

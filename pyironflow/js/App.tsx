@@ -38,8 +38,11 @@ import {
 
 import { getLayoutedNodes } from "./useElkLayout";
 import { PersistentDebugLog } from "./widget";
-import { UpdateDataContext, SendCommandContext } from "./contexts";
+import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
+import type { RunState } from "./contexts";
 import {
+  AIConfig,
+  AIState,
   AppState,
   ChatMessage,
   DbData,
@@ -68,6 +71,7 @@ import {
   FONT,
   GLOBAL_CSS,
   ERROR_CARD_STYLE,
+  nodeStatusStyle,
 } from "./theme";
 import logoImage from "./og-logo-281c44f14f2114ed3fe50e666618ff96341055a2f8ce31aa0fd70471a30ca9ed.jpg";
 
@@ -202,6 +206,9 @@ const CMD = {
   ADD_EDGE: "add_edge",
   DELETE_NODE: "delete_node",
   DELETE_EDGE: "delete_edge",
+  PASTE_NODES: "pasteNodes",
+  CUT_NODES: "cutNodes",
+  COPY_NODES: "copyNodes",
   REFRESH_GRAPH_VIEW: "refreshGraphView",
   SAVE_FLOW: "saveFlow",
   RESTORE_FLOW: "restoreFlow",
@@ -217,11 +224,24 @@ const CMD = {
   CLEAR_LOG: "clearLog",
   CLEAR_AI: "clearAI",
   AI_SEND: "ai_send",
+  AI_REQUEST: "ai_request",
+  AI_STOP: "ai_stop",
+  AI_CONFIRM: "ai_confirm",
+  AI_APPLY_CODE: "ai_apply_code",
+  AI_GET_CONFIG: "ai_get_config",
+  AI_SET_CONFIG: "ai_set_config",
+  AI_SAVE_CONVERSATION: "ai_save_conversation",
+  AI_LOAD_CONVERSATION: "ai_load_conversation",
   UPDATE_SETTINGS: "updateSettings",
   DROP_NODE: "dropNode",
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
   DB_OPEN_WORKFLOW: "db_open_workflow",
+  DB_ADD_AS_GROUP: "db_add_as_group",
+  OPEN_WORKFLOW_FILE: "open_workflow_file",
+  // Cancels the run in flight.  Answered before the command lock is taken, so
+  // it never waits on the run it is ending.
+  STOP_NODE: "stop",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -249,7 +269,15 @@ function normaliseNodes(nodes: Node[]): Node[] {
       position: n.position ?? { x: 0, y: 0 },
       width,
       height,
-      style: { ...n.style, width, height: isGroup ? undefined : height },
+      // The run-status ring lives on the wrapper so it lines up with the node's
+      // own border.  Set from the payload here and refreshed in place by the
+      // node_status listener while a run is in flight.
+      style: {
+        ...n.style,
+        width,
+        height: isGroup ? undefined : height,
+        ...nodeStatusStyle((n.data as { status?: string })?.status),
+      },
     };
   });
 }
@@ -348,7 +376,7 @@ interface CanvasDropZoneProps {
   onDragOver: React.DragEventHandler<HTMLDivElement>;
   onDragEnter: React.DragEventHandler<HTMLDivElement>;
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
-  onNodeDrop: (importPath: string, name: string, x: number, y: number) => void;
+  onNodeDrop: (importPath: string, name: string, x: number, y: number, source?: string) => void;
   setIsDragOver: (v: boolean) => void;
   dbg: PersistentDebugLog;
   children: React.ReactNode;
@@ -374,20 +402,28 @@ function CanvasDropZone({
       setIsDragOver(false);
       const raw = e.dataTransfer.getData("application/pyironflow-node");
       if (!raw) return;
-      let nodeData: { import_path: string; name: string; decorator?: string };
+      let nodeData: { import_path?: string; name: string; decorator?: string; source?: string };
       try {
         nodeData = JSON.parse(raw);
       } catch {
         dbg.log("error", `Drop: bad JSON: ${raw}`);
         return;
       }
-      if (!nodeData.import_path || !nodeData.name) return;
+      if (!nodeData.name || (!nodeData.import_path && !nodeData.source)) return;
       const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       dbg.log(
         "info",
-        `Drop: ${nodeData.name} flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
+        `Drop: ${nodeData.name}`
+        + (nodeData.source ? " [has source]" : "")
+        + ` flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
       );
-      onNodeDrop(nodeData.import_path, nodeData.name, flowPos.x, flowPos.y);
+      onNodeDrop(
+        nodeData.import_path ?? "",
+        nodeData.name,
+        flowPos.x,
+        flowPos.y,
+        nodeData.source ?? "",
+      );
     },
     [screenToFlowPosition, onNodeDrop, setIsDragOver, dbg],
   );
@@ -532,6 +568,7 @@ interface WorkflowNameInputProps {
   onCommit: (value: string) => void;
   onFocusIn: () => void;
   onFocusOut: () => void;
+  onPasteNodes: () => void;
   dbg: PersistentDebugLog;
 }
 
@@ -540,6 +577,7 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   onCommit,
   onFocusIn,
   onFocusOut,
+  onPasteNodes,
   dbg,
 }: WorkflowNameInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -550,6 +588,7 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   const onCommitRef = useRef(onCommit);
   const onFocusInRef = useRef(onFocusIn);
   const onFocusOutRef = useRef(onFocusOut);
+  const onPasteNodesRef = useRef(onPasteNodes);
   const dbgRef = useRef(dbg);
   const placeholderRef = useRef(placeholder);
 
@@ -562,6 +601,9 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
   useEffect(() => {
     onFocusOutRef.current = onFocusOut;
   }, [onFocusOut]);
+  useEffect(() => {
+    onPasteNodesRef.current = onPasteNodes;
+  }, [onPasteNodes]);
   useEffect(() => {
     dbgRef.current = dbg;
   }, [dbg]);
@@ -617,6 +659,21 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
     // keydown: fires for regular characters; may or may not fire for Enter
     // depending on the host. Log it either way — useful for diagnostics.
     const onKeyDown = (e: KeyboardEvent) => {
+      // This field has no legitimate use for a raw clipboard-text paste,
+      // and Ctrl/Cmd+V is reserved app-wide for pasting a copied node.
+      // Below, every other key stops propagation so it can't reach the
+      // canvas handler — without this check that would silently let the
+      // browser's native paste overwrite the workflow name with whatever
+      // text happens to be on the OS clipboard.
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        dbgRef.current.log(
+          "info",
+          "[workflowInput/native] Ctrl/Cmd+V — routing to node paste",
+        );
+        onPasteNodesRef.current();
+        return;
+      }
       e.stopImmediatePropagation();
       e.stopPropagation();
       dbgRef.current.log(
@@ -775,7 +832,19 @@ function AppInner({ model, dbg }: AppProps) {
   const [outputData, setOutputData] = useState<string>("");
   const [outputMime, setOutputMime] = useState<string>("[]");
   const [logData, setLogData] = useState<LogEntry[]>([]);
+  const [logFilterLevel, setLogFilterLevel] = useState<"all" | "info" | "warning" | "error">("all");
+  const prevErrorCountRef = useRef<number>(0);
   const [aiData, setAIData] = useState<ChatMessage[]>([]);
+  const [aiState, setAIState] = useState<AIState>({});
+  // Node run state — drives the toolbar Run/Stop swap.  Kept out of `nodes` on
+  // purpose: it changes twice per run and is the same for every node, so
+  // pushing it through a context avoids touching the node array at all.
+  const [runState, setRunState] = useState<RunState>({
+    running: false,
+    node: null,
+    executing: null,
+    stopping: false,
+  });
   const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
 
   // ── Settings ───────────────────────────────────────────────────────
@@ -787,6 +856,7 @@ function AppInner({ model, dbg }: AppProps) {
     workflow_path: "",
     nodes_path: "",
     database: null,
+    allow_remote_source_exec: false,
   });
 
   // ── Dimensions ─────────────────────────────────────────────────────
@@ -797,6 +867,9 @@ function AppInner({ model, dbg }: AppProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<HTMLDivElement>(null);
   const selectedNodesRef = useRef<Node[]>([]);
+  const clipboardRef = useRef<
+    { id: string; x: number; y: number }[]
+  >([]);
   const mountedRef = useRef(true);
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
@@ -897,14 +970,21 @@ function AppInner({ model, dbg }: AppProps) {
     sendCommandRef.current = sendCommand;
   }, [sendCommand]);
 
+  // ── AI settings ────────────────────────────────────────────────────
+  // Ask once for the saved assistant settings, so the control bar opens on
+  // what the user last chose rather than on the defaults.
+  useEffect(() => {
+    sendCommand(CMD.AI_GET_CONFIG, "");
+  }, [sendCommand]);
+
   // ── updateData ─────────────────────────────────────────────────────
   const updateData = useCallback<UpdateDataFn>(
-    (nodeLabel, handleIndex, newValue) => {
+    (nodeLabel, handleIndex, newValue, handleLabel) => {
       sendCommand(
         CMD.CHANGE_NODE_VALUE,
         JSON.stringify({
           label: nodeLabel,
-          handle: handleIndex,
+          handle: handleLabel ?? handleIndex,
           value: newValue,
         }),
       );
@@ -1042,7 +1122,14 @@ function AppInner({ model, dbg }: AppProps) {
         const raw = model.get("log_data");
         if (!raw || raw === "") return;
         const p = JSON.parse(raw);
-        if (Array.isArray(p)) setLogData(p as LogEntry[]);
+        if (!Array.isArray(p)) return;
+        const newErrorCount = (p as LogEntry[]).filter(e => e.level === "error").length;
+        if (newErrorCount > prevErrorCountRef.current) {
+          setAppState(prev => ({ ...prev, selectedPanel: "log" }));
+          setLogFilterLevel("error");
+        }
+        prevErrorCountRef.current = newErrorCount;
+        setLogData(p as LogEntry[]);
       } catch {
         /* ignore */
       }
@@ -1055,6 +1142,29 @@ function AppInner({ model, dbg }: AppProps) {
         if (Array.isArray(p)) setAIData(p as ChatMessage[]);
       } catch (e) {
         dbg.log("error", `onAIData: ${e}`);
+      }
+    };
+    const onAIState = () => {
+      try {
+        const raw = model.get("ai_state");
+        if (!raw || raw === "") return;
+        setAIState(JSON.parse(raw) as AIState);
+      } catch (e) {
+        dbg.log("error", `onAIState: ${e}`);
+      }
+    };
+    const onRunState = () => {
+      try {
+        const raw = model.get("run_state");
+        const s = raw ? (JSON.parse(raw) as Partial<RunState>) : {};
+        setRunState({
+          running: !!s.running,
+          node: s.node ?? null,
+          executing: s.executing ?? null,
+          stopping: !!s.stopping,
+        });
+      } catch (e) {
+        dbg.log("error", `onRunState: ${e}`);
       }
     };
     const onAppState = () => {
@@ -1099,6 +1209,7 @@ function AppInner({ model, dbg }: AppProps) {
           workflow_path: d.workflow_path ?? "",
           nodes_path: d.nodes_path ?? "",
           database: d.database ?? null,
+          allow_remote_source_exec: d.allow_remote_source_exec ?? false,
         });
       } catch (e) {
         dbg.log("error", `onSettingsData: ${e}`);
@@ -1115,32 +1226,72 @@ function AppInner({ model, dbg }: AppProps) {
       }
     };
 
+    // Per-node run status.  Merged straight into `nodes` — deliberately *not*
+    // through applyGraphData, which would re-run the ELK layout and fitView and
+    // make the canvas jump on every progress tick.  Nodes whose status is
+    // unchanged keep their identity, so the memo-wrapped CustomNode skips them.
+    const onNodeStatus = () => {
+      try {
+        const map = JSON.parse(model.get("node_status") || "{}") as Record<
+          string,
+          string
+        >;
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (n.type !== "customNode") return n; // boundary port proxies
+            const s = map[n.id] ?? "NotRun";
+            return n.data?.status === s
+              ? n
+              : {
+                  ...n,
+                  // nodeStatusStyle() always returns every key it owns, so
+                  // spreading it here clears the previous ring rather than
+                  // layering a new one on top of it.
+                  style: { ...n.style, ...nodeStatusStyle(s) },
+                  data: { ...n.data, status: s },
+                };
+          }),
+        );
+      } catch (e) {
+        dbg.log("error", `onNodeStatus: ${e}`);
+      }
+    };
+
     model.on("change:mydata", onMyData);
+    model.on("change:node_status", onNodeStatus);
     model.on("change:tree_data", onTreeData);
     model.on("change:output_data", onOutputData);
     model.on("change:output_mime", onOutputMime);
     model.on("change:log_data", onLogData);
     model.on("change:ai_data", onAIData);
+    model.on("change:ai_state", onAIState);
+    model.on("change:run_state", onRunState);
     model.on("change:app_state", onAppState);
     model.on("change:settings_data", onSettingsData);
     model.on("change:db_data", onDbData);
 
     onMyData();
+    onNodeStatus();
     onTreeData();
     onOutputData();
     onOutputMime();
     onLogData();
     onAIData();
+    onAIState();
+    onRunState();
     onAppState();
     onSettingsData();
 
     return () => {
       model.off("change:mydata", onMyData);
+      model.off("change:node_status", onNodeStatus);
       model.off("change:tree_data", onTreeData);
       model.off("change:output_data", onOutputData);
       model.off("change:output_mime", onOutputMime);
       model.off("change:log_data", onLogData);
       model.off("change:ai_data", onAIData);
+      model.off("change:ai_state", onAIState);
+      model.off("change:run_state", onRunState);
       model.off("change:app_state", onAppState);
       model.off("change:settings_data", onSettingsData);
       model.off("change:db_data", onDbData);
@@ -1245,7 +1396,64 @@ function AppInner({ model, dbg }: AppProps) {
         t.isContentEditable
       )
         return;
-      if (e.key !== "Delete" && e.key !== "Backspace") return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const isCopy = mod && key === "c";
+      const isCut = mod && key === "x";
+      const isPaste = mod && key === "v";
+      const isDelete = e.key === "Delete" || e.key === "Backspace";
+
+      // Copy/Cut both snapshot the current selection to the clipboard, and
+      // tell the backend to snapshot each node's *current* values right
+      // now rather than re-reading them at paste time — otherwise pasting
+      // after editing the original (or a not-yet-committed in-progress
+      // edit) would silently clone the wrong value instead of what was
+      // actually copied.
+      if (isCopy || isCut) {
+        const sel = selectedNodesRef.current.filter(
+          (n) => !n.id.includes("::"),
+        );
+        if (!sel.length) return;
+        e.preventDefault();
+        clipboardRef.current = sel.map((n) => ({
+          id: n.id,
+          x: n.position?.x ?? 0,
+          y: n.position?.y ?? 0,
+        }));
+
+        if (isCut) {
+          sendCommand(
+            CMD.CUT_NODES,
+            JSON.stringify({ nodes: clipboardRef.current }),
+          );
+          setNodes((nds) => nds.filter((n) => !sel.some((s) => s.id === n.id)));
+          setEdges((eds) =>
+            eds.filter(
+              (ed) => !sel.some((s) => s.id === ed.source || s.id === ed.target),
+            ),
+          );
+          selectedNodesRef.current = [];
+          keyboardRef.current?.focus();
+        } else {
+          sendCommand(
+            CMD.COPY_NODES,
+            JSON.stringify({ nodes: clipboardRef.current }),
+          );
+        }
+        return;
+      }
+
+      if (isPaste) {
+        if (!clipboardRef.current.length) return;
+        e.preventDefault();
+        sendCommand(
+          CMD.PASTE_NODES,
+          JSON.stringify({ nodes: clipboardRef.current }),
+        );
+        return;
+      }
+
+      if (!isDelete) return;
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
       e.preventDefault();
@@ -1257,6 +1465,10 @@ function AppInner({ model, dbg }: AppProps) {
         ),
       );
       selectedNodesRef.current = [];
+      // Deleting the focused node's DOM element makes the browser drop
+      // focus to <body>, outside this handler's element — Ctrl+V right
+      // after a Cut would then go unheard. Reclaim focus explicitly.
+      keyboardRef.current?.focus();
     },
     [sendCommand],
   );
@@ -1302,10 +1514,10 @@ function AppInner({ model, dbg }: AppProps) {
     [],
   );
   const handleNodeDrop = useCallback(
-    (importPath: string, name: string, x: number, y: number) => {
+    (importPath: string, name: string, x: number, y: number, source?: string) => {
       sendCommand(
         CMD.DROP_NODE,
-        JSON.stringify({ import_path: importPath, name, x, y }),
+        JSON.stringify({ import_path: importPath, name, x, y, source: source ?? "" }),
       );
     },
     [sendCommand],
@@ -1361,6 +1573,8 @@ function AppInner({ model, dbg }: AppProps) {
   }, [sendCommand]);
   const handleClearLog = useCallback(() => {
     setLogData([]);
+    prevErrorCountRef.current = 0;
+    setLogFilterLevel("all");
     sendCommand(CMD.CLEAR_LOG);
   }, [sendCommand]);
   const handleClearAI = useCallback(() => {
@@ -1368,7 +1582,9 @@ function AppInner({ model, dbg }: AppProps) {
     sendCommand(CMD.CLEAR_AI);
   }, [sendCommand]);
   const handleSendAIMessage = useCallback(
-    (message: string) => {
+    (message: string, config?: AIConfig) => {
+      // Shown at once so the prompt does not sit in limbo while the kernel
+      // starts the run; Python re-sends the whole history a moment later.
       setAIData((prev) => [
         ...prev,
         {
@@ -1378,13 +1594,55 @@ function AppInner({ model, dbg }: AppProps) {
           timestamp: new Date().toISOString(),
         } as ChatMessage,
       ]);
-      sendCommand(CMD.AI_SEND, message);
+      setAIState((prev) => ({ ...prev, running: true }));
+      sendCommand(
+        CMD.AI_REQUEST,
+        JSON.stringify({ ...(config ?? {}), prompt: message }),
+      );
+    },
+    [sendCommand],
+  );
+  const handleStopAI = useCallback(() => {
+    sendCommand(CMD.AI_STOP, "");
+  }, [sendCommand]);
+  const handleConfirmAI = useCallback(
+    (pendingId: string, approve: boolean) => {
+      sendCommand(CMD.AI_CONFIRM, JSON.stringify({ id: pendingId, approve }));
+    },
+    [sendCommand],
+  );
+  // Roll back to a workflow further up the transcript.  The chat keeps every
+  // version the assistant produced, so a bad last run is undone by picking the
+  // one before it rather than by asking the model to try again.
+  const handleApplyAICode = useCallback(
+    (code: string) => {
+      sendCommand(CMD.AI_APPLY_CODE, JSON.stringify({ code }));
+    },
+    [sendCommand],
+  );
+  const handleAIConfigChange = useCallback(
+    (config: AIConfig) => {
+      sendCommand(CMD.AI_SET_CONFIG, JSON.stringify(config));
+    },
+    [sendCommand],
+  );
+  const handleSaveConversation = useCallback(
+    (name: string) => {
+      sendCommand(CMD.AI_SAVE_CONVERSATION, JSON.stringify({ name }));
+    },
+    [sendCommand],
+  );
+  const handleLoadConversation = useCallback(
+    (name: string) => {
+      sendCommand(CMD.AI_LOAD_CONVERSATION, JSON.stringify({ name }));
     },
     [sendCommand],
   );
   const handleSaveSettings = useCallback(
     (settings: ControlSettings) => {
       sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+      setCurrentSettings(settings);
+      setIsEditingSettings(false);
     },
     [sendCommand],
   );
@@ -1458,6 +1716,13 @@ function AppInner({ model, dbg }: AppProps) {
     () => jupyterKM.enable(),
     [jupyterKM],
   );
+  const handleWorkflowPasteNodes = useCallback(() => {
+    if (!clipboardRef.current.length) return;
+    sendCommand(
+      CMD.PASTE_NODES,
+      JSON.stringify({ nodes: clipboardRef.current }),
+    );
+  }, [sendCommand]);
   const workflowPlaceholder =
     appState.tabs[appState.activeTabIndex]?.label ?? "Workflow name…";
 
@@ -1493,6 +1758,7 @@ function AppInner({ model, dbg }: AppProps) {
   return (
     <UpdateDataContext.Provider value={updateData}>
       <SendCommandContext.Provider value={sendCommand}>
+        <RunStateContext.Provider value={runState}>
         <div
           ref={containerRef}
           style={{
@@ -1507,6 +1773,15 @@ function AppInner({ model, dbg }: AppProps) {
             background: SURFACE.canvas,
           }}
         >
+          {/* Also rendered here, not only injected into document.head by the
+              effect above.  A <style> inside the widget's own subtree reaches
+              the canvas whatever tree the host mounts us into, which is what
+              the node status animations depend on: an inline
+              `animation: aiflow-ring-pulse …` is inert if its @keyframes never
+              made it to the same root.  Duplicate identical rules are
+              harmless. */}
+          <style>{GLOBAL_CSS}</style>
+
           {/* ── Tab bar ─────────────────────────────────────────── */}
           <div
             style={{
@@ -1537,6 +1812,7 @@ function AppInner({ model, dbg }: AppProps) {
               onCommit={handleWorkflowCommit}
               onFocusIn={handleWorkflowFocusIn}
               onFocusOut={handleWorkflowFocusOut}
+              onPasteNodes={handleWorkflowPasteNodes}
               dbg={dbg}
             />
 
@@ -1807,6 +2083,9 @@ function AppInner({ model, dbg }: AppProps) {
                         setGroupStyle={setGroupStyle}
                         inlineLocalNodes={inlineLocalNodes}
                         setInlineLocalNodes={setInlineLocalNodes}
+                        onOpenWorkflowFile={(path) =>
+                          sendCommand(CMD.OPEN_WORKFLOW_FILE, path)
+                        }
                       />
                     )}
                     {appState.selectedPanel === "log" && (
@@ -1815,12 +2094,21 @@ function AppInner({ model, dbg }: AppProps) {
                         onClear={handleClearLog}
                         title="Log"
                         maxHeight={`${panelHeight}px`}
+                        filterLevel={logFilterLevel}
+                        onFilterChange={setLogFilterLevel}
                       />
                     )}
                     {appState.selectedPanel === "ai" && (
                       <AIChat
                         aiData={aiData}
+                        aiState={aiState}
                         onSendMessage={handleSendAIMessage}
+                        onStop={handleStopAI}
+                        onConfirm={handleConfirmAI}
+                        onApplyCode={handleApplyAICode}
+                        onConfigChange={handleAIConfigChange}
+                        onSaveConversation={handleSaveConversation}
+                        onLoadConversation={handleLoadConversation}
                         onClear={handleClearAI}
                         title="AI Assistant"
                         maxHeight={`${panelHeight}px`}
@@ -1844,6 +2132,9 @@ function AppInner({ model, dbg }: AppProps) {
                         }
                         onOpenWorkflow={(id) =>
                           sendCommand(CMD.DB_OPEN_WORKFLOW, String(id))
+                        }
+                        onAddAsGroup={(id) =>
+                          sendCommand(CMD.DB_ADD_AS_GROUP, String(id))
                         }
                         maxHeight={`${panelHeight}px`}
                       />
@@ -1923,6 +2214,7 @@ function AppInner({ model, dbg }: AppProps) {
                 onEdgesChange={onEdgesChangeHandler}
                 onConnect={onConnectHandler}
                 onEdgesDelete={onEdgesDelete}
+                onPaneClick={() => keyboardRef.current?.focus()}
                 nodeTypes={NODE_TYPES}
                 fitView
                 style={{ background: SURFACE.canvas }}
@@ -1966,6 +2258,7 @@ function AppInner({ model, dbg }: AppProps) {
             </CanvasDropZone>
           </div>
         </div>
+        </RunStateContext.Provider>
       </SendCommandContext.Provider>
     </UpdateDataContext.Provider>
   );

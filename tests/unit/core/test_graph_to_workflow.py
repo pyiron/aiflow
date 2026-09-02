@@ -22,7 +22,7 @@ from __future__ import annotations
 import textwrap
 import unittest
 
-from core import Workflow
+from core import PortList, Workflow
 from core.graph_to_workflow import graph_to_workflow_code
 
 from fixtures.nodes import (
@@ -31,6 +31,12 @@ from fixtures.nodes import (
     Mean,
     AddGroup,
     MulAddGroup,
+    BroadcastGroup,
+    Combine,
+    JoinValues,
+    SumInts,
+    SumIntsGroup,
+    UpperBoundGroup,
 )
 
 
@@ -116,6 +122,25 @@ class TestRoundtripEquivalence(unittest.TestCase):
         regenerated = ns["wf"]
         regenerated.run()
         self.assertEqual(regenerated.grp.outputs["sum"].value, original_sum)
+
+    def test_alias_off_a_multi_output_node_keeps_its_port(self):
+        """``@group_node`` refuses a bare node with more than one output, so an
+        unqualified ``return inner_wf.node`` makes the regenerated code
+        unloadable for any group whose alias names one port of several."""
+        wf = Workflow("bound_demo")
+        wf.grp = UpperBoundGroup(x=10.0, width=2.0)
+        wf.run()
+
+        code, ns = regenerate(
+            wf._graph, workflow_name="bound_demo", group_style="decorator"
+        )
+        self.assertIn("return inner_wf.span.outputs.high", code)
+
+        regenerated = ns["wf"]
+        regenerated.run()
+        self.assertEqual(
+            regenerated.grp.outputs["upper"].value, wf.grp.outputs["upper"].value
+        )
 
 
 # =========================================================================== #
@@ -453,6 +478,38 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             wf2.run()
             self.assertEqual(wf2.grp.outputs["sum"].value, original)
 
+    def test_boundary_input_fanout_roundtrip(self):
+        """A boundary param that connects to multiple inner nodes must appear in
+        all of them in the generated factory code, not just the first one.
+
+        Regression for a bug where _add_param returned early on the second sink
+        and left boundary_inputs without an entry for the later nodes, causing
+        those ports to be emitted as literals rather than parameters.
+        """
+        import tempfile
+
+        # x=7: shifted = 7+1 = 8, scaled = 7*2 = 14, combined = 8+14 = 22
+        wf = Workflow("fanout_rt")
+        wf.grp = BroadcastGroup(x=7.0)
+        wf.run()
+        original = wf.grp.outputs["result"].value
+        self.assertAlmostEqual(original, 22.0)
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            # Check the factory body: x=x must appear for both inner nodes.
+            import pathlib
+            code = pathlib.Path(saved).read_text()
+            # Extract just the factory function body (after the def line, before
+            # the outer wf = Workflow(...) call that follows it).
+            factory_body = code.split("def BroadcastGroup")[1].split("\nwf = Workflow")[0]
+            # Both shifted and scaled must reference x as a parameter, not as 7.0
+            self.assertNotIn("x=7.0", factory_body)
+            # Round-trip must produce the same answer
+            wf2 = Workflow.load(saved)
+            wf2.run()
+            self.assertAlmostEqual(wf2.grp.outputs["result"].value, original)
+
 
 # =========================================================================== #
 #  8. Reserved port persistence through .py save/load                          #
@@ -695,6 +752,187 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
             compile(stub, "<stub>", "exec")
         except SyntaxError as e:
             self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
+
+
+# =========================================================================== #
+#  PortList persistence through .py save/load                                  #
+# =========================================================================== #
+
+
+class TestPortListPersistence(unittest.TestCase):
+    """Variable-arity ports must survive Workflow.save → Workflow.load."""
+
+    def _exec(self, code: str) -> Workflow:
+        ns: dict = {}
+        exec(compile(code, "<generated>", "exec"), ns)
+        return ns["wf"]
+
+    def test_declared_labels_omitted_when_unchanged(self):
+        """The decorator recreates the declared labels, so don't restate them."""
+        wf = Workflow("pl_declared")
+        wf.j = JoinValues(items={"a": 1, "b": 2})
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_declared")
+
+        self.assertNotIn("items=['a', 'b']", code)
+        self.assertIn("a=1", code)
+        self.assertIn("b=2", code)
+
+    def test_added_label_emitted_inline(self):
+        wf = Workflow("pl_added")
+        wf.j = JoinValues(items=["a"])
+        wf.j.inputs.add_port_list_port("items")
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_added")
+
+        self.assertIn("items=['a', 'items_1']", code)
+
+    def test_declaration_is_never_emitted_as_an_edge(self):
+        wf = Workflow("pl_edge")
+        wf.up = JoinValues(items={"x": 1})
+        wf.down = JoinValues(items=["a"], a=wf.up)
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_edge")
+
+        self.assertIn("a=wf.up", code)
+        self.assertNotIn("items=wf.up", code)
+
+    def test_mixed_signature_roundtrips_through_exec(self):
+        wf = Workflow("pl_mixed")
+        wf.up = JoinValues(items={"x": 1})
+        wf.comb = Combine(c="head", inputs_list=["a", "b"], a=wf.up, b=5, d="tail")
+        wf.comb.inputs.add_port_list_port("inputs_list")
+        wf.comb.inputs["inputs_list_1"].value = 2.5
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_mixed")
+        wf2 = self._exec(code)
+
+        self.assertEqual(
+            list(wf2.comb.inputs.ports),
+            ["c", "inputs_list", "a", "b", "inputs_list_1", "d"],
+        )
+        wf2.run()
+        self.assertEqual(wf2.comb.outputs.result.value, [["x=1"], 5, 2.5])
+
+    def test_renamed_label_roundtrips(self):
+        wf = Workflow("pl_renamed")
+        wf.j = JoinValues(items=["a", "b"])
+        wf._graph.rename_port("j", "b", "beta")
+        wf.j.inputs["a"].value = 1
+        wf.j.inputs["beta"].value = 2
+
+        wf2 = self._exec(graph_to_workflow_code(wf._graph, workflow_name="pl_renamed"))
+
+        self.assertEqual(list(wf2.j.inputs.ports), ["items", "a", "beta"])
+        wf2.run()
+        self.assertEqual(wf2.j.outputs.result.value, ["a=1", "beta=2"])
+
+    def test_roundtrip_py_file(self):
+        import tempfile
+
+        wf = Workflow("pl_file")
+        wf.j = JoinValues(items={"first": 1, "second": 2})
+        wf.j.inputs.add_port_list_port("items")
+        wf.j.inputs["items_1"].value = 3
+
+        with tempfile.TemporaryDirectory() as td:
+            saved = wf.save(td)
+            wf2 = Workflow.load(saved)
+
+        node = wf2._graph.nodes["j"]
+        self.assertEqual(list(node.inputs.ports),
+                         ["items", "first", "second", "items_1"])
+        self.assertEqual(node.run(), ["first=1", "second=2", "items_1=3"])
+
+    def test_portlist_import_only_when_needed(self):
+        wf = Workflow("pl_no_import")
+        wf.j = JoinValues(items=["a", "b"])
+
+        code = graph_to_workflow_code(wf._graph, workflow_name="pl_no_import")
+
+        # Labels are emitted as plain lists, so no PortList reference and
+        # therefore no import.
+        self.assertNotIn("from core import PortList", code)
+
+    def test_stub_source_reconstructs_the_declaration(self):
+        from core.graph_to_workflow import _stub_source_from_node
+
+        node = JoinValues(items=["a", "b"])
+        stub = _stub_source_from_node(node)
+
+        self.assertIn("items=PortList(['a', 'b'])", stub)
+        # The children must not also appear as parameters — they would collide
+        # with the labels the declaration recreates.
+        self.assertNotIn("a=", stub)
+        try:
+            compile(stub, "<stub>", "exec")
+        except SyntaxError as e:  # pragma: no cover
+            self.fail(f"Stub source has SyntaxError: {e}\n\n{stub}")
+
+
+class TestPortListItemTypeCodegen(unittest.TestCase):
+    """``item_type`` decides whether a port has an editor, so it must round-trip.
+
+    Item types are emitted inline for builtins and as a resolvable string for
+    everything else, which keeps the generated file free of extra imports.
+    """
+
+    def _format(self, item_type):
+        from core.graph_to_workflow import _format_port_list
+
+        return _format_port_list(PortList(["a"], item_type=item_type))
+
+    def test_builtin_item_types_are_emitted_inline(self):
+        self.assertEqual(self._format(str), "PortList(['a'], item_type=str)")
+        self.assertEqual(self._format(int), "PortList(['a'], item_type=int)")
+
+    def test_other_item_types_are_emitted_as_a_string_spec(self):
+        from typing import Literal
+
+        self.assertEqual(
+            self._format(Literal["x", "y"]),
+            "PortList(['a'], item_type=\"Literal['x', 'y']\")",
+        )
+
+    def test_an_untyped_declaration_emits_no_item_type(self):
+        self.assertEqual(self._format(None), "PortList(['a'])")
+
+    def test_the_emitted_source_reconstructs_the_type(self):
+        from typing import Literal
+
+        for item_type in (str, int, float, bool, Literal["x", "y"]):
+            with self.subTest(item_type=item_type):
+                ns = {"PortList": PortList, "str": str, "int": int,
+                      "float": float, "bool": bool}
+                rebuilt = eval(self._format(item_type), ns)
+                self.assertEqual(rebuilt.item_type, item_type)
+
+    def test_stub_source_keeps_the_item_type(self):
+        from core.graph_to_workflow import _stub_source_from_node
+
+        stub = _stub_source_from_node(SumInts(a=1, b=2))
+
+        self.assertIn("values=PortList(['a', 'b'], item_type=int)", stub)
+
+    def test_group_decorator_style_keeps_the_item_type(self):
+        from pyironflow.gui_utilities import gui_data
+
+        wf = Workflow("pl_typed_group")
+        wf.g = SumIntsGroup(a=1, b=2)
+        wf._graph.add_port_list_port("g", "values")
+        wf.g.inputs["values_1"].value = 3
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="pl_typed_group", group_style="decorator"
+        )
+        self.assertIn("item_type=int", code)
+
+        ns: dict = {}
+        exec(compile(code, "<generated>", "exec"), ns)
+        rebuilt = ns["wf"]
+
+        self.assertEqual(gui_data(rebuilt.g).target_types, ["int", "int", "int"])
+        self.assertEqual(rebuilt.run(), 6)
 
 
 if __name__ == "__main__":

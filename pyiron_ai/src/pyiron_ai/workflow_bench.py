@@ -1,0 +1,2475 @@
+"""
+workflow_bench
+──────────────
+Benchmark harness for *agentic generation of aiflow workflows*, with a
+from-scratch control arm.
+
+Given a plain-English task, a headless **Claude Code** session (``claude -p``)
+writes one solution file.  The harness — not the agent — then validates that
+file through a five-tier ladder and, on failure, hands the error back to the
+same Claude Code session (``--resume``) for repair.  Because the generating
+agent has no ``Bash`` tool it cannot silently self-verify, so every repair is
+observable and countable.
+
+Two **arms** solve the identical tasks under identical conditions:
+
+``aiflow``
+    The agent composes an aiflow ``Workflow`` from the ``pyiron_nodes`` library.
+``scratch``
+    The agent writes plain Python — no ``core``, no ``pyiron_nodes`` — with only
+    the third-party stack (ASE, LAMMPS, numpy, …).  This is the control that
+    says whether the framework changed the outcome.
+
+The ladder, per arm:
+
+    ==== ============ ======================================= ==============================
+    tier name         aiflow                                  scratch
+    ==== ============ ======================================= ==============================
+    1    syntax       ``ast.parse(source)``                   identical
+    2    constructs   module-level ``wf`` is a ``Workflow``   ``main`` callable, no framework
+    3    executes     ``wf.run()`` completes                  ``main()`` returns a ``dict``
+    4    plausible    named node output within range          named dict key within range
+    5    roundtrip    ``Workflow.load(wf.save())`` agrees     fresh-process re-run agrees
+    ==== ============ ======================================= ==============================
+
+``plausible`` deliberately precedes ``roundtrip``: it is nearly free, and a
+melting-point workflow that returns 40 000 K should be repaired before paying
+for a second execution.  Tasks carrying no expected range auto-pass it.
+
+Tiers 2–5 run in an isolated child process with a hard timeout: LLM-generated
+code may hang, call ``sys.exit`` or spawn an MD engine.
+
+Beyond the ladder, a task may declare a **variant** — one follow-up change
+("now do the same for copper") applied to a solution that already passed, after
+which the ladder runs again.  The pass rate answers "can it write this once";
+the variant answers "what does it cost to change it", which is the question a
+graph is supposed to answer better than a script.
+
+Both arms get the same model, tools, wall clock (:data:`AGENT_TIMEOUT_S`) and
+spend cap (:data:`AGENT_BUDGET_USD`).  What the aiflow arm gets on top is
+``NODE_INDEX.md``, a generated catalogue of the node library
+(:func:`build_node_index`) seeded into its working directory: the arm is meant
+to be tested on composing a library, not on grepping 73 MB of it.
+
+This module holds everything that can be tested without an LLM.  The
+GUI-loadable workflow that wires it into aiflow nodes lives in
+``pyiron_nodes/Workflows/workflow_agent_benchmark.py``.
+
+Command line
+------------
+    python -m pyiron_ai.workflow_bench --validate FILE --out VERDICT.json
+    python -m pyiron_ai.workflow_bench --run --tier generic --limit 2
+    python -m pyiron_ai.workflow_bench --run --tier atomistic_hard --arms both
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import sysconfig
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+# --------------------------------------------------------------------------- #
+#  Repository locations                                                        #
+# --------------------------------------------------------------------------- #
+
+AIFLOW_ROOT = Path(__file__).resolve().parents[3]          # …/aiflow
+WORKFLOW_GUIDE = AIFLOW_ROOT / "docs" / "llm_workflow_guide.md"
+
+
+def _pyiron_nodes_root() -> Path:
+    """Locate the ``pyiron_nodes`` source tree (a sibling repo, not vendored)."""
+    try:
+        import pyiron_nodes
+
+        return Path(pyiron_nodes.__file__).resolve().parent
+    except Exception:
+        return AIFLOW_ROOT.parent / "pyiron_nodes"
+
+
+PYIRON_NODES_ROOT = _pyiron_nodes_root()
+
+#: Third-party stack (ASE, LAMMPS, phonopy, …).  The scratch arm is allowed to
+#: read it, mirroring the aiflow arm's access to the node library.
+SITE_PACKAGES = Path(sysconfig.get_paths()["purelib"])
+
+#: Ladder tiers in order.  ``final_stage`` is ``"<tier>_fail"`` or ``"complete"``.
+STAGES = ("syntax", "constructs", "executes", "plausible", "roundtrip")
+
+#: The two arms of the benchmark.  ``aiflow`` composes a graph from
+#: ``pyiron_nodes``; ``scratch`` writes plain Python and is the control.
+ARMS = ("aiflow", "scratch")
+
+#: Filename the agent must produce, per arm.
+ARM_ARTIFACT = {"aiflow": "workflow.py", "scratch": "solution.py"}
+
+#: Ceilings for a single agent turn.  They apply to **both** arms — an
+#: asymmetric ceiling measures the harness, not the framework.  The 900 s / $2
+#: they replace bound only the aiflow arm in practice, which lost three of six
+#: hard tasks to the wall clock before writing a single line.
+AGENT_TIMEOUT_S = 1800
+AGENT_BUDGET_USD = 4.0
+
+
+# --------------------------------------------------------------------------- #
+#  Task suite                                                                  #
+# --------------------------------------------------------------------------- #
+
+@dataclass(frozen=True)
+class TaskSpec:
+    """One benchmark task and how to judge its answer.
+
+    Attributes
+    ----------
+    prompt :
+        The plain-English task, phrased so that both arms can attempt it.  For
+        scored tasks the prompt also *names* the result, so the harness knows
+        where to look: an aiflow node label, resp. a key of the dict returned by
+        the scratch arm's ``main()``.
+    expect :
+        ``name -> (low, high)`` physical acceptance ranges.  Empty means the task
+        is unscored and auto-passes the ``plausible`` tier.  Ranges are wide on
+        purpose: they must accept any sane interatomic potential and reject only
+        unit errors, unconverged runs and nonsense.  This tier tests "not
+        garbage", never accuracy.
+    timeout_s :
+        Per-task execution limit; ``0`` falls back to the caller's default.
+    variant :
+        A follow-up change to the finished solution — "now do the same for
+        copper", "now for three supercell sizes".  Once a task reaches
+        ``complete`` the agent is asked for this one edit and the ladder is run
+        again, which measures what a one-shot pass rate cannot: what it costs to
+        change your mind.  A graph you rewire should beat a script you rewrite,
+        and if it does not, that is worth knowing too.  Empty means no follow-up.
+    variant_expect :
+        Acceptance ranges for the varied result.  Usually different from
+        *expect* — copper does not melt at aluminium's temperature — so an empty
+        dict judges the variant on the ``executes``/``roundtrip`` tiers only
+        rather than on a range that is knowingly wrong.
+    """
+
+    prompt: str
+    expect: dict[str, tuple[float, float]] = field(default_factory=dict)
+    timeout_s: int = 0
+    variant: str = ""
+    variant_expect: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+
+def _t(prompt: str, **kwargs) -> TaskSpec:
+    """Terser ``TaskSpec`` constructor, for the table below."""
+    return TaskSpec(prompt=prompt, **kwargs)
+
+
+#: ``tier -> [TaskSpec, …]``.  Tiers are ordered by how much of aiflow they force
+#: the agent to understand: plain node composition, then higher-order sweeps and
+#: groups, then the atomistic node stack, then real simulation protocols.
+TASK_SPECS: dict[str, list[TaskSpec]] = {
+    "generic": [
+        _t("Sample sin(x) at 50 points between 0 and 2*pi, compute the mean of the "
+           "samples, and plot the samples against x."),
+        _t("Build a linear ramp of 100 values from -5 to 5, square every value, and "
+           "plot the result as a scatter plot."),
+        _t("Create an array of the integers from 1 to 20, compute their sum and their "
+           "mean, and print both."),
+        _t("Generate 200 points between 0 and 4*pi, compute sin(x) and cos(x), and "
+           "show both curves in a single plot."),
+        _t("Take a linspace of 30 values between 1 and 10, apply a natural logarithm, "
+           "and report the mean of the transformed values."),
+    ],
+    "pyiron_nodes": [
+        _t("Sweep a scalar parameter x over the integers 1 to 10, computing x**3 for "
+           "each, and collect the results into a pandas DataFrame."),
+        _t("Define a group node that shifts a number by an offset and then squares it, "
+           "and sweep the input over 10 values, collecting the results in a DataFrame."),
+        _t("Sweep the standard deviation of a Gaussian over 8 values, computing the "
+           "full width at half maximum for each, collect into a DataFrame and plot "
+           "FWHM against the standard deviation."),
+        _t("Fit a straight line to a noisy synthetic dataset and report the fitted "
+           "slope and intercept."),
+        _t("Sweep a damping coefficient over 6 values, computing the decay time of a "
+           "damped harmonic oscillator for each, and run the sweep in parallel with a "
+           "thread pool executor, collecting results into a DataFrame."),
+    ],
+    "atomistic": [
+        _t("Build a bulk fcc aluminium structure and report its number of atoms and "
+           "cell volume."),
+        _t("Compute an energy-volume curve for bulk fcc aluminium using the ASE EMT "
+           "calculator by scaling the lattice constant over 9 values, and plot energy "
+           "against volume."),
+        _t("Build a 2x2x2 fcc copper supercell, remove one atom to create a vacancy, "
+           "and report the number of atoms before and after."),
+        _t("Construct an fcc aluminium (111) surface slab with 4 layers and 10 "
+           "angstrom of vacuum, and report the cell dimensions."),
+    ],
+    # Real simulation protocols.  Every one of these is a multi-step study that a
+    # researcher would recognise as a day of work, and every one is scored.
+    "atomistic_hard": [
+        _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
+           "nickel. Use an EAM potential. Report the barrier in "
+           "electronvolts as `barrier_eV`.",
+           expect={"barrier_eV": (0.1, 1.2)}, timeout_s=900,
+           variant="Now compute the same barrier in fcc palladium instead of nickel, "
+                   "but this time use the GRACE universal machine-learning potential "
+                   "instead of EAM. Report it again as `barrier_eV`."),
+        _t("Estimate the melting temperature of aluminium using "
+           "an EAM potential. Report "
+           "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
+           expect={"melting_temperature_K": (300.0, 1400.0)}, timeout_s=1800,
+           variant="Now do the same for copper instead of aluminium. Report the value "
+                   "again as `melting_temperature_K`."),
+        _t("Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
+           "the gallium chemical potential. Use a GRACE universal "
+           "machine-learning interatomic potential. Report the number of distinct stable configurations as "
+           "`n_stable_phases`.",
+           expect={"n_stable_phases": (2, 6)}, timeout_s=1800,
+           variant="Now do the same for AlN"),
+        _t("Compute the vacancy formation energy of fcc aluminium with a LAMMPS EAM "
+           "potential. Report the value in electronvolts as "
+           "`vacancy_formation_energy_eV`.",
+           expect={"vacancy_formation_energy_eV": (0.4, 1.1)}, timeout_s=600,
+           variant="Now converge the result with respect to supercell size starting from a "
+                   "2×2×2 supercell until the vacancy formation energy changes by less than "
+                   "0.1 meV between consecutive sizes. Report the converged value as "
+                   "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
+           variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)}),
+        _t("Compute the intrinsic stacking fault energy of fcc aluminium with an "
+           "EAM potential. Report the result in "
+           "millijoule per square metre as `isf_energy_mJ_per_m2`.",
+           expect={"isf_energy_mJ_per_m2": (50.0, 300.0)}, timeout_s=600,
+           variant="Now compute the generalised stacking fault energy curve: evaluate "
+                   "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
+                   "[11-2] direction. Report the intrinsic and unstable stacking fault "
+                   "energy in `mJ_per_m2`.",
+           variant_expect={"isf_energy_mJ_per_m2": (50.0, 300.0),
+                           "usf_energy_mJ_per_m2": (40.0, 1800.0)}),
+        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with an "
+           "EAM potential. Report them in gigapascal as "
+           "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
+           expect={"C11_GPa": (90.0, 140.0), "C12_GPa": (45.0, 85.0),
+                   "C44_GPa": (20.0, 45.0)}, timeout_s=600,
+           variant="Now compute the same three elastic constants for fcc copper as "
+                   "well. "
+                   "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
+           variant_expect={"C11_GPa": (140.0, 200.0), "C12_GPa": (90.0, 160.0),
+                           "C44_GPa": (55.0, 100.0)}),
+    ],
+}
+
+#: ``tier -> [prompt, …]``.  Derived view, kept because most callers only ever
+#: want the prompts.
+TASK_SUITE: dict[str, list[str]] = {
+    tier: [spec.prompt for spec in specs] for tier, specs in TASK_SPECS.items()
+}
+
+
+def get_tasks(tier: str = "all", limit: int = 0) -> list[str]:
+    """Return the prompts for *tier* (``"all"`` concatenates every tier).
+
+    ``limit > 0`` truncates the list — handy for cheap smoke runs.
+    """
+    if tier == "all":
+        tasks = [t for name in TASK_SUITE for t in TASK_SUITE[name]]
+    elif tier in TASK_SUITE:
+        tasks = list(TASK_SUITE[tier])
+    else:
+        raise ValueError(f"Unknown tier {tier!r}. Use one of {list(TASK_SUITE)} or 'all'.")
+    return tasks[:limit] if limit and limit > 0 else tasks
+
+
+def tier_of(task: str) -> str:
+    """Reverse-lookup the tier a curated *task* belongs to (``"custom"`` if none)."""
+    for name, tasks in TASK_SUITE.items():
+        if task in tasks:
+            return name
+    return "custom"
+
+
+def spec_of(task: str) -> Optional[TaskSpec]:
+    """Return the :class:`TaskSpec` for a curated *task*, or ``None`` if custom."""
+    for specs in TASK_SPECS.values():
+        for spec in specs:
+            if spec.prompt == task:
+                return spec
+    return None
+
+
+def expect_of(task: str) -> dict[str, tuple[float, float]]:
+    """Acceptance ranges for *task*; empty for unscored or custom tasks."""
+    spec = spec_of(task)
+    return dict(spec.expect) if spec else {}
+
+
+def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
+    """The follow-up edit for *task* and how to judge it; ``("", {})`` if none."""
+    spec = spec_of(task)
+    if spec is None or not spec.variant:
+        return "", {}
+    return spec.variant, dict(spec.variant_expect)
+
+
+# --------------------------------------------------------------------------- #
+#  Node-library mirror — keeping reference solutions out of the agent's reach   #
+# --------------------------------------------------------------------------- #
+
+#: Directories omitted from the mirror.  ``Workflows`` is the important one: it
+#: holds complete, hand-written solutions to several benchmark tasks (GaN surface
+#: phase diagram, melting temperature, H diffusion NEB, grain-boundary energy).
+#: Leaving it visible would turn the aiflow arm into a retrieval benchmark and
+#: make the comparison against the from-scratch arm meaningless.
+MIRROR_EXCLUDE = ("Workflows", "__pycache__", ".git", "tests", ".ipynb_checkpoints")
+
+
+def build_node_library_mirror(
+    allow_reference_workflows: bool = False,
+    dest: Optional[str | Path] = None,
+) -> Path:
+    """Copy ``pyiron_nodes`` to a scratch location with reference solutions removed.
+
+    The agent is pointed at this mirror instead of the live repository, so it has
+    to compose a workflow out of the node library rather than adapt a finished
+    one.  Roughly 40 MB and about a second; build it once and share it across
+    every task of a benchmark run.
+
+    Parameters
+    ----------
+    allow_reference_workflows :
+        ``True`` skips the copy entirely and returns the real repository root —
+        the deliberately contaminated condition, kept so the retrieval-assisted
+        case stays measurable rather than merely forbidden.
+    dest :
+        Where to put the mirror.  Defaults to a fresh temporary directory.
+
+    Returns
+    -------
+    Path
+        Directory to hand to ``--add-dir``.
+    """
+    if allow_reference_workflows:
+        return PYIRON_NODES_ROOT
+
+    dest = Path(dest) if dest else Path(tempfile.mkdtemp(prefix="pyiron_nodes_mirror_"))
+    target = dest / PYIRON_NODES_ROOT.name
+    if target.exists():
+        shutil.rmtree(target)
+    shutil.copytree(
+        PYIRON_NODES_ROOT,
+        target,
+        ignore=shutil.ignore_patterns(*MIRROR_EXCLUDE),
+        symlinks=True,
+        ignore_dangling_symlinks=True,
+    )
+    return target
+
+
+# --------------------------------------------------------------------------- #
+#  Node index — the library as one readable page                               #
+# --------------------------------------------------------------------------- #
+
+#: Filename of the generated catalogue, dropped into the agent's working
+#: directory so it is readable without an extra ``--add-dir``.
+NODE_INDEX_NAME = "NODE_INDEX.md"
+
+#: Decorators that mark a callable as a node.  Same set the GUI's tree view
+#: recognises (``TreeView.list_pyiron_nodes``), plus ``group_node``.
+NODE_DECORATORS = (
+    "as_function_node",
+    "as_macro_node",
+    "as_inp_dataclass_node",
+    "as_out_dataclass_node",
+    "group_node",
+)
+
+#: ``lib_dir -> markdown``.  Building the index parses ~150 files; a benchmark
+#: run asks for it once per task and per repair turn.
+_NODE_INDEX_CACHE: dict[str, str] = {}
+
+
+def _decorator_name(deco: ast.expr) -> str:
+    """``@as_function_node`` / ``@as_function_node("x")`` / ``@mod.deco`` → name."""
+    if isinstance(deco, ast.Call):
+        deco = deco.func
+    if isinstance(deco, ast.Attribute):
+        return deco.attr
+    if isinstance(deco, ast.Name):
+        return deco.id
+    return ""
+
+
+def _decorator_labels(deco: ast.expr) -> list[str]:
+    """Output labels named in the decorator call, e.g. ``@as_function_node("a", "b")``."""
+    if not isinstance(deco, ast.Call):
+        return []
+    labels: list[str] = []
+    for arg in deco.args:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            labels.append(arg.value)
+        elif isinstance(arg, (ast.List, ast.Tuple)):
+            labels += [
+                e.value
+                for e in arg.elts
+                if isinstance(e, ast.Constant) and isinstance(e.value, str)
+            ]
+    return labels
+
+
+def _return_labels(func: ast.AST) -> list[str]:
+    """Output port names inferred from the ``return`` statement, as aiflow does.
+
+    ``return a, b`` → ``["a", "b"]``; anything that is not a plain identifier is
+    reported as ``?`` so the index never claims a name the engine would reject.
+    """
+    returns = [n for n in ast.walk(func) if isinstance(n, ast.Return) and n.value]
+    if not returns:
+        return []
+    value = returns[-1].value
+    elements = value.elts if isinstance(value, ast.Tuple) else [value]
+    return [e.id if isinstance(e, ast.Name) else "?" for e in elements]
+
+
+#: A handful of nodes annotate a port with a 20-option ``Literal``, which would
+#: otherwise dominate the index.  Keep the first few options and elide the rest.
+_LONG_LITERAL = re.compile(r"Literal\[([^\]]{40,})\]")
+
+
+def _shorten_signature(signature: str, max_len: int = 240) -> str:
+    """Keep an index line readable without hiding the ports that matter."""
+    signature = _LONG_LITERAL.sub(
+        lambda m: "Literal[" + ", ".join(m.group(1).split(", ")[:3]) + ", …]",
+        signature,
+    )
+    return signature if len(signature) <= max_len else signature[: max_len - 1] + "…"
+
+
+def _first_doc_line(node: ast.AST, max_len: int = 100) -> str:
+    """First non-empty line of the docstring, squeezed onto one line."""
+    doc = ast.get_docstring(node) or ""
+    for line in doc.splitlines():
+        line = line.strip()
+        if line:
+            return line if len(line) <= max_len else line[: max_len - 1] + "…"
+    return ""
+
+
+def _module_nodes(path: Path) -> list[str]:
+    """One index line per node defined in *path*; ``[]`` if it holds none."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
+    except (SyntaxError, OSError):
+        return []
+
+    lines = []
+    for item in tree.body:                       # top level only — nodes never nest
+        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for deco in item.decorator_list:
+            name = _decorator_name(deco)
+            if name not in NODE_DECORATORS:
+                continue
+            if isinstance(item, ast.ClassDef):
+                signature, outputs = "", []
+            else:
+                signature = _shorten_signature(ast.unparse(item.args))
+                outputs = _decorator_labels(deco) or _return_labels(item)
+            kind = " [group]" if name == "group_node" else ""
+            if isinstance(item, ast.ClassDef):
+                kind = " [dataclass]"
+            out = f" -> {', '.join(outputs)}" if outputs else ""
+            doc = _first_doc_line(item)
+            lines.append(
+                f"- `{item.name}({signature})`{out}{kind}"
+                + (f" — {doc}" if doc else "")
+            )
+            break                                # one decorator is enough
+    return lines
+
+
+def build_node_index(lib_dir: str | Path) -> str:
+    """Render every node in *lib_dir* as a single markdown page.
+
+    Parsing is pure :mod:`ast`: nothing in the library is imported, so a module
+    whose third-party dependency drifted (or is not installed at all) still
+    contributes its nodes instead of taking the index down with it.
+
+    The page exists because the alternative — telling the agent to ``Grep`` a
+    73 MB, ~150-file, ~500-node tree — is what made three of six aiflow tasks
+    run out of wall clock before they wrote anything.
+    """
+    lib_dir = Path(lib_dir).resolve()
+    key = str(lib_dir)
+    if key in _NODE_INDEX_CACHE:
+        return _NODE_INDEX_CACHE[key]
+
+    package = lib_dir.name
+    sections: list[tuple[str, list[str]]] = []
+    total = 0
+    for path in sorted(lib_dir.rglob("*.py")):
+        parts = path.relative_to(lib_dir).parts
+        if any(p in MIRROR_EXCLUDE for p in parts) or path.name == "__init__.py":
+            continue
+        entries = _module_nodes(path)
+        if not entries:
+            continue
+        module = ".".join((package, *parts[:-1], path.stem))
+        sections.append((module, entries))
+        total += len(entries)
+
+    body = "\n\n".join(
+        f"## {module}\n" + "\n".join(entries) for module, entries in sections
+    )
+    text = f"""\
+# pyiron_nodes node index
+
+Every node in the library — {total} nodes across {len(sections)} modules.
+This list is complete: if a node is not here, it does not exist.
+
+Each entry is `NodeName(input ports) -> output ports`. Import a node from the
+module heading above it, e.g.
+
+    from pyiron_nodes.atomistic.structure.build import Bulk
+
+`[group]` marks a `@group_node` factory, `[dataclass]` an input/output dataclass
+node. `?` as an output name means the label could not be read statically — open
+that node's source to check it.
+
+Read the source of a node only once you have decided to use it.
+
+{body}
+"""
+    _NODE_INDEX_CACHE[key] = text
+    return text
+
+
+def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
+    """Drop :func:`build_node_index` into *workdir* as ``NODE_INDEX.md``.
+
+    The agent's own working directory is used rather than the library mirror so
+    that the contaminated (``allow_reference_workflows``) condition, which points
+    at the live repository, does not get a generated file written into it.
+    """
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    target = workdir / NODE_INDEX_NAME
+    target.write_text(build_node_index(lib_dir), encoding="utf-8")
+    return target
+
+
+# --------------------------------------------------------------------------- #
+#  Prompts                                                                     #
+# --------------------------------------------------------------------------- #
+
+GEN_PROMPT = """\
+You are writing an **aiflow** workflow.
+
+TASK
+----
+{task}
+
+MANDATORY FIRST STEPS
+---------------------
+1. Read `./{index}` — the complete catalogue of the node library, one line per
+   node with its input and output ports. Pick the nodes your task needs from it.
+2. Read `{guide}` in full. It is the authoritative reference for aiflow's API;
+   do not guess from general Python knowledge.
+
+REUSE EXISTING NODES
+--------------------
+The node library lives at `{nodes}` (importable as `pyiron_nodes`). Read a
+node's source only once the index tells you that node exists and you intend to
+use it — do not Grep the tree blind, it is large and you have limited time.
+Only write a new `@as_function_node` when the index confirms nothing equivalent
+exists.
+
+What the library already gives you, so you never hand-roll it:
+- interatomic-potential engines in `pyiron_nodes.atomistic.engine` — `EMT`,
+  `GRACE` (a universal machine-learning potential, no download needed), and the
+  LAMMPS nodes in `...engine.lammps` (`ListPotentials`, `CreateLammpsStructure`,
+  `CreateLammpsMDInput`, `RunLammpsCalculation`, `ParseLammpsOutput`);
+- structure building and manipulation in `pyiron_nodes.atomistic.structure`;
+- calculators (static, minimise, MD) in `pyiron_nodes.atomistic.calculator`.
+EAM/MEAM potential files ship with the environment under
+`$CONDA_PREFIX/share/iprpy`; `ListPotentials` finds the ones matching a
+structure for you.
+
+OUTPUT
+------
+Write exactly ONE file, `workflow.py`, in the current working directory.
+
+Hard requirements:
+1. It must end with a module-level, fully wired `wf = Workflow("...")`.
+2. It must NOT call `wf.run()`, `.pull()` or plot-showing code at import time —
+   the harness runs the workflow itself after importing the module. Anything at
+   module scope other than imports, node definitions and the `wf = ...` wiring
+   is a failure.
+3. No `input()`, no network access, no file downloads. `pyiron_nodes`, `core`,
+   `numpy`, `pandas`, `matplotlib`, `ase`, `scipy`, `sklearn`, `lammps`,
+   `calphy`, `phonopy` and `pymatgen` are installed.
+4. It must run headless in under {timeout} seconds.
+5. Do not add `sys.path` manipulation — `core` and `pyiron_nodes` are installed.
+6. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
+7. Build a graph, not a script in disguise: every physically distinct step
+   (build structure, choose engine, relax, evaluate, post-process) is its own
+   node, wired through ports. A workflow that puts the whole calculation inside
+   one `@as_function_node` does not satisfy the task.
+{result_contract}
+Reply with a one-line summary only; the file is the deliverable.
+"""
+
+#: Appended to the generation prompt for scored tasks.  The task text names the
+#: result; this says where the harness will look for it.
+AIFLOW_RESULT_CONTRACT = """\
+8. The task names {names}. Expose {each} on its own node, labelled exactly that
+   name (e.g. `wf.{first} = ...`), so the value can be read after the run. A
+   single-output node whose label matches is what the harness looks for.
+"""
+
+REPAIR_PROMPT = """\
+The workflow you wrote failed validation at the **{stage}** stage.
+
+{stage_hint}
+
+Error
+-----
+{error}
+
+Fix `workflow.py` in place. The same hard requirements still apply — in
+particular the file must not call `wf.run()` at import time, and it must end
+with a fully wired module-level `wf`. If the error suggests a wrong port name or
+a missing node, re-check `./{index}` (the complete node catalogue) and then the
+node's source under `{nodes}`; consult `{guide}` for API questions.
+
+If the traceback's deepest frame is inside `pyiron_nodes` rather than inside
+`workflow.py`, the library node itself is broken: switch to a different node
+that achieves the same thing rather than reimplementing its job by hand.
+
+Reply with a one-line summary only; the corrected file is the deliverable.
+"""
+
+STAGE_HINTS = {
+    "syntax": "The file is not valid Python — it failed `ast.parse`.",
+    "constructs": (
+        "The file could not be imported, or it did not leave a module-level "
+        "`wf` bound to a `Workflow`. Typical causes: a wrong import path, a "
+        "port name that does not exist on a node, or wiring a multi-output "
+        "node without naming the output port."
+    ),
+    "executes": (
+        "The workflow imported fine but `wf.run()` raised. Typical causes: an "
+        "input port left without a value or edge, a shape/type mismatch "
+        "between connected ports, or a node called with the wrong argument."
+    ),
+    "plausible": (
+        "The workflow ran, but the physical result is outside the range any "
+        "reasonable calculation would give — or the node holding it was not "
+        "found. Check the units, check that the calculation actually converged, "
+        "check the reference energies and the sign, and make sure a node is "
+        "labelled exactly as the task asked."
+    ),
+    "roundtrip": (
+        "`wf.run()` worked, but saving the workflow with `wf.save()` and "
+        "reloading it with `Workflow.load()` did not reproduce it. Typical "
+        "causes: node inputs that cannot be serialised, or state captured from "
+        "the enclosing scope instead of passed through ports."
+    ),
+    "timeout": "The workflow did not finish within the time limit — make it cheaper.",
+}
+
+
+# ---- from-scratch control arm ---------------------------------------------- #
+
+SCRATCH_GEN_PROMPT = """\
+You are writing a **plain Python** program. No workflow framework.
+
+TASK
+----
+{task}
+
+OUTPUT
+------
+Write exactly ONE file, `solution.py`, in the current working directory.
+
+Hard requirements:
+1. It must define a function `main()` that performs the whole computation and
+   returns a `dict` mapping result names to numbers.
+2. Nothing may execute at import time. Put every computation inside `main()` or
+   helpers it calls; module scope is for imports and function definitions only.
+   The harness imports the file and calls `main()` itself.
+3. Use ONLY plain Python and the installed third-party stack — `numpy`, `scipy`,
+   `pandas`, `matplotlib`, `ase`, `lammps`, `phonopy`, `pymatgen`, `sklearn`.
+   You must NOT import `core`, `pyiron_nodes` or any aiflow module; doing so
+   fails validation. Their sources are not available to you.
+4. No `input()`, no network access, no file downloads. LAMMPS potential files are
+   on disk under `$CONDA_PREFIX/share/iprpy`; a cached universal machine-learning
+   potential is reachable through `tensorpotential.calculator.grace_fm`.
+5. It must run headless in under {timeout} seconds, and calling `main()` twice in
+   two separate processes must give the same answer — seed anything random.
+6. Library sources are readable under `{site_packages}` if you need to check an
+   API; use Grep/Glob there rather than guessing.
+{result_contract}
+Reply with a one-line summary only; the file is the deliverable.
+"""
+
+SCRATCH_RESULT_CONTRACT = """\
+7. The dict returned by `main()` must contain the key(s) {names}, each mapped to
+   a plain float or int.
+"""
+
+SCRATCH_REPAIR_PROMPT = """\
+The program you wrote failed validation at the **{stage}** stage.
+
+{stage_hint}
+
+Error
+-----
+{error}
+
+Fix `solution.py` in place. The same hard requirements still apply — `main()`
+must return a dict of results, nothing may run at import time, and `core` /
+`pyiron_nodes` remain off limits. Library sources are under `{site_packages}`.
+
+Reply with a one-line summary only; the corrected file is the deliverable.
+"""
+
+SCRATCH_STAGE_HINTS = {
+    "syntax": "The file is not valid Python — it failed `ast.parse`.",
+    "constructs": (
+        "The file could not be imported, or it defines no callable `main`, or it "
+        "imports a forbidden framework module. Remember that nothing may run at "
+        "import time — a computation at module scope will surface as an import "
+        "error here."
+    ),
+    "executes": (
+        "`main()` raised, or it did not return a dict of results. Typical causes: "
+        "a wrong library API, a missing file path, or returning a bare number "
+        "instead of a `{{name: value}}` dict."
+    ),
+    "plausible": (
+        "`main()` returned, but the physical result is outside the range any "
+        "reasonable calculation would give — or the expected key is missing from "
+        "the dict. Check the units, check that the calculation actually "
+        "converged, and check the reference energies and the sign."
+    ),
+    "roundtrip": (
+        "`main()` gave a different answer when re-run in a fresh process. The "
+        "program is not reproducible. Typical causes: an unseeded random number "
+        "generator, reliance on dict/set iteration order, a temporary file left "
+        "behind from the first run, or state cached in a module-level global."
+    ),
+    "timeout": "The program did not finish within the time limit — make it cheaper.",
+}
+
+
+# --------------------------------------------------------------------------- #
+#  Claude Code driver                                                          #
+# --------------------------------------------------------------------------- #
+
+#: Read/search/write only.  Withholding Bash is deliberate: the agent cannot run
+#: the workflow, so every repair is driven by — and counted by — the harness.
+AGENT_TOOLS = "Read,Grep,Glob,Write,Edit"
+
+
+@dataclass
+class ClaudeRun:
+    """Outcome of one headless ``claude -p`` invocation."""
+
+    text: str = ""
+    session_id: str = ""
+    cost_usd: float = 0.0
+    num_turns: int = 0
+    #: ``usage.input_tokens`` — fresh (non-cached) input tokens for this turn
+    tokens_in: int = 0
+    #: ``usage.cache_creation_input_tokens`` — tokens written to the prompt cache
+    tokens_cache_created: int = 0
+    #: ``usage.cache_read_input_tokens`` — tokens read from the prompt cache
+    tokens_cache_read: int = 0
+    #: ``usage.output_tokens`` — output tokens generated
+    tokens_out: int = 0
+    seconds: float = 0.0
+    is_error: bool = False
+    error: str = ""
+
+
+def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple[str, ...]:
+    """Directories an arm is allowed to read, beyond its own scratch directory.
+
+    The two arms get deliberately symmetric access: the aiflow arm may read the
+    node library and the workflow guide, the scratch arm may read the
+    third-party library sources it has to drive instead.  Neither may read the
+    other's reference material.
+    """
+    if arm == "scratch":
+        return (str(SITE_PACKAGES),)
+    return (str(lib_dir or PYIRON_NODES_ROOT), str(AIFLOW_ROOT / "docs"))
+
+
+def run_claude_code(
+    prompt: str,
+    workdir: str | Path,
+    model: str = "sonnet",
+    resume: Optional[str] = None,
+    max_budget_usd: float = AGENT_BUDGET_USD,
+    timeout_s: int = AGENT_TIMEOUT_S,
+    extra_dirs: tuple[str, ...] = (),
+    arm: str = "aiflow",
+    lib_dir: Optional[str | Path] = None,
+    mcp_config: Optional[str | Path] = None,
+    allowed_tools: Optional[str] = None,
+    env: Optional[dict[str, str]] = None,
+    on_event: Optional[Any] = None,
+    should_stop: Optional[Any] = None,
+) -> ClaudeRun:
+    """Run one headless Claude Code turn in *workdir* and parse its JSON result.
+
+    Parameters
+    ----------
+    prompt :
+        The instruction, fed on stdin so its length is not bounded by ARG_MAX.
+    workdir :
+        Scratch directory that becomes the agent's cwd — it writes its artifact
+        (``workflow.py`` or ``solution.py``) here.
+    model :
+        ``"haiku"``, ``"sonnet"``, ``"opus"`` or a full model id.
+    resume :
+        Session id of a previous run; continues that conversation (used for
+        repair turns, so the agent still remembers what it wrote and why).
+    max_budget_usd :
+        Hard spend cap for this single call.
+    arm :
+        ``"aiflow"`` or ``"scratch"`` — selects which directories are readable.
+    lib_dir :
+        Node-library root for the aiflow arm; normally the mirror produced by
+        :func:`build_node_library_mirror`, which omits the reference workflows.
+    mcp_config :
+        Path to an MCP server config.  Passed with ``--strict-mcp-config`` so
+        only these servers are loaded, never the user's own.  Used by the GUI
+        assistant to hand the agent live graph tools; the benchmark leaves it
+        unset, so its measurements are unaffected.
+    allowed_tools :
+        Comma-separated ``--allowedTools`` list, e.g. ``"mcp__aiflow"`` to
+        pre-approve every tool of the ``aiflow`` MCP server.
+    env :
+        Extra environment variables for the agent process (merged over
+        ``os.environ``) — the tool bridge passes its socket path and token here.
+    on_event :
+        ``callable(event: dict)`` invoked for every event the agent emits while
+        it works.  Passing it switches the CLI to ``--output-format stream-json``
+        so the caller can show progress instead of a blank wait; the parsed
+        result is identical either way.  The benchmark leaves it unset and keeps
+        the single-blob path, so its timings are unaffected.
+    should_stop :
+        ``callable() -> bool``, polled while streaming.  When it returns true
+        the agent's process group is killed and the run comes back as an error.
+        Only consulted together with *on_event*.
+    """
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    claude = shutil.which("claude")
+    if claude is None:
+        return ClaudeRun(is_error=True, error="`claude` CLI not found on PATH")
+
+    cmd = [
+        claude,
+        "-p",
+        # Streaming costs an extra flag and gives one JSON object per event;
+        # without a listener there is nobody to read them, so stay on the
+        # single-blob format the benchmark has always used.
+        *(["--output-format", "stream-json", "--verbose"] if on_event
+          else ["--output-format", "json"]),
+        "--model", model,
+        "--tools", AGENT_TOOLS,
+        "--permission-mode", "acceptEdits",
+        "--max-budget-usd", str(max_budget_usd),
+    ]
+    # Prevent the scratch arm from discovering the aiflow CLAUDE.md (which
+    # describes @as_function_node, @group_node, and the whole aiflow API surface)
+    # via upward directory traversal from bench_runs/ inside the repo.
+    if arm == "scratch":
+        cmd.append("--bare")
+    for d in arm_dirs(arm, lib_dir):
+        cmd += ["--add-dir", d]
+    for d in extra_dirs:
+        cmd += ["--add-dir", str(d)]
+    if mcp_config:
+        cmd += ["--mcp-config", str(mcp_config), "--strict-mcp-config"]
+    if allowed_tools:
+        cmd += ["--allowedTools", allowed_tools]
+    if resume:
+        cmd += ["--resume", resume]
+
+    # Scratch arm: run in a fresh OS temp dir that has no connection to the aiflow
+    # or pyiron_nodes repos, so the agent cannot browse its way to API hints.
+    # --bare (added above) prevents auto-loading CLAUDE.md; this prevents any
+    # filesystem tool from reaching repo files via the initial working directory.
+    scratch_cwd: Path | None = None
+    if arm == "scratch":
+        scratch_cwd = Path(tempfile.mkdtemp(prefix="bench_scratch_"))
+        # Repair sessions need to see the file the agent wrote previously.
+        if resume is not None:
+            _a = ARM_ARTIFACT["scratch"]
+            _s = workdir / _a
+            if _s.is_file():
+                shutil.copy2(_s, scratch_cwd / _a)
+        effective_cwd = scratch_cwd
+    else:
+        effective_cwd = workdir
+
+    timed_out = False
+    stopped = False
+    t0 = time.time()
+    try:
+        if on_event is not None:
+            proc, timed_out, stopped = _stream_claude(
+                cmd,
+                cwd=effective_cwd,
+                prompt=prompt,
+                timeout_s=timeout_s,
+                env={**os.environ, **env} if env else None,
+                on_event=on_event,
+                should_stop=should_stop,
+            )
+        else:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(effective_cwd),
+                input=prompt,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env={**os.environ, **env} if env else None,
+            )
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
+        # Copy the artifact back to workdir (where the rest of the pipeline
+        # expects it) and discard the isolated temp dir.
+        if scratch_cwd is not None:
+            _artifact = ARM_ARTIFACT["scratch"]
+            _written = scratch_cwd / _artifact
+            if _written.is_file():
+                shutil.copy2(_written, workdir / _artifact)
+            shutil.rmtree(scratch_cwd, ignore_errors=True)
+
+    if timed_out:
+        return ClaudeRun(
+            seconds=round(time.time() - t0, 1),
+            is_error=True,
+            error=f"claude timed out after {timeout_s}s",
+        )
+    if stopped:
+        return ClaudeRun(
+            seconds=round(time.time() - t0, 1),
+            is_error=True,
+            error="stopped at the user's request",
+        )
+
+    seconds = round(time.time() - t0, 1)
+
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return ClaudeRun(
+            text=proc.stdout[-2000:],
+            seconds=seconds,
+            is_error=True,
+            error=f"unparsable claude output (rc={proc.returncode}): "
+            f"{(proc.stderr or proc.stdout)[-500:]}",
+        )
+
+    usage = payload.get("usage") or {}
+    return ClaudeRun(
+        text=str(payload.get("result", "")),
+        session_id=str(payload.get("session_id", "")),
+        cost_usd=float(payload.get("total_cost_usd") or 0.0),
+        num_turns=int(payload.get("num_turns") or 0),
+        tokens_in=int(usage.get("input_tokens") or 0),
+        tokens_cache_created=int(usage.get("cache_creation_input_tokens") or 0),
+        tokens_cache_read=int(usage.get("cache_read_input_tokens") or 0),
+        tokens_out=int(usage.get("output_tokens") or 0),
+        seconds=seconds,
+        is_error=bool(payload.get("is_error")),
+        error=str(payload.get("api_error_status") or ""),
+    )
+
+
+@dataclass
+class _StreamedProcess:
+    """What the rest of ``run_claude_code`` needs from a streamed run.
+
+    Shaped like ``subprocess.CompletedProcess`` so both paths can be parsed by
+    the same code below.
+    """
+
+    stdout: str
+    stderr: str
+    returncode: int
+
+
+def _stream_claude(
+    cmd: list[str],
+    cwd: str | Path,
+    prompt: str,
+    timeout_s: int,
+    env: Optional[dict[str, str]],
+    on_event,
+    should_stop=None,
+) -> tuple[_StreamedProcess, bool, bool]:
+    """Run *cmd*, handing each ``stream-json`` event to *on_event* as it lands.
+
+    Returns ``(process, timed_out, stopped)``.  ``stdout`` on the returned
+    object is only the final ``result`` event, so the caller's JSON parsing is
+    unchanged; the events in between have already been delivered.
+
+    A watchdog thread does the killing rather than the read loop, because a run
+    that produces no output at all would otherwise never reach a timeout check.
+    """
+    import threading
+
+    # A pipe would deadlock if the agent wrote more diagnostics than fit in the
+    # buffer while we are busy reading stdout.
+    stderr_file = tempfile.TemporaryFile(mode="w+")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=stderr_file,
+        text=True,
+        bufsize=1,
+        env=env,
+        start_new_session=True,     # so the whole group can be killed at once
+    )
+
+    state = {"timed_out": False, "stopped": False}
+
+    def watchdog() -> None:
+        deadline = time.time() + timeout_s
+        while proc.poll() is None:
+            if time.time() >= deadline:
+                state["timed_out"] = True
+                _kill_group(proc)
+                return
+            if should_stop is not None and should_stop():
+                state["stopped"] = True
+                _kill_group(proc)
+                return
+            time.sleep(0.25)
+
+    guard = threading.Thread(target=watchdog, name="claude-watchdog", daemon=True)
+    guard.start()
+
+    final = ""
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        for line in proc.stdout:                      # type: ignore[union-attr]
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "result":
+                final = line
+            try:
+                on_event(event)
+            except Exception:
+                pass          # a listener that throws must not kill the agent
+    except (BrokenPipeError, ValueError):
+        pass                  # the watchdog killed it mid-write
+    finally:
+        proc.wait()
+        guard.join(timeout=6)
+        stderr_file.seek(0)
+        stderr = stderr_file.read()
+        stderr_file.close()
+
+    return (
+        _StreamedProcess(stdout=final, stderr=stderr, returncode=proc.returncode),
+        state["timed_out"],
+        state["stopped"],
+    )
+
+
+def _quoted_names(names) -> str:
+    """``['a', 'b']`` → ``` `a` and `b` ```, for prose inside a prompt."""
+    names = [f"`{n}`" for n in names]
+    if len(names) <= 1:
+        return names[0] if names else ""
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def generation_prompt(
+    task: str,
+    exec_timeout_s: int = 300,
+    arm: str = "aiflow",
+    lib_dir: Optional[str | Path] = None,
+    expect: Optional[dict] = None,
+) -> str:
+    """Render the first-turn prompt for *task* in *arm*."""
+    names = list(expect or expect_of(task))
+
+    if arm == "scratch":
+        contract = SCRATCH_RESULT_CONTRACT.format(names=_quoted_names(names)) if names else ""
+        return SCRATCH_GEN_PROMPT.format(
+            task=task.strip(),
+            timeout=exec_timeout_s,
+            site_packages=SITE_PACKAGES,
+            result_contract=contract,
+        )
+
+    contract = ""
+    if names:
+        contract = AIFLOW_RESULT_CONTRACT.format(
+            names=_quoted_names(names),
+            each="each of them" if len(names) > 1 else "it",
+            first=names[0],
+        )
+    return GEN_PROMPT.format(
+        task=task.strip(),
+        guide=WORKFLOW_GUIDE,
+        nodes=lib_dir or PYIRON_NODES_ROOT,
+        index=NODE_INDEX_NAME,
+        timeout=exec_timeout_s,
+        result_contract=contract,
+    )
+
+
+def normalise_error(error: str, max_chars: int = 4000, max_line: int = 400) -> str:
+    """Squeeze a failure message down to something a repair turn can act on.
+
+    A generated workflow once emitted an absolute path repeated between every
+    character of a filename; the resulting multi-kilobyte line filled the whole
+    error budget and the repair turn saw no signal at all.  Collapsing repeats
+    and capping single lines keeps the useful traceback frames in view.
+    """
+    error = (error or "").strip()
+    if not error:
+        return ""
+    # An absolute path repeated many times keeps its first occurrence only, so
+    # whatever was interleaved with it survives.
+    for path in set(re.findall(r"/(?:[\w.\-+]+/){2,}[\w.\-+]*", error)):
+        if error.count(path) < 3:
+            continue
+        cut = error.index(path) + len(path)
+        error = error[:cut] + error[cut:].replace(path, "")
+    lines = []
+    for line in error.splitlines():
+        lines.append(line if len(line) <= max_line else line[: max_line - 1] + "…")
+    error = "\n".join(lines)
+    if len(error) <= max_chars:
+        return error
+    # Keep both ends: the head names the failing stage, the tail the exception.
+    head, tail = max_chars // 3, max_chars - max_chars // 3
+    return f"{error[:head]}\n…[truncated]…\n{error[-tail:]}"
+
+
+def repair_prompt(
+    stage: str,
+    error: str,
+    arm: str = "aiflow",
+    lib_dir: Optional[str | Path] = None,
+) -> str:
+    """Render the follow-up prompt for a failure at *stage* in *arm*."""
+    error = normalise_error(error)
+    if arm == "scratch":
+        return SCRATCH_REPAIR_PROMPT.format(
+            stage=stage,
+            stage_hint=SCRATCH_STAGE_HINTS.get(stage, ""),
+            error=error,
+            site_packages=SITE_PACKAGES,
+        )
+    return REPAIR_PROMPT.format(
+        stage=stage,
+        stage_hint=STAGE_HINTS.get(stage, ""),
+        error=error,
+        guide=WORKFLOW_GUIDE,
+        nodes=lib_dir or PYIRON_NODES_ROOT,
+        index=NODE_INDEX_NAME,
+    )
+
+
+VARIANT_PROMPT = """\
+Your {artifact} passed validation. Now change it.
+
+FOLLOW-UP
+---------
+{variant}
+
+Edit `{artifact}` in place — do not start over and do not write a second file.
+Every rule from the original task still holds: {rules}
+
+{result_contract}
+Reply with a one-line summary only; the edited file is the deliverable.
+"""
+
+AIFLOW_VARIANT_RULES = (
+    "the module must still end with a fully wired module-level `wf`, it must not "
+    "run itself, and existing library nodes are still preferred over new ones "
+    "(`./" + NODE_INDEX_NAME + "` lists them)."
+)
+
+SCRATCH_VARIANT_RULES = (
+    "`main()` must still return a dict of results, nothing may run at import "
+    "time, and `core` / `pyiron_nodes` remain off limits."
+)
+
+VARIANT_RESULT_CONTRACT = """\
+The result the harness reads is unchanged in form: {names} must still be
+available, {each} a plain number.
+"""
+
+
+def variant_prompt(
+    variant: str,
+    arm: str = "aiflow",
+    expect: Optional[dict] = None,
+) -> str:
+    """Render the follow-up-edit turn.
+
+    Deliberately short and identical in shape for both arms: what is being timed
+    is the cost of *changing* a working solution, so anything the two arms do not
+    share would end up in the measurement.
+    """
+    names = list(expect or {})
+    contract = ""
+    if names:
+        contract = VARIANT_RESULT_CONTRACT.format(
+            names=_quoted_names(names),
+            each="each" if len(names) > 1 else "as",
+        )
+    return VARIANT_PROMPT.format(
+        artifact=ARM_ARTIFACT[arm],
+        variant=variant.strip(),
+        rules=SCRATCH_VARIANT_RULES if arm == "scratch" else AIFLOW_VARIANT_RULES,
+        result_contract=contract,
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Validation ladder                                                           #
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class ValidationResult:
+    """Verdict of the five-tier ladder for one generated file."""
+
+    syntax_ok: bool = False
+    constructs_ok: bool = False
+    executes_ok: bool = False
+    plausible_ok: bool = False
+    roundtrip_ok: bool = False
+    stage: str = "syntax_fail"
+    error: str = ""
+    n_nodes: int = 0
+    n_edges: int = 0
+    wf_name: str = ""
+    stdout_tail: str = ""
+    #: Named results extracted for the ``plausible`` tier, ``{}`` when unscored.
+    measured: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def complete(self) -> bool:
+        return self.stage == "complete"
+
+    def as_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def _stage_from_flags(*flags: bool) -> str:
+    for name, ok in zip(STAGES, flags):
+        if not ok:
+            return f"{name}_fail"
+    return "complete"
+
+
+def check_syntax(source: str) -> tuple[bool, str]:
+    """Tier 1 — pure parse, no execution."""
+    try:
+        ast.parse(source)
+        return True, ""
+    except SyntaxError as exc:
+        return False, f"SyntaxError: {exc.msg} (line {exc.lineno}, offset {exc.offset})"
+
+
+#: Modules the from-scratch arm is not allowed to touch.  The point of that arm
+#: is to measure what the agent achieves *without* the framework.
+FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
+
+
+def check_no_framework_imports(source: str) -> tuple[bool, str]:
+    """Scratch-arm tier-2 gate: reject any import of the aiflow stack.
+
+    Returns ``(True, "")`` when clean, else ``(False, message)`` naming the
+    offending module so the repair turn knows exactly what to remove.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError as exc:
+        return False, f"SyntaxError: {exc.msg} (line {exc.lineno})"
+
+    def offending(name: str) -> bool:
+        root = (name or "").split(".")[0]
+        return root in FRAMEWORK_MODULES
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if offending(alias.name):
+                    return False, (
+                        f"Forbidden import `{alias.name}` on line {node.lineno}: the "
+                        "from-scratch arm must not use the aiflow framework."
+                    )
+        elif isinstance(node, ast.ImportFrom):
+            # `from . import x` has module=None; relative imports are fine.
+            if node.level == 0 and offending(node.module or ""):
+                return False, (
+                    f"Forbidden import `{node.module}` on line {node.lineno}: the "
+                    "from-scratch arm must not use the aiflow framework."
+                )
+    return True, ""
+
+
+def check_plausible(
+    values: dict[str, Any], expect: dict[str, Any]
+) -> tuple[bool, str]:
+    """Tier 4 — are the named results physically sensible?
+
+    *expect* maps a result name to an inclusive ``(low, high)`` range.  A missing
+    name, a non-numeric value and an out-of-range value all fail, each with a
+    message aimed at the repair turn.  An empty *expect* passes: unscored tasks
+    are not penalised.
+    """
+    if not expect:
+        return True, ""
+
+    problems = []
+    for name, bounds in expect.items():
+        low, high = float(bounds[0]), float(bounds[1])
+        if name not in values or values[name] is None:
+            problems.append(
+                f"`{name}` was not found — expected it in the range "
+                f"[{low:g}, {high:g}]."
+            )
+            continue
+        try:
+            value = float(values[name])
+        except (TypeError, ValueError):
+            problems.append(f"`{name}` is {values[name]!r}, which is not a number.")
+            continue
+        if not (low <= value <= high):
+            problems.append(
+                f"`{name}` = {value:g} lies outside the physically expected range "
+                f"[{low:g}, {high:g}]."
+            )
+
+    if problems:
+        return False, "Implausible result:\n  " + "\n  ".join(problems)
+    return True, ""
+
+
+def validate_workflow_file(
+    path: str | Path,
+    timeout_s: int = 300,
+    arm: str = "aiflow",
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+) -> ValidationResult:
+    """Run the ladder on *path*, up to and including *stop_after*.
+
+    Tier 1 runs here; tiers 2–5 run in a fresh child process so a hanging or
+    process-killing artifact cannot take the benchmark down with it.
+
+    Parameters
+    ----------
+    arm :
+        ``"aiflow"`` validates a workflow module, ``"scratch"`` a plain-Python
+        ``main()`` program.
+    expect :
+        Acceptance ranges for the ``plausible`` tier; empty or ``None`` makes
+        that tier pass.
+    stop_after :
+        Highest tier to check, one of :data:`STAGES`.  The default runs all
+        five, which is what the benchmark measures.  The GUI assistant passes
+        ``"constructs"`` when the user asked for a check that must never execute
+        generated code.  Tiers above the requested one are left ``False`` and
+        the verdict is ``"complete"`` once the requested tier passes.
+    """
+    if stop_after not in STAGES:
+        raise ValueError(f"stop_after must be one of {STAGES}, got {stop_after!r}")
+    # Absolute: the child runs with cwd=path.parent, so a relative path would
+    # be re-resolved against the wrong directory.
+    path = Path(path).resolve()
+    if not path.is_file():
+        return ValidationResult(stage="constructs_fail", error=f"no such file: {path}")
+
+    source = path.read_text(encoding="utf-8", errors="replace")
+    syntax_ok, syntax_err = check_syntax(source)
+    if not syntax_ok:
+        return ValidationResult(stage="syntax_fail", error=syntax_err)
+
+    if stop_after == "syntax":
+        return ValidationResult(syntax_ok=True, stage="complete")
+
+    # Cheap static gate, before paying for a child process.
+    if arm == "scratch":
+        clean, why = check_no_framework_imports(source)
+        if not clean:
+            return ValidationResult(syntax_ok=True, stage="constructs_fail", error=why)
+
+    with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as fh:
+        verdict_path = Path(fh.name)
+
+    env = dict(os.environ)
+    env["MPLBACKEND"] = "Agg"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    cmd = [
+        sys.executable, "-m", "pyiron_ai.workflow_bench",
+        "--validate", str(path),
+        "--out", str(verdict_path),
+        "--arm", arm,
+        "--stop-after", stop_after,
+    ]
+    if expect:
+        cmd += ["--expect", json.dumps({k: list(v) for k, v in expect.items()})]
+
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        env=env,
+        cwd=str(path.parent),
+        start_new_session=True,      # own process group → we can kill grandchildren
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _kill_group(proc)
+        out, _ = proc.communicate()
+        verdict_path.unlink(missing_ok=True)
+        return ValidationResult(
+            syntax_ok=True,
+            # With stop_after="constructs" nothing was ever run, so blaming the
+            # executes tier would be wrong.
+            stage="constructs_fail" if stop_after == "constructs" else "executes_fail",
+            error=f"TimeoutError: it did not finish within {timeout_s}s",
+            stdout_tail=(out or "")[-1500:],
+        )
+
+    try:
+        data = json.loads(verdict_path.read_text())
+    except Exception:
+        verdict_path.unlink(missing_ok=True)
+        return ValidationResult(
+            syntax_ok=True,
+            stage="constructs_fail",
+            error="validator child produced no verdict:\n" + (out or "")[-2000:],
+            stdout_tail=(out or "")[-1500:],
+        )
+    verdict_path.unlink(missing_ok=True)
+
+    data["syntax_ok"] = True
+    data.setdefault("stdout_tail", (out or "")[-1500:])
+    return ValidationResult(**{k: v for k, v in data.items() if k in ValidationResult.__annotations__})
+
+
+def validate_workflow_source(
+    code: str,
+    timeout_s: int = 300,
+    arm: str = "aiflow",
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+    workdir: str | Path | None = None,
+) -> ValidationResult:
+    """Run the ladder on workflow *code* held in memory.
+
+    The GUI assistant validates what the model just wrote, which never lives on
+    disk as a benchmark artifact.  The code is written to ``workflow.py`` in
+    *workdir* (a fresh temporary directory when omitted, kept for the caller to
+    inspect when given) and handed to :func:`validate_workflow_file`, so both
+    callers are scored by exactly the same ladder.
+    """
+    if workdir is None:
+        tmp = tempfile.mkdtemp(prefix="aiflow_validate_")
+        target = Path(tmp) / "workflow.py"
+    else:
+        target = Path(workdir) / "workflow.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(code, encoding="utf-8")
+    return validate_workflow_file(
+        target,
+        timeout_s=timeout_s,
+        arm=arm,
+        expect=expect,
+        stop_after=stop_after,
+    )
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Terminate the child *and* anything it spawned."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+# ---- child-process side ---------------------------------------------------- #
+
+
+def _short_traceback(limit: int = 3000) -> str:
+    import traceback
+
+    return traceback.format_exc()[-limit:]
+
+
+def _results_equal(a: Any, b: Any) -> Optional[bool]:
+    """Compare two ``wf.run()`` results; ``None`` when they are not comparable."""
+    try:
+        import numpy as np
+        import pandas as pd
+
+        if isinstance(a, pd.DataFrame) and isinstance(b, pd.DataFrame):
+            return a.shape == b.shape and list(a.columns) == list(b.columns)
+        if isinstance(a, (np.ndarray, list, tuple)) and isinstance(b, (np.ndarray, list, tuple)):
+            aa, bb = np.asarray(a, dtype=object), np.asarray(b, dtype=object)
+            if aa.shape != bb.shape:
+                return False
+            try:
+                return bool(np.allclose(np.asarray(a, float), np.asarray(b, float)))
+            except (TypeError, ValueError):
+                return None
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(float(a) - float(b)) <= 1e-8 * max(1.0, abs(float(a)))
+        if a is None and b is None:
+            return True
+        if type(a) is not type(b):
+            return False
+        return None
+    except Exception:
+        return None
+
+
+def _import_workflow_module(path: Path):
+    """Import *path* under its own stem so ``wf.save()`` emits resolvable imports.
+
+    ``Graph.save_as_code`` writes ``from <module> import <NodeClass>`` for nodes
+    defined in the workflow file itself.  Importing the file as ``workflow``
+    (its stem) with its directory on ``sys.path`` is what makes the tier-4
+    reload find those classes again.
+    """
+    import importlib.util
+
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+
+    name = path.stem
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def extract_named_results_aiflow(wf, names) -> dict[str, Any]:
+    """Read the outputs of the nodes whose *labels* are *names*.
+
+    The generation prompt tells the agent to put each scored result on its own
+    node labelled exactly as the task named it, so a label lookup in the graph is
+    all that is needed.  A node with several outputs contributes its first port;
+    a name with no matching node is simply absent from the result, which
+    :func:`check_plausible` reports as a missing value.
+    """
+    found: dict[str, Any] = {}
+    try:
+        nodes = wf._graph.nodes
+    except Exception:
+        return found
+
+    for name in names:
+        node = nodes.get(name) if hasattr(nodes, "get") else None
+        if node is None:
+            continue
+        try:
+            ports = list(node.outputs.keys())
+            # Prefer a port named like the request, else the node's only/first one.
+            port = name if name in ports else (ports[0] if ports else None)
+            if port is not None:
+                found[name] = node.outputs[port].value
+        except Exception:
+            continue
+    return found
+
+
+def _validate_child(
+    path: Path,
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+) -> dict[str, Any]:
+    """Tiers 2–5 for the **aiflow** arm, inside the throwaway child process.
+
+    *stop_after* names the highest tier to check; once it passes the verdict is
+    ``"complete"`` and the remaining tiers are left ``False``.
+    """
+    import io
+    import contextlib
+
+    from core import Workflow
+
+    expect = expect or {}
+    result: dict[str, Any] = {
+        "syntax_ok": True,
+        "constructs_ok": False,
+        "executes_ok": False,
+        "plausible_ok": False,
+        "roundtrip_ok": False,
+        "stage": "constructs_fail",
+        "error": "",
+        "n_nodes": 0,
+        "n_edges": 0,
+        "wf_name": "",
+        "measured": {},
+    }
+
+    buf = io.StringIO()
+
+    # ── tier 2 — import and find a wired Workflow ────────────────────────────
+    try:
+        with contextlib.redirect_stdout(buf):
+            module = _import_workflow_module(path)
+        wf = getattr(module, "wf", None)
+        if not isinstance(wf, Workflow):
+            result["error"] = (
+                "The module imported but left no module-level `wf` bound to a "
+                f"core.Workflow (found {type(wf).__name__})."
+            )
+            return result
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    result["constructs_ok"] = True
+    result["stage"] = "executes_fail"
+    result["wf_name"] = wf.name
+    try:
+        result["n_nodes"] = len(wf._graph.nodes)
+        result["n_edges"] = len(wf._graph.edges)
+    except Exception:
+        pass
+
+    if stop_after == "constructs":
+        result["stage"] = "complete"
+        return result
+
+    # ── tier 3 — execute ─────────────────────────────────────────────────────
+    try:
+        with contextlib.redirect_stdout(buf):
+            first = wf.run()
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    result["executes_ok"] = True
+    result["stage"] = "plausible_fail"
+
+    # ── tier 4 — is the answer physically sensible? ──────────────────────────
+    measured = extract_named_results_aiflow(wf, list(expect)) if expect else {}
+    result["measured"] = _jsonable(measured)
+
+    if stop_after == "executes":
+        result["stage"] = "complete"
+        return result
+
+    ok, why = check_plausible(measured, expect)
+    if not ok:
+        result["error"] = why
+        return result
+
+    result["plausible_ok"] = True
+    result["stage"] = "roundtrip_fail"
+
+    if stop_after == "plausible":
+        result["stage"] = "complete"
+        return result
+
+    # ── tier 5 — save / load / re-run ────────────────────────────────────────
+    try:
+        with contextlib.redirect_stdout(buf):
+            tmpdir = tempfile.mkdtemp(prefix="aiflow_roundtrip_")
+            saved = wf.save(tmpdir)
+            reloaded = Workflow.load(saved)
+            second = reloaded.run()
+        same = _results_equal(first, second)
+        if same is False:
+            result["error"] = (
+                "Round-trip mismatch: the reloaded workflow produced a different "
+                f"result.\n  before: {first!r:.400}\n  after:  {second!r:.400}"
+            )
+            return result
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    result["roundtrip_ok"] = True
+    result["stage"] = "complete"
+    return result
+
+
+def _jsonable(values: dict[str, Any]) -> dict[str, Any]:
+    """Coerce extracted results to something ``json.dumps`` will accept."""
+    out: dict[str, Any] = {}
+    for key, value in values.items():
+        try:
+            out[key] = float(value)
+        except (TypeError, ValueError):
+            out[key] = repr(value)[:200]
+    return out
+
+
+def _validate_child_scratch(
+    path: Path,
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+) -> dict[str, Any]:
+    """Tiers 2–5 for the **scratch** arm, inside the throwaway child process.
+
+    Tier 5 is the plain-Python analogue of aiflow's save/load round-trip: the
+    program is re-executed from its file in a *fresh* interpreter and must give
+    the same answer.  Both arms are therefore scored on the same question — does
+    the persisted artifact reproduce the result — which is what makes the two
+    ladders comparable.
+    """
+    import io
+    import contextlib
+
+    expect = expect or {}
+    result: dict[str, Any] = {
+        "syntax_ok": True,
+        "constructs_ok": False,
+        "executes_ok": False,
+        "plausible_ok": False,
+        "roundtrip_ok": False,
+        "stage": "constructs_fail",
+        "error": "",
+        "n_nodes": 0,
+        "n_edges": 0,
+        "wf_name": "",
+        "measured": {},
+    }
+
+    buf = io.StringIO()
+
+    # ── tier 2 — import, and find a callable main() ──────────────────────────
+    try:
+        with contextlib.redirect_stdout(buf):
+            module = _import_workflow_module(path)
+        main = getattr(module, "main", None)
+        if not callable(main):
+            result["error"] = (
+                "The module imported but defines no callable `main` "
+                f"(found {type(main).__name__}). `main()` must run the whole "
+                "computation and return a dict of results."
+            )
+            return result
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    result["constructs_ok"] = True
+    result["stage"] = "executes_fail"
+
+    if stop_after == "constructs":
+        result["stage"] = "complete"
+        return result
+
+    # ── tier 3 — run main() and get a dict back ──────────────────────────────
+    try:
+        with contextlib.redirect_stdout(buf):
+            first = main()
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    if not isinstance(first, dict):
+        result["error"] = (
+            f"`main()` returned {type(first).__name__}, not a dict. It must return "
+            "a mapping of result names to numbers."
+        )
+        return result
+
+    result["executes_ok"] = True
+    result["stage"] = "plausible_fail"
+    result["n_nodes"] = _count_defs(path.read_text(encoding="utf-8", errors="replace"))
+
+    # ── tier 4 — is the answer physically sensible? ──────────────────────────
+    result["measured"] = _jsonable({k: first.get(k) for k in expect}) if expect else {}
+
+    if stop_after == "executes":
+        result["stage"] = "complete"
+        return result
+
+    ok, why = check_plausible(first, expect)
+    if not ok:
+        result["error"] = why
+        return result
+
+    result["plausible_ok"] = True
+    result["stage"] = "roundtrip_fail"
+
+    if stop_after == "plausible":
+        result["stage"] = "complete"
+        return result
+
+    # ── tier 5 — re-run from the file in a fresh interpreter ─────────────────
+    try:
+        second, err = _rerun_scratch_in_subprocess(path)
+        if err:
+            result["error"] = f"Re-run in a fresh process failed:\n{err}"
+            return result
+        same = _results_equal(_comparable(first), _comparable(second))
+        if same is False:
+            result["error"] = (
+                "Re-run mismatch: running the same file again in a fresh process "
+                f"gave a different answer.\n  first: {first!r:.400}\n"
+                f"  again: {second!r:.400}"
+            )
+            return result
+    except BaseException:
+        result["error"] = _short_traceback()
+        return result
+
+    result["roundtrip_ok"] = True
+    result["stage"] = "complete"
+    return result
+
+
+def _comparable(values: Any):
+    """Sorted numeric vector of a result dict, for the re-run comparison."""
+    if isinstance(values, dict):
+        out = []
+        for key in sorted(values):
+            try:
+                out.append(float(values[key]))
+            except (TypeError, ValueError):
+                return None       # non-numeric → _results_equal returns None → pass
+        return out
+    return values
+
+
+#: Runs ``main()`` from a file and prints the result dict as JSON.  Kept as a
+#: one-liner so the re-run is a genuinely fresh interpreter with no shared state.
+_RERUN_SNIPPET = (
+    "import importlib.util,json,sys,pathlib;"
+    "p=pathlib.Path(sys.argv[1]);"
+    "sys.path.insert(0,str(p.parent));"
+    "s=importlib.util.spec_from_file_location(p.stem,str(p));"
+    "m=importlib.util.module_from_spec(s);"
+    "sys.modules[p.stem]=m;s.loader.exec_module(m);"
+    "r=m.main();"
+    "sys.stderr.write('__RESULT__'+json.dumps({k:float(v) for k,v in r.items() "
+    "if isinstance(v,(int,float))}))"
+)
+
+
+def _rerun_scratch_in_subprocess(path: Path) -> tuple[Any, str]:
+    """Execute ``main()`` again in a fresh interpreter; return ``(result, error)``.
+
+    The result travels on stderr behind a sentinel because generated programs
+    print freely to stdout, and LAMMPS writes there too.
+    """
+    env = dict(os.environ)
+    env["MPLBACKEND"] = "Agg"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+
+    proc = subprocess.run(
+        [sys.executable, "-c", _RERUN_SNIPPET, str(path)],
+        capture_output=True,
+        text=True,
+        cwd=str(path.parent),
+        env=env,
+    )
+    marker = "__RESULT__"
+    if marker not in proc.stderr:
+        tail = (proc.stderr or proc.stdout or "")[-2000:]
+        return None, tail or f"exit code {proc.returncode}, no output"
+    try:
+        return json.loads(proc.stderr.split(marker, 1)[1]), ""
+    except json.JSONDecodeError:
+        return None, proc.stderr[-2000:]
+
+
+def _count_defs(source: str) -> int:
+    """Number of top-level functions and classes — the scratch arm's 'graph size'."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return 0
+    return sum(
+        isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        for n in tree.body
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Static analysis — node reuse                                                #
+# --------------------------------------------------------------------------- #
+
+
+def count_node_reuse(source: str) -> tuple[int, int]:
+    """Return ``(n_reused, n_new)`` for a generated workflow.
+
+    *Reused* = distinct names imported from ``pyiron_nodes.*``.
+    *New*    = local ``@as_function_node`` / ``@group_node`` / dataclass-node
+    definitions.  Section 0 of the guide asks agents to prefer the former, so
+    the ratio is a direct measure of guide compliance.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return 0, 0
+
+    reused: set[str] = set()
+    new = 0
+    node_decorators = {
+        "as_function_node",
+        "group_node",
+        "as_inp_dataclass_node",
+        "as_out_dataclass_node",
+    }
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("pyiron_nodes"):
+            reused.update(alias.asname or alias.name for alias in node.names)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for dec in node.decorator_list:
+                target = dec.func if isinstance(dec, ast.Call) else dec
+                name = getattr(target, "id", None) or getattr(target, "attr", None)
+                if name in node_decorators:
+                    new += 1
+                    break
+
+    return len(reused), new
+
+
+def count_loc(source: str) -> int:
+    """Lines of code — non-blank, non-comment.
+
+    The only size measure that is meaningful in *both* arms: the aiflow arm's
+    node/edge counts have no scratch analogue, but "how much code did the agent
+    have to write" does.
+    """
+    n = 0
+    for raw in source.splitlines():
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            n += 1
+    return n
+
+
+def count_edit(before: str, after: str) -> int:
+    """Lines added plus lines removed between two versions of a file.
+
+    The size of the diff, not the change in file length: rewiring three ports and
+    rewriting three hundred lines both leave ``loc`` where it was, and only one of
+    them is cheap.
+    """
+    import difflib
+
+    diff = difflib.unified_diff(
+        before.splitlines(), after.splitlines(), n=0, lineterm=""
+    )
+    return sum(
+        1 for line in diff
+        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+    )
+
+
+_TB_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+', re.MULTILINE)
+
+
+def blame_error(error: str, artifact_path: str | Path = "") -> str:
+    """Attribute a failure to ``"library"``, ``"agent"``, ``"harness"`` — or ``""``.
+
+    Frames are walked from the deepest upwards and the first one that lands in a
+    place the benchmark is responsible for wins.  Third-party frames are skipped
+    on purpose: when ``M3GNet`` called a class matgl had renamed, the deepest
+    frame was in matgl but the defect was the library node one level up, and
+    that is the frame worth reporting.
+
+    An error with no traceback at all — a value outside its plausible range, a
+    missing ``wf`` — is the agent's, since nothing else got far enough to fail.
+    """
+    if not (error or "").strip():
+        return ""
+
+    artifact = str(artifact_path or "")
+    lib_root = str(PYIRON_NODES_ROOT)
+    harness = str(Path(__file__).resolve())
+    frames = _TB_FRAME.findall(error)
+
+    for frame in reversed(frames):
+        path = str(Path(frame).resolve()) if frame.startswith("/") else frame
+        if artifact and path == artifact:
+            return "agent"
+        if Path(path).name in ARM_ARTIFACT.values():
+            return "agent"
+        if path == harness or Path(path).name == Path(harness).name:
+            return "harness"
+        if path.startswith(lib_root) or f"/{PYIRON_NODES_ROOT.name}/" in path:
+            return "library"
+    return "agent"
+
+
+# --------------------------------------------------------------------------- #
+#  One task, end to end                                                        #
+# --------------------------------------------------------------------------- #
+
+
+@dataclass
+class BenchOutcome:
+    """Everything measured for a single task.  One row of the results table."""
+
+    task: str = ""
+    tier: str = ""
+    model: str = ""
+    arm: str = "aiflow"
+
+    # state straight after generation, before any repair
+    syntax_ok_first: bool = False
+    constructs_ok_first: bool = False
+    executes_ok_first: bool = False
+    plausible_ok_first: bool = False
+    roundtrip_ok_first: bool = False
+    stage_first: str = ""
+
+    # state after the repair loop finished
+    syntax_ok: bool = False
+    constructs_ok: bool = False
+    executes_ok: bool = False
+    plausible_ok: bool = False
+    roundtrip_ok: bool = False
+    final_stage: str = ""
+
+    #: is this task range-checked at all?  Unscored tasks auto-pass ``plausible``
+    #: and are excluded from that tier's rate by :func:`summarize`.
+    scored: bool = False
+    measured_json: str = ""
+
+    repair_cycles: int = 0
+    hit_repair_cap: bool = False
+    first_error: str = ""
+    last_error: str = ""
+
+    n_nodes: int = 0
+    n_edges: int = 0
+    n_reused_nodes: int = 0
+    n_new_nodes: int = 0
+    loc: int = 0
+
+    #: did the agent actually build a graph?  A single ``@as_function_node`` with
+    #: nothing wired to it is a script wearing a decorator, and scoring it as an
+    #: aiflow workflow flatters the arm it is meant to test.  Always ``False`` in
+    #: the scratch arm, which has no graph by construction.
+    composed: bool = False
+
+    #: where the final failure lives: ``"library"`` (deepest frame inside
+    #: ``pyiron_nodes``), ``"agent"`` (inside the generated artifact),
+    #: ``"harness"`` (inside the benchmark itself) or ``""`` when it passed.
+    #: Two of three aiflow failures in the first full run were ``library`` — a
+    #: number the pass rate alone hides.
+    blamed_on: str = ""
+
+    gen_seconds: float = 0.0
+    repair_seconds: float = 0.0
+    total_seconds: float = 0.0
+    cost_usd: float = 0.0
+    num_turns: int = 0
+
+    #: cost of the generation turn alone (excluding repairs and variant)
+    gen_cost_usd: float = 0.0
+    #: token breakdown for the generation turn
+    gen_tokens_in: int = 0            # fresh (non-cached) input tokens
+    gen_tokens_cache_created: int = 0  # tokens written to prompt cache
+    gen_tokens_cache_read: int = 0     # tokens read from prompt cache
+    gen_tokens_out: int = 0            # output tokens
+    #: cumulative token breakdown across all turns (generation + repairs + variant)
+    total_tokens_in: int = 0
+    total_tokens_cache_created: int = 0
+    total_tokens_cache_read: int = 0
+    total_tokens_out: int = 0
+    #: per-repair-cycle detail: JSON list of {cycle, stage_before, stage_after,
+    #: seconds, cost_usd, tokens_in, tokens_cache_created, tokens_cache_read,
+    #: tokens_out, snapshot_file, error_file}
+    repair_details_json: str = "[]"
+
+    #: the follow-up edit ("now do the same for copper"), applied to a solution
+    #: that already passed.  ``variant_stage`` climbs the same ladder; the edit
+    #: cost is ``variant_diff_loc``, lines added plus lines removed.  This is the
+    #: axis a one-shot pass rate cannot see and the one aiflow is built for.
+    variant: str = ""
+    variant_attempted: bool = False
+    variant_ok: bool = False
+    variant_stage: str = ""
+    variant_error: str = ""
+    variant_seconds: float = 0.0
+    variant_cost_usd: float = 0.0
+    variant_diff_loc: int = 0
+
+    workflow_path: str = ""
+    agent_error: str = ""
+
+    #: the generation turn ran out of wall clock rather than producing something
+    #: wrong.  Separate column because the two are different failures: one is a
+    #: statement about the framework, the other about the ceiling.
+    timed_out: bool = False
+
+
+def slugify(text: str, max_len: int = 40) -> str:
+    """Filesystem-safe stub of a task prompt, for naming scratch directories."""
+    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    return slug[:max_len] or "task"
+
+
+# --------------------------------------------------------------------------- #
+#  Aggregation                                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def summarize(df, max_repairs: int = 3):
+    """Aggregate a per-task results frame into benchmark statistics.
+
+    Returns a tidy DataFrame with one row per group and the metrics the paper
+    reports: pass rate at each tier of the ladder, first-attempt vs. final, and
+    the success-vs-repair-cycles curve.  Groups are ``overall``, one per tier,
+    and — when the frame holds both arms — one per arm (``arm=aiflow``,
+    ``arm=scratch``) plus one per ``arm×tier``, which is what the aiflow-vs-
+    scratch comparison is read off.
+    """
+    import pandas as pd
+
+    if len(df) == 0:
+        return pd.DataFrame()
+
+    tiers = sorted(df["tier"].dropna().unique()) if "tier" in df.columns else []
+    arms = sorted(df["arm"].dropna().unique()) if "arm" in df.columns else []
+
+    groups: list[tuple[str, Any]] = [("overall", df)]
+    groups += [(str(t), df[df["tier"] == t]) for t in tiers]
+    if len(arms) > 1:
+        groups += [(f"arm={a}", df[df["arm"] == a]) for a in arms]
+        groups += [
+            (f"{a}/{t}", df[(df["arm"] == a) & (df["tier"] == t)])
+            for t in tiers
+            for a in arms
+        ]
+
+    rows = []
+    for name, sub in groups:
+        n = len(sub)
+        if n == 0:
+            continue
+        row: dict[str, Any] = {"group": name, "n_tasks": n}
+        if "arm" in sub.columns:
+            row["arm"] = sub["arm"].iloc[0] if sub["arm"].nunique() == 1 else "both"
+
+        # The plausibility tier only means something for range-checked tasks;
+        # everything else auto-passes it and would inflate the rate.
+        scored = sub[sub["scored"] == True] if "scored" in sub.columns else sub.iloc[0:0]  # noqa: E712
+        row["n_scored"] = len(scored)
+
+        for stage in STAGES:
+            first_col, final_col = f"{stage}_ok_first", f"{stage}_ok"
+            base = scored if stage == "plausible" else sub
+            if len(base) == 0:
+                continue
+            if first_col in base:
+                row[f"{stage}_first_pct"] = round(100.0 * base[first_col].mean(), 1)
+            if final_col in base:
+                row[f"{stage}_final_pct"] = round(100.0 * base[final_col].mean(), 1)
+
+        # success-vs-repair-cycles curve: P(executes | at most k repairs)
+        if {"executes_ok", "repair_cycles"} <= set(sub.columns):
+            for k in range(max_repairs + 1):
+                ok = (sub["executes_ok"]) & (sub["repair_cycles"] <= k)
+                row[f"executes_le_{k}_repairs_pct"] = round(100.0 * ok.mean(), 1)
+
+        if "repair_cycles" in sub:
+            solved = sub[sub.get("executes_ok", False) == True]  # noqa: E712
+            row["mean_repairs_when_solved"] = (
+                round(float(solved["repair_cycles"].mean()), 2) if len(solved) else float("nan")
+            )
+            row["median_repairs_when_solved"] = (
+                float(solved["repair_cycles"].median()) if len(solved) else float("nan")
+            )
+            row["max_repairs_used"] = int(sub["repair_cycles"].max())
+        if "hit_repair_cap" in sub:
+            row["hit_repair_cap"] = int(sub["hit_repair_cap"].sum())
+
+        if {"n_reused_nodes", "n_new_nodes"} <= set(sub.columns):
+            reused, new = float(sub["n_reused_nodes"].sum()), float(sub["n_new_nodes"].sum())
+            total = reused + new
+            row["node_reuse_pct"] = round(100.0 * reused / total, 1) if total else float("nan")
+        if "loc" in sub:
+            row["mean_loc"] = round(float(sub["loc"].mean()), 1)
+        if "composed" in sub:
+            row["composed_pct"] = round(100.0 * float(sub["composed"].mean()), 1)
+        if "timed_out" in sub:
+            row["timed_out"] = int(sub["timed_out"].sum())
+        # Failures the framework is not answerable for.  Reported next to the
+        # pass rate because a pass rate that silently absorbs them is misleading
+        # in whichever direction the broken node happened to fall.
+        if "blamed_on" in sub:
+            for who in ("library", "agent", "harness"):
+                row[f"blamed_{who}"] = int((sub["blamed_on"] == who).sum())
+
+        # The follow-up edit is only meaningful over the tasks that got one, and
+        # a mean edit size taken over tasks that never reached it would silently
+        # reward failing early.
+        if "variant_attempted" in sub:
+            tried = sub[sub["variant_attempted"] == True]  # noqa: E712
+            row["n_variants"] = len(tried)
+            if len(tried):
+                row["variant_ok_pct"] = round(100.0 * tried["variant_ok"].mean(), 1)
+                if "variant_diff_loc" in tried:
+                    row["mean_variant_diff_loc"] = round(
+                        float(tried["variant_diff_loc"].mean()), 1
+                    )
+                if "variant_seconds" in tried:
+                    row["mean_variant_seconds"] = round(
+                        float(tried["variant_seconds"].mean()), 1
+                    )
+
+        for col, label in (("total_seconds", "total_seconds"), ("cost_usd", "cost_usd")):
+            if col in sub:
+                row[label] = round(float(sub[col].sum()), 2)
+        if "total_seconds" in sub:
+            row["mean_seconds_per_task"] = round(float(sub["total_seconds"].mean()), 1)
+
+        rows.append(row)
+
+    return pd.DataFrame(rows)
+
+
+def format_summary(stats, df=None) -> str:
+    """Render :func:`summarize` output (and a few headline numbers) as text."""
+    if stats is None or len(stats) == 0:
+        return "no results"
+
+    overall = stats[stats["group"] == "overall"].iloc[0]
+    lines = [
+        "=" * 78,
+        "Agentic aiflow workflow generation — benchmark summary",
+        "=" * 78,
+        f"tasks: {int(overall['n_tasks'])}"
+        + (f"   models: {', '.join(sorted(set(df['model'])))}" if df is not None and "model" in df else ""),
+        "",
+        "Pass rate by ladder tier (first attempt → after repair):",
+    ]
+    for stage in STAGES:
+        f_col, l_col = f"{stage}_first_pct", f"{stage}_final_pct"
+        if f_col in overall and l_col in overall:
+            suffix = ""
+            if stage == "plausible" and "n_scored" in overall:
+                suffix = f"   (over {int(overall['n_scored'])} scored task(s))"
+            lines.append(
+                f"  {stage:<11} {overall[f_col]:5.1f}%  →  {overall[l_col]:5.1f}%{suffix}"
+            )
+        else:
+            # Keep the tier visible even when nothing measured it, so a reader
+            # never mistakes an absent row for a silent 100 %.
+            lines.append(f"  {stage:<11}     —  →      —   (not measured)")
+
+    curve = [c for c in stats.columns if c.startswith("executes_le_")]
+    if curve:
+        lines += ["", "Execution success vs. repair budget:"]
+        for c in sorted(curve, key=lambda s: int(s.split("_")[2])):
+            k = int(c.split("_")[2])
+            lines.append(f"  <= {k} repair(s):  {overall[c]:5.1f}%")
+
+    extras = [
+        ("mean_repairs_when_solved", "mean repair cycles (solved tasks)", "{:.2f}"),
+        ("hit_repair_cap", "tasks that exhausted the repair budget", "{:.0f}"),
+        ("node_reuse_pct", "pyiron_nodes reuse share", "{:.1f}%"),
+        ("composed_pct", "workflows that are real graphs (>=3 nodes)", "{:.1f}%"),
+        ("variant_ok_pct", "follow-up edits that still validated", "{:.1f}%"),
+        ("mean_variant_diff_loc", "mean lines changed by the follow-up", "{:.1f}"),
+        ("timed_out", "generations that ran out of wall clock", "{:.0f}"),
+        ("blamed_library", "failures caused by a library node", "{:.0f}"),
+        ("mean_seconds_per_task", "mean wall-clock per task", "{:.1f} s"),
+        ("total_seconds", "total wall-clock", "{:.1f} s"),
+        ("cost_usd", "total cost", "${:.2f}"),
+    ]
+    lines += ["", "Aggregate:"]
+    for key, label, fmt in extras:
+        if key in overall and overall[key] == overall[key]:  # not NaN
+            lines.append(f"  {label:<40} {fmt.format(overall[key])}")
+
+    arm_rows = stats[stats["group"].str.startswith("arm=")]
+    if len(arm_rows):
+        lines += ["", "aiflow vs. from scratch (same tasks, same model, same budget):", ""]
+        metrics = [
+            ("n_tasks", "tasks", "{:.0f}"),
+            ("executes_final_pct", "executes", "{:.1f}%"),
+            ("plausible_final_pct", "plausible", "{:.1f}%"),
+            ("roundtrip_final_pct", "roundtrip", "{:.1f}%"),
+            ("mean_repairs_when_solved", "mean repairs", "{:.2f}"),
+            ("mean_loc", "mean LOC", "{:.0f}"),
+            ("composed_pct", "composed", "{:.1f}%"),
+            ("n_variants", "variants tried", "{:.0f}"),
+            ("variant_ok_pct", "variant ok", "{:.1f}%"),
+            ("mean_variant_diff_loc", "lines to edit", "{:.1f}"),
+            ("mean_variant_seconds", "variant s", "{:.0f}"),
+            ("timed_out", "timed out", "{:.0f}"),
+            ("blamed_library", "library's fault", "{:.0f}"),
+            ("mean_seconds_per_task", "mean s/task", "{:.0f}"),
+            ("cost_usd", "cost", "${:.2f}"),
+        ]
+        names = [str(g).split("=", 1)[1] for g in arm_rows["group"]]
+        lines.append("  " + " " * 16 + "".join(f"{nm:>12}" for nm in names))
+        for key, label, fmt in metrics:
+            if key not in arm_rows.columns:
+                continue
+            cells = []
+            for value in arm_rows[key]:
+                cells.append(f"{fmt.format(value):>12}" if value == value else f"{'—':>12}")
+            lines.append(f"  {label:<16}" + "".join(cells))
+
+    per_tier = stats[~stats["group"].str.startswith(("overall", "arm="))]
+    if len(per_tier):
+        lines += ["", "Per tier:"]
+        cols = ["group", "n_tasks", "n_scored", "syntax_final_pct", "constructs_final_pct",
+                "executes_final_pct", "plausible_final_pct", "roundtrip_final_pct",
+                "mean_repairs_when_solved"]
+        cols = [c for c in cols if c in per_tier.columns]
+        lines.append(per_tier[cols].to_string(index=False))
+
+    lines.append("=" * 78)
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- #
+#  Command line                                                                #
+# --------------------------------------------------------------------------- #
+
+
+def _main(argv: list[str]) -> int:
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--validate", metavar="FILE", help="internal: run tiers 2-5 on FILE")
+    parser.add_argument("--out", metavar="JSON", help="internal: where to write the verdict")
+    parser.add_argument("--arm", default="aiflow", choices=list(ARMS),
+                        help="internal: which ladder to apply to --validate FILE")
+    parser.add_argument("--expect", metavar="JSON", default="",
+                        help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier")
+    parser.add_argument("--stop-after", default="roundtrip", choices=list(STAGES),
+                        help="internal: highest tier to check on --validate FILE")
+    parser.add_argument("--run", "--smoke", dest="smoke", action="store_true",
+                        help="live end-to-end run")
+    parser.add_argument("--arms", default="aiflow", choices=[*ARMS, "both"],
+                        help="which arm(s) to run")
+    parser.add_argument("--tier", default="generic", choices=[*TASK_SUITE, "all"])
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--max-repairs", type=int, default=3)
+    parser.add_argument("--exec-timeout", type=int, default=300)
+    parser.add_argument("--workdir", default="bench_runs")
+    parser.add_argument("--no-variant", action="store_true",
+                        help="skip the follow-up-edit turn on solved tasks")
+    parser.add_argument("--allow-reference-workflows", action="store_true",
+                        help="do NOT hide pyiron_nodes/Workflows/ from the agent")
+    args = parser.parse_args(argv)
+
+    if args.validate:
+        try:
+            expect = json.loads(args.expect) if args.expect else {}
+            child = _validate_child_scratch if args.arm == "scratch" else _validate_child
+            verdict = child(Path(args.validate), expect, args.stop_after)
+        except BaseException:
+            verdict = {
+                "syntax_ok": True,
+                "constructs_ok": False,
+                "executes_ok": False,
+                "plausible_ok": False,
+                "roundtrip_ok": False,
+                "stage": "constructs_fail",
+                "error": _short_traceback(),
+            }
+        payload = json.dumps(verdict)
+        if args.out:
+            Path(args.out).write_text(payload)
+        else:
+            print(payload)
+        return 0
+
+    if args.smoke:
+        import pandas as pd
+
+        # Drive the same WorkflowAgent node the GUI workflow uses, so the
+        # generate/validate/repair loop has exactly one implementation.
+        from pyiron_nodes.Workflows.workflow_agent_benchmark import WorkflowAgent
+
+        tasks = get_tasks(args.tier, args.limit)
+        arms = list(ARMS) if args.arms == "both" else [args.arms]
+        root = Path(args.workdir).resolve()
+        lib_dir = str(build_node_library_mirror(args.allow_reference_workflows))
+        print(
+            f"running {len(tasks)} task(s) × {len(arms)} arm(s) "
+            f"with model={args.model} into {root}\n"
+            f"node library visible to the agent: {lib_dir}\n"
+        )
+        outcomes = []
+        for arm in arms:
+            for task in tasks:
+                agent = WorkflowAgent(
+                    task=task,
+                    arm=arm,
+                    lib_dir=lib_dir,
+                    model=args.model,
+                    max_repairs=args.max_repairs,
+                    workdir=str(root),
+                    exec_timeout_s=args.exec_timeout,
+                    run_variant=not args.no_variant,
+                    verbose=True,
+                )
+                agent.run()
+                outcomes.append(agent.outputs.result.value)
+        df = pd.DataFrame([asdict(o) for o in outcomes])
+        cols = ["arm", "tier", "stage_first", "final_stage", "repair_cycles",
+                "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
+                "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
+                "measured_json", "total_seconds", "cost_usd"]
+        print()
+        print(df[[c for c in cols if c in df.columns]].to_string())
+        print()
+        print(format_summary(summarize(df, args.max_repairs), df))
+        df.to_csv(root / "results.csv", index=False)
+        print(f"\nper-task results written to {root / 'results.csv'}")
+        return 0
+
+    parser.print_help()
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

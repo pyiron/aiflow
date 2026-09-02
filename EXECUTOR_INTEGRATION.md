@@ -40,7 +40,7 @@ def run(
 The following nodes now support hash-based storage via a `store` parameter:
 
 #### Static Calculations
-**File**: `pyiron_nodes/src/pyiron_nodes/dpg2026/atomistic/calculator/optimize.py`
+**File**: `pyiron_nodes/atomistic/calculator/ase.py`
 
 ```python
 @as_function_node
@@ -56,7 +56,7 @@ def Static(
 **Note**: Structures are automatically converted to `OutputAtoms` dataclass format for storage compatibility.
 
 #### Relax Calculations
-**File**: `pyiron_nodes/src/pyiron_nodes/dpg2026/atomistic/calculator/optimize.py`
+**File**: `pyiron_nodes/atomistic/calculator/ase.py`
 
 ```python
 @as_function_node
@@ -73,13 +73,13 @@ def Relax(
 
 **Note**: Structures are automatically converted to `OutputAtoms` dataclass format for storage compatibility.
 
-#### Grace Engine
-**File**: `pyiron_nodes/src/pyiron_nodes/dpg2026/atomistic/engine/grace.py`
+#### GRACE Engine
+**File**: `pyiron_nodes/atomistic/engine/ase.py`
 
 ```python
 @as_function_node
 @lru_cache
-def Grace(
+def GRACE(
     model: str = "GRACE-FS-OAM",
     use_symmetry=True,
 ):
@@ -106,13 +106,13 @@ Comprehensive examples showing executor features with atomistic workflows:
 
 ```python
 from pyiron_nodes.atomistic.structure.build import Bulk
-from pyiron_nodes.dpg2026.atomistic.calculator.optimize import Static
-from pyiron_nodes.dpg2026.atomistic.engine.grace import Grace 
+from pyiron_nodes.atomistic.calculator.ase import Static
+from pyiron_nodes.atomistic.engine.ase import GRACE 
 from core import Workflow
 
 wf = Workflow("executor_tests")
 wf.bulk = Bulk("Al", cubic=True)
-wf.engine = Grace()
+wf.engine = GRACE()
 wf.calculator = Static(structure=wf.bulk, engine=wf.engine)
 out = wf.run()
 ```
@@ -122,7 +122,7 @@ out = wf.run()
 ```python
 wf = Workflow("with_storage")
 wf.bulk = Bulk("Al", cubic=True)
-wf.engine = Grace()  # Uses @lru_cache for in-memory caching
+wf.engine = GRACE()  # Uses @lru_cache for in-memory caching
 wf.calculator = Static(structure=wf.bulk, engine=wf.engine, store=True)
 
 # First run - executes all nodes
@@ -138,7 +138,7 @@ out2 = wf.run(verbose=True)
 from concurrent.futures import ThreadPoolExecutor
 
 wf = Workflow("parallel_surfaces")
-wf.engine = Grace()  # Uses @lru_cache for in-memory caching
+wf.engine = GRACE()  # Uses @lru_cache for in-memory caching
 
 wf.surf_100 = Surface("Al", "fcc100")
 wf.surf_110 = Surface("Al", "fcc110")
@@ -156,7 +156,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 # Store all nodes regardless of individual settings
 wf = Workflow("global_store")
 wf.bulk = Bulk("Al", cubic=True)
-wf.engine = Grace()
+wf.engine = GRACE()
 wf.calculator = Static(structure=wf.bulk, engine=wf.engine)
 
 out = wf.run(global_store=True, verbose=True)
@@ -171,7 +171,7 @@ out = wf.run(global_store=True, verbose=True)
 - Relax calculations - iterative optimization can be expensive
 
 **Engine nodes:**
-- Grace: Uses @lru_cache for in-memory caching (model cannot be JSONified)
+- GRACE: Uses @lru_cache for in-memory caching (model cannot be JSONified)
 - Other engines: Depends on whether model can be pickled/JSONified
 
 **Optional for:**
@@ -193,7 +193,7 @@ Based on benchmarks:
 
 Typical execution times:
 - `Bulk`/`Surface`: <10ms (storage not needed)
-- `Grace` model loading: 1-5s (storage recommended)
+- `GRACE` model loading: 1-5s (storage recommended)
 - `Static` calculation: 10-100ms per structure (storage beneficial)
 - `Relax` calculation: 1-10s+ (storage highly beneficial)
 
@@ -235,7 +235,7 @@ All changes are fully backward compatible:
 2. `wf.run()` continues to work as before
 3. Executor features are opt-in via parameters
 4. New `store` parameters default to `False` for Static and Relaxnodes
-5. Grace has no `store` parameter (uses @lru_cache for in-memory caching)
+5. GRACE has no `store` parameter (uses @lru_cache for in-memory caching)
 
 ## Migration Guide
 
@@ -245,7 +245,7 @@ All changes are fully backward compatible:
 ```python
 wf = Workflow("my_workflow")
 wf.bulk = Bulk("Al")
-wf.engine = Grace()
+wf.engine = GRACE()
 wf.calc = Static(structure=wf.bulk, engine=wf.engine)
 out = wf.run()
 ```
@@ -254,7 +254,7 @@ out = wf.run()
 ```python
 wf = Workflow("my_workflow")
 wf.bulk = Bulk("Al")
-wf.engine = Grace()  # Uses @lru_cache for in-memory caching
+wf.engine = GRACE()  # Uses @lru_cache for in-memory caching
 wf.calc = Static(structure=wf.bulk, engine=wf.engine, store=True)  # Add store=True
 out = wf.run(verbose=True)  # Add verbose for progress tracking
 ```
@@ -266,7 +266,7 @@ out = wf.run(verbose=True)  # Add verbose for progress tracking
 for element in elements:
     wf = Workflow(f"calc_{element}")
     wf.bulk = Bulk(element)
-    wf.engine = Grace()
+    wf.engine = GRACE()
     wf.calc = Static(structure=wf.bulk, engine=wf.engine)
     wf.run()
 ```
@@ -277,7 +277,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     for element in elements:
         wf = Workflow(f"calc_{element}")
         wf.bulk = Bulk(element)
-        wf.engine = Grace()  # Uses @lru_cache for in-memory caching
+        wf.engine = GRACE()  # Uses @lru_cache for in-memory caching
         wf.calc = Static(structure=wf.bulk, engine=wf.engine, store=True)
         wf.run(executor=executor, global_store=True)
 ```
@@ -337,7 +337,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 - **Atomistic executor demo**: `notebooks/atomistic_executor_demo.ipynb`
 - **Executor implementation**: `pyiron_core/src/core/executor.py`
 - **Workflow class**: `pyiron_core/src/core/workflow.py`
-- **Atomistic nodes**: `pyiron_nodes/src/pyiron_nodes/dpg2026/atomistic/`
+- **Atomistic nodes**: `pyiron_nodes/atomistic/`
 
 ## Contributing
 

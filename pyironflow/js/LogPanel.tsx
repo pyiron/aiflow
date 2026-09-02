@@ -7,6 +7,8 @@ interface LogPanelProps {
   title?: string;
   maxHeight?: string;
   autoScroll?: boolean;
+  filterLevel?: "all" | "info" | "warning" | "error";
+  onFilterChange?: (v: "all" | "info" | "warning" | "error") => void;
 }
 
 /**
@@ -19,9 +21,13 @@ export default function LogPanel({
   title = "Log",
   maxHeight = "400px",
   autoScroll = true,
+  filterLevel: filterLevelProp,
+  onFilterChange,
 }: LogPanelProps) {
   const logRef = useRef<HTMLDivElement>(null);
-  const [filterLevel, setFilterLevel] = useState<"all" | "info" | "warning" | "error">("all");
+  const [internalFilter, setInternalFilter] = useState<"all" | "info" | "warning" | "error">("all");
+  const filterLevel = filterLevelProp ?? internalFilter;
+  const setFilterLevel = onFilterChange ?? setInternalFilter;
 
   // Auto-scroll to bottom when logs change
   useEffect(() => {

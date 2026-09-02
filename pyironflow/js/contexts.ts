@@ -20,3 +20,38 @@ export const UpdateDataContext = createContext<UpdateDataFn | null>(null);
  * node renderer context.
  */
 export const SendCommandContext = createContext<SendCommandFn | null>(null);
+
+/** Whether a node run is in flight, and which node was run. */
+export interface RunState {
+  running: boolean;
+  /** Label of the node whose Run button started it. */
+  node: string | null;
+  /**
+   * Label of the node executing right now, which is where Stop is offered.
+   * Pressing Run on the far end of a chain runs everything upstream of it, and
+   * that end node may sit idle for the whole run — so `node` is the wrong place
+   * to put the button.  Null between nodes, and before the first status
+   * arrives; `node` is the fallback then.
+   */
+  executing: string | null;
+  /**
+   * Stop has been requested but the run has not ended yet.  Cancellation is
+   * cooperative, so the node already executing runs to completion first — which
+   * for one long node can be minutes.  The button says "Stopping…" for that
+   * whole window, so a Stop that landed is distinguishable from one that did
+   * not.
+   */
+  stopping: boolean;
+}
+
+/**
+ * Provides the current run state to CustomNode toolbars.
+ * Set by App.tsx from the `run_state` traitlet, consumed by NodeComponent to
+ * swap the running node's Run button for Stop and to disable every other Run.
+ */
+export const RunStateContext = createContext<RunState>({
+  running: false,
+  node: null,
+  executing: null,
+  stopping: false,
+});

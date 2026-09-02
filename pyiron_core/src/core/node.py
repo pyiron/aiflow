@@ -27,7 +27,15 @@ import textwrap
 from dataclasses import dataclass, fields, MISSING
 from typing import Any, Optional
 
-from .ports import NotData, Port, PortCollection
+from .ports import (
+    NotData,
+    Port,
+    PortCollection,
+    PortList,
+    declared_port_list,
+    get_port_list,
+    is_port_list_port,
+)
 
 __all__ = [
     "Node",
@@ -38,6 +46,8 @@ __all__ = [
     "as_out_dataclass_node",
     "as_macro_node",
     "get_node_from_path",
+    "create_node_from_source",
+    "create_node_from_source_or_path",
     "run_closure_with_input",
 ]
 
@@ -171,6 +181,157 @@ def _log_error(log, message: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Source-based node creation helpers
+# ---------------------------------------------------------------------------
+
+
+def create_node_from_source(
+    source: str, qualname: str
+) -> "tuple[Node | None, str | None]":
+    """Exec stored source code and return ``(node_instance, error_reason)``.
+
+    On success ``error_reason`` is ``None``.  On failure ``node_instance`` is
+    ``None`` and ``error_reason`` is a human-readable description of what went
+    wrong, suitable for inclusion in a ``RuntimeError`` message.
+
+    The source is executed in a namespace that already contains the most
+    commonly needed decorators and base types so that simple ``@as_function_node``
+    and ``@group_node`` snippets work without additional imports inside the
+    source.
+
+    Parameters
+    ----------
+    source:
+        Raw Python source code that defines the node class.
+    qualname:
+        The simple name of the class/function to look up after exec (e.g.
+        ``"MyNode"``).
+
+    Returns
+    -------
+    (node, None)
+        On success.
+    (None, reason_string)
+        On failure.
+    """
+    try:
+        import linecache
+
+        from .groups import group_node
+
+        ns: dict = {
+            "__name__": "__main__",
+            "as_function_node": as_function_node,
+            "as_inp_dataclass_node": as_inp_dataclass_node,
+            "as_out_dataclass_node": as_out_dataclass_node,
+            "group_node": group_node,
+            "Node": Node,
+        }
+        # PEP 563: make all annotations lazy strings so that references to
+        # types not present in the exec namespace (e.g. "pd.DataFrame",
+        # "Atoms") do not raise NameError at function-definition time.
+        src = "from __future__ import annotations\n" + source
+
+        # Populate linecache so that inspect.getsource() can find the source
+        # of functions defined by this exec — identical to how IPython makes
+        # notebook-cell source discoverable.  Without this, the @as_function_node
+        # decorator's inference of output port names from return-variable names
+        # silently fails (OSError from inspect.getsource → _captured_source=None
+        # → no labels inferred → ValueError at decoration time).
+        _filename = "<node_source>"
+        _lines = src.splitlines(True)
+        linecache.cache[_filename] = (len(src), None, _lines, _filename)
+
+        exec(compile(src, _filename, "exec"), ns)  # noqa: S102
+        cls = ns.get(qualname)
+        if cls is None:
+            available = [k for k in ns if not k.startswith("_")]
+            return None, (
+                f"exec succeeded but '{qualname}' was not defined in the namespace "
+                f"(available names: {available})"
+            )
+        return cls(), None
+    except Exception as e:
+        return None, f"{type(e).__name__}: {e}"
+
+
+def create_node_from_source_or_path(
+    name: str,
+    import_path: Optional[str] = None,
+    source: Optional[str] = None,
+    graph=None,
+    log=None,
+) -> "Node":
+    """Create a node by trying source first, then falling back to import path.
+
+    Parameters
+    ----------
+    name:
+        The simple name (qualname) of the node class, used for source
+        reconstruction and logging.
+    import_path:
+        Dotted Python import path (``pkg.sub.ClassName``).  Used as fallback
+        when *source* is not provided or when exec fails.
+    source:
+        Raw Python source code that defines the node.  Tried first when
+        non-empty.
+    graph:
+        Optional :class:`~graph.Graph` forwarded to :func:`get_node_from_path`.
+    log:
+        Optional logger with an ``append_stderr`` method.
+
+    Returns
+    -------
+    Node
+        The instantiated node.
+
+    Raises
+    ------
+    RuntimeError
+        When neither source nor import path yields a node, with a message that
+        includes both failure reasons.
+    """
+    # Normalise empty strings to None
+    source = source or None
+    import_path = import_path or None
+
+    src_err: Optional[str] = None
+
+    if source is not None:
+        node, src_err = create_node_from_source(source, name)
+        if node is not None:
+            logging.info(f"create_node_from_source_or_path: '{name}' created from source")
+            return node
+        logging.warning(
+            f"create_node_from_source_or_path: source exec failed for '{name}': {src_err}"
+        )
+
+    if import_path is not None:
+        node = get_node_from_path(import_path, log=log, graph=graph)
+        if node is not None:
+            logging.info(
+                f"create_node_from_source_or_path: '{name}' created via import fallback"
+            )
+            return node
+
+    # Both failed — compose a clear error message
+    parts = []
+    if source is not None:
+        parts.append(f"source exec: {src_err}")
+    else:
+        parts.append("source: not provided")
+    if import_path is not None:
+        parts.append(f"import path '{import_path}': failed (check logs for details)")
+    else:
+        parts.append("import path: not provided")
+
+    raise RuntimeError(
+        f"Cannot create node '{name}'. Both strategies failed.\n"
+        + "\n".join(f"  • {p}" for p in parts)
+    )
+
+
+# ---------------------------------------------------------------------------
 # Reserved port names
 # ---------------------------------------------------------------------------
 
@@ -184,6 +345,31 @@ _RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
     "executor": (object, None),
     "debug":    (bool,   False),
 }
+
+# ---------------------------------------------------------------------------
+# Execution status
+# ---------------------------------------------------------------------------
+
+
+class NodeStatus:
+    """Execution state of a node, recorded on ``Node.last_run_status``.
+
+    Plain strings rather than an ``Enum``: the values travel verbatim through
+    the GUI data payload to the React canvas, where ``NODE_STATE_COLOR`` in
+    ``theme.ts`` maps them to an indicator colour.  Any new member here needs a
+    matching entry there.
+    """
+
+    NOT_RUN = "NotRun"
+    QUEUED = "Queued"
+    RUNNING = "Running"
+    SUCCESS = "Success"
+    CACHED = "LoadedFromCache"
+    FAILED = "Failed"
+    #: Queued, but the run was stopped before this node started.  Distinct from
+    #: FAILED: nothing went wrong, the user simply asked the run to end.
+    CANCELLED = "Cancelled"
+
 
 # ---------------------------------------------------------------------------
 # Node
@@ -200,6 +386,11 @@ class Node:
     parent:
         Parent :class:`GroupNode` when nested; ``None`` for top-level nodes.
     """
+
+    #: Execution state of the most recent run — see :class:`NodeStatus`.
+    #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
+    #: have it without an ``__init__`` pass.
+    last_run_status: str = NodeStatus.NOT_RUN
 
     def __init__(self, label: str, parent: Optional["GroupNode"] = None):
         self.label = label
@@ -267,13 +458,21 @@ class Node:
             try:
                 restored = pyiron_database.restore_node_outputs(self, db)
                 if restored:
+                    self.last_run_status = NodeStatus.CACHED
                     return self._collect_outputs()
             except Exception:
                 pass
 
         # ── Execute ───────────────────────────────────────────────────────
+        # Status is also driven by Graph._execute_nodes() when this node runs
+        # as part of a graph; setting it here covers standalone node.run().
         self._start_time = datetime.now()
-        self.execute()
+        try:
+            self.execute()
+        except Exception:
+            self.last_run_status = NodeStatus.FAILED
+            raise
+        self.last_run_status = NodeStatus.SUCCESS
         out = self._collect_outputs()
         self._execution_time = (datetime.now() - self._start_time).total_seconds()
         self._user = getpass.getuser()
@@ -500,13 +699,21 @@ def _serialise_port(port) -> dict:
     default = port.default
     if not isinstance(default, (str, int, float, bool, type(None))):
         default = None
-    return {
+    out = {
         "type": type_hint,
         "value": value,  # always present, may be None
         "default": default,  # always present, may be None
         "has_explicit_default": port._has_explicit_default,
         "ready": port.ready,
     }
+    # A PortList is not a primitive, so the nulling above would erase the
+    # declaration; carry it separately.
+    port_list = get_port_list(port)
+    if port_list is not None:
+        out["portlist"] = port_list.to_dict()
+    if getattr(port, "_portlist_parent", None):
+        out["portlist_parent"] = port._portlist_parent
+    return out
 
 
 def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
@@ -543,6 +750,15 @@ def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
     p._has_explicit_default = pdata.get("has_explicit_default", False)
     if type_hint is not None:
         p.type = type_hint
+
+    if "portlist" in pdata:
+        p.type = PortList
+        p._value = PortList.from_dict(pdata["portlist"])
+        p.default = p._value.copy()
+        p.ready = True
+        p._has_explicit_default = True
+    if pdata.get("portlist_parent"):
+        p._portlist_parent = pdata["portlist_parent"]
 
 
 def _resolve_upstream_node(
@@ -685,11 +901,15 @@ class GroupNode(Node):
         self._output_boundaries: dict[str, "BoundaryPort"] = {}
         self._exposed_input_map: dict[str, tuple] = {}
         self._exposed_output_map: dict[str, tuple] = {}
+        # Extra child ports sharing the same alias as the primary boundary port.
+        # Populated by WorkflowGroupFactory when the same parameter is wired into
+        # more than one child node; _forward_inputs pushes values into all of them.
+        self._extra_exposed_input_map: dict[str, list] = {}
 
-        # Registry — lazy import to avoid circular dependency
+        # Named alias registries — lazy import to avoid circular dependency
         from .groups import GroupPortRegistry
-        self._input_registry = GroupPortRegistry("inputs", self)
-        self._output_registry = GroupPortRegistry("outputs", self)
+        self.input_aliases = GroupPortRegistry("inputs", self)
+        self.output_aliases = GroupPortRegistry("outputs", self)
 
         # Factory metadata
         self._factory_name: str | None = None
@@ -717,19 +937,94 @@ class GroupNode(Node):
         return list(self.subgraph.nodes.keys())
 
     @property
-    def node_labels(self) -> list[str]:
-        """Labels of all child nodes in the subgraph."""
-        return list(self.subgraph.nodes.keys())
+    def interface(self) -> dict:
+        """Summary of all boundary input and output port aliases."""
+        inputs: dict[str, tuple] = {}
+        for gport, bp in self._input_boundaries.items():
+            inputs[gport] = (bp.internal_node_label, bp.internal_port_name)
+        for gport, (nl, pl) in self._exposed_input_map.items():
+            if gport not in inputs:
+                inputs[gport] = (nl, pl)
+        # Include named aliases set by the user via input_aliases
+        for alias, port in self.input_aliases:
+            nl, pl = port.node.label, port.label
+            if nl == self.label:
+                # Stored as a boundary port — resolve back to internal node/port
+                internal = self._exposed_input_map.get(pl) or (
+                    (bp.internal_node_label, bp.internal_port_name)
+                    if (bp := self._input_boundaries.get(pl)) else None
+                )
+                if internal:
+                    nl, pl = internal
+            inputs[alias] = (nl, pl)
+
+        outputs: dict[str, tuple] = {}
+        for gport, bp in self._output_boundaries.items():
+            outputs[gport] = (bp.internal_node_label, bp.internal_port_name)
+        for gport, (nl, pl) in self._exposed_output_map.items():
+            if gport not in outputs:
+                outputs[gport] = (nl, pl)
+        # Include named aliases set by the user via output_aliases
+        for alias, port in self.output_aliases:
+            nl, pl = port.node.label, port.label
+            if nl == self.label:
+                internal = self._exposed_output_map.get(pl) or (
+                    (bp.internal_node_label, bp.internal_port_name)
+                    if (bp := self._output_boundaries.get(pl)) else None
+                )
+                if internal:
+                    nl, pl = internal
+            outputs[alias] = (nl, pl)
+
+        return {"inputs": inputs, "outputs": outputs}
 
     @property
-    def input_registry(self) -> "GroupPortRegistry":
-        """Public accessor for the input alias registry."""
-        return self._input_registry
+    def internal_edges(self) -> list:
+        """Edges within the subgraph."""
+        return list(self.subgraph.edges)
 
     @property
-    def output_registry(self) -> "GroupPortRegistry":
-        """Public accessor for the output alias registry."""
-        return self._output_registry
+    def incoming_edges(self) -> list:
+        """Edges in the parent graph that target this group."""
+        graph = getattr(self, "_graph", None)
+        if graph is None:
+            return []
+        return [e for e in graph.edges if getattr(e, "target", None) == self.label]
+
+    @property
+    def outgoing_edges(self) -> list:
+        """Edges in the parent graph that originate from this group."""
+        graph = getattr(self, "_graph", None)
+        if graph is None:
+            return []
+        return [e for e in graph.edges if getattr(e, "source", None) == self.label]
+
+    @property
+    def boundary_edges(self) -> dict:
+        return {"incoming": self.incoming_edges, "outgoing": self.outgoing_edges}
+
+    # ── Port access helpers ──────────────────────────────────────────── #
+
+    def get_input_port(self, name: str):
+        return self.inputs.ports.get(name)
+
+    def get_output_port(self, name: str):
+        return self.outputs.ports.get(name)
+
+    def as_subgraph(self):
+        return self.subgraph
+
+    # ── Python data model ────────────────────────────────────────────── #
+
+    def __contains__(self, item) -> bool:
+        label = item if isinstance(item, str) else getattr(item, "label", None)
+        return label in self.subgraph.nodes
+
+    def __iter__(self):
+        yield from self.subgraph.nodes.values()
+
+    def __len__(self) -> int:
+        return len(self.subgraph.nodes)
 
     # ------------------------------------------------------------------ #
     #  Alias binding helpers                                               #
@@ -743,16 +1038,22 @@ class GroupNode(Node):
         - self.inputs PortCollection     (used by graph execution engine)
         - self._input_boundaries         (BoundaryPort metadata)
         - self._exposed_input_map        (child node/port mapping)
-        - self._input_registry           (named alias API)
+        - self.input_aliases              (named alias API)
         """
         from .graph import BoundaryPort
 
         if alias in self.inputs.ports:
             # Port already exists — update value directly
             p = self.inputs.ports[alias]
+            if is_port_list_port(child_port):
+                # Assigning _value here would make both sides share one labels
+                # list; _sync_port_list_boundary installs a copy instead.
+                self.input_aliases._aliases[alias] = child_port
+                self._sync_port_list_boundary(alias, child_port)
+                return
             p._value = child_port._value  # direct assignment — None preserved
             p.ready = child_port.ready
-            self._input_registry._aliases[alias] = child_port
+            self.input_aliases._aliases[alias] = child_port
             return
 
         # Create port WITHOUT passing value through Port.__init__
@@ -775,7 +1076,90 @@ class GroupNode(Node):
         )
         self._input_boundaries[alias] = bp
         self._exposed_input_map[alias] = (child_port.node.label, child_port.label)
-        self._input_registry._aliases[alias] = child_port
+        self.input_aliases._aliases[alias] = child_port
+
+        self._sync_port_list_boundary(alias, child_port)
+
+    def _sync_port_list_boundary(
+        self, alias: str, inner_parent: "Port" = None
+    ) -> None:
+        """Mirror an inner PortList's dynamic ports onto the group surface.
+
+        A PortList declaration carries labels rather than a value, so binding it
+        alone would give the group a boundary port nothing can connect to.  Each
+        inner dynamic port therefore gets its own surface port and
+        ``BoundaryPort`` entry, which is what lets edges, ``_forward_inputs``
+        and expand/collapse work with no further special-casing.
+
+        Idempotent and used as a resync: ``GroupNode.copy`` re-binds aliases,
+        and the GUI's add/remove/rename handlers mutate the inner node and then
+        call this to bring the surface back in step.
+        """
+        if inner_parent is None:
+            owner = self._exposed_input_map.get(alias)
+            if owner is None:
+                return
+            inner_node = self.subgraph.nodes.get(owner[0])
+            if inner_node is None:
+                return
+            inner_parent = inner_node.inputs.ports.get(owner[1])
+            if inner_parent is None:
+                return
+
+        inner_list = get_port_list(inner_parent)
+        if inner_list is None:
+            return
+
+        surface = self.inputs.ports[alias]
+        surface_list = get_port_list(surface)
+        if surface_list is None or surface_list is inner_list:
+            # Never share the labels list with the inner node: mutating one
+            # would silently desync the other side's ports.
+            surface_list = inner_list.copy()
+            surface._value = surface_list
+            surface.ready = True
+        surface._has_explicit_default = True
+
+        inner_ports = inner_parent.node.inputs.ports
+        inner_label = inner_parent.node.label
+        names: list[str] = []
+        for lbl in inner_list.labels:
+            inner_child = inner_ports.get(lbl)
+            if inner_child is None:
+                continue
+            name = lbl
+            bound = (inner_label, lbl)
+            if name in self.inputs.ports and self._exposed_input_map.get(name) != bound:
+                # Collision with an unrelated surface port — same escape hatch
+                # as Graph._make_group_port_name.
+                name = f"{alias}__{lbl}"
+            if self._exposed_input_map.get(name) != bound:
+                # Only bind what isn't bound yet.  Re-binding copies the inner
+                # value back onto the surface, which would undo values and
+                # connections set from outside every time this resyncs.
+                self._bind_input_alias(name, inner_child)
+            self.inputs.ports[name]._portlist_parent = alias
+            names.append(name)
+
+        for stale in [n for n in surface_list.labels if n not in names]:
+            self._drop_boundary_port(stale)
+
+        surface_list.labels = names
+        self.inputs._reorder_port_list(alias)
+
+        # Replaying the factory is one of the ways a group is rebuilt, so the
+        # recorded call arguments have to track the labels rather than stay at
+        # whatever they were when the group was first constructed.
+        factory_inputs = getattr(self, "_factory_inputs", None)
+        if factory_inputs is not None and alias in factory_inputs:
+            factory_inputs[alias] = list(names)
+
+    def _drop_boundary_port(self, name: str) -> None:
+        """Forget a surface input port and every record that references it."""
+        self.inputs.ports.pop(name, None)
+        self._input_boundaries.pop(name, None)
+        self._exposed_input_map.pop(name, None)
+        self.input_aliases._aliases.pop(name, None)
 
     def _bind_output_alias(self, alias: str, child_port: "Port") -> None:
         """
@@ -785,12 +1169,12 @@ class GroupNode(Node):
         - self.outputs PortCollection    (used by graph execution engine)
         - self._output_boundaries        (BoundaryPort metadata)
         - self._exposed_output_map       (child node/port mapping)
-        - self._output_registry          (named alias API)
+        - self.output_aliases             (named alias API)
         """
         from .graph import BoundaryPort
 
         if alias in self.outputs.ports:
-            self._output_registry._aliases[alias] = child_port
+            self.output_aliases._aliases[alias] = child_port
             return
 
         self.outputs.add(
@@ -810,7 +1194,7 @@ class GroupNode(Node):
         )
         self._output_boundaries[alias] = bp
         self._exposed_output_map[alias] = (child_port.node.label, child_port.label)
-        self._output_registry._aliases[alias] = child_port
+        self.output_aliases._aliases[alias] = child_port
 
     def _resolve_to_boundary_port(self, kind: str, port: "Port") -> "Port":
         """
@@ -862,6 +1246,9 @@ class GroupNode(Node):
         outer_db = getattr(self._graph, "_db", None)
         if outer_db is not None:
             self.subgraph._db = outer_db
+        # The run-status callback that lets child nodes report individually on
+        # the canvas is lent to self.subgraph by the driving graph — see
+        # Graph._status_reporting_subgraph_of.  Nothing to do here.
         self.subgraph.run()
         self._collect_subgraph_outputs()
 
@@ -897,6 +1284,16 @@ class GroupNode(Node):
                 child_port._connected = False
                 child_port._injected = True
 
+        for extras in self._extra_exposed_input_map.values():
+            for child_label, child_port_name in extras:
+                child_node = self.subgraph.nodes.get(child_label)
+                if child_node is None:
+                    continue
+                child_port = child_node.inputs.ports.get(child_port_name)
+                if child_port is not None:
+                    child_port._connected = False
+                    child_port._injected = True
+
     # ------------------------------------------------------------------ #
     #  Private helpers                                                     #
     # ------------------------------------------------------------------ #
@@ -922,6 +1319,16 @@ class GroupNode(Node):
                 "inputs",
                 child_port_name,
             )
+
+        for gport_name, extras in self._extra_exposed_input_map.items():
+            gport = self.inputs.ports.get(gport_name)
+            for child_label, child_port_name in extras:
+                self._push_value(
+                    gport,
+                    self.subgraph.nodes.get(child_label),
+                    "inputs",
+                    child_port_name,
+                )
 
     def _collect_subgraph_outputs(self) -> None:
         """Pull subgraph output values back onto GroupNode ports."""
@@ -953,6 +1360,11 @@ class GroupNode(Node):
         port_name: str,
     ) -> None:
         if group_port is None or child_node is None:
+            return
+        if is_port_list_port(group_port):
+            # A declaration carries labels, not a value.  Copying it across
+            # would make both sides share one labels list and desync the moment
+            # either grows a port; the children forward their own values.
             return
         child_port = getattr(child_node, collection).ports.get(port_name)
         if child_port is None:
@@ -996,7 +1408,11 @@ class GroupNode(Node):
         import hashlib
         import json
 
-        exposed_child_ports = set(self._exposed_input_map.values())
+        exposed_child_ports = set(self._exposed_input_map.values()) | {
+            pair
+            for extras in self._extra_exposed_input_map.values()
+            for pair in extras
+        }
 
         def _node_identity(n):
             base = getattr(
@@ -1078,17 +1494,26 @@ class GroupNode(Node):
     #  Copy                                                                #
     # ------------------------------------------------------------------ #
 
-    def copy(self) -> "GroupNode":
-        """Deep-copy preserving subgraph, boundary metadata, and registries."""
-        import copy as _copy
-        from .graph import Graph as _Graph, BoundaryPort
+    def copy(self, name: Optional[str] = None) -> "GroupNode":
+        """
+        Create an independent copy of this group for use in another workflow.
 
-        # Build a new internal graph with deep-copied nodes
-        new_graph = _Graph(
-            force_module_reload=getattr(self.subgraph, "force_module_reload", None),
-            db=getattr(self.subgraph, "_db", None),
-        )
-        node_map: dict[str, Node] = {}
+        Copies all child nodes and edges, rebinds named aliases
+        (``input_aliases`` / ``output_aliases``) and auto-exposed boundary
+        ports to the fresh internal nodes.  Factory metadata is NOT preserved
+        on the copy — the result is a plain ``GroupNode``.
+
+        Parameters
+        ----------
+        name : str, optional
+            Label for the new GroupNode.  Defaults to this node's label.
+        """
+        import copy as _copy
+        from .graph import Graph as _Graph
+
+        wg_name = name or self.label
+        new_graph = _Graph(label=wg_name)
+        node_map: dict[str, "Node"] = {}
 
         for lbl, original in self.subgraph.nodes.items():
             new_node = _copy.deepcopy(original)
@@ -1100,99 +1525,99 @@ class GroupNode(Node):
                 port.node = new_node
             for port in new_node.outputs.ports.values():
                 port.node = new_node
-            new_graph.nodes[lbl] = new_node
+            new_graph.add_node(new_node)
             node_map[lbl] = new_node
 
         for edge in self.subgraph.edges:
-            new_graph.edges.append(_copy.deepcopy(edge))
+            new_graph.add_edge(_copy.deepcopy(edge))
 
-        # Re-wire subgraph internal port references
-        for edge in new_graph.edges:
-            src_node = new_graph.nodes.get(edge.source)
-            tgt_node = new_graph.nodes.get(edge.target)
-            if src_node and tgt_node:
-                tgt_port = tgt_node.inputs.ports.get(edge.targetHandle)
-                if tgt_port and edge.sourceHandle != "self":
-                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                    if src_port:
-                        tgt_port._value = src_port
-                        tgt_port._connected = True
+        wg = GroupNode(label=wg_name, subgraph=new_graph)
 
-        new_gn = GroupNode(self.label, new_graph, self.parent)
-
-        # Copy boundary metadata
-        new_gn._input_boundaries = {
-            k: BoundaryPort(
-                v.group_port_name,
-                v.internal_node_label,
-                v.internal_port_name,
-                v.is_input,
-            )
-            for k, v in self._input_boundaries.items()
-        }
-        new_gn._output_boundaries = {
-            k: BoundaryPort(
-                v.group_port_name,
-                v.internal_node_label,
-                v.internal_port_name,
-                v.is_input,
-            )
-            for k, v in self._output_boundaries.items()
-        }
-        new_gn._exposed_input_map = dict(self._exposed_input_map)
-        new_gn._exposed_output_map = dict(self._exposed_output_map)
-
-        # Copy group-surface input ports
-        for port_name, port in self.inputs.ports.items():
-            if port_name not in new_gn.inputs.ports:
-                new_gn.inputs.add(
-                    port_name,
-                    port_type=port.type,
-                    default=port.default,
-                    has_explicit_default=port._has_explicit_default,
+        # Re-bind named input aliases (handle both boundary and child ports)
+        for alias, original_port in self.input_aliases:
+            node_lbl = original_port.node.label
+            port_lbl = original_port.label
+            if original_port.node is self:
+                # Boundary port — resolve back to internal node/port
+                internal = self._exposed_input_map.get(port_lbl)
+                if internal is None:
+                    bp = self._input_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
+            if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
+                wg._bind_input_alias(alias, node_map[node_lbl].inputs.ports[port_lbl])
+            else:
+                import logging
+                logging.warning(
+                    "copy: could not rebind input alias '%s' → %s/%s",
+                    alias, node_lbl, port_lbl,
                 )
-            p = new_gn.inputs.ports[port_name]
-            p._value = port._value
-            p.ready = port.ready
 
-        # Copy group-surface output ports
-        for port_name, port in self.outputs.ports.items():
-            if port_name not in new_gn.outputs.ports:
-                new_gn.outputs.add(
-                    port_name,
-                    port_type=port.type,
-                    default=port.default,
-                    has_explicit_default=port._has_explicit_default,
+        # Re-bind named output aliases (same dual-lookup pattern)
+        for alias, original_port in self.output_aliases:
+            node_lbl = original_port.node.label
+            port_lbl = original_port.label
+            if original_port.node is self:
+                internal = self._exposed_output_map.get(port_lbl)
+                if internal is None:
+                    bp = self._output_boundaries.get(port_lbl)
+                    if bp is not None:
+                        internal = (bp.internal_node_label, bp.internal_port_name)
+                if internal is not None:
+                    node_lbl, port_lbl = internal
+            if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
+                wg._bind_output_alias(alias, node_map[node_lbl].outputs.ports[port_lbl])
+            else:
+                import logging
+                logging.warning(
+                    "copy: could not rebind output alias '%s' → %s/%s",
+                    alias, node_lbl, port_lbl,
                 )
-            p = new_gn.outputs.ports[port_name]
-            p._value = port._value
-            p.ready = port.ready
 
-        # Rebind registry aliases to copied ports
-        for alias, orig_port in self._input_registry._aliases.items():
-            child_node = node_map.get(orig_port.node.label)
-            if child_node is not None:
-                child_port = child_node.inputs.ports.get(orig_port.label)
-                if child_port is not None:
-                    new_gn._input_registry._aliases[alias] = child_port
+        # Copy auto-exposed boundary input ports
+        for gport, bp in self._input_boundaries.items():
+            if bp.internal_node_label in node_map:
+                port = node_map[bp.internal_node_label].inputs.ports.get(
+                    bp.internal_port_name
+                )
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
-        for alias, orig_port in self._output_registry._aliases.items():
-            child_node = node_map.get(orig_port.node.label)
-            if child_node is not None:
-                child_port = child_node.outputs.ports.get(orig_port.label)
-                if child_port is not None:
-                    new_gn._output_registry._aliases[alias] = child_port
+        for gport, (nl, pl) in self._exposed_input_map.items():
+            if nl in node_map:
+                port = node_map[nl].inputs.ports.get(pl)
+                if port and gport not in wg.inputs.ports:
+                    wg._bind_input_alias(gport, port)
 
-        # Copy factory metadata
-        new_gn._factory_name = self._factory_name
-        new_gn._factory_module = self._factory_module
-        new_gn._factory_source = self._factory_source
-        new_gn._factory_version = self._factory_version
-        new_gn._factory_inputs = dict(self._factory_inputs)
+        for gport, extras in self._extra_exposed_input_map.items():
+            wg._extra_exposed_input_map[gport] = [
+                (nl, pl) for nl, pl in extras if nl in node_map
+            ]
 
-        new_gn._graph = self._graph
-        new_gn.expanded = self.expanded
-        return new_gn
+        # Copy auto-exposed boundary output ports
+        for gport, bp in self._output_boundaries.items():
+            if bp.internal_node_label in node_map:
+                port = node_map[bp.internal_node_label].outputs.ports.get(
+                    bp.internal_port_name
+                )
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
+
+        for gport, (nl, pl) in self._exposed_output_map.items():
+            if nl in node_map:
+                port = node_map[nl].outputs.ports.get(pl)
+                if port and gport not in wg.outputs.ports:
+                    wg._bind_output_alias(gport, port)
+
+        import logging
+        logging.info(
+            "GroupNode '%s' copied → '%s' (%d nodes, %d inputs, %d outputs)",
+            self.label, wg_name, len(node_map),
+            len(wg.inputs), len(wg.outputs),
+        )
+        return wg
 
     # ------------------------------------------------------------------ #
     #  Pickle support                                                      #
@@ -1228,15 +1653,19 @@ class GroupNode(Node):
             "exposed_output_map": {
                 k: list(v) for k, v in self._exposed_output_map.items()
             },
+            "extra_exposed_input_map": {
+                k: [list(pair) for pair in vs]
+                for k, vs in self._extra_exposed_input_map.items()
+            },
             # Registry aliases
             "input_aliases": {
                 alias: (port.node.label, port.label)
-                for alias, port in self._input_registry._aliases.items()
+                for alias, port in self.input_aliases._aliases.items()
                 if port.node is not None
             },
             "output_aliases": {
                 alias: (port.node.label, port.label)
-                for alias, port in self._output_registry._aliases.items()
+                for alias, port in self.output_aliases._aliases.items()
                 if port.node is not None
             },
             # Factory metadata
@@ -1265,6 +1694,15 @@ class GroupNode(Node):
         # dicts, and calls node.parent = label for all subgraph children.
         GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
 
+        # __init__ computes _module_path from self.__class__, which is the base
+        # GroupNode class (e.g. "core.node.GroupNode") when restored via
+        # object.__new__(GroupNode).  Overwrite with the original path recorded
+        # at construction time (e.g. "__main__.LammpsMiniimze") so that
+        # node_to_jsongroup produces the correct qualname/module and the hash
+        # matches the one computed from the live node.
+        if "type" in state:
+            self._module_path = state["type"]
+
         self.parent = state.get("parent")
         self.expanded = state.get("expanded", False)
 
@@ -1282,6 +1720,10 @@ class GroupNode(Node):
         }
         self._exposed_output_map = {
             k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
+        }
+        self._extra_exposed_input_map = {
+            k: [tuple(pair) for pair in vs]
+            for k, vs in state.get("extra_exposed_input_map", {}).items()
         }
 
         # Group surface ports — handle both key naming conventions
@@ -1305,14 +1747,14 @@ class GroupNode(Node):
                 if child_node is not None:
                     child_port = child_node.inputs.ports.get(port_lbl)
                     if child_port is not None:
-                        self._input_registry._aliases[alias] = child_port
+                        self.input_aliases._aliases[alias] = child_port
 
             for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
                 child_node = subgraph.nodes.get(node_lbl)
                 if child_node is not None:
                     child_port = child_node.outputs.ports.get(port_lbl)
                     if child_port is not None:
-                        self._output_registry._aliases[alias] = child_port
+                        self.output_aliases._aliases[alias] = child_port
 
         # Factory metadata
         self._factory_name = state.get("factory_name")
@@ -1325,9 +1767,9 @@ class GroupNode(Node):
         return (_reconstruct_group_node, (), self.__getstate__())
 
     def __repr__(self) -> str:
+        members = ", ".join(self.node_labels)
         return (
-            f"GroupNode('{self.label}', "
-            f"nodes={self.node_labels}, "
+            f"GroupNode('{self.label}', [{members}], "
             f"inputs={list(self.inputs.ports)}, "
             f"outputs={list(self.outputs.ports)})"
         )
@@ -1363,13 +1805,43 @@ class FunctionNode(Node):
     ):
         super().__init__(name or func.__name__, parent)
         self.func = func
+        #: Run this node in a killable child process so Stop can reach it.
+        #: Configuration rather than data, hence an attribute and not a port:
+        #: it has to be settable from the GUI without drawing an edge.  See
+        #: :meth:`_executor_for_this_run` for when it actually takes effect.
+        self.isolate: bool = False
         self._setup_ports(output_labels)
+
+    def _executor_for_this_run(self, external_executor):
+        """The executor this call should run on, or ``None`` to run in-process.
+
+        An explicitly wired ``executor`` port always wins — the user asked for
+        that executor, and silently forking instead would be wrong.
+
+        Otherwise :attr:`isolate` forks, but *only* while a run has published a
+        cancel event.  Outside a stoppable run — ``wf.run()`` from a script or a
+        notebook — there is nobody to press Stop, so isolation would buy nothing
+        and cost a fork, the requirement that the result be picklable, and the
+        ability to reach the node with a debugger.  The flag is free until it
+        can pay off.
+        """
+        if external_executor is not None:
+            return external_executor
+        if not getattr(self, "isolate", False):
+            return None
+
+        from .cancellation import ForkExecutor, current_cancel
+
+        if current_cancel() is None:
+            return None
+        return ForkExecutor()
 
     def _setup_ports(self, output_labels: list[str] | str | None) -> None:
         # Reserved port names that conflict with Node/Workflow internals
         RESERVED_PORT_NAMES = {"label"}
 
         sig = inspect.signature(self.func)
+        param_names = set(sig.parameters)
         for name, param in sig.parameters.items():
             # Check for reserved port names
             if name in RESERVED_PORT_NAMES:
@@ -1378,6 +1850,13 @@ class FunctionNode(Node):
                     f"Reserved port names are: {', '.join(sorted(RESERVED_PORT_NAMES))}. "
                     f"Please rename the parameter in your function '{self.func.__name__}'."
                 )
+
+            # A PortList parameter becomes a hidden parent port; its labels
+            # become the visible input ports.
+            declared = declared_port_list(param)
+            if declared is not None:
+                self._setup_port_list(name, declared, param_names)
+                continue
 
             port_type = (
                 param.annotation
@@ -1413,6 +1892,38 @@ class FunctionNode(Node):
         for label in labels:
             self.add_output(label, port_type=return_type)
 
+    def _setup_port_list(
+        self, name: str, declared: PortList, param_names: set[str]
+    ) -> None:
+        """Create the hidden parent port for a PortList parameter and its children.
+
+        *declared* is the instance from the function signature and is shared by
+        every node of this class, so it is kept as the (read-only) ``default``
+        — letting ``__reduce__`` detect divergence by comparison — while
+        ``_value`` gets a per-node copy that is free to be mutated.
+        """
+        collisions = sorted(set(declared.labels) & (param_names - {name}))
+        if collisions:
+            raise ValueError(
+                f"PortList '{name}' on '{self.func.__name__}' declares "
+                f"label(s) {collisions} that clash with other parameters of the "
+                f"same function.  Dynamic port names must be distinct from every "
+                f"parameter name."
+            )
+        self.add_input(
+            name,
+            port_type=PortList,
+            default=declared,
+            has_explicit_default=True,
+        )
+        parent = self.inputs.ports[name]
+        parent._value = declared.copy()
+        parent.ready = True
+        for label in list(parent._value.labels):
+            self.inputs._validate_new_port_name(label, name)
+            self.inputs._create_port_list_child(name, parent._value, label)
+        self.inputs._reorder_port_list(name)
+
     def _infer_output_labels(self) -> list[str] | None:
         """Infer output port names from the function's return statement via AST."""
         try:
@@ -1438,12 +1949,43 @@ class FunctionNode(Node):
             pass
         return None
 
+    def _resolve_port_arg(self, port: Port) -> Any:
+        """Return the value to pass to the wrapped function for *port*."""
+        if _is_plain_node_type(port.type):
+            val = (
+                port.value.copy()
+                if hasattr(port.value, "copy")
+                else copy.copy(port.value)
+            )
+            if (
+                hasattr(port.type, "_is_inp_dataclass_node")
+                and port.type._is_inp_dataclass_node
+                and hasattr(val, "get_value_as_dataclass")
+            ):
+                val = val.get_value_as_dataclass()
+        else:
+            val = port.value
+
+        return val if port.ready else port.default
+
     def execute(self) -> None:
         """Evaluate the wrapped function and distribute results to output ports."""
         import inspect
 
         func_params = set(inspect.signature(self.func).parameters)
         external_executor = None
+
+        port_lists = {
+            name: pl
+            for name, port in self.inputs.ports.items()
+            if (pl := get_port_list(port)) is not None
+        }
+        child_of = {
+            label: parent
+            for parent, pl in port_lists.items()
+            for label in pl.labels
+        }
+        collected: dict[str, dict[str, Any]] = {name: {} for name in port_lists}
 
         inputs: dict[str, Any] = {}
         for name, port in self.inputs.ports.items():
@@ -1454,26 +1996,31 @@ class FunctionNode(Node):
                     external_executor = port._value
                 continue
 
+            # PortList children are aggregated into their parent's dict rather
+            # than splatted as separate kwargs — like the reserved ports above,
+            # their names are not parameters of self.func.
+            if name in child_of:
+                if port._value is NotData:
+                    raise ValueError(f"Input '{name}' is not ready and has no default")
+                collected[child_of[name]][name] = self._resolve_port_arg(port)
+                continue
+
+            if name in port_lists:
+                continue  # the hidden parent is assembled after the loop
+
             if port._value is NotData:
                 raise ValueError(f"Input '{name}' is not ready and has no default")
 
-            is_node_type = _is_plain_node_type(port.type)
-            if is_node_type:
-                val = (
-                    port.value.copy()
-                    if hasattr(port.value, "copy")
-                    else copy.copy(port.value)
-                )
-                if (
-                    hasattr(port.type, "_is_inp_dataclass_node")
-                    and port.type._is_inp_dataclass_node
-                    and hasattr(val, "get_value_as_dataclass")
-                ):
-                    val = val.get_value_as_dataclass()
-            else:
-                val = port.value
+            inputs[name] = self._resolve_port_arg(port)
 
-            inputs[name] = val if port.ready else port.default
+        # Order comes from PortList.labels, which is authoritative.
+        for parent, port_list in port_lists.items():
+            values = collected[parent]
+            inputs[parent] = {
+                label: values[label]
+                for label in port_list.labels
+                if label in values
+            }
 
         if external_executor is not None:
             executor_kwargs = (
@@ -1502,6 +2049,76 @@ class FunctionNode(Node):
 # ---------------------------------------------------------------------------
 # Type helpers
 # ---------------------------------------------------------------------------
+
+
+def _apply_port_list_kwargs(node: "Node", kwargs: dict) -> None:
+    """Apply PortList-parent keyword arguments to *node*.
+
+    Accepted values for a parent port:
+
+    * ``list``/``tuple`` of names — set the child labels to exactly that
+    * ``dict`` — set the labels to its keys *and* assign the values
+    * :class:`PortList` — replace the whole declaration
+    * a group-factory sentinel — stored as-is; children materialise later
+
+    Applied before ordinary keyword arguments so that a call may name both the
+    declaration and its children (``Combine(items=["a"], a=1)``) in any order.
+    """
+    from .groups import _is_sentinel
+
+    for name, value in kwargs.items():
+        port = node.inputs.ports[name]
+
+        if _is_sentinel(value):
+            port._value = value
+            port.ready = True
+            continue
+
+        if isinstance(value, (Port, Node)):
+            labels = get_port_list(port)
+            raise ValueError(
+                f"Input port '{name}' on '{node.label}' is a PortList "
+                f"declaration and cannot be connected.  Connect one of its "
+                f"dynamic ports instead "
+                f"({labels.labels if labels else []})."
+            )
+
+        if isinstance(value, PortList):
+            # A wholesale replacement.  Clear the existing children *through*
+            # the current declaration first: set_port_list diffs against
+            # port_list.labels, so swapping _value before clearing would leave
+            # the old children orphaned and un-dropped.  Clearing first also
+            # means the new item_type/required apply to every child.
+            if get_port_list(port) is not None:
+                node.inputs.set_port_list(name, [])
+            port._value = value.copy()
+            port.ready = True
+            node.inputs.set_port_list(name, port._value.labels)
+            continue
+
+        if isinstance(value, dict):
+            node.inputs.set_port_list(name, list(value))
+            for label, child_value in value.items():
+                child = node.inputs.ports[label]
+                if isinstance(child_value, (Port, Node)):
+                    child._value = child_value
+                    child.ready = True
+                elif child_value is NotData:
+                    child._value = NotData
+                    child.ready = False
+                else:
+                    child.value = child_value
+            continue
+
+        if isinstance(value, (list, tuple)):
+            node.inputs.set_port_list(name, list(value))
+            continue
+
+        raise ValueError(
+            f"Input port '{name}' on '{node.label}' is a PortList declaration; "
+            f"expected a list of port names, a dict of name -> value, or a "
+            f"PortList, got {type(value).__name__}."
+        )
 
 
 def _is_plain_node_type(typ) -> bool:
@@ -1537,6 +2154,20 @@ def _reconstruct_function_node(
     node = get_node_from_path(f"{module_name}.{func_name}")
     if label is not None:
         node.label = label
+
+    # PortList declarations first: they create the dynamic child ports that the
+    # remaining kwargs may name.  Without this the loop below would silently
+    # drop every dynamic port, since `key in node.inputs` is False for ports
+    # that only exist once the declaration has been applied.
+    port_list_names = {
+        name for name, port in node.inputs.ports.items() if is_port_list_port(port)
+    }
+    port_list_kwargs = {
+        key: kwargs.pop(key) for key in list(kwargs) if key in port_list_names
+    }
+    if port_list_kwargs:
+        _apply_port_list_kwargs(node, port_list_kwargs)
+
     for key, val in kwargs.items():
         if key in node.inputs:
             port = node.inputs[key]
@@ -1591,7 +2222,7 @@ def _reconstruct_dataclass_node(
 # ---------------------------------------------------------------------------
 
 
-def as_function_node(output_label=None):
+def as_function_node(output_label=None, *, isolate: bool = False):
     """Decorator that converts a function into a :class:`FunctionNode` class.
 
     Can be used with or without arguments::
@@ -1608,6 +2239,14 @@ def as_function_node(output_label=None):
     ----------
     output_label:
         Output port label(s) or the decorated function itself (bare decorator).
+    isolate:
+        Start the node with *Run isolated* switched on, so that pressing Stop
+        in the GUI kills it instead of waiting for it to finish.  For nodes that
+        spend minutes or hours in one uninterruptible call — an MD loop, a
+        ``calphy`` routine.  Only for nodes whose **return value is picklable**:
+        it is sent back from a child process, so a node returning a widget, an
+        open file or a loaded calculator must leave this off.  Users can flip it
+        per node from the node's toolbar menu.
     """
 
     def actual_decorator(func):
@@ -1652,6 +2291,10 @@ def as_function_node(output_label=None):
             def __init__(self, *pos_args, label: str | None = None, **kwargs):
                 super().__init__(func, output_labels=final_output, name=label)
 
+                # The node author's default; the GUI toggle and generated
+                # workflow code both overwrite it afterwards.
+                self.isolate = isolate
+
                 # Use the decoration-time capture; avoids linecache misses
                 # that occur when nodes are instantiated after the source cell
                 # has been overwritten or when code was run via exec().
@@ -1676,7 +2319,29 @@ def as_function_node(output_label=None):
                         inspect.Parameter.POSITIONAL_OR_KEYWORD,
                     )
                 ]
+                port_list_names = {
+                    name
+                    for name, port in self.inputs.ports.items()
+                    if is_port_list_port(port)
+                }
+
+                # PortList declarations are applied first so that a call may
+                # name a declaration and its children in either order — code
+                # generation emits all-keyword calls and relies on this.
+                port_list_kwargs = {
+                    key: kwargs.pop(key)
+                    for key in list(kwargs)
+                    if key in port_list_names
+                }
                 for arg_val, param_name in zip(pos_args, param_names):
+                    if param_name in port_list_names:
+                        port_list_kwargs[param_name] = arg_val
+                if port_list_kwargs:
+                    _apply_port_list_kwargs(self, port_list_kwargs)
+
+                for arg_val, param_name in zip(pos_args, param_names):
+                    if param_name in port_list_names:
+                        continue
                     if param_name in self.inputs:
                         self.inputs[param_name].value = arg_val
 
@@ -1702,7 +2367,28 @@ def as_function_node(output_label=None):
 
             def __reduce__(self):
                 kwargs: dict[str, Any] = {}
+                # A PortList parent is emitted as an ordered dict carrying both
+                # the labels and the child values, so the children themselves
+                # must be skipped.  Collect them up front rather than relying
+                # on the parent being iterated before its children.
+                port_lists = {
+                    name: pl
+                    for name, port in self.inputs.ports.items()
+                    if (pl := get_port_list(port)) is not None
+                }
+                children = {
+                    label for pl in port_lists.values() for label in pl.labels
+                }
                 for name, port in self.inputs.ports.items():
+                    if name in port_lists:
+                        kwargs[name] = {
+                            label: self.inputs.ports[label]._value
+                            for label in port_lists[name].labels
+                            if label in self.inputs.ports
+                        }
+                        continue
+                    if name in children:
+                        continue
                     if port._value != port.default:
                         kwargs[name] = port._value
                 return (
@@ -1722,6 +2408,9 @@ def as_function_node(output_label=None):
         FunctionNodeClass.__doc__ = func.__doc__
         FunctionNodeClass.node_type = "function_node"
         FunctionNodeClass._original_func = func
+        # What the node author declared, so code generation can tell a
+        # user's toggle apart from the library's own default.
+        FunctionNodeClass._isolate_default = isolate
         return FunctionNodeClass
 
     if callable(output_label):

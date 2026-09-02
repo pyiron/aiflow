@@ -24,6 +24,7 @@ export interface ControlSettings {
   workflow_path: string;
   nodes_path: string;
   database: DatabaseConfig | null;
+  allow_remote_source_exec: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,6 +57,11 @@ export default function SettingsPanelInline({
 
   const handleSave = () => {
     onSave(settings);
+  };
+
+  const handleCancel = () => {
+    setSettings(currentSettings);
+    onCancel();
   };
 
   const handleCheckboxChange = (key: keyof ControlSettings) => (
@@ -132,8 +138,11 @@ export default function SettingsPanelInline({
             <div style={{ marginBottom: "6px" }}>
               <strong style={{ color: TEXT.primary }}>Force module reload:</strong> {settings.force_module_reload ? "Enabled" : "Disabled"}
             </div>
-            <div>
+            <div style={{ marginBottom: "6px" }}>
               <strong style={{ color: TEXT.primary }}>Hash nodes:</strong> {settings.hash_nodes ? "Enabled" : "Disabled"}
+            </div>
+            <div>
+              <strong style={{ color: TEXT.primary }}>Allow remote source exec:</strong> {settings.allow_remote_source_exec ? "Enabled" : "Disabled"}
             </div>
           </div>
         </div>
@@ -357,6 +366,51 @@ export default function SettingsPanelInline({
               </div>
             </div>
           </label>
+
+          {/* Allow Remote Source Exec */}
+          <label
+            style={{
+              display: "flex",
+              alignItems: "center",
+              marginBottom: "8px",
+              cursor: "pointer",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={settings.allow_remote_source_exec}
+              onChange={handleCheckboxChange("allow_remote_source_exec")}
+              style={{
+                width: "16px",
+                height: "16px",
+                marginRight: "10px",
+                accentColor: COLOR.accent,
+                cursor: "pointer",
+              }}
+            />
+            <div>
+              <div
+                style={{
+                  fontSize: `${FONT.baseUI}px`,
+                  color: TEXT.primary,
+                }}
+              >
+                Allow remote source exec
+              </div>
+              <div
+                style={{
+                  fontSize: `${FONT.smallUI - 1}px`,
+                  color: TEXT.secondary,
+                }}
+              >
+                When enabled, dropping a catalog (remote) node tries to
+                instantiate it by executing the source code shipped by the
+                catalog first, then falls back to importing it from its
+                import path if that fails or is disabled. Off by default —
+                only enable if you trust the catalog server.
+              </div>
+            </div>
+          </label>
         </div>
 
         {/* Paths Section */}
@@ -479,7 +533,7 @@ export default function SettingsPanelInline({
         }}
       >
         <button
-          onClick={onCancel}
+          onClick={handleCancel}
           style={{
             padding: "8px 16px",
             background: "transparent",

@@ -6,7 +6,7 @@ Workflow-level group abstractions.
 All structural graph logic (edge inspection, subgraph extraction,
 grouping, ungrouping) lives in graph.py.  This module provides:
 
-    NodeGroup               Thin metadata proxy over a Graph GroupNode
+    GroupPortRegistry       Named boundary-port alias store (on GroupNode)
     WorkflowGroupFactory    Callable factory produced by @group_node
     group_node              Decorator: function → WorkflowGroupFactory
 
@@ -17,17 +17,16 @@ bottom of this module for code that imports the old name directly.
 
 from __future__ import annotations
 
-import copy as _copy
 import inspect
 import logging
 from functools import wraps
-from typing import Any, Optional, Union
+from typing import Any, Optional
 
 from .node import Node, GroupNode, Port
-from .ports import NotData
+from .ports import NotData, PortList, declared_port_list, get_port_list
 
 __all__ = [
-    "NodeGroup",
+    "GroupPortRegistry",
     "WorkflowGroupFactory",
     "group_node",
 ]
@@ -58,7 +57,7 @@ class GroupPortRegistry:
         del wf.grp.inputs.my_label
     """
 
-    def __init__(self, kind: str, group: "NodeGroup | GroupNode"):
+    def __init__(self, kind: str, group: "GroupNode"):
         object.__setattr__(self, "_kind", kind)
         object.__setattr__(self, "_group", group)
         object.__setattr__(self, "_aliases", {})
@@ -80,17 +79,23 @@ class GroupPortRegistry:
         self._validate(alias, port)
 
         group = self._group
-        if hasattr(group, "_resolve_to_boundary_port"):
-            port = group._resolve_to_boundary_port(self._kind, port)
-
-        self._aliases[alias] = port
+        # Delegate to _bind_input/output_alias so the alias appears in
+        # GroupNode.inputs/outputs (PortCollection) as well as in _aliases.
+        if self._kind == "inputs" and hasattr(group, "_bind_input_alias"):
+            group._bind_input_alias(alias, port)
+        elif self._kind == "outputs" and hasattr(group, "_bind_output_alias"):
+            group._bind_output_alias(alias, port)
+        else:
+            if hasattr(group, "_resolve_to_boundary_port"):
+                port = group._resolve_to_boundary_port(self._kind, port)
+            self._aliases[alias] = port
         logging.info(
             "Group '%s' %s alias '%s' → %s/%s",
             group.label,
             self._kind,
             alias,
-            port.node.label,
-            port.label,
+            self._aliases.get(alias, port).node.label,
+            self._aliases.get(alias, port).label,
         )
 
     def _validate(self, alias: str, port: Any) -> None:
@@ -186,227 +191,6 @@ class GroupPortRegistry:
 
 
 # =========================================================================== #
-#  NodeGroup  — thin workflow-level proxy, no graph logic                      #
-# =========================================================================== #
-
-
-class NodeGroup:
-    """
-    Workflow-level proxy over a :class:`~node.GroupNode`.
-
-    Created when the user writes::
-
-        wf.prep = [wf.load, wf.clean, wf.encode]
-
-    Parameters
-    ----------
-    label : str
-        The group name / workflow attribute name.
-    group_node : GroupNode
-        The graph-level group node produced by Graph.group_nodes().
-    graph : Graph
-        The parent workflow's top-level graph.
-    """
-
-    def __init__(self, label: str, group_node: GroupNode, graph):
-        self.label = label
-        self._group_node = group_node
-        self._graph = graph
-        self.inputs = GroupPortRegistry("inputs", self)
-        self.outputs = GroupPortRegistry("outputs", self)
-
-    # ── Membership ────────────────────────────────────────────────────── #
-
-    @property
-    def node_labels(self) -> list[str]:
-        return list(self._group_node.subgraph.nodes.keys())
-
-    # ── Edge inspection ───────────────────────────────────────────────── #
-
-    @property
-    def internal_edges(self) -> list:
-        return list(self._group_node.subgraph.edges)
-
-    @property
-    def incoming_edges(self) -> list:
-        return [
-            e for e in self._graph.edges if getattr(e, "target", None) == self.label
-        ]
-
-    @property
-    def outgoing_edges(self) -> list:
-        return [
-            e for e in self._graph.edges if getattr(e, "source", None) == self.label
-        ]
-
-    @property
-    def boundary_edges(self) -> dict[str, list]:
-        return {
-            "incoming": self.incoming_edges,
-            "outgoing": self.outgoing_edges,
-        }
-
-    # ── Interface summary ─────────────────────────────────────────────── #
-
-    @property
-    def interface(self) -> dict:
-        named_inputs = {a: (p.node.label, p.label) for a, p in self.inputs}
-        named_outputs = {a: (p.node.label, p.label) for a, p in self.outputs}
-
-        auto_inputs: dict[str, tuple] = {}
-        for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
-            auto_inputs[gport] = (bp.internal_node_label, bp.internal_port_name)
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_input_map", {}
-        ).items():
-            auto_inputs[gport] = (nl, pl)
-
-        auto_outputs: dict[str, tuple] = {}
-        for gport, bp in getattr(self._group_node, "_output_boundaries", {}).items():
-            auto_outputs[gport] = (bp.internal_node_label, bp.internal_port_name)
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_output_map", {}
-        ).items():
-            auto_outputs[gport] = (nl, pl)
-
-        return {
-            "inputs": {**auto_inputs, **named_inputs},
-            "outputs": {**auto_outputs, **named_outputs},
-        }
-
-    # ── Port access ───────────────────────────────────────────────────── #
-
-    def get_input_port(self, name: str):
-        return self._group_node.inputs.ports.get(name)
-
-    def get_output_port(self, name: str):
-        return self._group_node.outputs.ports.get(name)
-
-    def _resolve_to_boundary_port(self, kind: str, port: Port) -> Port:
-        """Delegate to the underlying GroupNode."""
-        return self._group_node._resolve_to_boundary_port(kind, port)
-
-    # ── Subgraph extraction ───────────────────────────────────────────── #
-
-    def as_subgraph(self):
-        return self._group_node.subgraph
-
-    # ── copy → GroupNode ──────────────────────────────────────────────── #
-
-    def copy(self, name: Optional[str] = None) -> GroupNode:
-        from .graph import Graph as _Graph
-
-        wg_name = name or self.label
-        new_graph = _Graph(label=wg_name)
-        node_map: dict[str, Node] = {}
-
-        for lbl, original in self._group_node.subgraph.nodes.items():
-            new_node = _copy.deepcopy(original)
-            new_node.label = lbl
-            new_node._workflow = None
-            new_node.inputs.node = new_node
-            new_node.outputs.node = new_node
-            for port in new_node.inputs.ports.values():
-                port.node = new_node
-            for port in new_node.outputs.ports.values():
-                port.node = new_node
-            new_graph.add_node(new_node)
-            node_map[lbl] = new_node
-
-        for edge in self._group_node.subgraph.edges:
-            new_graph.add_edge(_copy.deepcopy(edge))
-
-        wg = GroupNode(label=wg_name, subgraph=new_graph)
-
-        # Re-bind named input aliases
-        for alias, original_port in self.inputs:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
-                src_port = node_map[node_lbl].inputs.ports[port_lbl]
-                wg._bind_input_alias(alias, src_port)
-            else:
-                logging.warning(
-                    "copy: could not rebind input alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
-                )
-
-        # Re-bind named output aliases
-        for alias, original_port in self.outputs:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
-                src_port = node_map[node_lbl].outputs.ports[port_lbl]
-                wg._bind_output_alias(alias, src_port)
-            else:
-                logging.warning(
-                    "copy: could not rebind output alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
-                )
-
-        # Copy auto-exposed boundary input ports
-        for gport, bp in getattr(self._group_node, "_input_boundaries", {}).items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].inputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_input_map", {}
-        ).items():
-            if nl in node_map:
-                port = node_map[nl].inputs.ports.get(pl)
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        # Copy auto-exposed boundary output ports
-        for gport, bp in getattr(self._group_node, "_output_boundaries", {}).items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].outputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        for gport, (nl, pl) in getattr(
-            self._group_node, "_exposed_output_map", {}
-        ).items():
-            if nl in node_map:
-                port = node_map[nl].outputs.ports.get(pl)
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        logging.info(
-            "NodeGroup '%s' copied → GroupNode '%s' "
-            "(%d nodes, %d inputs, %d outputs)",
-            self.label, wg_name, len(node_map),
-            len(wg.inputs), len(wg.outputs),
-        )
-        return wg
-
-    # ── Python data model ─────────────────────────────────────────────── #
-
-    def __contains__(self, item: Union[str, Node]) -> bool:
-        label = item if isinstance(item, str) else item.label
-        return label in self._group_node.subgraph.nodes
-
-    def __iter__(self):
-        yield from self._group_node.subgraph.nodes.values()
-
-    def __len__(self) -> int:
-        return len(self._group_node.subgraph.nodes)
-
-    def __repr__(self) -> str:
-        members = ", ".join(self._group_node.subgraph.nodes.keys())
-        return (
-            f"NodeGroup('{self.label}', [{members}], "
-            f"inputs={len(self.inputs)}, outputs={len(self.outputs)})"
-        )
-
-
-# =========================================================================== #
 #  Sentinel helpers (internal to WorkflowGroupFactory)                         #
 # =========================================================================== #
 
@@ -462,6 +246,14 @@ class WorkflowGroupFactory:
         self.input_aliases = input_aliases
         self.output_aliases = output_aliases
         self._sentinel_port_map: dict[str, Port] = {}
+        # Aliases declared as PortList in the factory signature.  Their child
+        # ports do not exist until the body has run, so their kwargs are held
+        # back from the usual scalar/connection split and applied afterwards.
+        self._portlist_aliases: dict[str, PortList] = {}
+        for pname, param in inspect.signature(fn).parameters.items():
+            declared = declared_port_list(param)
+            if declared is not None:
+                self._portlist_aliases[pname] = declared
         wraps(fn)(self)
 
     # ================================================================== #
@@ -480,7 +272,21 @@ class WorkflowGroupFactory:
             if k in RESERVED_PORTS and k not in self.input_aliases
         }
 
+        # PortList declarations are held back: the body must run before the
+        # child ports exist, so they are materialised in _clear_sentinels.
+        portlist_overrides = {
+            k: input_values.pop(k)
+            for k in list(input_values)
+            if k in self._portlist_aliases
+        }
+
         unknown = set(input_values) - set(self.input_aliases)
+        # Kwargs naming a dynamic child of a PortList boundary are also unknown
+        # at this point, for the same reason.  Defer them rather than reject.
+        deferred_children: dict[str, Any] = {}
+        if unknown and self._portlist_aliases:
+            deferred_children = {k: input_values.pop(k) for k in unknown}
+            unknown = set()
         if unknown:
             raise ValueError(
                 f"Unknown input alias(es) {unknown} for group "
@@ -528,7 +334,7 @@ class WorkflowGroupFactory:
             )
 
         # Clear sentinels; record alias→port mapping.
-        self._clear_sentinels(local_wf)
+        self._clear_sentinels(local_wf, portlist_overrides)
 
         # Record scalar input ports.
         self._record_scalar_input_ports(local_wf, scalar_values)
@@ -560,6 +366,33 @@ class WorkflowGroupFactory:
                 wg.inputs.ports[alias]._value = external_connections[alias]
                 wg.inputs.ports[alias].ready = True
 
+        # Register extra child ports that share an alias with the primary port.
+        # These are not wired as group-surface boundary ports (the primary handles
+        # that), but _forward_inputs must push the value into all of them.
+        for alias, extra_ports in self._extra_sentinel_ports.items():
+            wg._extra_exposed_input_map[alias] = [
+                (p.node.label, p.label) for p in extra_ports
+            ]
+
+        # Kwargs naming a dynamic child of a PortList boundary.  These surface
+        # ports only came into existence with the alias binding above, which is
+        # why they could not be resolved with the rest.
+        for name, value in deferred_children.items():
+            gport = wg.inputs.ports.get(name)
+            if gport is None:
+                raise ValueError(
+                    f"Unknown input alias '{name}' for group "
+                    f"'{self.group_name}'. Declared: {self.input_aliases}; "
+                    f"dynamic ports: {sorted(wg.inputs.ports)}"
+                )
+            if isinstance(value, (Port, Node)):
+                # Left as the port's value so Workflow._add_node's edge
+                # inference creates the edge, exactly as for a plain alias.
+                gport._value = value
+                gport.ready = True
+            else:
+                gport.value = value
+
         # Factory metadata.
         import hashlib as _hashlib
         import inspect as _inspect
@@ -578,16 +411,20 @@ class WorkflowGroupFactory:
             wg._factory_source = None
             wg._factory_version = "source_unavailable"
 
+        def _factory_input(alias: str) -> Any:
+            if alias in self._portlist_aliases:
+                # The labels, not the PortList itself: this dict is replayed as
+                # source by the code generator, where a list is a valid literal.
+                surface = get_port_list(wg.inputs.ports.get(alias))
+                return list(surface.labels) if surface is not None else None
+            if alias in input_values:
+                return input_values[alias]
+            if alias in wg.inputs.ports:
+                return wg.inputs.ports[alias]._value
+            return None
+
         wg._factory_inputs = {
-            alias: (
-                input_values[alias]
-                if alias in input_values
-                else (
-                    wg.inputs.ports[alias]._value
-                    if alias in wg.inputs.ports
-                    else None
-                )
-            )
+            alias: _factory_input(alias)
             for alias in self.input_aliases
             if alias not in RESERVED_PORTS
         }
@@ -641,8 +478,14 @@ class WorkflowGroupFactory:
             for node in local_wf._graph.nodes.values():
                 port = node.inputs.ports.get(alias)
                 if port is not None and port._value == value:
-                    matched = port
-                    break
+                    if matched is None:
+                        matched = port
+                    else:
+                        # Additional sinks for the same scalar alias: track so
+                        # _extra_exposed_input_map is populated (via __call__'s
+                        # _extra_sentinel_ports transfer) and save_as_code emits
+                        # `alias=alias` for all of them.
+                        self._extra_sentinel_ports.setdefault(alias, []).append(port)
 
             if matched is None:
                 matched = self._find_port_by_value(
@@ -707,8 +550,12 @@ class WorkflowGroupFactory:
     #  Sentinel management                                                 #
     # ================================================================== #
 
-    def _clear_sentinels(self, local_wf) -> None:
+    def _clear_sentinels(
+        self, local_wf, portlist_overrides: Optional[dict] = None
+    ) -> None:
         self._sentinel_port_map = {}
+        self._extra_sentinel_ports: dict[str, list] = {}
+        portlist_overrides = portlist_overrides or {}
 
         sig = inspect.signature(self._fn)
         fn_defaults: dict[str, Any] = {
@@ -717,17 +564,33 @@ class WorkflowGroupFactory:
             if param.default is not inspect.Parameter.empty
         }
 
+        # list() because materialising a PortList adds ports to the collection
+        # being iterated.
         for node in local_wf._graph.nodes.values():
-            for port in node.inputs.ports.values():
+            for port in list(node.inputs.ports.values()):
                 if not _is_sentinel(port._value):
                     continue
 
                 sentinel = port._value
                 alias = sentinel.alias
 
-                self._sentinel_port_map[alias] = port
+                # First port seen for this alias becomes the boundary representative;
+                # additional ports sharing the same alias are tracked separately so
+                # _forward_inputs can push the value into all of them.
+                if alias not in self._sentinel_port_map:
+                    self._sentinel_port_map[alias] = port
+                else:
+                    self._extra_sentinel_ports.setdefault(alias, []).append(port)
 
-                if alias in fn_defaults:
+                if alias in self._portlist_aliases:
+                    self._materialise_port_list(
+                        port,
+                        alias,
+                        self._portlist_aliases[alias],
+                        portlist_overrides.get(alias),
+                    )
+
+                elif alias in fn_defaults:
                     fn_default = fn_defaults[alias]
                     port._value = fn_default
                     port.default = fn_default
@@ -741,6 +604,76 @@ class WorkflowGroupFactory:
                 else:
                     port._value = NotData
                     port.ready = False
+
+    def _materialise_port_list(
+        self,
+        port: Port,
+        alias: str,
+        declared: PortList,
+        override: Any,
+    ) -> None:
+        """Turn a sentinel on a PortList parameter into real child ports.
+
+        The inner node arrived with whatever *its own* signature declared, so
+        the ports it already has must be cleared before the factory's labels
+        (or the caller's override) are applied.  The clearing runs through
+        ``set_port_list`` on a per-node copy: ``get_port_list`` would otherwise
+        fall back to ``port.default``, which is the declaration instance shared
+        by every node of that class, and emptying that would strip the ports
+        from every future instance.
+        """
+        collection = port.node.inputs
+        # The inner port's own name, which need not match the factory's alias
+        # (``JoinValues(items=inputs_list)`` binds alias "inputs_list" to port
+        # "items").
+        name = port.label
+
+        labels = list(declared.labels)
+        base = declared
+        values: dict[str, Any] = {}
+        if override is not None:
+            if isinstance(override, PortList):
+                base, labels = override, list(override.labels)
+            elif isinstance(override, dict):
+                labels, values = list(override), dict(override)
+            elif isinstance(override, (list, tuple)):
+                labels = list(override)
+            else:
+                raise ValueError(
+                    f"Input alias '{alias}' of group '{self.group_name}' is a "
+                    f"PortList; expected a list of port names, a dict of "
+                    f"name -> value, or a PortList, got "
+                    f"{type(override).__name__}."
+                )
+
+        current = get_port_list(port)
+        per_node = (current.copy() if current is not None else base.copy())
+        per_node.labels = [
+            lbl
+            for lbl, p in collection.ports.items()
+            if getattr(p, "_portlist_parent", None) == name
+        ]
+        port._value = per_node
+        collection.set_port_list(name, [])
+
+        per_node.item_type = base.item_type
+        per_node.prefix = base.prefix
+        per_node.required = base.required
+        port.default = base
+        port._has_explicit_default = True
+        port.ready = True
+        collection.set_port_list(name, labels)
+
+        for label, value in values.items():
+            child = collection.ports[label]
+            if isinstance(value, (Port, Node)):
+                child._value = value
+                child.ready = True
+            elif value is NotData:
+                child._value = NotData
+                child.ready = False
+            else:
+                child.value = value
 
     # ================================================================== #
     #  Private helpers                                                     #

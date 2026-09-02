@@ -1,13 +1,230 @@
 import React, { useState, useRef, useEffect } from "react";
-import { ChatMessage } from "./types";
+import { AIConfig, AIState, ChatMessage } from "./types";
+import CodeBlock from "./CodeBlock";
 
 interface AIChatProps {
   aiData: ChatMessage[];
-  onSendMessage?: (message: string) => void;
+  /** The request carries the control bar's settings alongside the prompt. */
+  onSendMessage?: (message: string, config?: AIConfig) => void;
   onClear?: () => void;
+  /** What the assistant is doing right now, from the ai_state traitlet */
+  aiState?: AIState;
+  /** Ask a running assistant to stop at its next step */
+  onStop?: () => void;
+  /** Answer a pending confirmation for a destructive tool call */
+  onConfirm?: (pendingId: string, approve: boolean) => void;
+  /** Put an earlier version of the workflow back on the canvas */
+  onApplyCode?: (code: string) => void;
+  /** Persist a control-bar change without sending a request */
+  onConfigChange?: (config: AIConfig) => void;
+  /** Write the whole transcript to disk under this name */
+  onSaveConversation?: (name: string) => void;
+  /** Replace the transcript with a saved one */
+  onLoadConversation?: (name: string) => void;
   title?: string;
   maxHeight?: string;
   disabled?: boolean;
+}
+
+/** Roles that make up the assistant's working-out rather than its answer. */
+const ACTIVITY_ROLES = new Set(["thinking", "tool"]);
+
+type ChatGroup =
+  | { kind: "message"; message: ChatMessage; index: number }
+  | { kind: "activity"; id: string; messages: ChatMessage[]; index: number };
+
+/**
+ * Fold runs of thinking/tool messages into one group each.
+ *
+ * A single request produces dozens of these; left flat they bury the two lines
+ * the user actually asked for.  Grouping them lets the panel show one
+ * collapsible block per stretch of work — live while it happens, folded away
+ * once the assistant has moved on.
+ */
+export function groupMessages(messages: ChatMessage[]): ChatGroup[] {
+  const groups: ChatGroup[] = [];
+  messages.forEach((message, index) => {
+    if (!ACTIVITY_ROLES.has(message.role)) {
+      groups.push({ kind: "message", message, index });
+      return;
+    }
+    const last = groups[groups.length - 1];
+    if (last && last.kind === "activity") {
+      last.messages.push(message);
+    } else {
+      groups.push({
+        kind: "activity",
+        id: message.id || `activity-${index}`,
+        messages: [message],
+        index,
+      });
+    }
+  });
+  return groups;
+}
+
+/**
+ * Number the workflow listings in the transcript, oldest first.
+ *
+ * The chat is the version history: every workflow the assistant produced stays
+ * in it, so a run that ended worse than it started is undone by going back up
+ * and restoring an earlier one.  Numbering them gives the user something to
+ * name the version by ("v2 was the good one") rather than a wall of code.
+ *
+ * The same code twice in a row — the assistant re-applying what is already on
+ * the canvas — counts once, so re-checks do not inflate the numbering.
+ */
+export function codeVersions(messages: ChatMessage[]): Map<string, number> {
+  const versions = new Map<string, number>();
+  let n = 0;
+  let previous = "";
+  messages.forEach((message, index) => {
+    if (!message.code) return;
+    if (message.code !== previous) n += 1;
+    previous = message.code;
+    versions.set(message.id || String(index), n);
+  });
+  return versions;
+}
+
+/** A name to offer when saving: the first few words the user asked for. */
+export function suggestedName(messages: ChatMessage[]): string {
+  const first = messages.find((m) => m.role === "user");
+  const words = (first?.content || "").trim().split(/\s+/).slice(0, 6).join(" ");
+  return words.slice(0, 60) || "conversation";
+}
+
+/** What the panel falls back to before Python has sent its saved settings. */
+const DEFAULT_CONFIG: AIConfig = {
+  backend: "claude_code",
+  mode: "create",
+  verify: "executes",
+  max_repairs: 3,
+};
+
+const CONTROL_STYLE: React.CSSProperties = {
+  padding: "2px 4px",
+  border: "1px solid #ccc",
+  borderRadius: "3px",
+  fontSize: "11px",
+  background: "#ffffff",
+};
+
+/** Tint for the little status dot on a system message. */
+const STATUS_COLOUR: Record<string, string> = {
+  running: "#0d6efd",
+  ok: "#198754",
+  warn: "#fd7e14",
+  error: "#dc3545",
+};
+
+/**
+ * One stretch of the assistant working, as a collapsible block.
+ *
+ * Open, it is a running commentary — what the agent is reading, which tool it
+ * reached for, what came back wrong.  Closed, it is a single line saying how
+ * many steps it took and what the last one was, which is all that is worth
+ * keeping once the answer is there.
+ */
+function ActivityBlock({
+  group,
+  open,
+  live,
+  onToggle,
+  renderStep,
+}: {
+  group: Extract<ChatGroup, { kind: "activity" }>;
+  open: boolean;
+  live: boolean;
+  onToggle: (id: string, open: boolean) => void;
+  /** How to draw a tool step — the same renderer the flat chat uses, so a
+   *  tool call keeps its own expandable arguments and result. */
+  renderStep: (message: ChatMessage, index: number) => React.ReactNode;
+}) {
+  const steps = group.messages.length;
+  const last = group.messages[steps - 1];
+  const failed = group.messages.some((m) => m.status === "error");
+
+  return (
+    <div className="activity-block" style={{ width: "95%", marginBottom: "12px" }}>
+      <button
+        className="activity-toggle"
+        onClick={() => onToggle(group.id, !open)}
+        title={open ? "Hide what the assistant is doing" : "Show what the assistant did"}
+        style={{
+          width: "100%",
+          textAlign: "left",
+          padding: "4px 8px",
+          background: live ? "#eef4ff" : "#f4f4f5",
+          border: `1px solid ${live ? "#cfe0ff" : "#e4e4e7"}`,
+          borderRadius: "4px",
+          cursor: "pointer",
+          fontSize: "11px",
+          color: failed ? "#dc3545" : live ? "#0b3d91" : "#6c757d",
+          display: "flex",
+          gap: "6px",
+          alignItems: "center",
+        }}
+      >
+        <span>{open ? "▾" : "▸"}</span>
+        <span>{live ? "⏳" : "🧠"}</span>
+        <span style={{ fontWeight: 600 }}>
+          {steps} {steps === 1 ? "step" : "steps"}
+        </span>
+        {/* Only worth showing while the steps themselves are hidden. */}
+        {!open && (
+          <span
+            className="activity-summary"
+            style={{
+              flex: 1,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {last?.tool || last?.content}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div
+          className="activity-steps"
+          style={{
+            marginTop: "4px",
+            padding: "6px 8px",
+            background: "#fbfbfc",
+            border: "1px solid #e9ecef",
+            borderRadius: "4px",
+            maxHeight: "320px",
+            overflowY: "auto",
+          }}
+        >
+          {group.messages.map((message, i) =>
+            message.role === "tool" ? (
+              renderStep(message, group.index + i)
+            ) : (
+              <div
+                key={message.id || i}
+                className={`activity-step ${message.role}`}
+                style={{
+                  marginBottom: "4px",
+                  fontSize: "11px",
+                  whiteSpace: "pre-wrap",
+                  wordBreak: "break-word",
+                  color: STATUS_COLOUR[message.status ?? ""] ?? "#495057",
+                  fontFamily: message.tool ? "'Courier New', monospace" : "inherit",
+                }}
+              >
+                {message.tool ? `🔧 ${message.tool} · ` : ""}
+                {message.content}
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -18,13 +235,36 @@ export default function AIChat({
   aiData,
   onSendMessage,
   onClear,
+  aiState,
+  onStop,
+  onConfirm,
+  onApplyCode,
+  onConfigChange,
+  onSaveConversation,
+  onLoadConversation,
   title = "AI Assistant",
   maxHeight = "400px",
   disabled = false,
 }: AIChatProps) {
   const [input, setInput] = useState("");
   const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
+  // Only groups the user has clicked on; everything else follows the run.
+  const [activityOverrides, setActivityOverrides] = useState<Record<string, boolean>>({});
+  const [saveName, setSaveName] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
+
+  const running = !!aiState?.running;
+  // Python owns the settings; the panel only overlays what the user just
+  // picked, so a config arriving from another tab does not clobber a choice
+  // made half a second ago.
+  const [overrides, setOverrides] = useState<AIConfig>({});
+  const config: AIConfig = { ...DEFAULT_CONFIG, ...aiState?.config, ...overrides };
+
+  const updateConfig = (change: Partial<AIConfig>) => {
+    const next = { ...config, ...change };
+    setOverrides((prev) => ({ ...prev, ...change }));
+    onConfigChange?.(next);
+  };
 
   // Auto-scroll to bottom when messages change
   useEffect(() => {
@@ -34,8 +274,8 @@ export default function AIChat({
   }, [aiData]);
 
   const handleSend = () => {
-    if (input.trim() && onSendMessage) {
-      onSendMessage(input.trim());
+    if (input.trim() && onSendMessage && !running) {
+      onSendMessage(input.trim(), config);
       setInput("");
     }
   };
@@ -68,6 +308,33 @@ export default function AIChat({
     }
   };
 
+  const groups = groupMessages(aiData);
+  const versions = codeVersions(aiData);
+  const latestVersion = Math.max(0, ...versions.values());
+  const activityGroups = groups.filter(
+    (g): g is Extract<ChatGroup, { kind: "activity" }> => g.kind === "activity"
+  );
+  const lastGroupId = activityGroups.length
+    ? activityGroups[activityGroups.length - 1].id
+    : "";
+
+  /**
+   * Whether an activity block is open.
+   *
+   * The default follows the run: while the assistant is working its current
+   * block is open, so there is something to watch; when it stops, the block
+   * folds into its summary line.  A click pins the block either way, because a
+   * user reading through a step should not have it close underneath them.
+   */
+  const activityOpen = (group: ChatGroup & { kind: "activity" }): boolean => {
+    const pinned = activityOverrides[group.id];
+    if (pinned !== undefined) return pinned;
+    return running && group.id === lastGroupId;
+  };
+
+  const toggleActivity = (id: string, open: boolean) =>
+    setActivityOverrides((prev) => ({ ...prev, [id]: open }));
+
   const hasReasoning = (message: ChatMessage): boolean => {
     return message.role === "assistant" && !!message.reasoning && message.reasoning.trim().length > 0;
   };
@@ -76,75 +343,34 @@ export default function AIChat({
     return message.role === "assistant" && !!message.debugInfo && message.debugInfo.trim().length > 0;
   };
 
-  return (
-    <div className="ai-chat" style={{
-      display: "flex",
-      flexDirection: "column",
-      border: "1px solid #ddd",
-      borderRadius: "4px",
-      overflow: "hidden",
-      height: "100%",
-    }}>
-      <div className="chat-header" style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        padding: "8px 12px",
-        background: "#e0e0e0",
-        borderBottom: "1px solid #ddd",
-      }}>
-        <span className="chat-title" style={{
-          fontWeight: "600",
-          fontSize: "14px",
-        }}>
-          {title}
-        </span>
-        {onClear && (
-          <button
-            className="clear-button"
-            onClick={onClear}
-            style={{
-              padding: "4px 12px",
-              background: "#ffffff",
-              border: "1px solid #ccc",
-              borderRadius: "3px",
-              cursor: "pointer",
-              fontSize: "12px",
-            }}
-            onMouseOver={(e) => {
-              e.currentTarget.style.background = "#f5f5f5";
-            }}
-            onMouseOut={(e) => {
-              e.currentTarget.style.background = "#ffffff";
-            }}
-          >
-            Clear
-          </button>
-        )}
-      </div>
-      
-      <div
-        className="chat-messages"
-        style={{
-          flex: 1,
-          minHeight: 0,
-          padding: "12px",
-          overflowY: "auto",
-          background: "#ffffff",
-        }}
-      >
-        {aiData.length === 0 ? (
-          <div style={{
-            color: "#999",
-            fontStyle: "italic",
-            textAlign: "center",
-            padding: "20px",
-          }}>
-            No messages yet. Start by typing a prompt below.
-          </div>
-        ) : (
-          <>
-            {aiData.map((message, index) => (
+  /**
+   * The workflow listing a message carries, if it carries one.
+   *
+   * The Restore button is offered on every version except the one that is
+   * already on the canvas (the newest), and never while a confirmation for it
+   * is still open — there the Apply/Discard buttons below are the answer.
+   */
+  const renderCode = (message: ChatMessage, index: number) => {
+    if (!message.code) return null;
+    const version = versions.get(message.id || String(index));
+    const isLatest = version === latestVersion;
+    const pending = message.status === "pending";
+    return (
+      <CodeBlock
+        code={message.code}
+        title={version ? `Workflow v${version}` : "Workflow"}
+        onApply={
+          onApplyCode && !pending && !isLatest
+            ? () => onApplyCode(message.code as string)
+            : undefined
+        }
+        initiallyCollapsed={message.role === "tool"}
+      />
+    );
+  };
+
+  /** One chat message, in whatever shape its role calls for. */
+  const renderMessage = (message: ChatMessage, index: number) => (
               <div
                 key={message.id || index}
                 className={`chat-message ${message.role}`}
@@ -160,11 +386,11 @@ export default function AIChat({
                 }}
               >
                 {message.role === "system" ? (
-                  // System message styling
+                  // Progress line: "generating …", "repair 1/3 — …", a verdict
                   <div style={{
                     padding: "6px 10px",
                     background: "#f0f0f0",
-                    color: "#666",
+                    color: STATUS_COLOUR[message.status ?? ""] ?? "#666",
                     fontSize: "12px",
                     fontStyle: "italic",
                     borderRadius: "4px",
@@ -172,6 +398,137 @@ export default function AIChat({
                     textAlign: "center",
                   }}>
                     {message.content}
+                  </div>
+                ) : message.role === "tool" ? (
+                  // One graph tool call, collapsed to a single line by default
+                  <div className="tool-message" style={{ width: "95%" }}>
+                    <button
+                      onClick={() => toggleExpand(message.id || String(index))}
+                      style={{
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "4px 8px",
+                        background: "#eef4ff",
+                        border: "1px solid #cfe0ff",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                        color: "#0b3d91",
+                        fontFamily: "'Courier New', monospace",
+                      }}
+                    >
+                      {message.toolResult === undefined ? "⏳" : "🔧"}{" "}
+                      {message.tool || message.content}
+                      {message.code
+                        ? ` — workflow v${versions.get(message.id || String(index))}`
+                        : message.toolArgs
+                          ? ` ${message.toolArgs.slice(0, 60)}`
+                          : ""}
+                    </button>
+                    {expandedMessages.has(message.id || String(index)) && (
+                      <>
+                        {renderCode(message, index)}
+                        <pre style={{
+                          margin: "4px 0 0",
+                          padding: "8px",
+                          background: "#f8f9fa",
+                          border: "1px solid #e9ecef",
+                          borderRadius: "4px",
+                          fontSize: "11px",
+                          whiteSpace: "pre-wrap",
+                          wordBreak: "break-word",
+                          maxHeight: "240px",
+                          overflowY: "auto",
+                        }}>
+                          {message.toolArgs || "{}"}
+                          {message.toolResult ? `\n\n${message.toolResult}` : ""}
+                        </pre>
+                      </>
+                    )}
+                  </div>
+                ) : message.role === "confirm" ? (
+                  // A destructive tool call: the assistant is blocked until
+                  // one of these buttons is pressed (or the run is stopped).
+                  <div
+                    className="confirm-message"
+                    style={{
+                      width: "95%",
+                      padding: "8px 10px",
+                      background: "#fff8e1",
+                      border: "1px solid #ffe0a3",
+                      borderRadius: "6px",
+                      fontSize: "12px",
+                      color: "#7a4f01",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600 }}>
+                      {message.code ? (
+                        <>
+                          Put this workflow on the canvas?{" "}
+                          <span style={{ fontWeight: 400, fontStyle: "italic" }}>
+                            (replaces what is there now)
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          Allow <code>{message.tool}</code>?
+                        </>
+                      )}
+                    </div>
+                    {renderCode(message, index)}
+                    {/* Anything the call carries besides the code itself. */}
+                    {message.toolArgs && message.toolArgs !== "{}" && (
+                      <pre style={{
+                        margin: "6px 0",
+                        fontSize: "11px",
+                        whiteSpace: "pre-wrap",
+                        wordBreak: "break-word",
+                      }}>
+                        {message.toolArgs}
+                      </pre>
+                    )}
+                    {message.status === "pending" ? (
+                      <div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
+                        <button
+                          className="confirm-approve"
+                          onClick={() =>
+                            onConfirm?.(message.pendingId || "", true)
+                          }
+                          style={{
+                            padding: "4px 12px",
+                            background: "#198754",
+                            color: "#ffffff",
+                            border: "none",
+                            borderRadius: "3px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                          }}
+                        >
+                          Apply
+                        </button>
+                        <button
+                          className="confirm-decline"
+                          onClick={() =>
+                            onConfirm?.(message.pendingId || "", false)
+                          }
+                          style={{
+                            padding: "4px 12px",
+                            background: "#ffffff",
+                            color: "#495057",
+                            border: "1px solid #ccc",
+                            borderRadius: "3px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                          }}
+                        >
+                          Discard
+                        </button>
+                      </div>
+                    ) : (
+                      <div style={{ fontStyle: "italic" }}>
+                        {message.status === "approved" ? "Applied." : "Discarded."}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   // User and assistant messages
@@ -193,7 +550,12 @@ export default function AIChat({
                     >
                       {message.content}
                     </div>
-                    
+
+                    {/* The workflow this reply produced, if it produced one */}
+                    {message.code && (
+                      <div style={{ width: "95%" }}>{renderCode(message, index)}</div>
+                    )}
+
                     {/* Expandable Reasoning Section */}
                     {hasReasoning(message) && (
                       <div style={{ width: "80%", marginTop: "4px" }}>
@@ -311,11 +673,268 @@ export default function AIChat({
                   </>
                 )}
               </div>
-            ))}
+
+  );
+
+  return (
+    <div className="ai-chat" style={{
+      display: "flex",
+      flexDirection: "column",
+      border: "1px solid #ddd",
+      borderRadius: "4px",
+      overflow: "hidden",
+      height: "100%",
+    }}>
+      <div className="chat-header" style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        padding: "8px 12px",
+        background: "#e0e0e0",
+        borderBottom: "1px solid #ddd",
+      }}>
+        <span className="chat-title" style={{
+          fontWeight: "600",
+          fontSize: "14px",
+        }}>
+          {title}
+        </span>
+        {running && onStop && (
+          <button
+            className="stop-button"
+            onClick={onStop}
+            title="Stop the assistant at its next step"
+            style={{
+              marginLeft: "auto",
+              marginRight: "8px",
+              padding: "4px 12px",
+              background: "#dc3545",
+              color: "#ffffff",
+              border: "none",
+              borderRadius: "3px",
+              cursor: "pointer",
+              fontSize: "12px",
+            }}
+          >
+            ■ Stop
+          </button>
+        )}
+        {onClear && (
+          <button
+            className="clear-button"
+            onClick={onClear}
+            style={{
+              padding: "4px 12px",
+              background: "#ffffff",
+              border: "1px solid #ccc",
+              borderRadius: "3px",
+              cursor: "pointer",
+              fontSize: "12px",
+            }}
+            onMouseOver={(e) => {
+              e.currentTarget.style.background = "#f5f5f5";
+            }}
+            onMouseOut={(e) => {
+              e.currentTarget.style.background = "#ffffff";
+            }}
+          >
+            Clear
+          </button>
+        )}
+      </div>
+
+      <div
+        className="chat-controls"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: "8px",
+          padding: "6px 12px",
+          background: "#f8f9fa",
+          borderBottom: "1px solid #ddd",
+          fontSize: "11px",
+          color: "#495057",
+        }}
+      >
+        <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          Task
+          <select
+            className="ai-mode-select"
+            value={config.mode}
+            disabled={running}
+            onChange={(e) =>
+              updateConfig({ mode: e.target.value as AIConfig["mode"] })
+            }
+            style={CONTROL_STYLE}
+            title="Start from an empty canvas, or change the workflow that is on it"
+          >
+            <option value="create">New workflow</option>
+            <option value="edit">Edit current</option>
+          </select>
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          Engine
+          <select
+            className="ai-backend-select"
+            value={config.backend}
+            disabled={running}
+            onChange={(e) =>
+              updateConfig({ backend: e.target.value as AIConfig["backend"] })
+            }
+            style={CONTROL_STYLE}
+          >
+            <option value="claude_code">Claude Code</option>
+            <option value="openai">OpenAI</option>
+          </select>
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          Verify
+          <select
+            className="ai-verify-select"
+            value={config.verify}
+            disabled={running}
+            onChange={(e) =>
+              updateConfig({ verify: e.target.value as AIConfig["verify"] })
+            }
+            style={CONTROL_STYLE}
+            title="'Run it' proves the workflow executes; 'Check only' never runs it"
+          >
+            <option value="executes">Run it</option>
+            <option value="constructs">Check only</option>
+          </select>
+        </label>
+
+        <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          Repairs
+          <input
+            className="ai-repairs-input"
+            type="number"
+            min={0}
+            max={10}
+            value={config.max_repairs}
+            disabled={running}
+            onChange={(e) =>
+              updateConfig({
+                max_repairs: Math.max(0, Math.min(10, Number(e.target.value) || 0)),
+              })
+            }
+            style={{ ...CONTROL_STYLE, width: "48px" }}
+            title="How many times the assistant may fix a failing workflow"
+          />
+        </label>
+
+        <span
+          style={{
+            marginLeft: "auto",
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+          }}
+        >
+          {running && (
+            <span
+              className="ai-running-indicator"
+              style={{ color: "#0d6efd", fontStyle: "italic" }}
+            >
+              working …
+            </span>
+          )}
+
+          {onSaveConversation && (
+            <>
+              <input
+                className="ai-conversation-name"
+                value={saveName}
+                onChange={(e) => setSaveName(e.target.value)}
+                placeholder={suggestedName(aiData)}
+                style={{ ...CONTROL_STYLE, width: "100px" }}
+                title="Name to save this conversation under"
+              />
+              <button
+                className="ai-save-conversation"
+                onClick={() =>
+                  onSaveConversation(saveName.trim() || suggestedName(aiData))
+                }
+                disabled={aiData.length === 0}
+                style={{
+                  ...CONTROL_STYLE,
+                  cursor: aiData.length ? "pointer" : "not-allowed",
+                  opacity: aiData.length ? 1 : 0.5,
+                }}
+                title="Save this conversation"
+              >
+                Save
+              </button>
+            </>
+          )}
+
+          {onLoadConversation && (
+            <select
+              className="ai-load-conversation"
+              value=""
+              disabled={running}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                onLoadConversation(e.target.value);
+                setSaveName(e.target.value);
+              }}
+              style={CONTROL_STYLE}
+              title="Replace the chat with a saved conversation"
+            >
+              <option value="">Load …</option>
+              {(aiState?.conversations ?? []).map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+        </span>
+      </div>
+
+      <div
+        className="chat-messages"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          padding: "12px",
+          overflowY: "auto",
+          background: "#ffffff",
+        }}
+      >
+        {aiData.length === 0 ? (
+          <div style={{
+            color: "#999",
+            fontStyle: "italic",
+            textAlign: "center",
+            padding: "20px",
+          }}>
+            No messages yet. Start by typing a prompt below.
+          </div>
+        ) : (
+          <>
+            {groups.map((group) =>
+              group.kind === "activity" ? (
+                <ActivityBlock
+                  key={group.id}
+                  group={group}
+                  open={activityOpen(group)}
+                  live={running && group.id === lastGroupId}
+                  onToggle={toggleActivity}
+                  renderStep={renderMessage}
+                />
+              ) : (
+                renderMessage(group.message, group.index)
+              )
+            )}
             <div ref={messagesEndRef} />
           </>
         )}
       </div>
+
 
       <div
         className="chat-input-container"
@@ -329,8 +948,12 @@ export default function AIChat({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyPress={handleKeyPress}
-          placeholder="Type your prompt here... (Press Enter to send)"
-          disabled={disabled}
+          placeholder={
+            running
+              ? "The assistant is working — press Stop to interrupt it."
+              : "Type your prompt here... (Press Enter to send)"
+          }
+          disabled={disabled || running}
           style={{
             width: "100%",
             padding: "8px",
@@ -340,7 +963,7 @@ export default function AIChat({
             fontSize: "13px",
             resize: "vertical",
             minHeight: "60px",
-            ...(disabled ? {
+            ...(disabled || running ? {
               background: "#e9ecef",
               cursor: "not-allowed",
             } : {}),
@@ -354,7 +977,7 @@ export default function AIChat({
           <button
             className="send-button"
             onClick={handleSend}
-            disabled={disabled || !input.trim()}
+            disabled={disabled || running || !input.trim()}
             style={{
               padding: "6px 16px",
               background: "#007bff",
@@ -364,13 +987,13 @@ export default function AIChat({
               cursor: "pointer",
               fontSize: "13px",
               fontWeight: "500",
-              ...(disabled || !input.trim() ? {
+              ...(disabled || running || !input.trim() ? {
                 opacity: 0.5,
                 cursor: "not-allowed",
               } : {}),
             }}
             onMouseOver={(e) => {
-              if (!disabled && input.trim()) {
+              if (!disabled && !running && input.trim()) {
                 e.currentTarget.style.background = "#0056b3";
               }
             }}

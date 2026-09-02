@@ -14,7 +14,7 @@ Import in tests::
 
 from core.node import as_function_node
 from core.groups import group_node
-from core import Workflow
+from core import Workflow, PortList
 
 
 # ── Arithmetic nodes ──────────────────────────────────────────────────────────
@@ -75,3 +75,89 @@ def MulAddGroup(x: float = 1.0, y: float = 1.0, z: float = 0.0):
     wf.mul = Mul(x=x, y=y)
     wf.add = Add(x=wf.mul.outputs.result, y=z)
     return wf.mul, wf.add
+
+
+@as_function_node
+def SplitRange(x: float = 0.0, width: float = 1.0):
+    low = x - width
+    high = x + width
+    return low, high
+
+
+@group_node("upper")
+def UpperBoundGroup(x: float = 0.0, width: float = 1.0):
+    """A group whose alias comes off *one port* of a multi-output inner node."""
+    wf = Workflow("inner")
+    wf.span = SplitRange(x=x, width=width)
+    return wf.span.outputs.high
+
+
+# ── PortList (variable-arity input) nodes ─────────────────────────────────────
+
+
+@as_function_node("result")
+def Combine(c: str, inputs_list: PortList = PortList(["a", "b"]),
+            d: str = "test") -> list:
+    # inputs_list arrives as an ordered dict {label: value}
+    result = list(inputs_list.values())
+    return result
+
+
+@as_function_node("result")
+def JoinValues(items: PortList = PortList(["a", "b"])) -> list:
+    result = [f"{k}={v}" for k, v in items.items()]
+    return result
+
+
+@as_function_node("result")
+def TwoPortLists(left: PortList = PortList(["l1", "l2"]),
+                 right: PortList = PortList(["r1", "r2"])) -> list:
+    result = list(left.values()) + list(right.values())
+    return result
+
+
+@group_node("result")
+def CombineGroup(inputs_list: PortList = PortList(["a", "b"])):
+    wf = Workflow("CombineGroup")
+    wf.combine = JoinValues(items=inputs_list)
+    return wf.combine
+
+
+# ── Typed PortList nodes (item_type drives the GUI's input widgets) ───────────
+
+
+@as_function_node("result")
+def SumInts(values: PortList = PortList[int](["a", "b"])) -> int:
+    result = sum(values.values())
+    return result
+
+
+@as_function_node("result")
+def JoinTexts(parts: PortList = PortList(["a", "b"], item_type=str)) -> str:
+    result = "-".join(parts.values())
+    return result
+
+
+@as_function_node("result")
+def OptionalFloats(
+    nums: PortList = PortList[float](["a", "b"], required=False)
+) -> list:
+    result = [v for v in nums.values() if v is not None]
+    return result
+
+
+@group_node("result")
+def SumIntsGroup(values: PortList = PortList[int](["a", "b"])):
+    wf = Workflow("SumIntsGroup")
+    wf.total = SumInts(values=values)
+    return wf.total
+
+
+@group_node("result")
+def BroadcastGroup(x: float = 0.0):
+    """A single boundary parameter fans out to two inner nodes."""
+    wf = Workflow("inner")
+    wf.shifted = Add(x=x, y=1.0)
+    wf.scaled = Mul(x=x, y=2.0)
+    wf.combined = Add(x=wf.shifted, y=wf.scaled)
+    return wf.combined

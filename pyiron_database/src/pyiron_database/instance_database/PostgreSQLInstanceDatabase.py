@@ -229,7 +229,8 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             )
             result = connection.execute(stmt)
             connection.commit()
-            return result.inserted_primary_key[0]
+            pk = result.inserted_primary_key
+            return pk[0] if pk is not None else node.hash
 
     def read(self, hash: str) -> InstanceDatabase.NodeData | None:
         self._reset_timer()

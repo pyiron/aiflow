@@ -154,6 +154,27 @@ API_KEY = keyring.get_password("openai", "api_key")
 # ------------------------------------------------------------------
 # Helper to turn a Python type into a JSON‑friendly string
 # ------------------------------------------------------------------
+def _as_port_list(default: Any, annotation: Any) -> Any:
+    """The ``PortList`` a parameter declares, or ``None`` for a normal input.
+
+    Recognises the ``PortList[str]`` shorthand on either the default or the
+    annotation.  Imported lazily so the catalog can still be built in an
+    environment where ``core`` is not importable.
+    """
+    try:
+        from core.ports import as_port_list  # type: ignore
+    except Exception:
+        return None
+
+    declared = as_port_list(default)
+    from_annotation = as_port_list(annotation)
+    if declared is None:
+        return from_annotation
+    if declared.item_type is None and from_annotation is not None:
+        declared.item_type = from_annotation.item_type
+    return declared
+
+
 def _type_to_str(tp: Any) -> str:
     """Return a readable representation for a type hint."""
     if hasattr(tp, "__origin__"):
@@ -272,6 +293,30 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
         default = (
             param.default if param.default is not inspect.Parameter.empty else None
         )
+
+        # A PortList parameter is a declaration of a variable number of ports,
+        # not an input of its own: it never receives a value, so the catalog
+        # reports its labels and a call passes them as a plain list.
+        # ``item_type`` is what every dynamic port is typed as, and therefore
+        # what a caller must supply for each label.
+        port_list = _as_port_list(default, ann)
+        if port_list is not None:
+            item_type = port_list.item_type
+            raw_inputs.append(
+                {
+                    "name": name,
+                    "type": "PortList",
+                    "item_type": (
+                        _type_to_str(item_type) if item_type is not None else None
+                    ),
+                    "default": list(port_list.labels),
+                    "optional": True,
+                    "choices": None,
+                    "portlist": True,
+                }
+            )
+            continue
+
         # Detect Optional[Literal[...]] → expose the literal choices
         choices: Optional[List[Any]] = None
         if getattr(ann, "__origin__", None) is Union:
@@ -301,6 +346,8 @@ def _node_info(wrapped_func: Callable, root_path: Path, debug: bool = False) -> 
                 "default": _json_compatible_default(inp["default"]),
                 "optional": inp["optional"],
                 "choices": inp["choices"],
+                "portlist": inp.get("portlist", False),
+                "item_type": inp.get("item_type"),
             }
         )
 
@@ -1183,7 +1230,26 @@ def _add_ai_message(widget, role: str, content: str,
 
 
 def handle_ai_send(widget, prompt: str):
-    """Delegate AI handling from the GUI to this module."""
+    """Entry point the GUI uses for a chat message.
+
+    Since the assistant grew a validate/repair loop this only forwards to
+    :func:`pyiron_ai.workflow_assistant.handle_ai_request`, which self-heals and
+    can act on the graph through tools.  The single-shot chroma path it replaced
+    is still here as :func:`handle_ai_send_legacy`, and is used if the assistant
+    cannot be imported at all.
+    """
+    try:
+        from pyiron_ai.workflow_assistant import handle_ai_request
+    except Exception as exc:
+        widget._add_log_entry(
+            "warning", f"[AI] assistant unavailable ({exc}); using the legacy path"
+        )
+        return handle_ai_send_legacy(widget, prompt)
+    return handle_ai_request(widget, prompt)
+
+
+def handle_ai_send_legacy(widget, prompt: str):
+    """The original one-shot generate-and-replace path, kept as a fallback."""
     # Use widget's logging system for status messages
     widget._add_log_entry("info", f"[AI] User prompt: {prompt}")
     widget._add_log_entry("info", "[AI] Generating workflow...")

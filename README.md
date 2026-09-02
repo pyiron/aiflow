@@ -178,8 +178,8 @@ aiflow ships a complete node library for atomistic simulation workflows. The exa
 from core import Workflow
 from pyiron_nodes.atomistic.structure.build import Bulk
 from pyiron_nodes.atomistic.structure.transform import RepeatXYZ, RotateAxisAngle, Stack
-from pyiron_nodes.dpg2026.atomistic.engine.grace import Grace
-from pyiron_nodes.dpg2026.atomistic.calculator.optimize import Relax
+from pyiron_nodes.atomistic.engine.ase import GRACE
+from pyiron_nodes.atomistic.calculator.ase import Relax
 from pyiron_nodes.controls import IterToDataFrame
 from pyiron_nodes.math_utils import Linspace
 
@@ -189,7 +189,7 @@ wf.grain1      = RepeatXYZ(structure=wf.bulk_mg.outputs.structure, repeat_x=2, r
 wf.grain2      = RotateAxisAngle(structure=wf.grain1.outputs.structure, angle=21.79)
 wf.bicrystal   = Stack(bottom=wf.grain1.outputs.structure,
                         top=wf.grain2.outputs.structure)
-wf.engine      = Grace(model="GRACE-2L-OAT22")
+wf.engine      = GRACE(model="GRACE-2L-OAT22")
 wf.relax_tmpl  = Relax(engine=wf.engine)
 wf.sweep       = IterToDataFrame(
     node=wf.relax_tmpl,
