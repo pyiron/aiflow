@@ -957,6 +957,21 @@ def group_node_definition_code(
     return "\n".join(header + fn_lines)
 
 
+def _iter_nested_group_nodes(
+    group_node: "GroupNode",
+    seen: Set[str],
+) -> List["GroupNode"]:
+    result: List["GroupNode"] = []
+    for child in group_node.subgraph.nodes.values():
+        if isinstance(child, GroupNode):
+            result.extend(_iter_nested_group_nodes(child, seen))
+            factory_name = getattr(child, "_factory_name", None) or child.label
+            if factory_name not in seen:
+                seen.add(factory_name)
+                result.append(child)
+    return result
+
+
 def graph_to_workflow_code(
     graph: Graph,
     workflow_name: str = "example",
@@ -1050,6 +1065,18 @@ def graph_to_workflow_code(
                 continue
             if isinstance(node, GroupNode):
                 factory_name = getattr(node, "_factory_name", None) or node.label
+                # Emit definitions for any nested GroupNodes referenced inside
+                # this factory's subgraph that are not at the top-level graph.
+                for nested in _iter_nested_group_nodes(node, seen_factory_names):
+                    nested_name = getattr(nested, "_factory_name", None) or nested.label
+                    fn_lines = _group_node_decorator_fn_only(
+                        nested,
+                        nested_name,
+                        wf_var=wf_var,
+                        inline_local=inline_local_nodes,
+                    )
+                    lines.extend(fn_lines)
+                    lines.append("")
                 if factory_name in seen_factory_names:
                     continue
                 seen_factory_names.add(factory_name)

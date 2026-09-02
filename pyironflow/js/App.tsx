@@ -234,6 +234,7 @@ const CMD = {
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
   DB_OPEN_WORKFLOW: "db_open_workflow",
+  DB_ADD_AS_GROUP: "db_add_as_group",
   OPEN_WORKFLOW_FILE: "open_workflow_file",
   // Cancels the run in flight.  Answered before the command lock is taken, so
   // it never waits on the run it is ending.
@@ -2035,6 +2036,9 @@ function AppInner({ model, dbg }: AppProps) {
                         }
                         onOpenWorkflow={(id) =>
                           sendCommand(CMD.DB_OPEN_WORKFLOW, String(id))
+                        }
+                        onAddAsGroup={(id) =>
+                          sendCommand(CMD.DB_ADD_AS_GROUP, String(id))
                         }
                         maxHeight={`${panelHeight}px`}
                       />

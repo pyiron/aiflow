@@ -13,6 +13,7 @@ interface DatabasePanelProps {
     is_terminal: boolean;
   }) => void;
   onOpenWorkflow: (id: number) => void;
+  onAddAsGroup: (id: number) => void;
   maxHeight?: string;
 }
 
@@ -53,13 +54,14 @@ const COLUMNS: Array<{ label: string; key: keyof DbRow | null; sortable: boolean
   { label: "",           key: null,           sortable: false },
 ];
 
-const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 52];
+const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 96];
 
 export default function DatabasePanel({
   dbData,
   onRefresh,
   onFilter,
   onOpenWorkflow,
+  onAddAsGroup,
   maxHeight = "400px",
 }: DatabasePanelProps) {
   const [qualname, setQualname] = useState("");
@@ -417,6 +419,23 @@ export default function DatabasePanel({
                       }}
                     >
                       ↗
+                    </button>
+                    <button
+                      title="Add upstream workflow as a group node to current canvas"
+                      onClick={() => onAddAsGroup(row.id)}
+                      style={{
+                        marginLeft: "3px",
+                        padding: "2px 6px",
+                        border: `1px solid ${COLOR.accent}`,
+                        borderRadius: "3px",
+                        background: COLOR.accentGlow,
+                        color: COLOR.accentText,
+                        cursor: "pointer",
+                        fontSize: `${FONT.tinyUI}px`,
+                        fontWeight: 600,
+                      }}
+                    >
+                      ⊕
                     </button>
                   </td>
                 </tr>

@@ -657,6 +657,11 @@ def Outer(a: float = 0.0):
 wf.top = Outer(a=wf.upstream.outputs.value)
 ```
 
+> **Visual quality**: for strategies on keeping group-structured workflows
+> visually clean (nearest-neighbour edges, single-output terminal nodes, context
+> bundles, passthrough ports), see
+> [`docs/workflow_optimization_guide.md`](workflow_optimization_guide.md).
+
 ---
 
 ## 4. Manual graph construction (low-level)

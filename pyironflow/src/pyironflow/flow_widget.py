@@ -125,7 +125,7 @@ _RUN_BLOCKED_COMMANDS = frozenset({
     "dropNode",
     "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
     "applyWorkflowCode", "runWorkflowCode",
-    "db_open_workflow", "open_workflow_file",
+    "db_open_workflow", "db_add_as_group", "open_workflow_file",
     "ai_send", "ai_request", "ai_apply_code",
     "toggle_isolate",
 })
@@ -1048,6 +1048,49 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_open_workflow: {e}")
 
+    def _cmd_db_add_as_group(self, node_index_str: str):
+        """Restore the upstream workflow for the DB row at *node_index_str*,
+        wrap all its nodes into a single GroupNode, and insert it into the
+        current active canvas."""
+        if self.db is None:
+            self._add_log_entry("error", "db_add_as_group: no database connected.")
+            return
+        try:
+            import pandas as pd
+            from sqlalchemy.orm import sessionmaker
+            import pyiron_database
+
+            node_index = int(node_index_str)
+            Session = sessionmaker(bind=self.db.engine)
+            session = Session()
+            df = pd.read_sql(session.query(self.db.table).statement, session.bind)
+            session.close()
+
+            if node_index >= len(df):
+                self._add_log_entry(
+                    "error",
+                    f"db_add_as_group: index {node_index} out of range ({len(df)} rows).",
+                )
+                return
+
+            node_hash = df["hash"].iloc[node_index]
+            _, upstream_graph = pyiron_database.restore_node_from_database(
+                db=self.db, node_hash=node_hash
+            )
+            group_label = upstream_graph.label or f"Upstream_{node_index}"
+
+            if not upstream_graph.nodes:
+                self._add_log_entry("error", "db_add_as_group: restored graph has no nodes.")
+                return
+
+            upstream_graph.group_nodes(list(upstream_graph.nodes.keys()), group_name=group_label)
+            gn = next(iter(upstream_graph.nodes.values()))
+            self.graph.add_node(gn)
+            self.update_gui()
+            self._add_log_entry("info", f"db_add_as_group: added '{gn.label}' to current graph.")
+        except Exception as e:
+            self._add_log_entry("error", f"db_add_as_group: {e}")
+
     def _open_graph_in_new_tab(self, graph, label: Optional[str] = None) -> None:
         """
         Add *graph* as a new canvas tab, or replace this widget's graph when
@@ -1533,6 +1576,9 @@ class PyironFlowWidget:
 
             elif command == "db_open_workflow":
                 self._cmd_db_open_workflow(payload)
+
+            elif command == "db_add_as_group":
+                self._cmd_db_add_as_group(payload)
 
             elif command == "open_workflow_file":
                 self._cmd_open_workflow_file(payload)

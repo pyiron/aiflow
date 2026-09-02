@@ -1890,6 +1890,45 @@ class Graph:
         child_node = group_node.subgraph.nodes.get(child_label)
         return child_node, child_port_name
 
+    def _find_parent_group_node(self, child_label: str) -> "GroupNode | None":
+        """Return the GroupNode in self.nodes whose subgraph contains child_label."""
+        for node in self.nodes.values():
+            if isinstance(node, GroupNode) and child_label in node.subgraph.nodes:
+                return node
+        return None
+
+    def _expose_child_port_to_group(
+        self,
+        group_node: "GroupNode",
+        child_label: str,
+        port_name: str,
+        port: "Port",
+    ) -> str:
+        """Expose a previously-unexposed child input port to the parent GroupNode.
+
+        Uses has_explicit_default=False so that when the port value equals the
+        child's original default, the hash is unaffected (backward compat with
+        cached results). The hash only changes when the value diverges from default.
+        """
+        preferred = port_name
+        fallback = f"{child_label}__{port_name}"
+        existing_names = set(group_node._input_boundaries.keys())
+        gport = self._make_group_port_name(preferred, fallback, existing_names)
+
+        group_node.inputs.add(
+            gport,
+            port_type=port.type,
+            default=port.default,
+            value=port._value,
+            has_explicit_default=False,
+        )
+        group_node.inputs.ports[gport].ready = port.ready
+
+        bp = BoundaryPort(gport, child_label, port_name, is_input=True)
+        group_node._input_boundaries[gport] = bp
+        group_node._exposed_input_map[gport] = (child_label, port_name)
+        return gport
+
     # ---------------------------------------------------------------------------
     # Updated change_node_input
     # ---------------------------------------------------------------------------
@@ -1973,6 +2012,21 @@ class Graph:
             if gport is not None:
                 gport._value = value
                 gport.ready = port.ready
+
+        # ----------------------------------------------------------
+        # Auto-expose: child port changed but not yet on group surface
+        # ----------------------------------------------------------
+        # When a child node's free (unconnected) input is edited inside an
+        # expanded group and the port was never exposed to the group surface,
+        # expose it now so that the group hash reflects the new value.
+        # has_explicit_default=False ensures the hash is unchanged when the
+        # port is at its default value (backward compat with cached results).
+        if group_node is None and not getattr(port, "_connected", False):
+            parent_group = self._find_parent_group_node(node_label)
+            if parent_group is not None:
+                self._expose_child_port_to_group(
+                    parent_group, node_label, port_name, port
+                )
 
         # ----------------------------------------------------------
         # Direction 2 — group port changed → sync the child port
