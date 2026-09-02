@@ -1,4 +1,4 @@
-import { parseLiteralType } from "../utils";
+import { parseLiteralType, shouldDeferToNativeUndo } from "../utils";
 
 describe("parseLiteralType", () => {
   test("plain Literal with several items", () => {
@@ -106,5 +106,58 @@ describe("parseLiteralType", () => {
       mode: "input",
       baseType: "bool"
     });
+  });
+});
+
+describe("shouldDeferToNativeUndo", () => {
+  function el(tag: string, attrs: Record<string, string> = {}): HTMLElement {
+    const node = document.createElement(tag);
+    Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v));
+    return node;
+  }
+
+  test("a port value input (data-node-port) never defers, even though it's an <input>", () => {
+    expect(
+      shouldDeferToNativeUndo(el("input", { "data-node-port": "a::x" })),
+    ).toBe(false);
+  });
+
+  test("a port value input still doesn't defer inside the code editor's DOM", () => {
+    const editor = el("div", { class: "monaco-editor" });
+    const input = el("input", { "data-node-port": "a::x" });
+    editor.appendChild(input);
+    expect(shouldDeferToNativeUndo(input)).toBe(false);
+  });
+
+  test("a plain <input> without data-node-port defers (e.g. the workflow name field)", () => {
+    expect(shouldDeferToNativeUndo(el("input"))).toBe(true);
+  });
+
+  test("a <textarea> defers", () => {
+    expect(shouldDeferToNativeUndo(el("textarea"))).toBe(true);
+  });
+
+  test("a contentEditable element defers", () => {
+    const node = el("div");
+    Object.defineProperty(node, "isContentEditable", { value: true });
+    expect(shouldDeferToNativeUndo(node)).toBe(true);
+  });
+
+  test("inside the monaco code editor defers", () => {
+    const editor = el("div", { class: "monaco-editor" });
+    const child = el("span");
+    editor.appendChild(child);
+    expect(shouldDeferToNativeUndo(child)).toBe(true);
+  });
+
+  test("inside the tree sidebar defers", () => {
+    const sidebar = el("div", { class: "pf-sidebar" });
+    const child = el("span");
+    sidebar.appendChild(child);
+    expect(shouldDeferToNativeUndo(child)).toBe(true);
+  });
+
+  test("a plain canvas element (e.g. the pane background) does not defer", () => {
+    expect(shouldDeferToNativeUndo(el("div"))).toBe(false);
   });
 });

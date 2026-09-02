@@ -37,6 +37,7 @@ import {
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
+import { shouldDeferToNativeUndo } from "./utils";
 import { PersistentDebugLog } from "./widget";
 import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
 import type { RunState } from "./contexts";
@@ -209,6 +210,8 @@ const CMD = {
   PASTE_NODES: "pasteNodes",
   CUT_NODES: "cutNodes",
   COPY_NODES: "copyNodes",
+  UNDO: "undo",
+  REDO: "redo",
   REFRESH_GRAPH_VIEW: "refreshGraphView",
   SAVE_FLOW: "saveFlow",
   RESTORE_FLOW: "restoreFlow",
@@ -811,7 +814,7 @@ const WorkflowNameInput = React.memo(function WorkflowNameInput({
 // AppInner
 // ---------------------------------------------------------------------------
 function AppInner({ model, dbg }: AppProps) {
-  const { fitView } = useReactFlow();
+  const { fitView, setCenter, getZoom } = useReactFlow();
 
   // ── Graph state ────────────────────────────────────────────────────
   const [nodes, setNodes] = useState<Node[]>([]);
@@ -874,6 +877,17 @@ function AppInner({ model, dbg }: AppProps) {
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
   );
+  // Last-known canvas position per node id, kept live from `nodes` below.
+  // Undo/redo reads it to put a restored node back where it was instead of
+  // running the usual ELK layout (which would also reset the viewport).
+  const positionCacheRef = useRef<Map<string, { x: number; y: number }>>(
+    new Map(),
+  );
+  // Bumped on every undo/redo pan+focus request; a stale request (its
+  // setCenter animation still resolving when a newer one starts) checks
+  // this before touching focus, so it can't win a race and yank focus back
+  // to an input the user has already moved on from.
+  const focusRequestIdRef = useRef(0);
 
   // ── Jupyter keyboard manager ───────────────────────────────────────
   const jupyterKM = useJupyterKeyboardManager(dbg);
@@ -1000,13 +1014,104 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
+  // Mirror every node's position into positionCacheRef as it changes, so a
+  // node id that disappears (deleted, cut, undone-away) still has a
+  // last-known spot to come back to later.
+  useEffect(() => {
+    const cache = positionCacheRef.current;
+    nodes.forEach((n) => {
+      if (n.position) cache.set(n.id, n.position);
+    });
+  }, [nodes]);
+
   // ── applyGraphData ─────────────────────────────────────────────────
   const applyGraphData = useCallback(
-    (rawNodes: Node[], rawEdges: Edge[]) => {
+    (
+      rawNodes: Node[],
+      rawEdges: Edge[],
+      source?: string,
+      focus?: { node?: string; port?: string } | null,
+      snapshotPositions?: Record<string, { x: number; y: number }> | null,
+    ) => {
       dbg.log(
         "info",
-        `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges`,
+        `applyGraphData: ${rawNodes.length} nodes, ${rawEdges.length} edges` +
+          (source ? ` (source=${source})` : ""),
       );
+
+      // Undo/redo restore a graph the user has already laid out. The
+      // backend hands back the *exact* arrangement it had right before the
+      // edit now being undone/redone (see _current_frontend_positions in
+      // flow_widget.py) — using that, rather than each node's own
+      // independently-remembered last position, is what keeps a node's
+      // neighbours from drifting out of sync with it (deleting a node
+      // re-lays-out whatever's left, so "last seen" positions for the
+      // survivors and for the node undo just brought back can otherwise
+      // belong to two different layouts). Skip ELK/fitView either way — the
+      // whole point is not to reset the viewport on every Ctrl+Z/Ctrl+Y.
+      if (source === "undo" || source === "redo") {
+        const cache = positionCacheRef.current;
+        const restored = normaliseNodes(rawNodes).map((n) => ({
+          ...n,
+          position:
+            snapshotPositions?.[n.id] ??
+            cache.get(n.id) ??
+            n.position ?? { x: 100, y: 100 },
+        }));
+        if (!mountedRef.current) return;
+        setNodes(restored);
+        setEdges(normaliseEdges(rawEdges));
+        model.set("nodes", JSON.stringify(restored));
+        model.save_changes();
+
+        // With many nodes on the canvas, the one an undo/redo just touched
+        // can easily be off-screen or its change too small to notice (a
+        // one-character value edit in a small input). Pan to it, and — for
+        // a plain text/number field — put the cursor back in it so the
+        // change is impossible to miss.
+        //
+        // focusRequestIdRef guards against a *stale* pan/focus landing late:
+        // setCenter's own promise (it resolves once its pan animation
+        // actually finishes, @xyflow/react v12) replaces a blind setTimeout
+        // guess, but a second Ctrl+Z fired before the first one's animation
+        // settles would otherwise still let the first request's focus() win
+        // the race and yank focus back into an input the user has already
+        // moved away from — which is exactly the "goes back to the field"
+        // bug this fixes.
+        const target = focus?.node
+          ? restored.find((n) => n.id === focus.node)
+          : undefined;
+        if (target?.position) {
+          const requestId = ++focusRequestIdRef.current;
+          const w = (target.width as number) ?? 280;
+          const h = (target.height as number) ?? 100;
+          const cx = target.position.x + w / 2;
+          const cy = target.position.y + h / 2;
+          const port = focus?.port;
+          const nodeId = target.id;
+          setCenter(cx, cy, { zoom: getZoom(), duration: 400 }).then(() => {
+            if (
+              !mountedRef.current ||
+              !port ||
+              focusRequestIdRef.current !== requestId
+            )
+              return;
+            requestAnimationFrame(() => {
+              if (
+                !mountedRef.current ||
+                focusRequestIdRef.current !== requestId
+              )
+                return;
+              const el = containerRef.current?.querySelector(
+                `[data-node-port="${nodeId}::${port}"]`,
+              ) as HTMLInputElement | null;
+              el?.focus();
+              el?.select();
+            });
+          });
+        }
+        return;
+      }
 
       const droppedNodes: Node[] = [];
       const layoutNodes: Node[] = [];
@@ -1025,16 +1130,25 @@ function AppInner({ model, dbg }: AppProps) {
         if (!mountedRef.current) return;
         setNodes([]);
         setEdges([]);
+        model.set("nodes", "[]");
+        model.save_changes();
         return;
       }
 
       if (layoutNodes.length === 0) {
         if (!mountedRef.current) return;
+        let finalNodes: Node[] = [];
         setNodes((prev) => {
           const ids = new Set(safeDropped.map((n) => n.id));
-          return [...prev.filter((n) => !ids.has(n.id)), ...safeDropped];
+          finalNodes = [...prev.filter((n) => !ids.has(n.id)), ...safeDropped];
+          return finalNodes;
         });
         setEdges(safeEdges);
+        // Keep the backend's undo-position snapshot fresh (see
+        // _current_frontend_positions in flow_widget.py) — every path that
+        // moves a node syncs back here, not just user drags.
+        model.set("nodes", JSON.stringify(finalNodes));
+        model.save_changes();
         return;
       }
 
@@ -1044,8 +1158,11 @@ function AppInner({ model, dbg }: AppProps) {
         .then((layouted) => {
           if (!mountedRef.current) return;
           dbg.log("info", `ELK done: ${layouted.length} nodes`);
-          setNodes([...layouted, ...safeDropped]);
+          const finalNodes = [...layouted, ...safeDropped];
+          setNodes(finalNodes);
           setEdges(safeEdges);
+          model.set("nodes", JSON.stringify(finalNodes));
+          model.save_changes();
           setTimeout(() => fitView({ padding: 0.1 }), 100);
         })
         .catch((err: unknown) => {
@@ -1058,12 +1175,15 @@ function AppInner({ model, dbg }: AppProps) {
           );
           dbg.show();
           if (!mountedRef.current) return;
-          setNodes([...safeLayout, ...safeDropped]);
+          const finalNodes = [...safeLayout, ...safeDropped];
+          setNodes(finalNodes);
           setEdges(safeEdges);
+          model.set("nodes", JSON.stringify(finalNodes));
+          model.save_changes();
           setTimeout(() => fitView({ padding: 0.1 }), 100);
         });
     },
-    [dbg, fitView],
+    [model, dbg, fitView, setCenter, getZoom],
   );
 
   // ── Model listeners ────────────────────────────────────────────────
@@ -1072,7 +1192,14 @@ function AppInner({ model, dbg }: AppProps) {
       try {
         const raw = model.get("mydata");
         if (!raw || raw === "{}" || raw === "") return;
-        let data: { nodes: Node[]; edges: Edge[]; date: string };
+        let data: {
+          nodes: Node[];
+          edges: Edge[];
+          date: string;
+          source?: string;
+          focus?: { node?: string; port?: string } | null;
+          positions?: Record<string, { x: number; y: number }> | null;
+        };
         try {
           data = JSON.parse(raw);
         } catch {
@@ -1082,7 +1209,13 @@ function AppInner({ model, dbg }: AppProps) {
           "info",
           `mydata OK: ${data.nodes?.length ?? 0} nodes, ${data.edges?.length ?? 0} edges`,
         );
-        applyGraphData(data.nodes ?? [], data.edges ?? []);
+        applyGraphData(
+          data.nodes ?? [],
+          data.edges ?? [],
+          data.source,
+          data.focus,
+          data.positions,
+        );
       } catch (e) {
         dbg.log("error", `onMyData: ${e}`);
       }
@@ -1403,6 +1536,12 @@ function AppInner({ model, dbg }: AppProps) {
       const isPaste = mod && key === "v";
       const isDelete = e.key === "Delete" || e.key === "Backspace";
 
+      // Undo/redo are handled by a separate window-level, capture-phase
+      // listener below — see the "Undo/redo" effect — because the host
+      // (JupyterLab/VS Code notebooks) binds Ctrl+Z/Ctrl+Y itself at the
+      // document level for its own cell-undo, and would otherwise consume
+      // the keystroke before it ever bubbles up to this element.
+
       // Copy/Cut both snapshot the current selection to the clipboard, and
       // tell the backend to snapshot each node's *current* values right
       // now rather than re-reading them at paste time — otherwise pasting
@@ -1479,6 +1618,44 @@ function AppInner({ model, dbg }: AppProps) {
     el.addEventListener("keydown", handleKeyDown);
     return () => el.removeEventListener("keydown", handleKeyDown);
   }, [handleKeyDown]);
+
+  // ── Undo/redo (window-level, capture phase) ─────────────────────────
+  // Ctrl+Z/Ctrl+Shift+Z/Ctrl+Y are already bound by the notebook host
+  // (JupyterLab's "notebook:undo/redo-cell-action", VS Code's own
+  // undo/redo) on `document`. A listener on our own element — even in the
+  // capture phase — would still lose that race, because during the
+  // capture phase `window` fires strictly before `document`, which fires
+  // strictly before every element below it, regardless of registration
+  // order. Attaching here, in capture, is the only place that reliably
+  // runs *before* the host's handler and lets us stopPropagation it away.
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      const isUndo = key === "z" && !e.shiftKey;
+      const isRedo = key === "y" || (key === "z" && e.shiftKey);
+      if (!isUndo && !isRedo) return;
+
+      // Outside this widget entirely (another cell, another app) — leave
+      // it alone so the host's own undo/redo still works there.
+      const root = containerRef.current;
+      const target = e.target as HTMLElement | null;
+      if (!root || !target || !root.contains(target)) return;
+
+      if (shouldDeferToNativeUndo(target)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      sendCommandRef.current(isUndo ? CMD.UNDO : CMD.REDO, "");
+    };
+    window.addEventListener("keydown", onWindowKeyDown, { capture: true });
+    return () =>
+      window.removeEventListener("keydown", onWindowKeyDown, {
+        capture: true,
+      } as any);
+  }, []);
 
   // ── Canvas drag handlers ───────────────────────────────────────────
   const handleCanvasDragOver = useCallback(

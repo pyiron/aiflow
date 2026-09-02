@@ -149,3 +149,29 @@
       baseType:  compact.toLowerCase(),
     };
   }
+
+/**
+ * True if a Ctrl+Z/Ctrl+Y landing on *target* should be left to the
+ * browser's own native text-undo instead of being routed to graph
+ * undo/redo.
+ *
+ * A port's own value input (`data-node-port`) is deliberately NOT one of
+ * these: every keystroke there is already its own tracked
+ * change_node_value undo step (see CMD.CHANGE_NODE_VALUE in App.tsx), so
+ * Ctrl+Z there should walk that same graph-undo chain rather than fall
+ * through to the browser's disconnected per-field text-undo — which fights
+ * the controlled `value` prop and is why a chain of undos used to appear to
+ * "get stuck" the moment focus landed in a field undo/redo had just
+ * auto-focused for visibility. Everywhere else that's a genuine text field
+ * of ours (workflow name, the code editor) keeps native undo.
+ */
+export function shouldDeferToNativeUndo(target: HTMLElement): boolean {
+  if (target.hasAttribute("data-node-port")) return false;
+  return !!(
+    target.closest(".monaco-editor") ||
+    target.closest(".pf-sidebar") ||
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.isContentEditable
+  );
+}

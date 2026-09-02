@@ -128,6 +128,7 @@ _RUN_BLOCKED_COMMANDS = frozenset({
     "db_open_workflow", "db_add_as_group", "open_workflow_file",
     "ai_send", "ai_request", "ai_apply_code",
     "toggle_isolate",
+    "undo", "redo",
 })
 
 #: Command *prefixes* refused while a run is in flight — the ``"cmd:arg"``
@@ -144,6 +145,48 @@ def _is_blocked_during_run(command: str) -> bool:
     return command in _RUN_BLOCKED_COMMANDS or command.startswith(
         _RUN_BLOCKED_PREFIXES
     )
+
+
+#: Commands recorded on the undo stack (see ``_cmd_undo``/``_cmd_redo``).
+#:
+#: Deliberately its own list rather than a reuse of ``_RUN_BLOCKED_COMMANDS``:
+#: the two overlap heavily (both are "things that change ``self.graph``") but
+#: not completely — "run" mutates node outputs, not graph structure, and
+#: paying for a code-generation snapshot around every single node execution
+#: would be wasteful; "ungroup" has no dedicated top-level command name (it
+#: reaches ``_dispatch_node_command`` through the generic node-command
+#: fallback) but is still worth capturing here. AI-assistant edits
+#: (``ai_apply_code`` et al.) are deliberately left out for now — those land
+#: on ``self.graph`` from a background thread via ``GraphToolContext`` rather
+#: than through this dispatch path, so a before/after snapshot taken here
+#: would not reliably bracket them.
+_UNDOABLE_COMMANDS = frozenset({
+    "add_node", "delete_node", "add_edge", "delete_edge",
+    "change_node_value", "renameNode", "renamePort",
+    "dropNode", "toggle_isolate",
+    "groupSelectedNodes", "ungroup",
+    "pasteNodes", "cutNodes",
+    "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
+    "applyWorkflowCode",
+})
+
+#: Command *prefixes* recorded on the undo stack — the ``"cmd:arg"`` family.
+_UNDOABLE_PREFIXES = (
+    "toggle_reserved_port:",
+    "add_portlist_port:",
+    "remove_portlist_port:",
+)
+
+
+def _is_undoable_command(command: str) -> bool:
+    """True if *command* is worth snapshotting for undo."""
+    return command in _UNDOABLE_COMMANDS or command.startswith(_UNDOABLE_PREFIXES)
+
+
+#: Ceiling on how many steps back undo/redo remembers, per tab. Each entry is
+#: a full generated-code snapshot of the graph, so this bounds memory rather
+#: than being a meaningful UX limit.
+_MAX_UNDO_HISTORY = 100
 
 
 def _fmt_node_list(labels: list[str]) -> str:
@@ -1342,6 +1385,24 @@ class PyironFlowWidget:
             )
             return
 
+        # Undo/redo themselves must not be recorded as undoable steps, and
+        # they restore the graph directly rather than going through the
+        # elif chain below.
+        if command == "undo":
+            self._cmd_undo()
+            return
+        if command == "redo":
+            self._cmd_redo()
+            return
+
+        undo_snapshot = None
+        undo_focus = None
+        undo_positions = None
+        if _is_undoable_command(command):
+            undo_snapshot = self._graph_code_snapshot()
+            undo_focus = self._focus_for_command(command, payload)
+            undo_positions = self._current_frontend_positions()
+
         # copyNodes/cutNodes/pasteNodes each log their own friendly one-liner
         # once they've actually run (see _cmd_copy_nodes etc. below) — skip
         # the generic raw-JSON line here so the log shows one clear message
@@ -1625,6 +1686,169 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"Command '{command}' failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
+
+        if undo_snapshot is not None:
+            self._record_undo_snapshot(undo_snapshot, undo_focus, undo_positions)
+
+    # -----------------------------------------------------------------------
+    # Undo / redo
+    # -----------------------------------------------------------------------
+
+    @property
+    def _undo_stack(self) -> list:
+        return self.__dict__.setdefault("_undo_stack_list", [])
+
+    @property
+    def _redo_stack(self) -> list:
+        return self.__dict__.setdefault("_redo_stack_list", [])
+
+    def _graph_code_snapshot(self) -> Optional[str]:
+        """Generated-code representation of the current graph, or ``None``.
+
+        Reuses the same code-generation path as ``saveFlow``/``convert_to
+        code`` — it is already the round-trippable serialisation of a graph
+        (see ``Graph.save_as_code`` / ``Graph.load_from_code``), so undo/redo
+        piggybacks on it rather than inventing a second graph format. Returns
+        ``None`` (instead of raising) when codegen fails on the current graph
+        state, so a command that leaves the graph in some yet-unsupported
+        shape can still run — it simply won't be undoable.
+        """
+        try:
+            from core.graph_to_workflow import graph_to_workflow_code
+
+            return graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
+        except Exception as e:
+            self._add_log_entry("warning", f"undo: could not snapshot graph: {e}")
+            return None
+
+    def _focus_for_command(self, command: str, payload: str) -> Optional[dict]:
+        """Where on the canvas *command* visibly lands, for undo/redo to jump
+        back to.
+
+        A graph with many nodes makes an undone/redone edit easy to miss —
+        the node it touched may be scrolled off-screen, and even once
+        visible a one-character value change in a small input is easy to
+        miss entirely. Rather than diff the before/after graphs to guess what
+        moved, this reads the target straight out of the command that is
+        about to run — it already names the node (and often the port)
+        directly. Best-effort: whole-graph replacements (clearFlow,
+        loadWorkflow, applyWorkflowCode, ...) and multi-target commands with
+        no clear single target return ``None``, and the frontend just leaves
+        the viewport alone for those.
+        """
+        try:
+            if command == "change_node_value":
+                d = json.loads(payload)
+                return {"node": d["label"], "port": d.get("handle")}
+            if command in ("delete_node", "toggle_isolate"):
+                return {"node": payload} if payload and "::" not in payload else None
+            if command in ("add_edge", "delete_edge"):
+                edge = self._parse_edge_string(payload)
+                return {"node": edge.target, "port": edge.targetHandle}
+            if command == "renameNode":
+                d = json.loads(payload)
+                return {"node": d.get("oldLabel")}
+            if command == "renamePort":
+                d = json.loads(payload)
+                return {"node": d.get("label"), "port": d.get("oldPort")}
+            if command.startswith("toggle_reserved_port:"):
+                return {"node": payload}
+            if command.startswith(("add_portlist_port:", "remove_portlist_port:")):
+                return {"node": payload}
+            if command in ("pasteNodes", "cutNodes"):
+                nodes = json.loads(payload).get("nodes", [])
+                if nodes:
+                    return {"node": nodes[0].get("id")}
+        except Exception:
+            return None
+        return None
+
+    def _current_frontend_positions(self) -> dict:
+        """The canvas position of every node, as the frontend last reported
+        it — ``{node_id: {"x": ..., "y": ...}}``.
+
+        ``self.flow_widget.nodes`` is the same traitlet the canvas already
+        keeps in sync on every drag (``onNodesChangeHandler`` in App.tsx) and,
+        since the auto-layout fix, on every auto-layout pass too — so reading
+        it here captures *exactly* what the user was looking at, layout and
+        all, immediately before the edit about to run. That is what makes
+        undo able to put a deleted node back not just into existence but into
+        the arrangement it was part of, instead of some fresh guess at where
+        it belongs. Best-effort: returns ``{}`` on anything unparsable, which
+        the frontend treats as "no snapshot available" and falls back to its
+        own last-known positions.
+        """
+        try:
+            raw = self.flow_widget.nodes
+            if not raw or raw == "[]":
+                return {}
+            return {
+                n["id"]: n["position"]
+                for n in json.loads(raw)
+                if isinstance(n, dict) and isinstance(n.get("position"), dict)
+            }
+        except Exception:
+            return {}
+
+    def _record_undo_snapshot(
+        self, before: str, focus: Optional[dict], positions: dict
+    ) -> None:
+        """Push *(before, focus, positions)* onto the undo stack if the
+        command actually changed anything, and drop the redo stack — a fresh
+        edit invalidates whatever was ahead of it."""
+        after = self._graph_code_snapshot()
+        if after is None or after == before:
+            return
+        stack = self._undo_stack
+        stack.append((before, focus, positions))
+        del stack[:-_MAX_UNDO_HISTORY]
+        self._redo_stack.clear()
+
+    def _restore_graph_from_code(self, code: str) -> None:
+        from core.workflow_to_graph import workflow_code_to_graph
+
+        new_graph = workflow_code_to_graph(code, force_module_reload=self._force_reload())
+        new_graph.label = self.graph.label
+        new_graph._db = self.db
+        self.graph = new_graph
+        if self.main_widget is not None:
+            self.main_widget.graph = new_graph
+
+    def _cmd_undo(self) -> None:
+        if not self._undo_stack:
+            self._add_log_entry("info", "Nothing to undo.")
+            return
+        current_code = self._graph_code_snapshot()
+        current_positions = self._current_frontend_positions()
+        snapshot, focus, positions = self._undo_stack.pop()
+        try:
+            self._restore_graph_from_code(snapshot)
+        except Exception as e:
+            self._add_log_entry("error", f"Undo failed: {e}")
+            self._undo_stack.append((snapshot, focus, positions))
+            return
+        if current_code is not None:
+            self._redo_stack.append((current_code, focus, current_positions))
+        self._add_log_entry("info", "Undo.")
+        self.update_gui(source="undo", focus=focus, positions=positions)
+
+    def _cmd_redo(self) -> None:
+        if not self._redo_stack:
+            self._add_log_entry("info", "Nothing to redo.")
+            return
+        current_code = self._graph_code_snapshot()
+        current_positions = self._current_frontend_positions()
+        snapshot, focus, positions = self._redo_stack.pop()
+        try:
+            self._restore_graph_from_code(snapshot)
+        except Exception as e:
+            self._add_log_entry("error", f"Redo failed: {e}")
+            self._redo_stack.append((snapshot, focus, positions))
+            return
+        if current_code is not None:
+            self._undo_stack.append((current_code, focus, current_positions))
+        self._add_log_entry("info", "Redo.")
+        self.update_gui(source="redo", focus=focus, positions=positions)
 
     # -----------------------------------------------------------------------
     # Settings commands
@@ -3739,11 +3963,42 @@ class PyironFlowWidget:
     # GUI update
     # -----------------------------------------------------------------------
 
-    def update_gui(self, export_data=True, sleep_time=0.2):
+    def update_gui(
+        self,
+        export_data=True,
+        sleep_time=0.2,
+        source: Optional[str] = None,
+        focus: Optional[dict] = None,
+        positions: Optional[dict] = None,
+    ):
+        """Push the current graph to the frontend.
+
+        ``source``, ``focus`` and ``positions`` are opaque bookkeeping for the
+        frontend, not consumed here — all three are only ever set by undo/redo
+        (see ``_cmd_undo``/``_cmd_redo``); every other caller leaves them
+        ``None`` and gets the existing behaviour unchanged.
+
+        ``source`` (``"undo"``/``"redo"``) tells the canvas to skip its usual
+        ELK-layout-and-fitView, which would otherwise reset the whole
+        viewport on every Ctrl+Z/Ctrl+Y. ``positions`` (``{node_id: {"x":
+        ..., "y": ...}}``, see ``_current_frontend_positions``) is the full
+        arrangement exactly as it looked immediately before the edit now
+        being undone/redone — restoring *that*, rather than each node's own
+        independently-remembered last position, is what keeps a deleted
+        node's neighbours from drifting out of sync with it (they were very
+        possibly auto-laid-out again the moment it was deleted). ``focus``
+        (``{"node": ..., "port": ...}``, see ``_focus_for_command``) tells the
+        canvas which node — and optionally which port's input field — the
+        edit actually touched, so it can pan to it and, for a text field, put
+        the cursor back in it.
+        """
         data = {
             "nodes": _nodes_to_gui(self.graph),
             "edges": _edges_to_gui(self.graph),
             "date": str(self._counter),
+            "source": source,
+            "focus": focus,
+            "positions": positions,
         }
         self._counter += 1
 
