@@ -1,0 +1,722 @@
+"""The generate → validate → repair loop behind the GUI's AI panel.
+
+Every test here drives the loop with a scripted fake backend, so what is under
+test is the harness — how many repairs it spends, what it tells the user, when
+it gives up, what it applies to the canvas — and never a model's output.  The
+validation ladder itself is real: the fixtures are genuinely broken or genuinely
+working workflow modules.
+"""
+
+import pathlib
+import threading
+
+import pytest
+
+from pyiron_ai import workflow_assistant as wa
+from pyiron_ai.workflow_assistant import (
+    AssistantConfig,
+    Reply,
+    run_assistant,
+)
+
+
+FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
+
+
+def fixture(name: str) -> str:
+    return (FIXTURES / name).read_text()
+
+
+class ScriptedBackend:
+    """Hands out prepared replies, one per turn, and records what it was asked."""
+
+    def __init__(self, *replies):
+        self.replies = [
+            r if isinstance(r, Reply) else Reply(text="ok", code=r) for r in replies
+        ]
+        self.turn = 0
+        self.repairs: list[tuple[str, str]] = []
+
+    def _next(self) -> Reply:
+        reply = self.replies[min(self.turn, len(self.replies) - 1)]
+        self.turn += 1
+        return reply
+
+    def generate(self, task: str) -> Reply:
+        self.task = task
+        return self._next()
+
+    def repair(self, stage: str, error: str) -> Reply:
+        self.repairs.append((stage, error))
+        return self._next()
+
+
+class Recorder:
+    """Collects ``emit`` calls the way the chat panel would render them."""
+
+    def __init__(self):
+        self.messages: list[tuple[str, str, dict]] = []
+
+    def __call__(self, role, content, **extra):
+        self.messages.append((role, content, extra))
+
+    def text(self) -> str:
+        return "\n".join(c for _, c, _ in self.messages)
+
+
+CONSTRUCTS = AssistantConfig(verify="constructs", max_repairs=3)
+EXECUTES = AssistantConfig(verify="executes", max_repairs=3)
+
+
+# --------------------------------------------------------------------------- #
+#  Self-healing                                                                #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_workflow_that_passes_first_time_costs_no_repairs():
+    backend = ScriptedBackend(fixture("good.py"))
+    emit = Recorder()
+
+    result = run_assistant("build something", EXECUTES, backend, emit=emit)
+
+    assert result.stage == "complete"
+    assert result.repair_cycles == 0
+    assert backend.repairs == []
+    assert "Attempt 0: passed." in emit.text()
+
+
+def test_broken_code_is_repaired_and_the_second_attempt_is_accepted():
+    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
+    emit = Recorder()
+
+    result = run_assistant("build something", EXECUTES, backend, emit=emit)
+
+    assert result.stage == "complete"
+    assert result.repair_cycles == 1
+    assert result.code == fixture("good.py")
+    # The repair turn is told which tier failed, so it gets the right hint.
+    assert backend.repairs[0][0] == "syntax"
+    assert "Repair 1/3" in emit.text()
+
+
+def test_the_repair_turn_is_told_the_tier_that_actually_failed():
+    backend = ScriptedBackend(fixture("runtime_error.py"), fixture("good.py"))
+
+    run_assistant("build something", EXECUTES, backend)
+
+    stage, error = backend.repairs[0]
+    assert stage == "executes"
+    assert "deliberate failure inside the node body" in error
+
+
+def test_it_gives_up_at_the_repair_budget_and_reports_the_last_error():
+    backend = ScriptedBackend(fixture("bad_syntax.py"))       # never improves
+    emit = Recorder()
+    config = AssistantConfig(verify="executes", max_repairs=2)
+
+    result = run_assistant("build something", config, backend, emit=emit)
+
+    assert result.repair_cycles == 2
+    assert result.stage == "syntax_fail"
+    assert not result.applied
+    assert "Gave up after 2 repair cycles" in emit.text()
+    # The user still gets the code, so nothing is silently thrown away — as a
+    # code field the chat renders as a listing, not as fenced text.
+    assert any(extra.get("code") for _, _, extra in emit.messages)
+
+
+def test_zero_repairs_means_one_attempt_and_no_repair_turn():
+    backend = ScriptedBackend(fixture("bad_syntax.py"))
+    config = AssistantConfig(verify="executes", max_repairs=0)
+
+    result = run_assistant("build something", config, backend)
+
+    assert result.repair_cycles == 0
+    assert backend.repairs == []
+    assert result.stage == "syntax_fail"
+
+
+def test_a_repair_turn_that_returns_no_code_stops_the_loop():
+    backend = ScriptedBackend(
+        fixture("bad_syntax.py"), Reply(text="I am not sure how to fix this.")
+    )
+    emit = Recorder()
+
+    result = run_assistant("build something", EXECUTES, backend, emit=emit)
+
+    assert result.repair_cycles == 1
+    assert "produced no code" in emit.text()
+
+
+# --------------------------------------------------------------------------- #
+#  The verify switch                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_verify_constructs_accepts_a_workflow_it_never_runs():
+    # runtime_error.py builds and then fails in wf.run(); "check only" passes it.
+    backend = ScriptedBackend(fixture("runtime_error.py"))
+    emit = Recorder()
+
+    result = run_assistant("build something", CONSTRUCTS, backend, emit=emit)
+
+    assert result.stage == "complete"
+    assert result.repair_cycles == 0
+    assert "will not be run" in emit.text()
+
+
+def test_verify_executes_rejects_the_same_workflow():
+    backend = ScriptedBackend(fixture("runtime_error.py"))
+    config = AssistantConfig(verify="executes", max_repairs=0)
+
+    assert run_assistant("build something", config, backend).stage == "executes_fail"
+
+
+def test_verify_constructs_still_rejects_code_that_cannot_be_imported():
+    backend = ScriptedBackend(fixture("no_wf.py"))
+    config = AssistantConfig(verify="constructs", max_repairs=0)
+
+    result = run_assistant("build something", config, backend)
+
+    assert result.stage == "constructs_fail"
+
+
+# --------------------------------------------------------------------------- #
+#  Stopping                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_cancel_ends_the_loop_before_the_next_repair():
+    cancel = threading.Event()
+    cancel.set()
+    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
+    emit = Recorder()
+
+    result = run_assistant(
+        "build something", EXECUTES, backend, emit=emit, cancel=cancel
+    )
+
+    assert result.cancelled
+    assert result.repair_cycles == 0
+    assert backend.repairs == []
+    assert "Stopped." in emit.text()
+
+
+def test_a_cancelled_run_does_not_touch_the_canvas():
+    class Canvas:
+        calls = []
+
+        def call(self, name, args=None):
+            self.calls.append(name)
+            return "applied"
+
+    cancel = threading.Event()
+    cancel.set()
+    canvas = Canvas()
+    # Fails first, so the loop reaches the cancel check before it could apply.
+    backend = ScriptedBackend(fixture("bad_syntax.py"))
+
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas, cancel=cancel)
+
+    assert result.cancelled
+    assert canvas.calls == []
+
+
+# --------------------------------------------------------------------------- #
+#  Delivery                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_passing_workflow_is_applied_to_the_canvas():
+    class Canvas:
+        def __init__(self):
+            self.applied = None
+
+        def call(self, name, args=None):
+            assert name == "apply_workflow_code"
+            self.applied = args["code"]
+            return "Applied. The canvas now holds 2 nodes and 1 connections."
+
+    canvas = Canvas()
+
+    result = run_assistant(
+        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas
+    )
+
+    assert result.applied
+    assert canvas.applied == fixture("good.py")
+
+
+def test_a_declined_apply_is_not_reported_as_applied():
+    class Canvas:
+        def call(self, name, args=None):
+            return "The user declined apply_workflow_code. Do not retry it."
+
+    result = run_assistant(
+        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=Canvas()
+    )
+
+    assert result.stage == "complete"
+    assert not result.applied
+
+
+def test_a_backend_that_produces_nothing_is_reported_not_raised():
+    emit = Recorder()
+
+    result = run_assistant(
+        "x", EXECUTES, ScriptedBackend(Reply(text="", error="claude CLI not found")),
+        emit=emit,
+    )
+
+    assert result.stage == "no_code"
+    assert "claude CLI not found" in result.error
+    assert "No workflow was produced" in emit.text()
+
+
+def test_each_attempt_is_snapshotted_for_later_inspection(tmp_path):
+    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
+
+    run_assistant("x", EXECUTES, backend, session_dir=tmp_path)
+
+    assert (tmp_path / "workflow_attempt_0.py").read_text() == fixture("bad_syntax.py")
+    assert (tmp_path / "workflow_attempt_1.py").read_text() == fixture("good.py")
+    assert "SyntaxError" in (tmp_path / "error_attempt_0.txt").read_text()
+    assert (tmp_path / "error_attempt_1.txt").read_text() == ""
+
+
+# --------------------------------------------------------------------------- #
+#  Configuration                                                               #
+# --------------------------------------------------------------------------- #
+
+
+def test_config_rejects_an_unknown_backend_mode_or_verify_level():
+    for bad in ({"backend": "telepathy"}, {"mode": "improvise"}, {"verify": "vibes"}):
+        with pytest.raises(ValueError):
+            AssistantConfig(**bad)
+
+
+def test_config_from_dict_drops_unknown_keys_and_repairs_bad_values():
+    config = AssistantConfig.from_dict(
+        {"backend": "openai", "verify": "vibes", "max_repairs": 5, "colour": "blue"}
+    )
+
+    assert config.backend == "openai"       # kept
+    assert config.verify == "executes"      # invalid → default
+    assert config.max_repairs == 5          # kept
+    assert not hasattr(config, "colour")    # dropped
+
+
+def test_config_round_trips_through_a_dict():
+    config = AssistantConfig(backend="openai", mode="edit", verify="constructs")
+
+    assert AssistantConfig.from_dict(config.to_dict()) == config
+
+
+def test_a_negative_repair_budget_is_clamped():
+    assert AssistantConfig(max_repairs=-3).max_repairs == 0
+
+
+def test_config_falls_back_to_defaults_when_there_is_no_settings_file(monkeypatch):
+    import pyironflow.settings_manager as sm
+
+    monkeypatch.setattr(sm, "_get_config_path", lambda: pathlib.Path("/nope/x.json"))
+
+    assert wa.load_config() == AssistantConfig()
+
+
+def test_config_is_saved_and_read_back_from_the_settings_file(monkeypatch, tmp_path):
+    import pyironflow.settings_manager as sm
+
+    monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
+    config = AssistantConfig(backend="openai", mode="edit", max_repairs=1)
+
+    wa.save_config(config)
+
+    assert wa.load_config() == config
+
+
+# --------------------------------------------------------------------------- #
+#  The Claude Code backend                                                     #
+# --------------------------------------------------------------------------- #
+#
+#  The CLI is replaced, but everything around it is real — including how the
+#  reply object is read, which is the part that only shows up at runtime.
+
+
+@pytest.fixture
+def fake_claude(monkeypatch):
+    """Stands in for the CLI and records how it was called."""
+    from pyiron_ai import workflow_bench
+    from pyiron_ai.workflow_bench import ClaudeRun
+
+    calls = []
+
+    def run_claude_code(prompt, workdir, **kwargs):
+        calls.append({"prompt": prompt, "workdir": pathlib.Path(workdir), **kwargs})
+        # The agent's deliverable is the file it leaves behind, not its reply.
+        (pathlib.Path(workdir) / "workflow.py").write_text(
+            'from core import Workflow\nwf = Workflow("demo")\n'
+        )
+        return ClaudeRun(text="Built it.", session_id="s-1", cost_usd=0.12)
+
+    monkeypatch.setattr(workflow_bench, "run_claude_code", run_claude_code)
+    return calls
+
+
+def test_the_agents_reply_and_its_file_both_come_back(tmp_path, fake_claude):
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
+    reply = backend.generate("build something")
+
+    assert reply.text == "Built it."
+    assert 'wf = Workflow("demo")' in reply.code
+    assert reply.error == ""
+    assert reply.cost_usd == 0.12
+
+
+def test_a_repair_turn_continues_the_same_session(tmp_path, fake_claude):
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
+    backend.generate("build something")
+    backend.repair("executes_fail", "ValueError: bad port")
+
+    assert fake_claude[0]["resume"] is None
+    assert fake_claude[1]["resume"] == "s-1"      # it still remembers what it wrote
+    assert "bad port" in fake_claude[1]["prompt"]
+
+
+def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_claude):
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    current = 'from core import Workflow\nwf = Workflow("mine")\n'
+    backend = ClaudeCodeBackend(
+        AssistantConfig(mode="edit"), workdir=tmp_path, current_code=current
+    )
+    backend.generate("add a sweep")
+
+    # It is both in the prompt and on disk, so the agent edits rather than rewrites.
+    assert 'Workflow("mine")' in fake_claude[0]["prompt"]
+    assert (tmp_path / "workflow.py").read_text() != ""
+
+
+def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude):
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from pyiron_ai.workflow_bench import NODE_INDEX_NAME
+
+    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
+
+    assert (tmp_path / NODE_INDEX_NAME).is_file()
+
+
+def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_claude):
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
+    assert fake_claude[0]["allowed_tools"] is None
+
+    config_file = tmp_path / "mcp.json"
+    ClaudeCodeBackend(
+        AssistantConfig(), workdir=tmp_path, mcp_config=config_file,
+        env={"AIFLOW_TOOL_SOCKET": "/tmp/s"},
+    ).generate("x")
+    assert fake_claude[1]["mcp_config"] == config_file
+    assert fake_claude[1]["allowed_tools"] == "mcp__aiflow"
+    assert fake_claude[1]["env"] == {"AIFLOW_TOOL_SOCKET": "/tmp/s"}
+
+
+def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypatch):
+    from pyiron_ai import workflow_bench
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from pyiron_ai.workflow_bench import ClaudeRun
+
+    monkeypatch.setattr(
+        workflow_bench,
+        "run_claude_code",
+        lambda *a, **k: ClaudeRun(is_error=True, error="`claude` CLI not found on PATH"),
+    )
+
+    reply = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
+
+    assert "not found on PATH" in reply.error
+    assert reply.code == ""
+
+
+def test_a_claude_run_carries_every_field_the_backend_reads():
+    """Guards the field names, which no amount of stubbing can check."""
+    from pyiron_ai.workflow_bench import ClaudeRun
+
+    run = ClaudeRun()
+    for attribute in ("text", "session_id", "cost_usd", "is_error", "error"):
+        assert hasattr(run, attribute)
+
+
+# --------------------------------------------------------------------------- #
+#  Model / backend pairing                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
+    """One settings file serves both engines, so the model has to be adapted.
+
+    Sending "sonnet" to an OpenAI-compatible endpoint (or a GPT model name to
+    Claude Code) is a 404 the user cannot do anything about.
+    """
+    from pyiron_ai.node_store import MODEL
+
+    assert wa._model_for(AssistantConfig(backend="openai", model="sonnet")) == MODEL
+    assert (
+        wa._model_for(AssistantConfig(backend="claude_code", model="openai-gpt-oss-120b"))
+        == "sonnet"
+    )
+
+
+def test_a_model_the_backend_can_use_is_passed_through_untouched():
+    assert (
+        wa._model_for(AssistantConfig(backend="openai", model="gpt-4o-mini"))
+        == "gpt-4o-mini"
+    )
+    assert (
+        wa._model_for(AssistantConfig(backend="claude_code", model="claude-opus-5"))
+        == "claude-opus-5"
+    )
+
+
+def test_an_empty_model_falls_back_to_the_backend_s_default():
+    from pyiron_ai.node_store import MODEL
+
+    assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
+    assert wa._model_for(AssistantConfig(backend="openai", model="")) == MODEL
+
+
+# --------------------------------------------------------------------------- #
+#  Session directory                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_session_directory_is_created_under_the_configured_ai_storage():
+    """Regression: this reached for ``core.paths``, which does not exist."""
+    from core.config import paths
+
+    directory = wa._session_dir()
+
+    assert directory.is_dir()
+    assert directory.parent == pathlib.Path(paths.AI_STORAGE) / "sessions"
+
+
+def test_two_runs_in_the_same_second_get_their_own_directories():
+    first, second = wa._session_dir(), wa._session_dir()
+
+    assert first != second
+
+
+# --------------------------------------------------------------------------- #
+#  Code extraction                                                             #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_workflow_block_is_picked_out_of_a_chatty_reply():
+    reply = (
+        "Here is a helper first:\n"
+        "```python\nimport numpy as np\n```\n"
+        "and the workflow:\n"
+        '```python\nfrom core import Workflow\nwf = Workflow("demo")\n```\n'
+        "Hope that helps!"
+    )
+
+    code = wa._extract_code(reply)
+
+    assert code.startswith("from core import Workflow")
+    assert "numpy" not in code
+
+
+def test_prose_that_merely_mentions_a_workflow_is_not_treated_as_code():
+    assert wa._extract_code("You should write wf = Workflow('demo') yourself.") == ""
+
+
+def test_an_unlabelled_fence_still_counts():
+    assert wa._extract_code("```\nwf = 1\n```") == "wf = 1"
+
+
+def test_one_line_error_shows_the_exception_not_the_first_frame():
+    error = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: bad port\n'
+
+    assert wa._one_line(error) == "ValueError: bad port"
+    assert wa._one_line("") == "no error message"
+
+
+# --------------------------------------------------------------------------- #
+#  Progress: what the user sees while the agent works                          #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_tool_call_is_described_by_the_thing_it_acts_on():
+    """`Read(NODE_INDEX.md)` says more than `Read` and far less than the JSON."""
+    lines = wa.describe_stream_event(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "text", "text": "Let me look at the node index."},
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "Read",
+                        "input": {"file_path": "NODE_INDEX.md"},
+                    },
+                ]
+            },
+        }
+    )
+
+    assert lines[0] == ("Let me look at the node index.", {})
+    assert lines[1][0] == "Read(NODE_INDEX.md)"
+    assert lines[1][1] == {"tool": "Read", "status": "running"}
+
+
+def test_thinking_blocks_are_shown_and_long_ones_are_trimmed():
+    lines = wa.describe_stream_event(
+        {"type": "assistant", "message": {"content": [{"type": "thinking",
+                                                       "thinking": "x" * 5000}]}}
+    )
+
+    assert len(lines) == 1
+    assert len(lines[0][0]) <= 800
+    assert lines[0][0].endswith("…")
+
+
+def test_a_failing_tool_is_reported_under_the_name_that_failed():
+    names: dict = {}
+    wa.describe_stream_event(
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "tool_use", "id": "t7",
+                                     "name": "add_edge", "input": {}}]},
+        },
+        names,
+    )
+
+    lines = wa.describe_stream_event(
+        {
+            "type": "user",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t7",
+                        "is_error": True,
+                        "content": "no output port 'atoms'",
+                    }
+                ]
+            },
+        },
+        names,
+    )
+
+    assert lines == [("add_edge failed: no output port 'atoms'",
+                      {"tool": "add_edge", "status": "error"})]
+
+
+def test_a_successful_tool_result_is_not_repeated_back():
+    """The tool line already said it; the result is usually a wall of text."""
+    lines = wa.describe_stream_event(
+        {
+            "type": "user",
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "t7",
+                                     "content": "…600 lines of node index…"}]},
+        }
+    )
+
+    assert lines == []
+
+
+def test_the_final_result_event_is_left_to_the_loop_to_report():
+    assert wa.describe_stream_event({"type": "result", "subtype": "success"}) == []
+
+
+def test_the_backend_streams_its_progress_into_the_chat(tmp_path, fake_claude):
+    """With a chat attached the agent narrates; without one it stays quiet."""
+    seen = []
+    backend = wa.ClaudeCodeBackend(
+        AssistantConfig(),
+        workdir=tmp_path,
+        emit=lambda role, content, **extra: seen.append((role, content)),
+    )
+    backend.generate("build something")
+
+    listener = fake_claude[0]["on_event"]
+    assert listener is not None
+    listener({"type": "assistant",
+              "message": {"content": [{"type": "text", "text": "Reading the index."}]}})
+    assert ("thinking", "Reading the index.") in seen
+
+    quiet = wa.ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
+    quiet.generate("build something")
+    assert fake_claude[1]["on_event"] is None
+
+
+def test_stop_reaches_the_agent_while_it_is_still_talking(tmp_path, fake_claude):
+    """A run that stops between turns is minutes too late for a 15-minute turn."""
+    cancel = threading.Event()
+    wa.ClaudeCodeBackend(
+        AssistantConfig(), workdir=tmp_path, emit=lambda *a, **k: None, cancel=cancel
+    ).generate("x")
+
+    should_stop = fake_claude[0]["should_stop"]
+    assert should_stop() is False
+    cancel.set()
+    assert should_stop() is True
+
+
+# --------------------------------------------------------------------------- #
+#  Saved conversations                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def ai_storage(tmp_path, monkeypatch):
+    monkeypatch.setattr(wa, "_ai_storage", lambda: tmp_path)
+    return tmp_path
+
+
+def test_a_conversation_survives_a_round_trip(ai_storage):
+    messages = [
+        {"id": "1", "role": "user", "content": "bulk energy of aluminium"},
+        {"id": "2", "role": "assistant", "content": "Done."},
+    ]
+
+    path = wa.save_conversation("al energy", messages, AssistantConfig(mode="edit"))
+
+    assert path.name == "al energy.json"
+    loaded = wa.load_conversation("al energy")
+    assert loaded["messages"] == messages
+    assert loaded["config"]["mode"] == "edit"      # reloading restores the setup
+    assert loaded["saved"]
+
+
+def test_the_newest_conversation_is_offered_first(ai_storage):
+    import os
+
+    wa.save_conversation("older", [{"content": "a"}])
+    wa.save_conversation("newer", [{"content": "b"}])
+    # mtime resolution is coarser than the two calls above.
+    os.utime(ai_storage / "conversations" / "older.json", (1, 1))
+
+    assert wa.list_conversations() == ["newer", "older"]
+
+
+def test_no_conversations_yet_is_an_empty_list_not_an_error(ai_storage):
+    assert wa.list_conversations() == []
+
+
+def test_a_name_from_a_text_box_cannot_escape_the_conversations_directory(ai_storage):
+    path = wa.save_conversation("../../etc/passwd", [{"content": "x"}])
+
+    assert path.parent == ai_storage / "conversations"
+    assert wa.list_conversations() == [path.stem]
+
+
+def test_loading_a_conversation_that_is_not_there_says_so(ai_storage):
+    with pytest.raises(FileNotFoundError):
+        wa.load_conversation("never saved")

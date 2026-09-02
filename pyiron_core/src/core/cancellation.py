@@ -1,0 +1,656 @@
+"""Stopping work that is already *inside* a node.
+
+:meth:`core.graph.Graph.run` checks for cancellation between nodes, which is
+enough when a workflow is many short steps.  It is not enough for the case Stop
+actually exists for: one node that shells out to LAMMPS, VASP or Quantum
+ESPRESSO and does not come back for an hour.  Python cannot interrupt that call
+— but it can kill the child process.
+
+Three pieces make that possible:
+
+* the cancel event a run was started with is *published* on a thread-local for
+  the duration of the run, so code deep inside a node function can find it
+  without every node signature growing a ``cancel`` parameter;
+* :func:`run_external` spawns the child in its own process group, watches the
+  event while it waits, and kills the whole group if the event is set; and
+* :class:`ForkExecutor` does the same for work that never leaves the
+  interpreter — an ASE molecular-dynamics loop, a ``calphy`` routine driving
+  LAMMPS as a C extension — by running the node function in a forked child that
+  can simply be killed.
+
+The process *group* matters.  Engine commands are launched with ``shell=True``,
+so the direct child is ``/bin/sh`` and the MPI ranks are its children.
+Terminating the shell alone would orphan ``lmp_mpi`` and leave it running to
+completion on every core it was given — which is precisely what pressing Stop is
+supposed to prevent.
+
+Why *fork* rather than a ``ProcessPoolExecutor``: the arguments are the problem.
+A spawned worker needs every input pickled to it, and the calculators these
+nodes take are explicitly "neither cheap nor picklable" — a GRACE potential is a
+loaded TensorFlow model.  A forked child already has it in memory, so nothing
+crosses the boundary on the way in and only the result comes back.
+
+A fourth piece covers the executors we do *not* own.  A node running on a
+``SlurmExecutor`` is not a child process at all — it is a job in a queue, and
+stopping it means ``scancel``, not a signal.  :func:`submit_and_wait` is the one
+place a node waits on any executor, and it asks :func:`stopper_for` how to stop
+that particular one; :func:`attach_stopper` is how a library that builds an
+executor teaches it.  That keeps every scheduler-specific import out of ``core``.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import contextlib
+import logging
+import os
+import pickle
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import traceback
+import weakref
+
+__all__ = [
+    "GraphCancelled",
+    "current_cancel",
+    "is_cancelled",
+    "publish_cancel",
+    "kill_process_group",
+    "kill_pid_group",
+    "run_external",
+    "ForkExecutor",
+    "attach_stopper",
+    "stopper_for",
+    "submit_and_wait",
+]
+
+logger = logging.getLogger(__name__)
+
+
+class GraphCancelled(RuntimeError):
+    """Raised when a run is stopped through the ``cancel`` event.
+
+    Not an error condition: the nodes that already ran keep their results and
+    their ``Success``/``LoadedFromCache`` status, and everything still queued is
+    left at :attr:`~core.node.NodeStatus.CANCELLED`.  Callers are expected to
+    catch this and report "stopped" rather than a failure.
+
+    Lives here rather than in ``graph.py`` so that :func:`run_external` can
+    raise it without importing the graph machinery.  ``core.graph`` re-exports
+    it, so ``from core import GraphCancelled`` keeps working.
+    """
+
+    def __init__(self, node_label: str):
+        #: Label of the node the run stopped *before* — or, when raised from
+        #: inside a node, a description of the command that was killed.
+        self.node_label = node_label
+        super().__init__(f"Run stopped before node '{node_label}'")
+
+
+# --------------------------------------------------------------------------- #
+#  Publishing the active cancel event                                          #
+# --------------------------------------------------------------------------- #
+
+#: Thread-local, not global: the GUI runs a graph on a dedicated worker thread
+#: while the kernel keeps serving the IOLoop on another, and a notebook may run
+#: a second workflow at the same time.  Each run's event belongs to its own
+#: thread and must not leak into anyone else's.
+_active = threading.local()
+
+
+def current_cancel():
+    """The cancel event of the run executing on this thread, or ``None``.
+
+    Node functions can call this to become interruptible.  It returns ``None``
+    outside a run — for a workflow executed straight from a script there is
+    nobody to press Stop — so callers must handle that rather than assume an
+    event exists.
+    """
+    return getattr(_active, "event", None)
+
+
+def is_cancelled() -> bool:
+    """True if a stop has been requested for the run on this thread.
+
+    The convenience form of :func:`current_cancel`, for the common case of a
+    node that loops and wants to bail out between iterations.
+    """
+    event = current_cancel()
+    return event is not None and event.is_set()
+
+
+@contextlib.contextmanager
+def publish_cancel(event):
+    """Publish *event* as this thread's cancel event for the duration.
+
+    The previous value is restored on exit, so a nested run cannot strand its
+    event on the thread once it finishes.  ``None`` leaves whatever is already
+    published alone rather than clearing it: a nested ``pull()`` inside a
+    higher-order node passes no event of its own, and must not disarm the Stop
+    button the outer run installed.
+    """
+    if event is None:
+        yield
+        return
+    previous = getattr(_active, "event", None)
+    _active.event = event
+    try:
+        yield
+    finally:
+        _active.event = previous
+
+
+# --------------------------------------------------------------------------- #
+#  Killing a child process                                                     #
+# --------------------------------------------------------------------------- #
+
+#: Seconds a killed process group is given to exit on SIGTERM before SIGKILL.
+#: Long enough for an MPI job to tear its ranks down in an orderly way, short
+#: enough that a wedged process does not hold the GUI's Stop button hostage.
+KILL_GRACE_S = 5.0
+
+
+def _escalate(pid: int, reaped, grace: float) -> None:
+    """SIGTERM the process group led by *pid*, then SIGKILL what ignored it.
+
+    *reaped* is a ``timeout -> bool`` callable that waits that long for the
+    process to be gone and says whether it is; the caller supplies it because
+    reaping a :class:`subprocess.Popen` and reaping a bare forked pid are not
+    the same operation.
+
+    Never raises.  A process that exited on its own between the check and the
+    signal is a normal race, not a failure.
+    """
+    try:
+        pgid = os.getpgid(pid)
+    except OSError:
+        return
+
+    if pgid == os.getpgrp():
+        # The child is still in our own group, so killpg would signal this
+        # process too — in the GUI, that is the Jupyter kernel committing
+        # suicide when the user presses Stop.  Callers put the child in its own
+        # group before getting here, so this is a last-resort guard against a
+        # race; fall back to signalling the one process we know about.
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                return
+            if reaped(grace):
+                return
+        return
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pgid, sig)
+        except OSError:
+            return
+        if reaped(grace):
+            return
+
+
+def kill_process_group(proc: subprocess.Popen, grace: float = KILL_GRACE_S) -> None:
+    """Terminate *proc* and every process it spawned.
+
+    ``proc`` must have been started with ``start_new_session=True`` so that it
+    leads its own process group; see the module docstring for why killing the
+    group rather than the process is the whole point.
+
+    SIGTERM first so an MPI launcher can shut its ranks down cleanly, SIGKILL
+    after *grace* seconds for anything that ignored it.
+    """
+    if proc.poll() is not None:
+        return
+
+    if os.name == "nt":  # pragma: no cover - POSIX is what the engines run on
+        # Windows has no process groups in the POSIX sense; this kills the
+        # direct child only, which is the best available there.
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        return
+
+    def reaped(timeout):
+        try:
+            proc.wait(timeout=timeout)
+            return True
+        except subprocess.TimeoutExpired:
+            return False
+
+    _escalate(proc.pid, reaped, grace)
+
+
+def kill_pid_group(pid: int, grace: float = KILL_GRACE_S) -> None:
+    """Terminate the process group led by *pid*, a child of this process.
+
+    The :func:`os.fork` counterpart of :func:`kill_process_group`: there is no
+    ``Popen`` to wait on, so the child is reaped with :func:`os.waitpid`.  Doing
+    that matters — an unreaped child stays a zombie for as long as the kernel
+    lives, and a GUI session may stop many runs.
+    """
+
+    def reaped(timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0] != 0:
+                    return True
+            except ChildProcessError:
+                return True  # already reaped elsewhere
+            time.sleep(0.02)
+        return False
+
+    _escalate(pid, reaped, grace)
+
+
+def run_external(
+    command,
+    *,
+    cwd=None,
+    env=None,
+    shell: bool = True,
+    text: bool = True,
+    poll_interval: float = 0.2,
+    cancel=None,
+    label: str | None = None,
+    **popen_kwargs,
+) -> subprocess.CompletedProcess:
+    """Run an external command, killable through the run's cancel event.
+
+    A drop-in replacement for ``subprocess.run(..., capture_output=True)`` in a
+    node that shells out to a simulation engine.  Two differences:
+
+    * the child leads its own process group, and the whole group is killed if
+      the run is stopped; and
+    * :class:`GraphCancelled` is raised when that happens, so the node is
+      reported as *Cancelled* rather than *Failed* — nothing went wrong, the
+      user asked for it.
+
+    Output goes to temporary files rather than pipes.  With pipes, nothing drains
+    them while we poll, so an engine that writes more than the OS pipe buffer
+    (LAMMPS easily does) would block forever on its own output — a deadlock that
+    ``subprocess.run`` avoids only because it dedicates itself to draining.
+
+    Parameters
+    ----------
+    command :
+        Passed straight to ``Popen``; a string when ``shell`` is true.
+    cancel :
+        The event to watch.  Defaults to :func:`current_cancel`, so a node
+        running inside a graph needs to pass nothing.  When there is no event at
+        all this simply waits, behaving exactly like ``subprocess.run``.
+    label :
+        What to call this command in the ``GraphCancelled`` message.  Defaults
+        to the command itself, truncated.
+
+    Returns
+    -------
+    subprocess.CompletedProcess
+        With ``stdout`` and ``stderr`` captured, exactly as ``subprocess.run``
+        would return them.  The return code is *not* checked.
+
+    Raises
+    ------
+    GraphCancelled
+        If the event was set while the command was running.
+    """
+    if cancel is None:
+        cancel = current_cancel()
+
+    mode = "w+" if text else "w+b"
+    with tempfile.TemporaryFile(mode=mode) as out, tempfile.TemporaryFile(
+        mode=mode
+    ) as err:
+        proc = subprocess.Popen(
+            command,
+            cwd=cwd,
+            env=env,
+            shell=shell,
+            stdout=out,
+            stderr=err,
+            universal_newlines=text,
+            # The reason any of this works — see the module docstring.
+            start_new_session=(os.name != "nt"),
+            **popen_kwargs,
+        )
+
+        cancelled = False
+        while True:
+            try:
+                proc.wait(timeout=poll_interval)
+                break
+            except subprocess.TimeoutExpired:
+                if cancel is not None and cancel.is_set():
+                    kill_process_group(proc)
+                    cancelled = True
+                    break
+
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+
+    if cancelled:
+        raise GraphCancelled(label or f"external command {str(command)[:60]!r}")
+
+    return subprocess.CompletedProcess(
+        args=command, returncode=proc.returncode, stdout=stdout, stderr=stderr
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Running a node function where it can be killed                              #
+# --------------------------------------------------------------------------- #
+
+
+class _ForkFuture:
+    """The handle :class:`ForkExecutor` hands back; only ``result()`` is used.
+
+    Deliberately not a :class:`concurrent.futures.Future`.  A real Future
+    promises ``cancel()``, ``done()`` and callbacks, none of which this can
+    honour, and :meth:`core.node.FunctionNode.execute` calls nothing but
+    ``result()``.
+    """
+
+    def __init__(self, pid: int, outfile: str, cancel, poll_interval: float, label):
+        self._pid = pid
+        self._outfile = outfile
+        self._cancel = cancel
+        self._poll = poll_interval
+        self._label = label
+
+    def _wait(self):
+        """Reap the child, killing it if the run is stopped first."""
+        while True:
+            try:
+                reaped, status = os.waitpid(self._pid, os.WNOHANG)
+            except ChildProcessError:  # pragma: no cover - reaped by someone else
+                return None
+            if reaped != 0:
+                return status
+            if self._cancel is not None and self._cancel.is_set():
+                kill_pid_group(self._pid)
+                return "cancelled"
+            time.sleep(self._poll)
+
+    def result(self, timeout=None):
+        try:
+            status = self._wait()
+            if status == "cancelled":
+                raise GraphCancelled(self._label)
+
+            try:
+                with open(self._outfile, "rb") as fh:
+                    payload = fh.read()
+            except OSError:  # pragma: no cover - tempdir vanished
+                payload = b""
+
+            if not payload:
+                # The child died without writing: a segfault in the calculator,
+                # an OOM kill, or a fork that could not survive its inherited
+                # locks.  Say which, because "returned None" would be a much
+                # worse lie than an error.
+                raise RuntimeError(
+                    f"The forked worker for {self._label} exited without "
+                    f"returning a result (wait status {status}). It was killed "
+                    f"or crashed; run the node without an executor to see the "
+                    f"failure directly."
+                )
+
+            kind, value = pickle.loads(payload)
+            if kind == "ok":
+                return value
+            raise value
+        finally:
+            try:
+                os.unlink(self._outfile)
+            except OSError:
+                pass
+
+
+class ForkExecutor:
+    """Run each call in a forked child, so that Stop can kill it outright.
+
+    Wire this into a node's ``executor`` port to make an otherwise
+    uninterruptible node stoppable.  Cooperative cancellation cannot help a node
+    that spends an hour inside ``dyn.run(n_steps)`` or a ``calphy`` routine:
+    Python has no way to interrupt a call in progress, and the work is not a
+    subprocess that :func:`run_external` could kill.  Running it in a child
+    process makes it killable, at the cost of a fork per call.
+
+    The child is forked rather than spawned so that unpicklable inputs — a
+    loaded GRACE or MACE calculator — need not cross the process boundary; see
+    the module docstring.  Only the *return value* comes back, so it does have
+    to be picklable.  For the nodes this exists for that means arrays and
+    dataclasses, which are; a node returning a live widget or an open file
+    handle is not a candidate.
+
+    POSIX only.  There is no ``fork`` on Windows, and pretending to isolate
+    while actually running inline would quietly promise a Stop that could never
+    work.
+    """
+
+    def __init__(self, poll_interval: float = 0.1, cancel=None):
+        #: How often the parent checks whether the run was stopped.
+        self.poll_interval = poll_interval
+        #: Explicit event, for use outside a graph run.  Normally ``None``, and
+        #: the run's own event is picked up from the thread at submit time.
+        self.cancel = cancel
+
+    def submit(self, fn, /, *args, **kwargs) -> _ForkFuture:
+        if not hasattr(os, "fork"):  # pragma: no cover - POSIX in CI and in use
+            raise RuntimeError(
+                "ForkExecutor needs os.fork(), which Windows does not have. "
+                "Remove the executor to run this node in-process (it will then "
+                "run to completion even if the run is stopped)."
+            )
+
+        cancel = self.cancel if self.cancel is not None else current_cancel()
+        label = getattr(fn, "__name__", None) or "the node"
+
+        # A file, not a pipe: an MD trajectory is megabytes of arrays, and a
+        # child writing more than the pipe buffer would block forever waiting
+        # for a parent that is itself blocked waiting for the child.  Same
+        # deadlock run_external avoids the same way.
+        fd, outfile = tempfile.mkstemp(prefix="aiflow-fork-")
+        os.close(fd)
+
+        pid = os.fork()
+        if pid == 0:
+            self._child(fn, args, kwargs, outfile, label)  # never returns
+
+        # Both sides move the child into its own process group, and whichever
+        # runs first wins.  Doing it only in the child leaves a window in which
+        # the child is still in *our* group, and a Stop landing in that window
+        # would killpg the group we are in — the Jupyter kernel.  This is the
+        # standard idiom for exactly that race; EACCES means the child got
+        # there first, EPERM/ESRCH that it has already exited.
+        try:
+            os.setpgid(pid, pid)
+        except OSError:
+            pass
+
+        return _ForkFuture(pid, outfile, cancel, self.poll_interval, label)
+
+    @staticmethod
+    def _dump_error(exc) -> bytes:
+        """Pickle *exc* for the parent, degrading to its traceback if it cannot.
+
+        Not every exception survives pickling — some carry open handles or C
+        objects, and one defined inside a function cannot be found by name.
+        Losing the exception's type is much better than losing the traceback,
+        which is the part the user needs.
+        """
+        try:
+            return pickle.dumps(("err", exc))
+        except Exception:
+            return pickle.dumps(("err", RuntimeError(traceback.format_exc())))
+
+    @classmethod
+    def _child(cls, fn, args, kwargs, outfile, label):  # pragma: no cover
+        """Compute in the child and exit; never returns to the caller.
+
+        Coverage cannot see this: it runs in a process that leaves through
+        ``os._exit``.  The tests assert on what comes back instead.
+        """
+        try:
+            # Its own process group, so the parent can kill this child and
+            # anything it goes on to spawn — an MPI job, a shelled-out engine —
+            # with a single killpg rather than orphaning the grandchildren.
+            # setpgid rather than setsid, and the parent does it too: see the
+            # note in submit() about the race this closes.
+            try:
+                os.setpgid(0, 0)
+            except OSError:
+                pass
+
+            try:
+                value = fn(*args, **kwargs)
+            except BaseException as exc:
+                payload = cls._dump_error(exc)
+            else:
+                try:
+                    payload = pickle.dumps(("ok", value))
+                except Exception as exc:
+                    # The one constraint isolation imposes, and worth an
+                    # explanation: unhandled, this surfaces as a bare "cannot
+                    # pickle '_thread.lock'" from a node that looked fine.
+                    payload = cls._dump_error(
+                        RuntimeError(
+                            f"{label} ran to completion, but its result cannot "
+                            f"be returned from the forked worker: {exc}. Turn "
+                            f"off 'Run isolated' for this node (or remove its "
+                            f"ForkExecutor) — a node that returns a live object "
+                            f"(a widget, an open file, a loaded calculator) "
+                            f"cannot be isolated in a process."
+                        )
+                    )
+
+            with open(outfile, "wb") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+        finally:
+            # _exit, not sys.exit: this process inherited the parent's open ZMQ
+            # sockets and IOPub buffers, and running atexit handlers or flushing
+            # those would send duplicate traffic to the notebook front end.
+            os._exit(0)
+
+
+# --------------------------------------------------------------------------- #
+#  Stopping work on an executor we did not write                               #
+# --------------------------------------------------------------------------- #
+
+#: Executor object -> zero-argument callable that stops its running work.
+#: Weak, so registering a stopper never keeps an executor (and the queue
+#: connection or worker pool behind it) alive past its last real reference.
+_stoppers: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def attach_stopper(executor, stopper) -> None:
+    """Teach aiflow how to stop work running on *executor*.
+
+    For executors we do not own and cannot subclass.  The node library builds
+    them and knows what stopping means — for executorlib's cluster executors it
+    is ``terminate_tasks_in_cache``, which ``scancel``s through pysqa — so the
+    knowledge is registered from there and ``core`` stays free of any scheduler
+    import.
+
+    *stopper* takes no arguments and is called at most once per stopped run,
+    from the thread that is waiting on the node.  Executors that can stop
+    themselves should expose a ``stop()`` method instead; that is checked first.
+    """
+    try:
+        _stoppers[executor] = stopper
+    except TypeError:
+        # Not weak-referenceable.  Rare, and only costs the honest "cannot
+        # interrupt" message rather than a crash halfway through a Stop.
+        logger.debug("Cannot attach a stopper to %r", type(executor).__name__)
+
+
+def stopper_for(executor):
+    """The callable that stops work on *executor*, or ``None`` if there is none.
+
+    ``executor.stop`` wins over a registered stopper: an executor that knows how
+    to stop itself — :class:`ForkExecutor` — knows better than anything we could
+    attach from outside.
+    """
+    own = getattr(executor, "stop", None)
+    if callable(own):
+        return own
+    try:
+        return _stoppers.get(executor)
+    except TypeError:  # pragma: no cover - unhashable executor
+        return None
+
+
+def submit_and_wait(executor, fn, kwargs, *, label: str, poll: float = 0.1):
+    """Run ``fn(**kwargs)`` on *executor* and return its result, honouring Stop.
+
+    The single place a node waits on an executor, so that every executor gets
+    the same three-step answer to a Stop:
+
+    1. ``future.cancel()`` — enough when the work is still *queued*, and the
+       only thing that works for a SLURM job that has not started yet.
+    2. a stopper from :func:`stopper_for` — ``scancel`` for a cluster executor,
+       a killed process group for :class:`ForkExecutor`.
+    3. neither, in which case say so and **keep waiting**.
+
+    Step 3 is deliberate.  A ``ThreadPoolExecutor`` cannot be interrupted, and
+    walking away from a future that is still going to write into the node's
+    output port would corrupt the graph long after the user thought they had
+    stopped it.  Waiting is slower but honest, and the warning tells the user
+    what to change — turn on *Run isolated* — so the next Stop does work.
+
+    With no cancel event published there is nobody to press Stop, so this is
+    exactly ``executor.submit(fn, **kwargs).result()`` and behaves as before.
+    """
+    cancel = current_cancel()
+    future = executor.submit(fn, **kwargs)
+    if cancel is None:
+        return future.result()
+
+    warned = False
+    while True:
+        try:
+            # ForkExecutor's future ignores the timeout and watches the cancel
+            # event itself, which is fine: it raises GraphCancelled from here.
+            return future.result(timeout=poll)
+        except concurrent.futures.TimeoutError:
+            pass
+
+        if not cancel.is_set():
+            continue
+
+        cancel_future = getattr(future, "cancel", None)
+        if callable(cancel_future) and cancel_future():
+            raise GraphCancelled(label)  # never started; nothing to kill
+
+        stopper = stopper_for(executor)
+        if stopper is not None:
+            try:
+                stopper()
+            except Exception:
+                # A stopper that fails must not turn a Stop into a traceback;
+                # the run is ending either way, and the log says what happened.
+                logger.warning(
+                    "Stopping '%s' on %s failed",
+                    label,
+                    type(executor).__name__,
+                    exc_info=True,
+                )
+            raise GraphCancelled(label)
+
+        if not warned:
+            warned = True
+            logger.warning(
+                "'%s' is running on a %s, which cannot interrupt work already "
+                "in progress; waiting for it to finish. Turn on 'Run isolated' "
+                "for this node to make it stoppable.",
+                label,
+                type(executor).__name__,
+            )

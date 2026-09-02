@@ -47,11 +47,20 @@ class GuiData:
     is_group: bool = False
     target_connected: list = field(default_factory=list)
     reserved_ports_active: list = field(default_factory=list)
+    # "Run isolated": the node runs in a killable child process so Stop can
+    # reach it.  A node attribute rather than a port, so it has no row in the
+    # table — it is drawn as a marker in the header and toggled from the menu.
+    isolate: bool = False
     # Parallel to target_labels: the PortList parent a row belongs to, or None
     # for an ordinary static port.  Drives the ✕ / rename affordances.
     target_portlist: list = field(default_factory=list)
     # Ordered PortList declaration names on this node — drives the "+" button.
     portlist_names: list = field(default_factory=list)
+    # Execution state of the last run (a core.node.NodeStatus value).  Carried
+    # here so a full mydata refresh — tab switch, graph reload — restores the
+    # canvas indicators; live updates during a run arrive via the dedicated
+    # `node_status` traitlet instead.
+    status: str = "NotRun"
 
 
 @dataclass
@@ -302,6 +311,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
         target_connected=is_connected,
         is_group=is_group,
         reserved_ports_active=reserved_ports_active,
+        isolate=bool(getattr(node, "isolate", False)),
         target_portlist=[
             getattr(p, "_portlist_parent", None) for _, p in visible
         ],
@@ -310,6 +320,7 @@ def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
             for name, port in node.inputs.ports.items()
             if is_port_list_port(port)
         ],
+        status=status,
     )
 
 
@@ -334,6 +345,7 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
         expanded=True,
         target_connected=[],
         is_group=True,
+        status=status,
     )
 
 

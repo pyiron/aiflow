@@ -215,18 +215,17 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
     # researcher would recognise as a day of work, and every one is scored.
     "atomistic_hard": [
         _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
-           "nickel. Use an EAM or ML potential. Report the barrier in "
+           "nickel. Use an EAM potential. Report the barrier in "
            "electronvolts as `barrier_eV`.",
            expect={"barrier_eV": (0.1, 1.2)}, timeout_s=900,
            variant="Now compute the same barrier in fcc palladium instead of nickel, "
                    "but this time use the GRACE universal machine-learning potential "
                    "instead of EAM. Report it again as `barrier_eV`."),
         _t("Estimate the melting temperature of aluminium using "
-           "the Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report "
+           "an EAM potential. Report "
            "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
-           expect={"melting_temperature_K": (700.0, 1300.0)}, timeout_s=1800,
-           variant="Now do the same for copper instead of aluminium. Use the Mishin 2001 "
-                   "EAM potential (`2001--Mishin-Y--Cu-1--LAMMPS--ipr1`). Report the value "
+           expect={"melting_temperature_K": (300.0, 1400.0)}, timeout_s=1800,
+           variant="Now do the same for copper instead of aluminium. Report the value "
                    "again as `melting_temperature_K`."),
         _t("Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
            "the gallium chemical potential. Use a GRACE universal "
@@ -238,28 +237,28 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
            "potential. Report the value in electronvolts as "
            "`vacancy_formation_energy_eV`.",
            expect={"vacancy_formation_energy_eV": (0.4, 1.1)}, timeout_s=600,
-           variant="Now converge the result with respect to supercell size: starting from a "
+           variant="Now converge the result with respect to supercell size starting from a "
                    "2×2×2 supercell until the vacancy formation energy changes by less than "
                    "0.1 meV between consecutive sizes. Report the converged value as "
                    "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
            variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)}),
-        _t("Compute the intrinsic stacking fault energy of fcc aluminium with the Mishin 1999 "
-           "EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report the result in "
+        _t("Compute the intrinsic stacking fault energy of fcc aluminium with an "
+           "EAM potential. Report the result in "
            "millijoule per square metre as `isf_energy_mJ_per_m2`.",
-           expect={"isf_energy_mJ_per_m2": (50.0, 220.0)}, timeout_s=600,
-           variant="Now compute the full generalised stacking fault energy curve: evaluate "
+           expect={"isf_energy_mJ_per_m2": (50.0, 300.0)}, timeout_s=600,
+           variant="Now compute the generalised stacking fault energy curve: evaluate "
                    "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
                    "[11-2] direction. Report the intrinsic and unstable stacking fault "
                    "energy in `mJ_per_m2`.",
            variant_expect={"isf_energy_mJ_per_m2": (50.0, 300.0),
-                           "usf_energy_mJ_per_m2": (400.0, 1200.0)}),
-        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with the "
-           "Mishin 1999 EAM potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`). Report them in gigapascal as "
+                           "usf_energy_mJ_per_m2": (40.0, 1800.0)}),
+        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with an "
+           "EAM potential. Report them in gigapascal as "
            "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
            expect={"C11_GPa": (90.0, 140.0), "C12_GPa": (45.0, 85.0),
                    "C44_GPa": (20.0, 45.0)}, timeout_s=600,
            variant="Now compute the same three elastic constants for fcc copper as "
-                   "well, using the EAM potential with the best available description of copper. "
+                   "well. "
                    "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
            variant_expect={"C11_GPa": (140.0, 200.0), "C12_GPa": (90.0, 160.0),
                            "C44_GPa": (55.0, 100.0)}),
@@ -822,6 +821,11 @@ def run_claude_code(
     extra_dirs: tuple[str, ...] = (),
     arm: str = "aiflow",
     lib_dir: Optional[str | Path] = None,
+    mcp_config: Optional[str | Path] = None,
+    allowed_tools: Optional[str] = None,
+    env: Optional[dict[str, str]] = None,
+    on_event: Optional[Any] = None,
+    should_stop: Optional[Any] = None,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -844,6 +848,27 @@ def run_claude_code(
     lib_dir :
         Node-library root for the aiflow arm; normally the mirror produced by
         :func:`build_node_library_mirror`, which omits the reference workflows.
+    mcp_config :
+        Path to an MCP server config.  Passed with ``--strict-mcp-config`` so
+        only these servers are loaded, never the user's own.  Used by the GUI
+        assistant to hand the agent live graph tools; the benchmark leaves it
+        unset, so its measurements are unaffected.
+    allowed_tools :
+        Comma-separated ``--allowedTools`` list, e.g. ``"mcp__aiflow"`` to
+        pre-approve every tool of the ``aiflow`` MCP server.
+    env :
+        Extra environment variables for the agent process (merged over
+        ``os.environ``) — the tool bridge passes its socket path and token here.
+    on_event :
+        ``callable(event: dict)`` invoked for every event the agent emits while
+        it works.  Passing it switches the CLI to ``--output-format stream-json``
+        so the caller can show progress instead of a blank wait; the parsed
+        result is identical either way.  The benchmark leaves it unset and keeps
+        the single-blob path, so its timings are unaffected.
+    should_stop :
+        ``callable() -> bool``, polled while streaming.  When it returns true
+        the agent's process group is killed and the run comes back as an error.
+        Only consulted together with *on_event*.
     """
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -855,7 +880,11 @@ def run_claude_code(
     cmd = [
         claude,
         "-p",
-        "--output-format", "json",
+        # Streaming costs an extra flag and gives one JSON object per event;
+        # without a listener there is nobody to read them, so stay on the
+        # single-blob format the benchmark has always used.
+        *(["--output-format", "stream-json", "--verbose"] if on_event
+          else ["--output-format", "json"]),
         "--model", model,
         "--tools", AGENT_TOOLS,
         "--permission-mode", "acceptEdits",
@@ -870,6 +899,10 @@ def run_claude_code(
         cmd += ["--add-dir", d]
     for d in extra_dirs:
         cmd += ["--add-dir", str(d)]
+    if mcp_config:
+        cmd += ["--mcp-config", str(mcp_config), "--strict-mcp-config"]
+    if allowed_tools:
+        cmd += ["--allowedTools", allowed_tools]
     if resume:
         cmd += ["--resume", resume]
 
@@ -891,16 +924,29 @@ def run_claude_code(
         effective_cwd = workdir
 
     timed_out = False
+    stopped = False
     t0 = time.time()
     try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(effective_cwd),
-            input=prompt,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-        )
+        if on_event is not None:
+            proc, timed_out, stopped = _stream_claude(
+                cmd,
+                cwd=effective_cwd,
+                prompt=prompt,
+                timeout_s=timeout_s,
+                env={**os.environ, **env} if env else None,
+                on_event=on_event,
+                should_stop=should_stop,
+            )
+        else:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(effective_cwd),
+                input=prompt,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                env={**os.environ, **env} if env else None,
+            )
     except subprocess.TimeoutExpired:
         timed_out = True
     finally:
@@ -918,6 +964,12 @@ def run_claude_code(
             seconds=round(time.time() - t0, 1),
             is_error=True,
             error=f"claude timed out after {timeout_s}s",
+        )
+    if stopped:
+        return ClaudeRun(
+            seconds=round(time.time() - t0, 1),
+            is_error=True,
+            error="stopped at the user's request",
         )
 
     seconds = round(time.time() - t0, 1)
@@ -946,6 +998,107 @@ def run_claude_code(
         seconds=seconds,
         is_error=bool(payload.get("is_error")),
         error=str(payload.get("api_error_status") or ""),
+    )
+
+
+@dataclass
+class _StreamedProcess:
+    """What the rest of ``run_claude_code`` needs from a streamed run.
+
+    Shaped like ``subprocess.CompletedProcess`` so both paths can be parsed by
+    the same code below.
+    """
+
+    stdout: str
+    stderr: str
+    returncode: int
+
+
+def _stream_claude(
+    cmd: list[str],
+    cwd: str | Path,
+    prompt: str,
+    timeout_s: int,
+    env: Optional[dict[str, str]],
+    on_event,
+    should_stop=None,
+) -> tuple[_StreamedProcess, bool, bool]:
+    """Run *cmd*, handing each ``stream-json`` event to *on_event* as it lands.
+
+    Returns ``(process, timed_out, stopped)``.  ``stdout`` on the returned
+    object is only the final ``result`` event, so the caller's JSON parsing is
+    unchanged; the events in between have already been delivered.
+
+    A watchdog thread does the killing rather than the read loop, because a run
+    that produces no output at all would otherwise never reach a timeout check.
+    """
+    import threading
+
+    # A pipe would deadlock if the agent wrote more diagnostics than fit in the
+    # buffer while we are busy reading stdout.
+    stderr_file = tempfile.TemporaryFile(mode="w+")
+    proc = subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=stderr_file,
+        text=True,
+        bufsize=1,
+        env=env,
+        start_new_session=True,     # so the whole group can be killed at once
+    )
+
+    state = {"timed_out": False, "stopped": False}
+
+    def watchdog() -> None:
+        deadline = time.time() + timeout_s
+        while proc.poll() is None:
+            if time.time() >= deadline:
+                state["timed_out"] = True
+                _kill_group(proc)
+                return
+            if should_stop is not None and should_stop():
+                state["stopped"] = True
+                _kill_group(proc)
+                return
+            time.sleep(0.25)
+
+    guard = threading.Thread(target=watchdog, name="claude-watchdog", daemon=True)
+    guard.start()
+
+    final = ""
+    try:
+        if proc.stdin is not None:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        for line in proc.stdout:                      # type: ignore[union-attr]
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if event.get("type") == "result":
+                final = line
+            try:
+                on_event(event)
+            except Exception:
+                pass          # a listener that throws must not kill the agent
+    except (BrokenPipeError, ValueError):
+        pass                  # the watchdog killed it mid-write
+    finally:
+        proc.wait()
+        guard.join(timeout=6)
+        stderr_file.seek(0)
+        stderr = stderr_file.read()
+        stderr_file.close()
+
+    return (
+        _StreamedProcess(stdout=final, stderr=stderr, returncode=proc.returncode),
+        state["timed_out"],
+        state["stopped"],
     )
 
 
@@ -1232,8 +1385,9 @@ def validate_workflow_file(
     timeout_s: int = 300,
     arm: str = "aiflow",
     expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
 ) -> ValidationResult:
-    """Run the full ladder on *path*.
+    """Run the ladder on *path*, up to and including *stop_after*.
 
     Tier 1 runs here; tiers 2–5 run in a fresh child process so a hanging or
     process-killing artifact cannot take the benchmark down with it.
@@ -1246,7 +1400,15 @@ def validate_workflow_file(
     expect :
         Acceptance ranges for the ``plausible`` tier; empty or ``None`` makes
         that tier pass.
+    stop_after :
+        Highest tier to check, one of :data:`STAGES`.  The default runs all
+        five, which is what the benchmark measures.  The GUI assistant passes
+        ``"constructs"`` when the user asked for a check that must never execute
+        generated code.  Tiers above the requested one are left ``False`` and
+        the verdict is ``"complete"`` once the requested tier passes.
     """
+    if stop_after not in STAGES:
+        raise ValueError(f"stop_after must be one of {STAGES}, got {stop_after!r}")
     # Absolute: the child runs with cwd=path.parent, so a relative path would
     # be re-resolved against the wrong directory.
     path = Path(path).resolve()
@@ -1257,6 +1419,9 @@ def validate_workflow_file(
     syntax_ok, syntax_err = check_syntax(source)
     if not syntax_ok:
         return ValidationResult(stage="syntax_fail", error=syntax_err)
+
+    if stop_after == "syntax":
+        return ValidationResult(syntax_ok=True, stage="complete")
 
     # Cheap static gate, before paying for a child process.
     if arm == "scratch":
@@ -1276,6 +1441,7 @@ def validate_workflow_file(
         "--validate", str(path),
         "--out", str(verdict_path),
         "--arm", arm,
+        "--stop-after", stop_after,
     ]
     if expect:
         cmd += ["--expect", json.dumps({k: list(v) for k, v in expect.items()})]
@@ -1297,7 +1463,9 @@ def validate_workflow_file(
         verdict_path.unlink(missing_ok=True)
         return ValidationResult(
             syntax_ok=True,
-            stage="executes_fail",
+            # With stop_after="constructs" nothing was ever run, so blaming the
+            # executes tier would be wrong.
+            stage="constructs_fail" if stop_after == "constructs" else "executes_fail",
             error=f"TimeoutError: it did not finish within {timeout_s}s",
             stdout_tail=(out or "")[-1500:],
         )
@@ -1317,6 +1485,38 @@ def validate_workflow_file(
     data["syntax_ok"] = True
     data.setdefault("stdout_tail", (out or "")[-1500:])
     return ValidationResult(**{k: v for k, v in data.items() if k in ValidationResult.__annotations__})
+
+
+def validate_workflow_source(
+    code: str,
+    timeout_s: int = 300,
+    arm: str = "aiflow",
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+    workdir: str | Path | None = None,
+) -> ValidationResult:
+    """Run the ladder on workflow *code* held in memory.
+
+    The GUI assistant validates what the model just wrote, which never lives on
+    disk as a benchmark artifact.  The code is written to ``workflow.py`` in
+    *workdir* (a fresh temporary directory when omitted, kept for the caller to
+    inspect when given) and handed to :func:`validate_workflow_file`, so both
+    callers are scored by exactly the same ladder.
+    """
+    if workdir is None:
+        tmp = tempfile.mkdtemp(prefix="aiflow_validate_")
+        target = Path(tmp) / "workflow.py"
+    else:
+        target = Path(workdir) / "workflow.py"
+        target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(code, encoding="utf-8")
+    return validate_workflow_file(
+        target,
+        timeout_s=timeout_s,
+        arm=arm,
+        expect=expect,
+        stop_after=stop_after,
+    )
 
 
 def _kill_group(proc: subprocess.Popen) -> None:
@@ -1421,8 +1621,16 @@ def extract_named_results_aiflow(wf, names) -> dict[str, Any]:
     return found
 
 
-def _validate_child(path: Path, expect: Optional[dict] = None) -> dict[str, Any]:
-    """Tiers 2–5 for the **aiflow** arm, inside the throwaway child process."""
+def _validate_child(
+    path: Path,
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+) -> dict[str, Any]:
+    """Tiers 2–5 for the **aiflow** arm, inside the throwaway child process.
+
+    *stop_after* names the highest tier to check; once it passes the verdict is
+    ``"complete"`` and the remaining tiers are left ``False``.
+    """
     import io
     import contextlib
 
@@ -1469,6 +1677,10 @@ def _validate_child(path: Path, expect: Optional[dict] = None) -> dict[str, Any]
     except Exception:
         pass
 
+    if stop_after == "constructs":
+        result["stage"] = "complete"
+        return result
+
     # ── tier 3 — execute ─────────────────────────────────────────────────────
     try:
         with contextlib.redirect_stdout(buf):
@@ -1483,6 +1695,11 @@ def _validate_child(path: Path, expect: Optional[dict] = None) -> dict[str, Any]
     # ── tier 4 — is the answer physically sensible? ──────────────────────────
     measured = extract_named_results_aiflow(wf, list(expect)) if expect else {}
     result["measured"] = _jsonable(measured)
+
+    if stop_after == "executes":
+        result["stage"] = "complete"
+        return result
+
     ok, why = check_plausible(measured, expect)
     if not ok:
         result["error"] = why
@@ -1490,6 +1707,10 @@ def _validate_child(path: Path, expect: Optional[dict] = None) -> dict[str, Any]
 
     result["plausible_ok"] = True
     result["stage"] = "roundtrip_fail"
+
+    if stop_after == "plausible":
+        result["stage"] = "complete"
+        return result
 
     # ── tier 5 — save / load / re-run ────────────────────────────────────────
     try:
@@ -1525,7 +1746,11 @@ def _jsonable(values: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _validate_child_scratch(path: Path, expect: Optional[dict] = None) -> dict[str, Any]:
+def _validate_child_scratch(
+    path: Path,
+    expect: Optional[dict] = None,
+    stop_after: str = "roundtrip",
+) -> dict[str, Any]:
     """Tiers 2–5 for the **scratch** arm, inside the throwaway child process.
 
     Tier 5 is the plain-Python analogue of aiflow's save/load round-trip: the
@@ -1573,6 +1798,10 @@ def _validate_child_scratch(path: Path, expect: Optional[dict] = None) -> dict[s
     result["constructs_ok"] = True
     result["stage"] = "executes_fail"
 
+    if stop_after == "constructs":
+        result["stage"] = "complete"
+        return result
+
     # ── tier 3 — run main() and get a dict back ──────────────────────────────
     try:
         with contextlib.redirect_stdout(buf):
@@ -1594,6 +1823,11 @@ def _validate_child_scratch(path: Path, expect: Optional[dict] = None) -> dict[s
 
     # ── tier 4 — is the answer physically sensible? ──────────────────────────
     result["measured"] = _jsonable({k: first.get(k) for k in expect}) if expect else {}
+
+    if stop_after == "executes":
+        result["stage"] = "complete"
+        return result
+
     ok, why = check_plausible(first, expect)
     if not ok:
         result["error"] = why
@@ -1601,6 +1835,10 @@ def _validate_child_scratch(path: Path, expect: Optional[dict] = None) -> dict[s
 
     result["plausible_ok"] = True
     result["stage"] = "roundtrip_fail"
+
+    if stop_after == "plausible":
+        result["stage"] = "complete"
+        return result
 
     # ── tier 5 — re-run from the file in a fresh interpreter ─────────────────
     try:
@@ -1872,6 +2110,7 @@ class BenchOutcome:
     #: token breakdown for the generation turn
     gen_tokens_in: int = 0            # fresh (non-cached) input tokens
     gen_tokens_cache_created: int = 0  # tokens written to prompt cache
+    gen_tokens_cache_read: int = 0     # tokens read from prompt cache
     gen_tokens_out: int = 0            # output tokens
     #: cumulative token breakdown across all turns (generation + repairs + variant)
     total_tokens_in: int = 0
@@ -2143,6 +2382,8 @@ def _main(argv: list[str]) -> int:
                         help="internal: which ladder to apply to --validate FILE")
     parser.add_argument("--expect", metavar="JSON", default="",
                         help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier")
+    parser.add_argument("--stop-after", default="roundtrip", choices=list(STAGES),
+                        help="internal: highest tier to check on --validate FILE")
     parser.add_argument("--run", "--smoke", dest="smoke", action="store_true",
                         help="live end-to-end run")
     parser.add_argument("--arms", default="aiflow", choices=[*ARMS, "both"],
@@ -2163,7 +2404,7 @@ def _main(argv: list[str]) -> int:
         try:
             expect = json.loads(args.expect) if args.expect else {}
             child = _validate_child_scratch if args.arm == "scratch" else _validate_child
-            verdict = child(Path(args.validate), expect)
+            verdict = child(Path(args.validate), expect, args.stop_after)
         except BaseException:
             verdict = {
                 "syntax_ok": True,

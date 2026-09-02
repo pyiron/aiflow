@@ -1230,7 +1230,26 @@ def _add_ai_message(widget, role: str, content: str,
 
 
 def handle_ai_send(widget, prompt: str):
-    """Delegate AI handling from the GUI to this module."""
+    """Entry point the GUI uses for a chat message.
+
+    Since the assistant grew a validate/repair loop this only forwards to
+    :func:`pyiron_ai.workflow_assistant.handle_ai_request`, which self-heals and
+    can act on the graph through tools.  The single-shot chroma path it replaced
+    is still here as :func:`handle_ai_send_legacy`, and is used if the assistant
+    cannot be imported at all.
+    """
+    try:
+        from pyiron_ai.workflow_assistant import handle_ai_request
+    except Exception as exc:
+        widget._add_log_entry(
+            "warning", f"[AI] assistant unavailable ({exc}); using the legacy path"
+        )
+        return handle_ai_send_legacy(widget, prompt)
+    return handle_ai_request(widget, prompt)
+
+
+def handle_ai_send_legacy(widget, prompt: str):
+    """The original one-shot generate-and-replace path, kept as a fallback."""
     # Use widget's logging system for status messages
     widget._add_log_entry("info", f"[AI] User prompt: {prompt}")
     widget._add_log_entry("info", "[AI] Generating workflow...")

@@ -97,6 +97,13 @@ export interface NodeData {
   target_connected: boolean[];
 
   /**
+   * Execution state of the last run — a core.node.NodeStatus value.  Arrives
+   * inside a full mydata push; while a run is in flight it is overwritten in
+   * place from the incremental `node_status` traitlet.
+   */
+  status?: string;
+
+  /**
    * Parallel array to target_labels — the name of the PortList declaration a
    * dynamic port belongs to, or null for an ordinary static port.
    *
@@ -271,19 +278,86 @@ export interface DbData {
 export interface ChatMessage {
   /** Unique string ID (typically String(Date.now())) */
   id: string;
-  role: "user" | "assistant" | "system";
+  /**
+   * "tool" is one graph tool call the assistant made; "confirm" is a
+   * destructive one waiting for the user to approve it; "thinking" is a step
+   * of the agent's own reasoning, streamed while the run is still going.
+   */
+  role: "user" | "assistant" | "system" | "tool" | "confirm" | "thinking";
   content: string;
   /** ISO-8601 timestamp string */
   timestamp: string;
-  
+
   /** LLM reasoning content (optional, for assistant messages) */
   reasoning?: string;
-  
+
   /** Debug information (optional, shown when debug mode is enabled) */
   debugInfo?: string;
-  
+
   /** Whether this message's reasoning/debug section is expanded */
   isExpanded?: boolean;
+
+  /** Name of the graph tool, for "tool" and "confirm" messages */
+  tool?: string;
+  /** The tool's arguments, JSON-encoded, with any `code` lifted out */
+  toolArgs?: string;
+  /**
+   * Python source carried by this message — the workflow the assistant wrote.
+   * Python pulls it out of the tool arguments and formats it with black, so
+   * the panel can render it as a listing instead of a one-line JSON string.
+   * Every message that has one is a version the user can go back to.
+   */
+  code?: string;
+  /** What the tool returned; absent while the call is still running */
+  toolResult?: string;
+  /** Identifies the waiting call, echoed back with the ai_confirm command */
+  pendingId?: string;
+  /**
+   * Progress marker on a system message, or the fate of a confirmation.
+   * A "pending" confirm message is the only one whose buttons are live.
+   */
+  status?:
+    | "running"
+    | "ok"
+    | "warn"
+    | "error"
+    | "pending"
+    | "approved"
+    | "declined";
+}
+
+/**
+ * Shape of the ai_state traitlet: what the assistant is doing right now.
+ * Drives the chat's control bar and its Stop button.
+ */
+export interface AIState {
+  /** True between ai_request and the run finishing */
+  running?: boolean;
+  /** The settings the panel shows; mirrors AssistantConfig.to_dict() */
+  config?: AIConfig;
+  /** Saved conversations that can be loaded back, newest first */
+  conversations?: string[];
+}
+
+/**
+ * The assistant's settings, as persisted under AI_SETTINGS.
+ * Mirrors pyiron_ai.workflow_assistant.AssistantConfig.
+ */
+export interface AIConfig {
+  /** Which engine runs the request */
+  backend?: "claude_code" | "openai";
+  model?: string;
+  /** "create" starts from an empty canvas, "edit" changes what is on it */
+  mode?: "create" | "edit";
+  /** How far the generated workflow is checked before it is applied */
+  verify?: "constructs" | "executes";
+  /** How many repair turns the assistant may spend on a failing workflow */
+  max_repairs?: number;
+  /** Whether the model may call graph tools */
+  use_tools?: boolean;
+  exec_timeout_s?: number;
+  agent_timeout_s?: number;
+  max_budget_usd?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -346,6 +420,8 @@ export interface WidgetModel {
   // ── Python → JS (read) ────────────────────────────────────────────
   /** Serialised {nodes: GuiNode[], edges: GuiEdge[], date: string} */
   get(key: "mydata"): string;
+  /** Serialised {label: NodeStatus} — pushed incrementally during a run */
+  get(key: "node_status"): string;
   /** Serialised TreeNode[] */
   get(key: "tree_data"): string;
   /** Plain-text output */
@@ -354,6 +430,10 @@ export interface WidgetModel {
   get(key: "log_data"): string;
   /** Serialised ChatMessage[] */
   get(key: "ai_data"): string;
+  /** Serialised AIState */
+  get(key: "ai_state"): string;
+  /** Serialised RunState — {running, node} for the toolbar's Run/Stop swap */
+  get(key: "run_state"): string;
   /** Serialised {tabs: WorkflowTab[], activeTabIndex: number} */
   get(key: "app_state"): string;
   /** Serialised ControlSettings */

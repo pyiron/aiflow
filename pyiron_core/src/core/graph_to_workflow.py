@@ -266,6 +266,28 @@ def _dynamic_port_restore_lines(
 _reserved_port_restore_lines = _dynamic_port_restore_lines
 
 
+def _isolate_restore_lines(node: Node, prefix: str, label: str) -> List[str]:
+    """Emit ``wf.<label>.isolate = True`` for a node the user made stoppable.
+
+    A plain attribute rather than a port, so it cannot ride along in the
+    constructor call the way the reserved ports do — hence a line of its own,
+    emitted straight after the constructor.
+
+    Only when it differs from the node class's own default, so that a library
+    node declared ``isolate=True`` does not grow a redundant line in every
+    saved workflow, and so that a user switching it *off* is also recorded.
+    """
+    value = getattr(node, "isolate", None)
+    if value is None:
+        return []
+    # The decorator records what the node author asked for on the class, so
+    # the comparison costs nothing and needs no probe instance.
+    default = bool(getattr(type(node), "_isolate_default", False))
+    if bool(value) == default:
+        return []
+    return [f"{prefix}.{label}.isolate = {bool(value)!r}"]
+
+
 # =========================================================================== #
 #  Import collection                                                            #
 # =========================================================================== #
@@ -720,6 +742,7 @@ def _group_node_list_code(
         else:
             child_callable = child.__class__.__name__
         lines.append(f"{wf_var}.{child.label} = {child_callable}({args})")
+        lines.extend(_isolate_restore_lines(child, wf_var, child.label))
 
     lines.append("")
     member_list = ", ".join(
@@ -887,6 +910,7 @@ def _group_node_decorator_fn_only(
         else:
             child_callable = child.__class__.__name__
         body.append(f"{inner_wf}.{child.label} = {child_callable}({args})")
+        body.extend(_isolate_restore_lines(child, inner_wf, child.label))
 
     def _return_expr(ret_node: str, ret_port: str) -> str:
         # Name the port, not just the node: @group_node refuses a bare node with
@@ -913,6 +937,39 @@ def _group_node_decorator_fn_only(
         lines.append("    " + bline)
 
     return lines
+
+
+def group_node_definition_code(
+    group_node: GroupNode,
+    group_label: Optional[str] = None,
+    inline_local_nodes: bool = True,
+    wf_var: str = "inner_wf",
+) -> str:
+    """Return source for a standalone ``@group_node`` factory function."""
+    label = group_label or group_node.label
+    fn_lines = _group_node_decorator_fn_only(
+        group_node, label, wf_var=wf_var, inline_local=inline_local_nodes
+    )
+    header = ["from core import group_node"]
+    if inline_local_nodes and _collect_local_node_sources(group_node.subgraph):
+        header.append("from core import as_function_node")
+    header.append("")
+    return "\n".join(header + fn_lines)
+
+
+def _iter_nested_group_nodes(
+    group_node: "GroupNode",
+    seen: Set[str],
+) -> List["GroupNode"]:
+    result: List["GroupNode"] = []
+    for child in group_node.subgraph.nodes.values():
+        if isinstance(child, GroupNode):
+            result.extend(_iter_nested_group_nodes(child, seen))
+            factory_name = getattr(child, "_factory_name", None) or child.label
+            if factory_name not in seen:
+                seen.add(factory_name)
+                result.append(child)
+    return result
 
 
 def graph_to_workflow_code(
@@ -1008,6 +1065,18 @@ def graph_to_workflow_code(
                 continue
             if isinstance(node, GroupNode):
                 factory_name = getattr(node, "_factory_name", None) or node.label
+                # Emit definitions for any nested GroupNodes referenced inside
+                # this factory's subgraph that are not at the top-level graph.
+                for nested in _iter_nested_group_nodes(node, seen_factory_names):
+                    nested_name = getattr(nested, "_factory_name", None) or nested.label
+                    fn_lines = _group_node_decorator_fn_only(
+                        nested,
+                        nested_name,
+                        wf_var=wf_var,
+                        inline_local=inline_local_nodes,
+                    )
+                    lines.extend(fn_lines)
+                    lines.append("")
                 if factory_name in seen_factory_names:
                     continue
                 seen_factory_names.add(factory_name)
@@ -1056,6 +1125,7 @@ def graph_to_workflow_code(
                 f"{wf_var}.{node.label} = "
                 f"{node.__class__.__name__}({args})"
             )
+            lines.extend(_isolate_restore_lines(node, wf_var, node.label))
             lines.append("")
 
     if any("PortList(" in line for line in lines):

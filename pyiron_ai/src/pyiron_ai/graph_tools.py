@@ -1,0 +1,726 @@
+"""Tools the workflow assistant can call to act on a live graph.
+
+One registry, two consumers: the OpenAI backend turns :data:`TOOL_SPECS` into
+``tools=[...]`` for a chat-completions call, and the Claude Code backend exposes
+the same list over MCP (see :mod:`pyiron_ai.mcp_graph_server`).  Both therefore
+see an identical tool surface, and every tool is a thin wrapper over code the
+GUI already runs when the user clicks the corresponding button.
+
+Every handler is a *string in, string out* function.  Models read the result
+text, so errors are returned as readable messages rather than raised — an
+exception that escapes here would end the assistant's turn instead of giving it
+something to recover from.
+
+Destructive tools (anything that discards work, overwrites a file, or executes
+the workflow) do not run until the user approves them in the chat; see
+:class:`GraphToolContext.call`.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+# --------------------------------------------------------------------------- #
+#  Registry                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    """One callable tool, described once for both backends.
+
+    Attributes
+    ----------
+    parameters :
+        JSON Schema for the arguments, in the shape both the OpenAI tools API
+        and MCP expect (``{"type": "object", "properties": {...}}``).
+    destructive :
+        ``True`` when the call discards work, overwrites a file or executes
+        code.  Those need explicit approval in the chat before they run.
+    """
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    destructive: bool = False
+
+
+def _schema(props: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": props,
+        "required": required if required is not None else list(props),
+        "additionalProperties": False,
+    }
+
+
+_STR = {"type": "string"}
+
+
+TOOL_SPECS: tuple[ToolSpec, ...] = (
+    # ── reading ────────────────────────────────────────────────────────────
+    ToolSpec(
+        "get_workflow_code",
+        "Return the current workflow on the canvas as runnable Python source. "
+        "Call this first when the user asks to modify an existing workflow.",
+        _schema({}, []),
+    ),
+    ToolSpec(
+        "list_nodes",
+        "List the nodes on the canvas with their labels, classes, input ports "
+        "(with current values) and output ports.",
+        _schema({}, []),
+    ),
+    ToolSpec(
+        "list_edges",
+        "List the connections on the canvas as "
+        "'source/source_port > target/target_port'.",
+        _schema({}, []),
+    ),
+    ToolSpec(
+        "get_node_source",
+        "Return the Python source of one node class on the canvas, so you can "
+        "check its exact ports and behaviour.",
+        _schema({"label": {**_STR, "description": "Label of the node on the canvas"}}),
+    ),
+    ToolSpec(
+        "search_node_library",
+        "Search the pyiron_nodes library for available node types. Returns "
+        "matching entries as 'module.NodeName(inputs) -> outputs'. Always search "
+        "before assuming a node exists.",
+        _schema(
+            {
+                "query": {
+                    **_STR,
+                    "description": "Case-insensitive substring, e.g. 'bulk' or 'emt'",
+                },
+            }
+        ),
+    ),
+    ToolSpec(
+        "list_saved_workflows",
+        "List the workflow files that can be loaded by name.",
+        _schema({}, []),
+    ),
+    ToolSpec(
+        "validate_workflow",
+        "Check workflow source code without touching the canvas. Returns the "
+        "tier it reached and the error, if any.",
+        _schema(
+            {
+                "code": {**_STR, "description": "Complete workflow module source"},
+                "stop_after": {
+                    **_STR,
+                    "enum": ["syntax", "constructs", "executes"],
+                    "description": "Highest check to run; 'constructs' never executes the workflow",
+                },
+            },
+            ["code"],
+        ),
+    ),
+    # ── editing ────────────────────────────────────────────────────────────
+    ToolSpec(
+        "add_node",
+        "Add a node from the library to the canvas.",
+        _schema(
+            {
+                "node_path": {
+                    **_STR,
+                    "description": "Full import path, e.g. "
+                    "'pyiron_nodes.atomistic.structure.build.Bulk'",
+                },
+                "label": {**_STR, "description": "Label for the new node on the canvas"},
+            }
+        ),
+    ),
+    ToolSpec(
+        "add_edge",
+        "Connect one node's output port to another node's input port.",
+        _schema(
+            {
+                "source": {**_STR, "description": "Label of the upstream node"},
+                "source_port": {**_STR, "description": "Output port on the upstream node"},
+                "target": {**_STR, "description": "Label of the downstream node"},
+                "target_port": {**_STR, "description": "Input port on the downstream node"},
+            }
+        ),
+    ),
+    ToolSpec(
+        "set_node_input",
+        "Set a literal value on a node's input port. The value is given as JSON "
+        "(e.g. 4.05, \"Al\", [1, 2, 3], true).",
+        _schema(
+            {
+                "label": _STR,
+                "port": _STR,
+                "value": {**_STR, "description": "JSON-encoded value"},
+            }
+        ),
+    ),
+    ToolSpec(
+        "rename_node",
+        "Rename a node on the canvas, keeping its connections.",
+        _schema({"old_label": _STR, "new_label": _STR}),
+    ),
+    # ── destructive ────────────────────────────────────────────────────────
+    ToolSpec(
+        "delete_node",
+        "Delete a node and its connections from the canvas.",
+        _schema({"label": _STR}),
+        destructive=True,
+    ),
+    ToolSpec(
+        "delete_edge",
+        "Remove one connection from the canvas.",
+        _schema(
+            {
+                "source": _STR,
+                "source_port": _STR,
+                "target": _STR,
+                "target_port": _STR,
+            }
+        ),
+        destructive=True,
+    ),
+    ToolSpec(
+        "clear_workflow",
+        "Remove every node and connection from the canvas.",
+        _schema({}, []),
+        destructive=True,
+    ),
+    ToolSpec(
+        "apply_workflow_code",
+        "Replace everything on the canvas with the workflow described by this "
+        "source code. Use this to deliver a workflow you wrote from scratch.",
+        _schema({"code": {**_STR, "description": "Complete workflow module source"}}),
+        destructive=True,
+    ),
+    ToolSpec(
+        "run_workflow",
+        "Execute the whole workflow on the canvas and return its result.",
+        _schema({}, []),
+        destructive=True,
+    ),
+    ToolSpec(
+        "run_node",
+        "Execute one node and everything it depends on, and return its outputs.",
+        _schema({"label": _STR}),
+        destructive=True,
+    ),
+    ToolSpec(
+        "save_workflow",
+        "Save the canvas to a workflow file. Overwriting an existing file needs "
+        "the user's approval.",
+        _schema({"name": {**_STR, "description": "File name without extension"}}),
+        destructive=True,
+    ),
+    ToolSpec(
+        "load_workflow",
+        "Load a saved workflow onto the canvas, discarding what is there now.",
+        _schema({"name": {**_STR, "description": "File name, with or without extension"}}),
+        destructive=True,
+    ),
+)
+
+
+TOOLS_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}
+
+#: Tools that only look at the canvas.  Everything else either mutates the graph
+#: or executes it, and is refused while a node run is in flight — a run owns
+#: ``widget.graph`` on its worker thread for its whole duration.
+#:
+#: Listed as the *allowed* set rather than the blocked one so a tool added later
+#: is refused by default: a new reader is a one-line addition here, whereas a new
+#: mutator that silently raced the runner would be a bug nobody sees.
+READ_ONLY_TOOLS: frozenset[str] = frozenset({
+    "get_workflow_code",
+    "list_nodes",
+    "list_edges",
+    "get_node_source",
+    "search_node_library",
+    "list_saved_workflows",
+    "validate_workflow",
+})
+
+
+def openai_tool_schema() -> list[dict[str, Any]]:
+    """:data:`TOOL_SPECS` in the shape the chat-completions ``tools`` field wants."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.parameters,
+            },
+        }
+        for spec in TOOL_SPECS
+    ]
+
+
+# --------------------------------------------------------------------------- #
+#  Confirmation                                                                #
+# --------------------------------------------------------------------------- #
+
+#: How long a destructive call waits for the user before giving up.  Long
+#: enough that stepping away from the notebook does not lose the turn, short
+#: enough that a forgotten prompt cannot pin the assistant thread forever.
+CONFIRM_TIMEOUT_S = 300
+
+
+@dataclass
+class PendingConfirmation:
+    """A destructive call parked until the user answers in the chat."""
+
+    id: str
+    tool: str
+    args: dict[str, Any]
+    event: threading.Event = field(default_factory=threading.Event)
+    approved: bool = False
+
+
+# --------------------------------------------------------------------------- #
+#  Context                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+class GraphToolContext:
+    """Binds :data:`TOOL_SPECS` to one live ``PyironFlowWidget``.
+
+    The assistant runs on a background thread while the GUI keeps dispatching
+    commands on the kernel's main thread, so every mutating call takes the
+    widget's ``_cmd_lock`` — the same lock ``dispatch_command`` holds.  Without
+    it a user drag and an assistant ``add_edge`` could interleave inside the
+    graph's bookkeeping.
+    """
+
+    def __init__(
+        self,
+        widget,
+        confirm: Optional[Callable[[PendingConfirmation], None]] = None,
+        auto_approve: bool = False,
+    ):
+        """
+        Parameters
+        ----------
+        widget :
+            The ``PyironFlowWidget`` whose graph the tools act on.
+        confirm :
+            Called with a :class:`PendingConfirmation` when a destructive tool
+            wants to run; it must eventually set ``approved`` and the event.
+            The widget passes a callback that posts a ``confirm`` chat message.
+        auto_approve :
+            Skip confirmation entirely.  Used by tests and by headless callers
+            that have no chat to ask in.
+        """
+        self.widget = widget
+        self._confirm = confirm
+        self.auto_approve = auto_approve
+        self.pending: dict[str, PendingConfirmation] = {}
+        self._n_calls = 0
+        self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
+
+    # -- helpers ----------------------------------------------------------- #
+
+    @property
+    def graph(self):
+        # Read through the widget every time: applying code or loading a file
+        # rebinds widget.graph to a brand-new Graph object.
+        return self.widget.graph
+
+    @property
+    def _run_active(self) -> bool:
+        """True while the widget is executing a graph on its run thread.
+
+        ``getattr``: this context is also built against stub widgets in tests,
+        and against older widgets that predate the run thread.
+        """
+        return bool(getattr(self.widget, "_run_active", False))
+
+    def _log(self, level: str, message: str) -> None:
+        try:
+            self.widget._add_log_entry(level, message)
+        except Exception:
+            pass
+
+    def _refresh(self) -> None:
+        try:
+            self.widget.update_gui()
+        except Exception:
+            self._log("warning", "[ai] canvas refresh failed after a tool call")
+
+    # -- dispatch ---------------------------------------------------------- #
+
+    def call(self, name: str, args: dict[str, Any] | str | None = None) -> str:
+        """Run tool *name* with *args* and return the text the model should see.
+
+        Never raises: an unknown tool, bad arguments or a handler traceback all
+        come back as an ``Error: …`` string so the model can correct itself.
+        """
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except json.JSONDecodeError as exc:
+                return f"Error: arguments were not valid JSON ({exc})."
+        args = dict(args or {})
+
+        spec = TOOLS_BY_NAME.get(name)
+        if spec is None:
+            known = ", ".join(sorted(TOOLS_BY_NAME))
+            return f"Error: no tool named {name!r}. Available tools: {known}."
+
+        if name not in READ_ONLY_TOOLS and self._run_active:
+            return (
+                f"Error: a node run is in progress, so {name} cannot run — it "
+                "would edit the graph the run is executing. Tell the user to "
+                "press Stop on the running node first, then try again. Reading "
+                "tools still work."
+            )
+
+        if self._needs_confirmation(spec, args) and not self.auto_approve:
+            if not self._ask(spec.name, args):
+                return (
+                    f"The user declined {spec.name}. Do not retry it; ask what "
+                    "they would like instead."
+                )
+
+        self._n_calls += 1
+        handler = getattr(self, f"_tool_{name}")
+        try:
+            with self._lock:
+                result = handler(**args)
+        except TypeError as exc:
+            # Wrong/missing arguments — tell the model the schema it broke.
+            return (
+                f"Error calling {name}: {exc}. Expected arguments: "
+                f"{json.dumps(spec.parameters['properties'])}"
+            )
+        except Exception as exc:
+            self._log("error", f"[ai] tool {name} failed: {exc}")
+            return f"Error calling {name}: {exc}\n{traceback.format_exc()[-800:]}"
+        return result if isinstance(result, str) else json.dumps(result, default=repr)
+
+    def _needs_confirmation(self, spec: ToolSpec, args: dict[str, Any]) -> bool:
+        """Whether *spec* must be approved before it runs.
+
+        Two calls are conditional, on the same principle: interrupt the user
+        when something they have is at risk, not when the destructive-looking
+        call would in fact destroy nothing.  Writing a workflow file for the
+        first time, or putting a graph on an empty canvas, is not a loss.
+        """
+        if spec.name == "save_workflow":
+            return save_would_overwrite(self.widget, str(args.get("name", "")))
+        if spec.name == "apply_workflow_code":
+            return bool(getattr(self.graph, "nodes", None))
+        return spec.destructive
+
+    def _ask(self, tool: str, args: dict[str, Any]) -> bool:
+        """Block until the user approves *tool*, or the wait times out."""
+        if self._confirm is None:
+            # No one to ask.  Refusing is the safe answer for a destructive call.
+            return False
+        pending = PendingConfirmation(id=f"cf{self._n_calls}-{tool}", tool=tool, args=args)
+        self.pending[pending.id] = pending
+        try:
+            self._confirm(pending)
+            if not pending.event.wait(CONFIRM_TIMEOUT_S):
+                self._log("warning", f"[ai] {tool} timed out waiting for approval")
+                return False
+            return pending.approved
+        finally:
+            self.pending.pop(pending.id, None)
+
+    def resolve(self, pending_id: str, approve: bool) -> bool:
+        """Answer a parked confirmation; ``False`` when the id is unknown."""
+        pending = self.pending.get(pending_id)
+        if pending is None:
+            return False
+        pending.approved = approve
+        pending.event.set()
+        return True
+
+    def cancel_all(self) -> None:
+        """Release every parked confirmation as declined (used by Stop)."""
+        for pending in list(self.pending.values()):
+            pending.approved = False
+            pending.event.set()
+
+    # -- reading tools ----------------------------------------------------- #
+
+    def _tool_get_workflow_code(self) -> str:
+        from core.graph_to_workflow import graph_to_workflow_code
+
+        return graph_to_workflow_code(
+            self.graph, workflow_name=self.graph.label or "workflow"
+        )
+
+    def _tool_list_nodes(self) -> str:
+        nodes = self.graph.nodes
+        if not nodes:
+            return "The canvas is empty."
+        lines = []
+        for label, node in nodes.items():
+            cls = getattr(
+                node, "_module_path",
+                f"{node.__class__.__module__}.{node.__class__.__name__}",
+            )
+            inputs = []
+            for pname, port in node.inputs.ports.items():
+                value = getattr(port, "value", None)
+                if value is None or (hasattr(value, "__class__") and
+                                     value.__class__.__name__ == "NotData"):
+                    inputs.append(pname)
+                else:
+                    inputs.append(f"{pname}={value!r:.60}")
+            outputs = list(node.outputs.ports.keys())
+            lines.append(f"{label}: {cls}({', '.join(inputs)}) -> {', '.join(outputs)}")
+        return "\n".join(lines)
+
+    def _tool_list_edges(self) -> str:
+        edges = list(self.graph.edges)
+        if not edges:
+            return "There are no connections."
+        return "\n".join(
+            f"{e.source}/{e.sourceHandle} > {e.target}/{e.targetHandle}" for e in edges
+        )
+
+    def _tool_get_node_source(self, label: str) -> str:
+        import inspect
+
+        node = self.graph.nodes.get(label)
+        if node is None:
+            return f"Error: no node labelled {label!r}. {self._labels_hint()}"
+        if hasattr(node, "subgraph"):
+            from core.graph_to_workflow import graph_to_workflow_code
+
+            return graph_to_workflow_code(node.subgraph, workflow_name=label)
+        for target in (getattr(node, "node_function", None), type(node)):
+            if target is None:
+                continue
+            try:
+                return inspect.getsource(target)
+            except (OSError, TypeError):
+                continue
+        return f"Error: the source of {label!r} is not available."
+
+    def _tool_search_node_library(self, query: str) -> str:
+        from pyiron_ai.workflow_bench import PYIRON_NODES_ROOT, build_node_index
+
+        needle = query.lower().strip()
+        if not needle:
+            return "Error: give a non-empty search query."
+        try:
+            index = build_node_index(PYIRON_NODES_ROOT)
+        except Exception as exc:
+            return f"Error: the node index could not be built ({exc})."
+
+        # The index is markdown: `## module` headings, one `- \`Node(...)\`` per
+        # node.  Match against "module + entry" so a query can name either.
+        hits: list[str] = []
+        module = ""
+        for line in index.splitlines():
+            if line.startswith("## "):
+                module = line[3:].strip()
+            elif line.startswith("- "):
+                entry = f"{module}.{line[2:].strip()}"
+                if needle in entry.lower():
+                    hits.append(entry)
+        if not hits:
+            return (
+                f"No node matches {query!r}. The index is complete, so a node "
+                "with that name does not exist — try a broader term."
+            )
+        head = hits[:40]
+        text = "\n".join(head)
+        if len(hits) > len(head):
+            text += f"\n… and {len(hits) - len(head)} more; narrow the query."
+        return text
+
+    def _tool_list_saved_workflows(self) -> str:
+        names: list[str] = []
+        for directory in self._workflow_dirs():
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.glob("*.py")) + sorted(directory.glob("*.json")):
+                names.append(path.stem)
+        unique = sorted(set(names))
+        return "\n".join(unique) if unique else "No saved workflows found."
+
+    def _tool_validate_workflow(self, code: str, stop_after: str = "constructs") -> str:
+        from pyiron_ai.workflow_bench import validate_workflow_source
+
+        result = validate_workflow_source(code, stop_after=stop_after, timeout_s=300)
+        if result.stage == "complete":
+            return f"OK — reached '{stop_after}' with {result.n_nodes} nodes."
+        return f"Failed at {result.stage}:\n{result.error}"
+
+    # -- editing tools ----------------------------------------------------- #
+
+    def _tool_add_node(self, node_path: str, label: str) -> str:
+        before = set(self.graph.nodes)
+        self.widget.add_node(node_path, label)
+        added = set(self.graph.nodes) - before
+        self._refresh()
+        if not added:
+            return (
+                f"Error: {node_path!r} could not be added — check the import "
+                "path with search_node_library."
+            )
+        # add_node de-duplicates labels, so report the label that was really used.
+        actual = label if label in added else added.pop()
+        node = self.graph.nodes[actual]
+        return (
+            f"Added '{actual}' with inputs "
+            f"({', '.join(node.inputs.ports)}) and outputs "
+            f"({', '.join(node.outputs.ports)})."
+        )
+
+    def _tool_add_edge(
+        self, source: str, source_port: str, target: str, target_port: str
+    ) -> str:
+        from core.graph import Edge
+
+        for label in (source, target):
+            if label not in self.graph.nodes:
+                return f"Error: no node labelled {label!r}. {self._labels_hint()}"
+        src_node, tgt_node = self.graph.nodes[source], self.graph.nodes[target]
+        if source_port not in src_node.outputs:
+            return (
+                f"Error: '{source}' has no output port {source_port!r}; it has "
+                f"({', '.join(src_node.outputs.ports)})."
+            )
+        if target_port not in tgt_node.inputs:
+            return (
+                f"Error: '{target}' has no input port {target_port!r}; it has "
+                f"({', '.join(tgt_node.inputs.ports)})."
+            )
+        self.graph.add_edge(
+            Edge(
+                source=source,
+                sourceHandle=source_port,
+                target=target,
+                targetHandle=target_port,
+            )
+        )
+        self._refresh()
+        return f"Connected {source}/{source_port} > {target}/{target_port}."
+
+    def _tool_set_node_input(self, label: str, port: str, value: str) -> str:
+        if label not in self.graph.nodes:
+            return f"Error: no node labelled {label!r}. {self._labels_hint()}"
+        try:
+            parsed = json.loads(value) if isinstance(value, str) else value
+        except (json.JSONDecodeError, TypeError):
+            parsed = value          # a bare string the model did not quote
+        self.graph.change_node_input(label, port, parsed)
+        self._refresh()
+        return f"Set {label}.{port} = {parsed!r}."
+
+    def _tool_rename_node(self, old_label: str, new_label: str) -> str:
+        if old_label not in self.graph.nodes:
+            return f"Error: no node labelled {old_label!r}. {self._labels_hint()}"
+        self.graph.rename_node(old_label, new_label)
+        self._refresh()
+        return f"Renamed '{old_label}' to '{new_label}'."
+
+    # -- destructive tools ------------------------------------------------- #
+
+    def _tool_delete_node(self, label: str) -> str:
+        if label not in self.graph.nodes:
+            return f"Error: no node labelled {label!r}. {self._labels_hint()}"
+        self.graph.delete_node(label)
+        self._refresh()
+        return f"Deleted '{label}'."
+
+    def _tool_delete_edge(
+        self, source: str, source_port: str, target: str, target_port: str
+    ) -> str:
+        before = len(self.graph.edges)
+        self.graph.delete_edge(source, source_port, target, target_port)
+        self._refresh()
+        if len(self.graph.edges) == before:
+            return (
+                f"Error: no connection {source}/{source_port} > "
+                f"{target}/{target_port} exists."
+            )
+        return f"Removed {source}/{source_port} > {target}/{target_port}."
+
+    def _tool_clear_workflow(self) -> str:
+        self.widget._cmd_clear_flow()
+        return "The canvas is now empty."
+
+    def _tool_apply_workflow_code(self, code: str) -> str:
+        before = self.graph
+        self.widget._cmd_apply_workflow_code(code)
+        if self.widget.graph is before:
+            # _cmd_apply_workflow_code swallows its exception and logs it, so an
+            # unchanged graph object is how a parse failure shows up here.
+            return (
+                "Error: the code could not be turned into a graph. Check the "
+                "Log panel; the canvas is unchanged."
+            )
+        return (
+            f"Applied. The canvas now holds {len(self.graph.nodes)} nodes and "
+            f"{len(self.graph.edges)} connections."
+        )
+
+    def _tool_run_workflow(self) -> str:
+        result = self.graph.run()
+        self._refresh()
+        return f"Ran the workflow. Result: {result!r:.1000}"
+
+    def _tool_run_node(self, label: str) -> str:
+        if label not in self.graph.nodes:
+            return f"Error: no node labelled {label!r}. {self._labels_hint()}"
+        outputs = self.graph.pull_node(label, logger=self._log)
+        self._refresh()
+        rendered = ", ".join(f"{k}={v!r:.200}" for k, v in outputs.items())
+        return f"Ran '{label}'. Outputs: {rendered}"
+
+    def _tool_save_workflow(self, name: str) -> str:
+        stem = Path(name).stem
+        previous = self.graph.label
+        self.graph.label = stem
+        try:
+            self.widget._cmd_save_flow()
+        except Exception:
+            self.graph.label = previous
+            raise
+        return f"Saved as '{stem}'."
+
+    def _tool_load_workflow(self, name: str) -> str:
+        self.widget._cmd_load_workflow(name)
+        return (
+            f"Loaded '{name}': {len(self.graph.nodes)} nodes, "
+            f"{len(self.graph.edges)} connections."
+        )
+
+    # -- small shared helpers ---------------------------------------------- #
+
+    def _labels_hint(self) -> str:
+        labels = ", ".join(self.graph.nodes) or "(none)"
+        return f"Nodes on the canvas: {labels}."
+
+    def _workflow_dirs(self) -> list[Path]:
+        dirs = [Path(getattr(self.widget, "workflow_path", "."))]
+        dirs += [Path(p) for p in getattr(self.widget, "extra_workflow_paths", [])]
+        return dirs
+
+
+def save_would_overwrite(widget, name: str) -> bool:
+    """``True`` when ``save_workflow(name)`` would replace an existing file.
+
+    A first save is harmless, so the widget only asks for confirmation when
+    something is actually at risk.
+    """
+    stem = Path(name).stem
+    directory = Path(getattr(widget, "workflow_path", "."))
+    loaded_from = getattr(widget, "_loaded_from_path", None)
+    if loaded_from is not None:
+        directory = Path(loaded_from).parent
+    return (directory / f"{stem}.py").is_file()

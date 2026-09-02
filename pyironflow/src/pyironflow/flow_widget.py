@@ -23,7 +23,15 @@ import pygments
 import pygments.lexers
 import pygments.formatters
 
-from core import Edge, GroupNode, Node, get_node_from_path, Graph, Workflow
+from core import (
+    Edge,
+    GroupNode,
+    GraphCancelled,
+    Node,
+    get_node_from_path,
+    Graph,
+    Workflow,
+)
 from core.config import paths
 from pyironflow.reactflow import ReactFlowWidget
 from pyironflow import backend_api
@@ -39,6 +47,7 @@ from .gui_utilities import (
     _nglview_to_html,
     _capture_rich_output,
     _try_widget_repr,
+    _run_on_main_thread,
 )
 
 
@@ -97,6 +106,112 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
             pass
 
 
+#: Guards the lazy creation of a widget's command lock (see ``_cmd_lock``).
+_CMD_LOCK_INIT = threading.Lock()
+
+#: Commands refused while a node run is in flight.
+#:
+#: A run executes on a worker thread and mutates ``self.graph`` in place, so a
+#: structural edit arriving from the IOLoop meanwhile would race it.  The
+#: frontend greys these controls out; this set is the backstop for anything that
+#: gets through anyway.  Read-only commands (tree refresh, settings, log and
+#: output panels, database queries) are deliberately absent — keeping them
+#: working is the whole reason the run moved off the IOLoop.
+_RUN_BLOCKED_COMMANDS = frozenset({
+    "run",
+    "expand", "collapse", "ungroup", "groupSelectedNodes",
+    "add_node", "delete_node", "add_edge", "delete_edge",
+    "change_node_value", "renameNode", "renamePort",
+    "dropNode",
+    "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
+    "applyWorkflowCode", "runWorkflowCode",
+    "db_open_workflow", "db_add_as_group", "open_workflow_file",
+    "ai_send", "ai_request", "ai_apply_code",
+    "toggle_isolate",
+})
+
+#: Command *prefixes* refused while a run is in flight — the ``"cmd:arg"``
+#: family, which carries its argument in the command string itself.
+_RUN_BLOCKED_PREFIXES = (
+    "toggle_reserved_port:",
+    "add_portlist_port:",
+    "remove_portlist_port:",
+)
+
+
+def _is_blocked_during_run(command: str) -> bool:
+    """True if *command* must not run concurrently with a graph execution."""
+    return command in _RUN_BLOCKED_COMMANDS or command.startswith(
+        _RUN_BLOCKED_PREFIXES
+    )
+
+
+#: Tool arguments that hold Python source rather than a plain value.
+_CODE_ARGUMENTS = ("code", "source")
+
+#: Ceiling on a chat message's code field.  Generous enough that no workflow
+#: the assistant has produced comes close — the point is to bound the traitlet,
+#: not to shorten the listing, and anything cut off says so.
+_MAX_CHAT_CODE_CHARS = 200_000
+
+
+def format_python(source: str) -> str:
+    """Run *source* through black, or hand it back untouched.
+
+    The assistant's output is only as readable as its formatting, and black is
+    already how the code panel presents a workflow.  Broken code still has to
+    reach the chat — that is exactly the code a user needs to look at — so a
+    parse failure falls through to the original text rather than raising.
+    """
+    try:
+        import black
+
+        return black.format_str(source, mode=black.Mode())
+    except Exception:
+        return source
+
+
+def _lift_code_out_of_tool_args(message: dict) -> dict:
+    """Move a tool call's Python argument into the message's ``code`` field.
+
+    ``apply_workflow_code`` carries a whole workflow in its arguments, and JSON
+    renders it as one enormous line with every newline spelled out — unreadable
+    exactly where it matters most.  Pulling it into its own field lets the panel
+    draw it as a syntax-highlighted listing, and leaves the remaining arguments
+    short enough to show in full.
+
+    Mutates and returns *message*.
+    """
+    if isinstance(message.get("code"), str):
+        # Already carried directly — it still wants formatting.
+        message["code"] = format_python(message["code"])
+        return message
+
+    raw = message.get("toolArgs")
+    if not isinstance(raw, str):
+        return message
+    try:
+        args = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return message
+    if not isinstance(args, dict):
+        return message
+
+    for key in _CODE_ARGUMENTS:
+        code = args.get(key)
+        if isinstance(code, str) and code.strip():
+            del args[key]
+            if len(code) > _MAX_CHAT_CODE_CHARS:
+                code = (
+                    code[:_MAX_CHAT_CODE_CHARS]
+                    + "\n# … truncated, the workflow was too long to show in full"
+                )
+            message["code"] = format_python(code)
+            message["toolArgs"] = json.dumps(args)
+            break
+    return message
+
+
 class PyironFlowWidget:
     """
     Manages a single workflow tab.
@@ -129,6 +244,23 @@ class PyironFlowWidget:
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
+        #: {node label: run status} — mirrored to the `node_status` traitlet.
+        self._node_status: dict = {}
+
+        # --- Node run ------------------------------------------------------
+        # A run executes on its own thread so the kernel's IOLoop stays free to
+        # receive the `stop` command that ends it.  Mirrors the AI fields below.
+        self._run_thread: Optional[threading.Thread] = None
+        self._run_cancel: Optional[threading.Event] = None
+        self._run_label: Optional[str] = None
+        #: Label of the node executing right now — where Stop is offered.
+        self._run_executing: Optional[str] = None
+
+        # --- AI assistant -------------------------------------------------
+        self._ai_thread: Optional[threading.Thread] = None
+        self._ai_cancel: Optional[threading.Event] = None
+        self._ai_ctx = None            # GraphToolContext of the running assistant
+        self._ai_bridge = None         # ToolBridge, when Claude Code has tools
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
@@ -317,6 +449,154 @@ class PyironFlowWidget:
                 f"[PyironFlow log error] {e}: {message}",
                 file=sys.stderr,
             )
+
+    # -----------------------------------------------------------------------
+    # Node run status
+    # -----------------------------------------------------------------------
+
+    def _push_node_status(self):
+        """Mirror ``self._node_status`` to the frontend."""
+        try:
+            self.flow_widget.node_status = json.dumps(self._node_status)
+        except Exception as e:
+            self._add_log_entry("warning", f"push node_status: {e}")
+
+    def _on_node_status(self, label: str, status: str):
+        """``status_cb`` handed to the engine — called on every transition.
+
+        Runs on the worker thread executing the graph.  Each assignment sends
+        one comm message; ipykernel flushes IOPub from its own thread, so the
+        canvas updates while the run is still in progress, exactly as
+        ``_add_log_entry`` already does for the log panel.
+        """
+        if self._node_status.get(label) == status:
+            return
+        self._node_status[label] = status
+        self._push_node_status()
+
+        # Move the Stop button onto whatever is actually executing.  The node
+        # whose Run button started the run is often just the far end of a chain
+        # and may sit idle for the whole run, so offering Stop there — and only
+        # there — points at the wrong node.  A GroupNode reports Running for
+        # itself and again for each child, so the innermost node wins, which is
+        # the one the user can see working.
+        from core.node import NodeStatus
+
+        if status == NodeStatus.RUNNING and getattr(self, "_run_thread", None):
+            self._run_executing = label
+            self._push_run_state(executing=label)
+
+    def _invalidate_node_status(self, label: str):
+        """Reset the status of ``label`` and everything downstream to NotRun.
+
+        Editing an input invalidates that node's result and every result
+        computed from it; nodes upstream are unaffected and keep their badge.
+        ``Node.last_run_status`` is reset alongside the mirror so that the next
+        full ``mydata`` push agrees with what is already on the canvas.
+        """
+        from core.node import NodeStatus
+
+        try:
+            stale = self.graph._collect_dependents(label)
+        except Exception:
+            stale = {label}
+
+        changed = False
+        for name in stale:
+            node = self.graph.nodes.get(name)
+            if node is not None and node.last_run_status != NodeStatus.NOT_RUN:
+                node.last_run_status = NodeStatus.NOT_RUN
+                changed = True
+            if self._node_status.pop(name, None) is not None:
+                changed = True
+        if changed:
+            self._push_node_status()
+
+    def _sync_node_status(self):
+        """Rebuild the status mirror from the graph and push it.
+
+        Called whenever the whole graph is re-pushed (tab switch, reload,
+        structural edit) so the incremental ``node_status`` channel and the
+        ``status`` field inside ``mydata`` can never disagree.
+        """
+        from core.node import NodeStatus
+
+        self._node_status = {
+            label: node.last_run_status
+            for label, node in self.graph.nodes.items()
+            if getattr(node, "last_run_status", NodeStatus.NOT_RUN)
+            != NodeStatus.NOT_RUN
+        }
+        self._push_node_status()
+
+    # -----------------------------------------------------------------------
+    # Run lifecycle
+    # -----------------------------------------------------------------------
+
+    @property
+    def _run_active(self) -> bool:
+        """True while a node run is executing on its worker thread.
+
+        ``getattr``, not attribute access: widgets are also built with
+        ``__new__`` and hand-injected attributes (several test modules do this
+        to avoid the Jupyter stack) — the same reason ``_cmd_lock`` is lazy.
+        """
+        thread = getattr(self, "_run_thread", None)
+        return thread is not None and thread.is_alive()
+
+    def _push_run_state(self, **changes):
+        """Merge *changes* into the ``run_state`` traitlet the toolbar reads.
+
+        Mirrors :meth:`_push_ai_state`.  The frontend uses ``running`` to swap
+        the running node's Run button for Stop and to grey out the others.
+        """
+        try:
+            state = json.loads(self.flow_widget.run_state or "{}")
+        except json.JSONDecodeError:
+            state = {}
+        state.update(changes)
+        try:
+            self.flow_widget.run_state = json.dumps(state)
+        except Exception as e:
+            self._add_log_entry("warning", f"push run_state: {e}")
+
+    def _cmd_stop_run(self):
+        """Ask a running graph to stop at its next node boundary.
+
+        Dispatched *before* ``_cmd_lock`` is taken — see
+        :meth:`dispatch_command`.  ``run_state.running`` stays true until the
+        worker's own ``finally`` clears it, so the button keeps reflecting a run
+        that is genuinely still going.
+
+        The ``stopping`` flag is pushed the moment the request lands, before
+        anything has actually stopped.  Cancellation is cooperative, so a node
+        already executing runs to completion — for a single long node that can
+        be minutes, during which nothing else on the canvas changes.  Without
+        this acknowledgement a working Stop button and one whose message never
+        arrived look exactly the same.
+        """
+        if not self._run_active or self._run_cancel is None:
+            # Nothing to stop.  Re-push anyway: if the frontend somehow still
+            # believes a run is in flight, this is what un-sticks its button.
+            self._run_label = None
+            self._run_executing = None
+            self._push_run_state(
+                running=False, node=None, executing=None, stopping=False
+            )
+            return
+        self._run_cancel.set()
+        self._push_run_state(
+            running=True,
+            node=self._run_label,
+            executing=self._run_executing,
+            stopping=True,
+        )
+        self._add_log_entry(
+            "info",
+            f"Stopping '{self._run_label}' — waiting for the node currently "
+            f"executing to finish. A single long-running node cannot be "
+            f"interrupted part-way.",
+        )
 
     def _set_mime_output(self, parts: list):
         """
@@ -768,6 +1048,49 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_open_workflow: {e}")
 
+    def _cmd_db_add_as_group(self, node_index_str: str):
+        """Restore the upstream workflow for the DB row at *node_index_str*,
+        wrap all its nodes into a single GroupNode, and insert it into the
+        current active canvas."""
+        if self.db is None:
+            self._add_log_entry("error", "db_add_as_group: no database connected.")
+            return
+        try:
+            import pandas as pd
+            from sqlalchemy.orm import sessionmaker
+            import pyiron_database
+
+            node_index = int(node_index_str)
+            Session = sessionmaker(bind=self.db.engine)
+            session = Session()
+            df = pd.read_sql(session.query(self.db.table).statement, session.bind)
+            session.close()
+
+            if node_index >= len(df):
+                self._add_log_entry(
+                    "error",
+                    f"db_add_as_group: index {node_index} out of range ({len(df)} rows).",
+                )
+                return
+
+            node_hash = df["hash"].iloc[node_index]
+            _, upstream_graph = pyiron_database.restore_node_from_database(
+                db=self.db, node_hash=node_hash
+            )
+            group_label = upstream_graph.label or f"Upstream_{node_index}"
+
+            if not upstream_graph.nodes:
+                self._add_log_entry("error", "db_add_as_group: restored graph has no nodes.")
+                return
+
+            upstream_graph.group_nodes(list(upstream_graph.nodes.keys()), group_name=group_label)
+            gn = next(iter(upstream_graph.nodes.values()))
+            self.graph.add_node(gn)
+            self.update_gui()
+            self._add_log_entry("info", f"db_add_as_group: added '{gn.label}' to current graph.")
+        except Exception as e:
+            self._add_log_entry("error", f"db_add_as_group: {e}")
+
     def _open_graph_in_new_tab(self, graph, label: Optional[str] = None) -> None:
         """
         Add *graph* as a new canvas tab, or replace this widget's graph when
@@ -964,7 +1287,51 @@ class PyironFlowWidget:
     # -----------------------------------------------------------------------
 
     def dispatch_command(self, command: str, payload: str):
+        """Route commands to handlers, one at a time.
+
+        The AI assistant runs on a background thread and edits the same graph
+        through :class:`~pyiron_ai.graph_tools.GraphToolContext`, which takes
+        this same lock.  Serialising the two keeps a user's drag from
+        interleaving with an assistant's ``add_edge`` inside the graph's
+        bookkeeping.  It is an ``RLock``, so a handler that dispatches another
+        command does not deadlock on itself.
+
+        ``stop`` is answered *before* the lock is taken.  It must never wait on
+        anything: the whole point of the command is to end work that may well be
+        holding the lock, and a Stop button that blocks until the run it is
+        stopping has finished would be no button at all.
+        """
+        if command == "stop":
+            self._cmd_stop_run()
+            return
+        with self._cmd_lock:
+            self._dispatch_command(command, payload)
+
+    @property
+    def _cmd_lock(self) -> threading.RLock:
+        """The command lock, created on first use.
+
+        Made lazily rather than in ``__init__`` because widgets are also built
+        with ``__new__`` and hand-injected attributes (several test modules do
+        this to avoid the Jupyter stack), and such a widget must still be able
+        to dispatch a command.
+        """
+        lock = self.__dict__.get("_cmd_lock_obj")
+        if lock is None:
+            with _CMD_LOCK_INIT:      # so two threads cannot make two locks
+                lock = self.__dict__.setdefault("_cmd_lock_obj", threading.RLock())
+        return lock
+
+    def _dispatch_command(self, command: str, payload: str):
         """Route commands to handlers."""
+        if self._run_active and _is_blocked_during_run(command):
+            self._add_log_entry(
+                "warning",
+                f"'{command}' is not available while '{self._run_label}' is "
+                f"running — press Stop first.",
+            )
+            return
+
         self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
 
         try:
@@ -1025,6 +1392,9 @@ class PyironFlowWidget:
             elif command.startswith("toggle_reserved_port:"):
                 self._cmd_toggle_reserved_port(command, payload)
 
+            elif command == "toggle_isolate":
+                self._cmd_toggle_isolate(payload)
+
             elif command.startswith("add_portlist_port:"):
                 self._cmd_add_portlist_port(command.split(":", 1)[1], payload)
 
@@ -1047,7 +1417,10 @@ class PyironFlowWidget:
 
             elif command == "add_edge":
                 try:
-                    self.graph.add_edge(self._parse_edge_string(payload))
+                    edge = self._parse_edge_string(payload)
+                    self.graph.add_edge(edge)
+                    # Rewiring an input invalidates the target's result.
+                    self._invalidate_node_status(edge.target)
                     self.update_gui()
                 except Exception as e:
                     self._add_log_entry("error", f"add_edge: {e}")
@@ -1060,6 +1433,7 @@ class PyironFlowWidget:
                             f"delete_node: ignoring proxy id '{payload}'",
                         )
                     else:
+                        self._invalidate_node_status(payload)
                         self.graph.remove_node(payload)
                         self.update_gui()
                 except Exception as e:
@@ -1067,7 +1441,9 @@ class PyironFlowWidget:
 
             elif command == "delete_edge":
                 try:
-                    self.graph.remove_edge(self._parse_edge_string(payload))
+                    edge = self._parse_edge_string(payload)
+                    self._invalidate_node_status(edge.target)
+                    self.graph.remove_edge(edge)
                     self.update_gui()
                 except Exception as e:
                     self._add_log_entry("error", f"delete_edge: {e}")
@@ -1089,6 +1465,7 @@ class PyironFlowWidget:
                         input_port_label=d["handle"],
                         value=d["value"],
                     )
+                    self._invalidate_node_status(d["label"])
                 except Exception as e:
                     self._add_log_entry("error", f"change_node_value: {e}")
 
@@ -1168,6 +1545,24 @@ class PyironFlowWidget:
 
             elif command == "ai_send":
                 self._cmd_ai_send(payload)
+            elif command == "ai_request":
+                self._cmd_ai_request(payload)
+            elif command == "ai_stop":
+                self._cmd_ai_stop()
+            elif command == "ai_confirm":
+                self._cmd_ai_confirm(payload)
+            elif command == "ai_apply_code":
+                self._cmd_ai_apply_code(payload)
+            elif command == "ai_get_config":
+                self._cmd_ai_get_config()
+            elif command == "ai_set_config":
+                self._cmd_ai_set_config(payload)
+            elif command == "ai_save_conversation":
+                self._cmd_ai_save_conversation(payload)
+            elif command == "ai_load_conversation":
+                self._cmd_ai_load_conversation(payload)
+            elif command == "ai_new_conversation":
+                self._cmd_ai_new_conversation()
 
             elif command == "getSettings":
                 self._cmd_get_settings()
@@ -1190,6 +1585,9 @@ class PyironFlowWidget:
 
             elif command == "db_open_workflow":
                 self._cmd_db_open_workflow(payload)
+
+            elif command == "db_add_as_group":
+                self._cmd_db_add_as_group(payload)
 
             elif command == "open_workflow_file":
                 self._cmd_open_workflow_file(payload)
@@ -1235,6 +1633,9 @@ class PyironFlowWidget:
             settings = ControlSettings.from_dict(json.loads(payload))
             self.main_widget.update_settings(settings)
             self._cmd_get_settings()
+            self._refresh_tree_data()
+            self.update_gui()
+            self.main_widget._broadcast_app_state()
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
 
@@ -1595,7 +1996,14 @@ class PyironFlowWidget:
             add_to_g = opts.get("add_to_graph", False)
 
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not file_path.resolve().is_relative_to(nodes_root):
+            workflow_roots = [pathlib.Path(self.workflow_path).resolve()] + [
+                p.resolve() for p in self.extra_workflow_paths
+            ]
+            in_nodes = file_path.resolve().is_relative_to(nodes_root)
+            in_workflows = any(
+                file_path.resolve().is_relative_to(wr) for wr in workflow_roots
+            )
+            if not in_nodes and not in_workflows:
                 self._add_log_entry(
                     "error", f"saveNodeSource: '{file_path}' is outside nodes_path"
                 )
@@ -1604,6 +2012,10 @@ class PyironFlowWidget:
             file_path.parent.mkdir(parents=True, exist_ok=True)
             file_path.write_text(code, encoding="utf-8")
             self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
+
+            if in_workflows:
+                self._cmd_apply_workflow_code(code)
+                return
 
             try:
                 rel = file_path.resolve().relative_to(nodes_root.parent)
@@ -2298,11 +2710,9 @@ class PyironFlowWidget:
         if command == "source":
             if isinstance(node, GroupNode):
                 try:
-                    from core.graph_to_workflow import graph_to_workflow_code
+                    from core.graph_to_workflow import group_node_definition_code
 
-                    code = graph_to_workflow_code(
-                        node.subgraph, workflow_name=node.label
-                    )
+                    code = group_node_definition_code(node, group_label=node.label)
                     self._add_log_entry(
                         "info",
                         f"Generated source for GroupNode '{node.label}'.",
@@ -2371,6 +2781,13 @@ class PyironFlowWidget:
             self._hide_ipy_output()
 
         elif command == "run":
+            if self._run_active:
+                self._add_log_entry(
+                    "warning",
+                    f"'{self._run_label}' is still running — press Stop first.",
+                )
+                return
+
             self.flow_widget.output_data = ""
             self.flow_widget.output_mime = "[]"
             self._hide_ipy_output()
@@ -2395,128 +2812,72 @@ class PyironFlowWidget:
             self._add_log_entry("info", f"Running: {node.label}")
             start_time = time.time()
 
-            try:
-                out_dict = self.graph.pull_node(node.label, logger=self._add_log_entry)
-                out = (
-                    tuple(p for p in out_dict.values())
-                    if len(out_dict) > 1
-                    else list(out_dict.values())[0]
-                )
+            # Clear badges from the previous run before the engine starts
+            # announcing "Queued", so nothing stale is left on the canvas.
+            self._node_status = {}
+            self._push_node_status()
 
-                execution_time = time.time() - start_time
+            # ----------------------------------------------------------------
+            # The graph runs on a worker thread, not on the kernel's IOLoop.
+            #
+            # ipykernel dispatches comm messages on the shell channel from the
+            # main IOLoop, so a run that blocks that loop also blocks the
+            # `stop` command that is meant to end it — the message would only
+            # be delivered once the run had already finished.  Everything that
+            # touches an ipywidget is handed back to the main thread below, so
+            # the constraint documented in gui.py (nglview opens a ZMQ comm in
+            # __init__) still holds; only pull_node() itself runs off-loop.
+            #
+            # Same shape as _cmd_ai_request, which has run the assistant on a
+            # background thread with a cancel Event since it was written.
+            # ----------------------------------------------------------------
+            cancel = threading.Event()
+            self._run_cancel = cancel
+            self._run_label = node.label
+            self._run_executing = None
+            self._push_run_state(
+                running=True, node=node.label, executing=None, stopping=False
+            )
 
-                self._add_log_entry(
-                    "info",
-                    f"'{node.label}' returned: {type(out).__name__}",
-                )
-
-                if isinstance(out, Graph):
-                    if self.main_widget:
-                        main_gui = self.main_widget
-                        target_workflow = getattr(out, "_target_workflow", None)
-
-                        if target_workflow is not None:
-                            # Find an existing tab whose graph label matches the
-                            # requested workflow name and merge nodes into it.
-                            target_idx = next(
-                                (
-                                    i
-                                    for i, w in enumerate(main_gui.wf_widgets)
-                                    if w.graph.label == target_workflow
-                                ),
-                                None,
-                            )
-                            if target_idx is not None:
-                                target_widget = main_gui.wf_widgets[target_idx]
-                                _merge_graph_into_target(out, target_widget.graph)
-                                self.flow_widget.output_mime = "[]"
-                                self.flow_widget.output_data = ""
-                                self._hide_ipy_output()
-                                target_widget.update_gui(export_data=True, sleep_time=0)
-                                main_gui._broadcast_app_state()
-                                self._add_log_entry(
-                                    "info",
-                                    f"Graph merged into existing tab: {target_workflow}",
-                                )
-                            else:
-                                # No matching tab yet — create one with the given label.
-                                self._open_graph_in_new_tab(
-                                    out, label=target_workflow
-                                )
-                        else:
-                            # Default: always open a fresh tab.
-                            self._open_graph_in_new_tab(out)
-                    else:
-                        self.graph = out.copy()
-                        self.update_gui()
-                elif _is_nglview_widget(out):
-                    self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
-                    html, err = _nglview_to_html(out)
-                    if html:
-                        self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
-                        self._set_mime_output(
-                            [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
-                        )
-                        self._hide_ipy_output()
-                    else:
-                        self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
-                        self.flow_widget.output_mime = "[]"
-                        self.flow_widget.output_data = ""
-                        self._show_widget_in_ipy_output(out)
-                elif _is_ipywidget(out):
-                    self.flow_widget.output_mime = "[]"
-                    self.flow_widget.output_data = ""
-                    self._show_widget_in_ipy_output(out)
-                else:
-                    self._capture_and_display(lambda: out)
-
+            def work():
+                out_dict = None
+                failure = None
+                cancelled = False
                 try:
-                    current_output = (
-                        json.loads(self.flow_widget.output_mime)
-                        if self.flow_widget.output_mime
-                        and self.flow_widget.output_mime != "[]"
-                        else []
+                    out_dict = self.graph.pull_node(
+                        node.label,
+                        logger=self._add_log_entry,
+                        status_cb=self._on_node_status,
+                        cancel=cancel,
                     )
-                    exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                    if (
-                        current_output
-                        and current_output[-1].get("mime_type") == "text/plain"
-                    ):
-                        current_output[-1]["data"] += exec_time_str
-                    else:
-                        current_output.append(
-                            {
-                                "mime_type": "text/plain",
-                                "data": exec_time_str,
-                                "metadata": {},
-                            }
+                except GraphCancelled:
+                    cancelled = True
+                except Exception as e:
+                    failure = (e, traceback.format_exc())
+
+                elapsed = time.time() - start_time
+
+                def finish():
+                    try:
+                        if cancelled:
+                            self._report_run_stopped(node, elapsed)
+                        elif failure is not None:
+                            self._report_run_failed(node, *failure)
+                        else:
+                            self._finish_node_run(node, out_dict, elapsed)
+                    finally:
+                        self._run_label = None
+                        self._run_executing = None
+                        self._push_run_state(
+                            running=False, node=None, executing=None, stopping=False
                         )
-                    self._set_mime_output(current_output)
-                except Exception:
-                    self._add_log_entry(
-                        "info", f"⏱️ Execution time: {execution_time:.2f}s"
-                    )
 
-                self._add_log_entry(
-                    "info", f"'{node.label}' completed in {execution_time:.2f}s"
-                )
+                _run_on_main_thread(finish)
 
-            except Exception as e:
-                tb = traceback.format_exc()
-                msg = f"Error running '{node.label}': {type(e).__name__}: {e}"
-                self._add_log_entry("error", msg)
-                for line in tb.splitlines():
-                    self._add_log_entry("error", line)
-                self._hide_ipy_output()
-                self._set_mime_output(
-                    [
-                        {
-                            "mime_type": "text/plain",
-                            "data": f"{msg}\n{tb}",
-                            "metadata": {"error": True},
-                        }
-                    ]
-                )
+            self._run_thread = threading.Thread(
+                target=work, name="aiflow-run", daemon=True
+            )
+            self._run_thread.start()
 
         elif command in ("expand", "collapse"):
             if target_node.expanded:
@@ -2528,6 +2889,153 @@ class PyironFlowWidget:
         elif command == "ungroup":
             self.graph.ungroup_node(node_name)
             self.update_gui()
+
+    # -----------------------------------------------------------------------
+    # Run results — always invoked on the main thread, see the `run` branch
+    # -----------------------------------------------------------------------
+
+    def _finish_node_run(self, node, out_dict: dict, execution_time: float):
+        """Render the result of a completed node run into the Output panel."""
+        try:
+            out = (
+                tuple(p for p in out_dict.values())
+                if len(out_dict) > 1
+                else list(out_dict.values())[0]
+            )
+
+            self._add_log_entry(
+                "info",
+                f"'{node.label}' returned: {type(out).__name__}",
+            )
+
+            if isinstance(out, Graph):
+                if self.main_widget:
+                    main_gui = self.main_widget
+                    target_workflow = getattr(out, "_target_workflow", None)
+
+                    if target_workflow is not None:
+                        # Find an existing tab whose graph label matches the
+                        # requested workflow name and merge nodes into it.
+                        target_idx = next(
+                            (
+                                i
+                                for i, w in enumerate(main_gui.wf_widgets)
+                                if w.graph.label == target_workflow
+                            ),
+                            None,
+                        )
+                        if target_idx is not None:
+                            target_widget = main_gui.wf_widgets[target_idx]
+                            _merge_graph_into_target(out, target_widget.graph)
+                            self.flow_widget.output_mime = "[]"
+                            self.flow_widget.output_data = ""
+                            self._hide_ipy_output()
+                            target_widget.update_gui(export_data=True, sleep_time=0)
+                            main_gui._broadcast_app_state()
+                            self._add_log_entry(
+                                "info",
+                                f"Graph merged into existing tab: {target_workflow}",
+                            )
+                        else:
+                            # No matching tab yet — create one with the given label.
+                            self._open_graph_in_new_tab(
+                                out, label=target_workflow
+                            )
+                    else:
+                        # Default: always open a fresh tab.
+                        self._open_graph_in_new_tab(out)
+                else:
+                    self.graph = out.copy()
+                    self.update_gui()
+            elif _is_nglview_widget(out):
+                self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
+                html, err = _nglview_to_html(out)
+                if html:
+                    self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
+                    self._set_mime_output(
+                        [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                    )
+                    self._hide_ipy_output()
+                else:
+                    self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                    self.flow_widget.output_mime = "[]"
+                    self.flow_widget.output_data = ""
+                    self._show_widget_in_ipy_output(out)
+            elif _is_ipywidget(out):
+                self.flow_widget.output_mime = "[]"
+                self.flow_widget.output_data = ""
+                self._show_widget_in_ipy_output(out)
+            else:
+                self._capture_and_display(lambda: out)
+
+            try:
+                current_output = (
+                    json.loads(self.flow_widget.output_mime)
+                    if self.flow_widget.output_mime
+                    and self.flow_widget.output_mime != "[]"
+                    else []
+                )
+                exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+                if (
+                    current_output
+                    and current_output[-1].get("mime_type") == "text/plain"
+                ):
+                    current_output[-1]["data"] += exec_time_str
+                else:
+                    current_output.append(
+                        {
+                            "mime_type": "text/plain",
+                            "data": exec_time_str,
+                            "metadata": {},
+                        }
+                    )
+                self._set_mime_output(current_output)
+            except Exception:
+                self._add_log_entry(
+                    "info", f"⏱️ Execution time: {execution_time:.2f}s"
+                )
+
+            self._add_log_entry(
+                "info", f"'{node.label}' completed in {execution_time:.2f}s"
+            )
+        except Exception as e:
+            # Rendering the result failed — report it the same way a failed run
+            # is reported, rather than losing it on the worker's callback.
+            self._report_run_failed(node, e, traceback.format_exc())
+
+    def _report_run_failed(self, node, exc: Exception, tb: str):
+        """Put a failed run's traceback in the log and the Output panel."""
+        msg = f"Error running '{node.label}': {type(exc).__name__}: {exc}"
+        self._add_log_entry("error", msg)
+        for line in tb.splitlines():
+            self._add_log_entry("error", line)
+        self._hide_ipy_output()
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/plain",
+                    "data": f"{msg}\n{tb}",
+                    "metadata": {"error": True},
+                }
+            ]
+        )
+
+    def _report_run_stopped(self, node, execution_time: float):
+        """Report a run the user stopped.
+
+        Deliberately not an error: the nodes that did run kept their results,
+        so a traceback here would misrepresent what happened.
+        """
+        msg = (
+            f"Run stopped by user after {execution_time:.2f}s. "
+            f"Nodes that had already finished kept their results; "
+            f"the rest were not started."
+        )
+        self._add_log_entry("info", msg)
+        self._hide_ipy_output()
+        self._set_mime_output(
+            [{"mime_type": "text/plain", "data": f"⏹ {msg}", "metadata": {}}]
+        )
 
     # -----------------------------------------------------------------------
     # Standard command implementations
@@ -2574,6 +3082,12 @@ class PyironFlowWidget:
                 self._add_log_entry("info", f"Restored ← {p}")
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
+                if p.suffix == ".py":
+                    self._add_log_entry(
+                        "info",
+                        "Source opened for editing — fix the error and click Apply to reload.",
+                    )
+                    self._show_file_source(p)
         else:
             searched = ", ".join(str(d) for d in candidate_dirs)
             self._add_log_entry("warning", f"No file '{label}.py/.json' found in: {searched}")
@@ -2599,6 +3113,12 @@ class PyironFlowWidget:
             except Exception as e:
                 self._add_log_entry("error", f"[load] failed for {p.name}: {e}")
                 self._add_log_entry("error", traceback.format_exc()[:600])
+                if p.suffix == ".py":
+                    self._add_log_entry(
+                        "info",
+                        "Source opened for editing — fix the error and click Apply to reload.",
+                    )
+                    self._show_file_source(p)
         else:
             self._add_log_entry("warning", f"[load] not found: {p}")
         self.update_gui()
@@ -2636,6 +3156,44 @@ class PyironFlowWidget:
                 has_explicit_default=True,
             )
             self._add_log_entry("info", f"Added reserved port '{port_name}' to '{node_label}'")
+        self.update_gui()
+
+    def _cmd_toggle_isolate(self, node_label: str):
+        """Flip a node's "Run isolated" flag.
+
+        Isolation is a node attribute rather than a port, so unlike
+        :meth:`_cmd_toggle_reserved_port` there is nothing to add or delete —
+        just the flag the engine reads in ``FunctionNode._executor_for_this_run``
+        when a stoppable run is in progress.
+        """
+        node = self.graph.nodes.get(node_label)
+        if node is None:
+            self._add_log_entry("warning", f"toggle_isolate: node '{node_label}' not found")
+            return
+        if not hasattr(node, "func"):
+            # A GroupNode runs its children one at a time through the graph, and
+            # Stop already reaches it between them; forking the whole subgraph
+            # would isolate the database handle along with it.
+            self._add_log_entry(
+                "warning",
+                f"toggle_isolate: '{node_label}' is a group — isolate its "
+                f"individual nodes instead",
+            )
+            return
+
+        node.isolate = not getattr(node, "isolate", False)
+        if node.isolate:
+            self._add_log_entry(
+                "info",
+                f"'{node_label}' will run in a separate process, so Stop can "
+                f"cancel it. Its result must be picklable.",
+            )
+        else:
+            self._add_log_entry(
+                "info",
+                f"'{node_label}' will run in this process; Stop cannot "
+                f"interrupt it once it has started.",
+            )
         self.update_gui()
 
     # ------------------------------------------------------------------
@@ -2786,7 +3344,303 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"regenerate_code_with_options: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
 
+    # -----------------------------------------------------------------------
+    # AI assistant
+    # -----------------------------------------------------------------------
+
+    def _ai_messages(self) -> list:
+        try:
+            return json.loads(self.flow_widget.ai_data or "[]")
+        except json.JSONDecodeError:
+            return []
+
+    def _ai_emit(self, role: str, content: str, **extra):
+        """Post one message to the chat panel.
+
+        Called from the assistant's background thread; writing a traitlet is how
+        the widget already ships progress out of a worker, so the chat updates
+        while the run is still going instead of all at once at the end.
+        """
+        message = {
+            "id": f"{time.time():.6f}-{len(self._ai_messages())}",
+            "role": role,
+            "content": content,
+            "timestamp": datetime.datetime.now().isoformat(),
+        }
+        message.update({k: v for k, v in extra.items() if v is not None})
+        _lift_code_out_of_tool_args(message)
+        self.flow_widget.ai_data = json.dumps(self._ai_messages() + [message])
+
+    def _push_ai_state(self, **changes):
+        """Merge *changes* into the ``ai_state`` traitlet the chat reads."""
+        try:
+            state = json.loads(self.flow_widget.ai_state or "{}")
+        except json.JSONDecodeError:
+            state = {}
+        state.update(changes)
+        self.flow_widget.ai_state = json.dumps(state)
+
+    def _ai_request_confirmation(self, pending):
+        """Ask the user, in the chat, to approve a destructive tool call.
+
+        The assistant thread is blocked on ``pending.event`` while this message
+        sits there, and ``_cmd_ai_confirm`` releases it.
+        """
+        self._ai_emit(
+            "confirm",
+            f"The assistant wants to run **{pending.tool}**.",
+            tool=pending.tool,
+            toolArgs=json.dumps(pending.args, default=repr),
+            pendingId=pending.id,
+            status="pending",
+        )
+
+    def _cmd_ai_request(self, payload: str):
+        """Start an assistant run on a background thread.
+
+        Threaded because a run takes minutes and holds no useful state in the
+        kernel meanwhile: blocking here would freeze the notebook, the canvas
+        and the Stop button along with it.
+        """
+        from pyiron_ai.workflow_assistant import (
+            AssistantConfig,
+            handle_ai_request,
+            load_config,
+            save_config,
+        )
+
+        if self._ai_thread is not None and self._ai_thread.is_alive():
+            self._ai_emit(
+                "system",
+                "The assistant is still working on the previous request — "
+                "press Stop first.",
+                status="warn",
+            )
+            return
+
+        try:
+            options = json.loads(payload) if payload.strip().startswith("{") else {}
+        except json.JSONDecodeError:
+            options = {}
+        prompt = options.pop("prompt", None) if options else None
+        if prompt is None:
+            prompt = payload
+
+        if not str(prompt).strip():
+            self._add_log_entry("warning", "[AI] empty request ignored")
+            return
+
+        stored = load_config().to_dict()
+        stored.update(options)
+        config = AssistantConfig.from_dict(stored)
+        save_config(config)
+
+        self._add_log_entry(
+            "info",
+            f"[AI] {config.mode} via {config.backend} ({config.model}), "
+            f"verify={config.verify}, max_repairs={config.max_repairs}: {prompt}",
+        )
+        self._ai_emit("user", str(prompt))
+
+        cancel = threading.Event()
+        self._ai_cancel = cancel
+        self._push_ai_state(running=True, config=config.to_dict())
+
+        def work():
+            try:
+                result = handle_ai_request(self, str(prompt), config, cancel)
+                self._add_log_entry(
+                    "info",
+                    f"[AI] finished: stage={result.stage}, "
+                    f"repairs={result.repair_cycles}, {result.seconds}s",
+                )
+            except Exception as e:
+                self._add_log_entry("error", f"[AI] request failed: {e}")
+                self._add_log_entry("error", traceback.format_exc()[:2000])
+                self._ai_emit("system", f"The assistant failed: {e}", status="error")
+            finally:
+                self._push_ai_state(running=False)
+                self._ai_ctx = None
+
+        self._ai_thread = threading.Thread(
+            target=work, name="aiflow-assistant", daemon=True
+        )
+        self._ai_thread.start()
+
+    def _cmd_ai_stop(self):
+        """Ask a running assistant to stop at its next turn boundary."""
+        if self._ai_cancel is None or self._ai_thread is None or not self._ai_thread.is_alive():
+            self._push_ai_state(running=False)
+            return
+        self._ai_cancel.set()
+        # Any tool waiting on a confirmation would otherwise hold the run open
+        # for the full five-minute timeout.
+        if self._ai_ctx is not None:
+            self._ai_ctx.cancel_all()
+        self._add_log_entry("info", "[AI] stop requested")
+        self._ai_emit("system", "Stopping after the current step …", status="warn")
+
+    def _cmd_ai_confirm(self, payload: str):
+        """Answer a pending confirmation: ``{"id": ..., "approve": true}``."""
+        try:
+            data = json.loads(payload)
+        except json.JSONDecodeError:
+            self._add_log_entry("warning", f"ai_confirm: unreadable payload {payload[:80]}")
+            return
+        pending_id, approve = data.get("id", ""), bool(data.get("approve"))
+        ctx = self._ai_ctx
+        if ctx is None or not ctx.resolve(pending_id, approve):
+            self._add_log_entry(
+                "warning", f"ai_confirm: nothing waiting on '{pending_id}'"
+            )
+            return
+        self._mark_ai_message(
+            pending_id, status="approved" if approve else "declined"
+        )
+
+    def _cmd_ai_apply_code(self, payload: str):
+        """Put a workflow from further up the chat back on the canvas.
+
+        Every version the assistant produced stays in the transcript, so a run
+        that ended worse than it started is undone by restoring an earlier one
+        instead of asking the model to try again.
+        """
+        try:
+            code = json.loads(payload).get("code", "")
+        except (json.JSONDecodeError, AttributeError):
+            code = payload
+        if not str(code).strip():
+            self._add_log_entry("warning", "ai_apply_code: no code in the payload")
+            return
+
+        before = self.graph
+        self._cmd_apply_workflow_code(str(code))
+        if self.graph is before:
+            # _cmd_apply_workflow_code logs the parse error and leaves the graph
+            # alone; an unchanged object is how that shows up here.
+            self._ai_emit(
+                "system",
+                "That version could not be applied — see the Log panel.",
+                status="error",
+            )
+            return
+        self._ai_emit(
+            "system",
+            f"Restored a workflow from the chat: {len(self.graph.nodes)} nodes, "
+            f"{len(self.graph.edges)} connections.",
+            status="ok",
+        )
+
+    def _mark_ai_message(self, pending_id: str, **changes):
+        """Update the chat message carrying *pending_id* — it is no longer live."""
+        messages = self._ai_messages()
+        for message in messages:
+            if message.get("pendingId") == pending_id:
+                message.update(changes)
+        self.flow_widget.ai_data = json.dumps(messages)
+
+    def _cmd_ai_get_config(self):
+        from pyiron_ai.workflow_assistant import load_config
+
+        running = self._ai_thread is not None and self._ai_thread.is_alive()
+        self._push_ai_state(
+            config=load_config().to_dict(),
+            running=running,
+            conversations=self._ai_conversations(),
+        )
+
+    def _ai_conversations(self) -> list:
+        from pyiron_ai.workflow_assistant import list_conversations
+
+        try:
+            return list_conversations()
+        except Exception as e:
+            self._add_log_entry("warning", f"[AI] cannot list conversations: {e}")
+            return []
+
+    def _cmd_ai_save_conversation(self, payload: str):
+        """Write the chat to ``AI_STORAGE/conversations/<name>.json``."""
+        from pyiron_ai.workflow_assistant import load_config, save_conversation
+
+        name = self._ai_payload_name(payload)
+        messages = self._ai_messages()
+        if not messages:
+            self._ai_emit("system", "There is nothing to save yet.", status="warn")
+            return
+        try:
+            path = save_conversation(name, messages, load_config())
+        except Exception as e:
+            self._add_log_entry("error", f"[AI] save_conversation: {e}")
+            self._ai_emit("system", f"Could not save the conversation: {e}",
+                          status="error")
+            return
+        self._add_log_entry("info", f"[AI] conversation saved to {path}")
+        self._ai_emit("system", f"Saved as **{path.stem}**.")
+        self._push_ai_state(conversations=self._ai_conversations())
+
+    def _cmd_ai_load_conversation(self, payload: str):
+        """Replace the chat with a saved one.
+
+        The transcript is replaced rather than appended to: a chat is a single
+        thread of one conversation, and splicing two of them together would
+        leave the assistant answering questions it never saw asked.
+        """
+        from pyiron_ai.workflow_assistant import AssistantConfig, load_conversation, save_config
+
+        name = self._ai_payload_name(payload)
+        try:
+            payload_data = load_conversation(name)
+        except Exception as e:
+            self._add_log_entry("warning", f"[AI] load_conversation: {e}")
+            self._ai_emit("system", f"Could not load '{name}': {e}", status="error")
+            return
+
+        messages = payload_data.get("messages") or []
+        self.flow_widget.ai_data = json.dumps(messages)
+        config = AssistantConfig.from_dict(payload_data.get("config"))
+        save_config(config)
+        self._push_ai_state(config=config.to_dict(),
+                            conversations=self._ai_conversations())
+        self._add_log_entry(
+            "info", f"[AI] loaded conversation '{name}' ({len(messages)} messages)"
+        )
+
+    def _cmd_ai_new_conversation(self):
+        """Start an empty chat, leaving anything already saved on disk alone."""
+        self.flow_widget.ai_data = "[]"
+        self._push_ai_state(conversations=self._ai_conversations())
+
+    def _ai_payload_name(self, payload: str) -> str:
+        """The conversation name in *payload*, whether JSON or a bare string."""
+        text = (payload or "").strip()
+        if text.startswith("{"):
+            try:
+                return str(json.loads(text).get("name", "")).strip()
+            except json.JSONDecodeError:
+                return ""
+        return text
+
+    def _cmd_ai_set_config(self, payload: str):
+        from pyiron_ai.workflow_assistant import AssistantConfig, load_config, save_config
+
+        try:
+            options = json.loads(payload)
+        except json.JSONDecodeError:
+            self._add_log_entry("warning", f"ai_set_config: unreadable {payload[:80]}")
+            return
+        stored = load_config().to_dict()
+        stored.update(options)
+        config = AssistantConfig.from_dict(stored)
+        save_config(config)
+        self._push_ai_state(config=config.to_dict())
+
     def _cmd_ai_send(self, message: str):
+        """The original chat entry point, kept for compatibility.
+
+        A user-supplied ``$AI_STORAGE/node_store.py`` still overrides the whole
+        assistant, as it always could; otherwise this is ``ai_request`` with the
+        saved settings.
+        """
         try:
             mp = pathlib.Path(paths.AI_STORAGE) / "node_store.py"
             if mp.is_file():
@@ -2797,16 +3651,14 @@ class PyironFlowWidget:
                 sys.modules["node_store_ai"] = mod
                 spec.loader.exec_module(mod)
                 handle = getattr(mod, "handle_ai_send")
-            else:
-                from pyiron_ai.node_store import handle_ai_send as handle
-        except Exception:
-            try:
-                from pyiron_ai.node_store import handle_ai_send as handle
-            except Exception as e:
-                self._add_log_entry("error", f"AI handler not found: {e}")
+                handle(self, message)
                 return
+        except Exception as e:
+            self._add_log_entry(
+                "warning", f"[AI] custom node_store.py not usable ({e}); using the built-in assistant"
+            )
 
-        handle(self, message)
+        self._cmd_ai_request(message)
 
     def _cmd_get_module_functions(self, module_path: str):
         try:
@@ -2886,6 +3738,7 @@ class PyironFlowWidget:
         time.sleep(sleep_time)
         if export_data:
             self.flow_widget.mydata = json.dumps(data)
+            self._sync_node_status()
             self._push_app_state()
         return data
 

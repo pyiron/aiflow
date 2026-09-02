@@ -40,7 +40,7 @@ pyiron_nodes/
   plotting.py          Plot, MultiPlot, Scatter, Histogram, PlotDataFrame,
                        PlotDataFrameXY, ShowArray, LinearFittingCurve,
                        Subplot, Title, MergePlots
-  executors.py         ThreadPoolExecutor, ProcessPoolExecutor,
+  executors.py         ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor,
                        SingleNodeExecutor, FluxClusterExecutor,
                        SlurmExecutor, SubgraphExecutorNode
   databases/
@@ -110,6 +110,12 @@ inside the sampled window; `False` means the second pass still missed and `T_mel
 is an extrapolation (escalate to `CalphyMeltingTemperatureSearch` with a manual
 window in that case).  `Workflows/calphy_melt_auto_window.py` shows a complete
 pipeline.
+
+**Supercell size for calphy**: use at least `repeat_scalar=5` with `Repeat` (giving
+500 atoms for an FCC conventional cell).  Smaller cells — 3×3×3 (108 atoms) —
+can stochastically solidify or melt during the averaging phase and cause
+`SolidifiedError` / `MeltedError` at temperatures where a larger cell would be
+stable.  This is not a window-placement problem; it is a finite-size effect.
 
 **Do not pick the temperature window yourself.**  The window is fragile in both
 directions at once: reversible scaling holds the thermostat at `temperature` and
@@ -193,11 +199,18 @@ anything:
   the one file that structure needs and renumbers it onto type 1 — but a
   multi-element structure on a funcfl potential raises with a list of
   alternatives.  Prefer `eam/alloy`, `eam/fs` or `meam`, which map every type in
-  one line.  Note that `GetPotential(structure=...)` returns the *first* matching
-  catalogue entry, which is often an alloy potential: for Cu it picks
-  `1985--Foiles-S-M--Ni-Cu`, for Al a Ni-Al-H potential whose Al melts near
-  400 K.  Check `ListPotentials(structure=...)` and name the potential
-  explicitly for anything quantitative.
+  one line.  `GetPotential(structure=...)` without filters returns the *first* catalogue
+  entry, which is often an alloy potential (for Cu: `1985--Foiles-S-M--Ni-Cu`;
+  for Al: a Ni-Al-H potential whose Al melts near 400 K).  Use `name_filter`
+  to select a specific family:
+  `GetPotential(structure=wf.bulk, type_filter="eam", name_filter="Mishin-Y--Cu", index=0)`
+  If the task names a specific potential (`1999--Mishin-Y--Al--LAMMPS--ipr1`),
+  pass it as a literal string to `LammpsEngine(potential=...)`.  For a variant
+  that changes the element, prefer `GetPotential` with `name_filter` over
+  guessing an analogous potential name string — name strings are not
+  predictable from one element to another (e.g. Cu adds a `-1` suffix:
+  `2001--Mishin-Y--Cu-1--LAMMPS--ipr1`).  Never guess a potential name; use
+  `ListPotentials(structure=...)` or `GetPotential` with `name_filter`.
 
 Both free-energy nodes emit a third `diagnostics` port carrying a
 `CalphyDiagnostics` bundle.  Wire it into `CalphyDiagnosticsTable` (scalars and
@@ -644,6 +657,11 @@ def Outer(a: float = 0.0):
 wf.top = Outer(a=wf.upstream.outputs.value)
 ```
 
+> **Visual quality**: for strategies on keeping group-structured workflows
+> visually clean (nearest-neighbour edges, single-output terminal nodes, context
+> bundles, passthrough ports), see
+> [`docs/workflow_optimization_guide.md`](workflow_optimization_guide.md).
+
 ---
 
 ## 4. Manual graph construction (low-level)
@@ -725,6 +743,55 @@ are **excluded from hash computation**.
 | `store` | `bool` | `False` | When `True` and a DB is attached, node outputs are cached by hash |
 | `executor` | `object` | `None` | When set to a `concurrent.futures`-compatible executor and not declared in the function signature, the function is dispatched via `executor.submit()` |
 | `debug` | `bool` | `False` | Reserved for future use |
+
+**Making a slow node stoppable.**  Pressing Stop in the GUI cancels a run
+*between* nodes: the node already executing runs to completion, because Python
+cannot interrupt a call in progress.  Two tools close that gap.
+
+- A node that shells out to an engine should call `core.run_external()` instead
+  of `subprocess.run()`.  It runs the command in its own process group and kills
+  the group on Stop, so the MPI ranks die too rather than being orphaned by a
+  signal that only reached `/bin/sh`.  The LAMMPS, VASP and Quantum ESPRESSO
+  nodes already do this.
+- A node that does its long work *inside* the interpreter — an ASE MD loop, a
+  `calphy` routine, a long relaxation — has no child process to kill.  Mark it
+  **isolated** and the node body runs in a forked child that Stop can kill
+  outright.  From the GUI: the node's `Ports ▾` menu, *Run isolated
+  (stoppable)*; nodes with it on carry a `⧉` mark in their header.  In a node
+  definition, `@as_function_node(..., isolate=True)` — `RunASEMD`, `RunNEB`,
+  `Minimize` and the `calphy` free-energy nodes already ship this way.
+
+```python
+@as_function_node("out", isolate=True)
+def Minimize(structure, engine, ...):
+    ...
+```
+
+  The flag is inert outside a stoppable run: `wf.run()` from a script or
+  notebook never forks, so breakpoints, prints and unpicklable return values
+  keep working.  It only takes effect when a Stop button exists to press.  When
+  it does apply, the node's *return value* must be picklable — fine for arrays
+  and dataclasses, not for a node returning a live widget or an open file.
+  Because it forks rather than spawning, unpicklable *inputs* (a loaded GRACE or
+  MACE calculator) never cross the process boundary and the model is not
+  reloaded.  POSIX only.
+
+  Wiring a `ForkExecutor` node into the `executor` port still works and is the
+  escape hatch when you want the executor to be visible on the canvas; an
+  explicitly wired executor always wins over the flag.
+
+- A node running on a **cluster executor** (`SlurmExecutor`,
+  `FluxClusterExecutor`) is stopped by cancelling its job — `scancel` via pysqa
+  — which `pyiron_nodes/executors.py` registers with `core.attach_stopper()`.
+  Note that this cancels every job in that executor's cache directory.
+- On an executor that can neither be killed nor cancelled — a
+  `ThreadPoolExecutor`, say — Stop cannot interrupt work already in progress.
+  The run then *waits for that node to finish* and says so in the log, rather
+  than abandoning a future that would later write into the node's output port.
+  Turn on *Run isolated* for such a node to make it stoppable.
+
+Either way the stopped node is reported as `Cancelled`, not `Failed`, and every
+node still queued behind it is marked `Cancelled` too.
 
 **Adding reserved ports dynamically** (e.g. from the GUI):
 ```python

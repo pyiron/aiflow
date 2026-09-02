@@ -81,7 +81,7 @@ def serialize_obj(obj: Any) -> dict[str, Any]:
     # Handle objects with custom __getstate__
     module, qualname, version = get_type(obj)
     if hasattr(obj, "__getstate__") and obj.__getstate__() is not None:
-        if isinstance(obj.__getstate__(), dict):
+        if isinstance(obj.__getstate__(), dict) and hasattr(obj, "__setstate__"):
             return {
                 "__import_path__": {
                     "module": module,
@@ -144,10 +144,20 @@ def deserialize_obj(serialized_obj: dict[str, Any]) -> Any:
                 return obj.dataclass(**serialized_obj["__getstate__"])
             return recreated_type(**serialized_obj["__getstate__"])
 
-        # Handle objects with __setstate__
+        # Handle objects with __getstate__; not all have a matching __setstate__
+        # (e.g. ASE Atoms), so fall back to __dict__.update and return None on failure.
         if "__getstate__" in serialized_obj:
             new_obj = recreated_type()
-            new_obj.__setstate__(serialized_obj["__getstate__"])
+            state = serialized_obj["__getstate__"]
+            if hasattr(new_obj, "__setstate__"):
+                new_obj.__setstate__(state)
+            elif isinstance(state, dict):
+                try:
+                    new_obj.__dict__.update(state)
+                except Exception:
+                    return None
+            else:
+                return None
             return new_obj
 
     else:

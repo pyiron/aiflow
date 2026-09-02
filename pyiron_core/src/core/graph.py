@@ -10,6 +10,7 @@ Graph container and grouping logic for the graph system.
 from .node import (
     Node,
     GroupNode,
+    NodeStatus,
     Port,
     get_node_from_path,
     NotData,
@@ -22,10 +23,18 @@ from .edge import Edge
 from .graph_utils import expand_node, collapse_node
 from typing import Union, Any
 from dataclasses import dataclass, field
+import contextlib
 import pandas as pd
 import json
+import logging
 import warnings
 import numpy as np
+
+# Re-exported: GraphCancelled lives in cancellation.py so that run_external()
+# can raise it without importing the graph machinery.  Everything already
+# imports it from here.
+from .cancellation import GraphCancelled, publish_cancel
+
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -346,6 +355,17 @@ class Graph:
         # 2. Graph's storage_path (if set)
         # 3. Global DATA_STORAGE (fallback)
         self._storage_path = storage_path
+
+        # Optional ``callback(label, status)`` invoked on every node state
+        # transition during a run.  Installed for the duration of a run by
+        # run()/pull()/pull_node(); the GUI uses it to light up the canvas
+        # live.  Never persisted — see __getstate__.
+        self._status_cb = None
+
+        # Optional ``threading.Event`` a caller can set to stop the run at the
+        # next node boundary.  Installed for the duration of a run alongside
+        # _status_cb; see _cancellation().  Never persisted either.
+        self._cancel = None
 
     # ------------------------------------------------------------------
     # Properties
@@ -1870,6 +1890,45 @@ class Graph:
         child_node = group_node.subgraph.nodes.get(child_label)
         return child_node, child_port_name
 
+    def _find_parent_group_node(self, child_label: str) -> "GroupNode | None":
+        """Return the GroupNode in self.nodes whose subgraph contains child_label."""
+        for node in self.nodes.values():
+            if isinstance(node, GroupNode) and child_label in node.subgraph.nodes:
+                return node
+        return None
+
+    def _expose_child_port_to_group(
+        self,
+        group_node: "GroupNode",
+        child_label: str,
+        port_name: str,
+        port: "Port",
+    ) -> str:
+        """Expose a previously-unexposed child input port to the parent GroupNode.
+
+        Uses has_explicit_default=False so that when the port value equals the
+        child's original default, the hash is unaffected (backward compat with
+        cached results). The hash only changes when the value diverges from default.
+        """
+        preferred = port_name
+        fallback = f"{child_label}__{port_name}"
+        existing_names = set(group_node._input_boundaries.keys())
+        gport = self._make_group_port_name(preferred, fallback, existing_names)
+
+        group_node.inputs.add(
+            gport,
+            port_type=port.type,
+            default=port.default,
+            value=port._value,
+            has_explicit_default=False,
+        )
+        group_node.inputs.ports[gport].ready = port.ready
+
+        bp = BoundaryPort(gport, child_label, port_name, is_input=True)
+        group_node._input_boundaries[gport] = bp
+        group_node._exposed_input_map[gport] = (child_label, port_name)
+        return gport
+
     # ---------------------------------------------------------------------------
     # Updated change_node_input
     # ---------------------------------------------------------------------------
@@ -1955,6 +2014,21 @@ class Graph:
                 gport.ready = port.ready
 
         # ----------------------------------------------------------
+        # Auto-expose: child port changed but not yet on group surface
+        # ----------------------------------------------------------
+        # When a child node's free (unconnected) input is edited inside an
+        # expanded group and the port was never exposed to the group surface,
+        # expose it now so that the group hash reflects the new value.
+        # has_explicit_default=False ensures the hash is unchanged when the
+        # port is at its default value (backward compat with cached results).
+        if group_node is None and not getattr(port, "_connected", False):
+            parent_group = self._find_parent_group_node(node_label)
+            if parent_group is not None:
+                self._expose_child_port_to_group(
+                    parent_group, node_label, port_name, port
+                )
+
+        # ----------------------------------------------------------
         # Direction 2 — group port changed → sync the child port
         # ----------------------------------------------------------
         # This applies when `node` is a GroupNode and the changed port
@@ -2031,6 +2105,79 @@ class Graph:
                 if edge.target == cur and edge.source in self.nodes:
                     stack.append(edge.source)
         return visited
+
+    def _collect_dependents(self, node_name: str) -> set[str]:
+        """Labels of every node reachable *downstream* of ``node_name``.
+
+        The mirror image of :meth:`_collect_deps`.  ``node_name`` itself is
+        included, matching that method's convention.  Used by the GUI to
+        invalidate stale run results: editing a node's input makes its own
+        result and every result computed from it out of date, while nodes
+        upstream of it are unaffected.
+        """
+        visited: set[str] = set()
+        stack = [node_name]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            for edge in self.edges:
+                if edge.source == cur and edge.target in self.nodes:
+                    stack.append(edge.target)
+        return visited
+
+    # ------------------------------------------------------------------
+    # Run status
+    # ------------------------------------------------------------------
+
+    def _set_status(self, node: Node, status: str) -> None:
+        """Record ``status`` on ``node`` and notify the status callback."""
+        node.last_run_status = status
+        cb = getattr(self, "_status_cb", None)
+        if cb is None:
+            return
+        try:
+            cb(node.label, status)
+        except Exception:
+            # A reporting callback must never be able to break a run.
+            logging.warning(
+                "Node status callback failed for '%s'", node.label, exc_info=True
+            )
+
+    @contextlib.contextmanager
+    def _status_reporting_subgraph_of(self, node: Node):
+        """Lend this graph's run context to ``node``'s subgraph, if it has one.
+
+        Two things are lent: the status callback and the cancel event.
+
+        Children of an expanded GroupNode are drawn on the canvas in their own
+        right, so each needs its own badge while the group runs.  The callback is
+        pushed from here rather than read inside ``GroupNode.execute()`` because
+        a node's ``_graph`` back-pointer goes stale after :meth:`copy` — the
+        graph that is actually driving the run is the reliable source.
+
+        The cancel event travels the same way for the same reason: without it a
+        GroupNode would run its whole subgraph to completion after the user
+        pressed Stop, which for a group holding a long chain is exactly the case
+        stopping is meant to cover.
+
+        Both are removed again on the way out so nothing stays attached to a
+        subgraph that may later be copied or pickled.
+        """
+        subgraph = getattr(node, "subgraph", None)
+        cb = getattr(self, "_status_cb", None)
+        cancel = getattr(self, "_cancel", None)
+        if subgraph is None or (cb is None and cancel is None):
+            yield
+            return
+        subgraph._status_cb = cb
+        subgraph._cancel = cancel
+        try:
+            yield
+        finally:
+            subgraph._status_cb = None
+            subgraph._cancel = None
 
     def _resolve_port_value(self, port: "Port") -> Any:
         """
@@ -2392,6 +2539,11 @@ class Graph:
             ordered = [n for n in ordered if n.label in node_subset]
         ordered = self._trim_to_needed(ordered)
 
+        # Announce the whole work list up front so the GUI can show what is
+        # about to run, not just what is running right now.
+        for node in ordered:
+            self._set_status(node, NodeStatus.QUEUED)
+
         out = None
 
         # Pre-compute which node labels have outgoing edges to other nodes in
@@ -2403,12 +2555,30 @@ class Graph:
             if e.source in _executed_labels and e.target in _executed_labels
         }
 
-        for node in ordered:
+        for i, node in enumerate(ordered):
+            # Stop requested?  Checked at the *top* of the loop, before any
+            # work: a stop that arrives during the very first node still
+            # cancels the rest, and no node is ever left showing Running with
+            # nothing behind it.  The node executing when the event was set is
+            # already finished by the time we get here — cancellation is
+            # cooperative, since Python cannot interrupt a call in progress.
+            # getattr, not attribute access: __setstate__ rebuilds a Graph
+            # without going through __init__, so the field may be absent — the
+            # same reason _set_status reads _status_cb this way.
+            _cancel = getattr(self, "_cancel", None)
+            if _cancel is not None and _cancel.is_set():
+                for remaining in ordered[i:]:
+                    self._set_status(remaining, NodeStatus.CANCELLED)
+                raise GraphCancelled(node.label)
+
             # Reference-only nodes are passed as Node objects to their
             # consumers and must not be executed independently —
             # UNLESS this is the specific node being force-pulled
             # (i.e. it's acting as a standalone calculator).
             if node.label != force_execute and self._is_node_reference_only(node):
+                # Not run here — its consumer executes it — so undo the Queued
+                # marker rather than leaving it stuck on the canvas.
+                self._set_status(node, NodeStatus.NOT_RUN)
                 continue
 
             # Sync exposed inputs for GroupNodes before execution.
@@ -2431,11 +2601,13 @@ class Graph:
                     pass
 
             # ==================== ATTEMPT RESTORE FROM STORAGE ====================
+            self._set_status(node, NodeStatus.RUNNING)
             restored_from_storage = self._handle_node_storage(
                 node, db=self._db, before_execution=True, logger=logger
             )
 
             if restored_from_storage:
+                self._set_status(node, NodeStatus.CACHED)
                 # Node outputs were restored, skip execution but still propagate
                 # NOTE: do NOT call _sync_exposed_outputs here — restore_node_outputs
                 # already set the GroupNode's output ports directly from the file, and
@@ -2539,20 +2711,44 @@ class Graph:
                     continue
                 if port._has_explicit_default:
                     continue
+                self._set_status(node, NodeStatus.FAILED)
                 raise ValueError(
                     f"Node '{node.label}' has unready input " f"port '{port_label}'"
                 )
 
             # Execute.
-            out = node.run(db=self._db)
+            try:
+                with self._status_reporting_subgraph_of(node):
+                    out = node.run(db=self._db)
+            except GraphCancelled:
+                # Either a GroupNode whose subgraph stopped part-way, or a node
+                # that killed its own external process through
+                # core.cancellation.run_external().  Nothing failed, so mark it
+                # Cancelled like the nodes that never started, do the same for
+                # everything still behind it, and let it travel up to the caller.
+                self._set_status(node, NodeStatus.CANCELLED)
+                for remaining in ordered[i + 1 :]:
+                    self._set_status(remaining, NodeStatus.CANCELLED)
+                raise
+            except Exception:
+                self._set_status(node, NodeStatus.FAILED)
+                raise
 
             # ==================== STORE OUTPUTS AFTER EXECUTION ====================
             _is_terminal = node.label not in _has_outgoing
-            self._handle_node_storage(
-                node, db=self._db, before_execution=False, logger=logger,
-                precomputed_hash=_pre_exec_hash,
-                is_terminal=_is_terminal,
-            )
+            try:
+                self._handle_node_storage(
+                    node, db=self._db, before_execution=False, logger=logger,
+                    precomputed_hash=_pre_exec_hash,
+                    is_terminal=_is_terminal,
+                )
+            except Exception:
+                # The node itself computed fine, but the result could not be
+                # persisted — surface that as a failure rather than a green
+                # node with nothing in the store.
+                self._set_status(node, NodeStatus.FAILED)
+                raise
+            self._set_status(node, NodeStatus.SUCCESS)
 
             # Auto-record every executed node in the DB when a db is available.
             # Nodes with store=True are already handled by _handle_node_storage;
@@ -2619,20 +2815,71 @@ class Graph:
 
         return out
 
-    def run(self) -> Any:
-        """Execute all nodes in topological order."""
-        return self._execute_nodes(node_subset=None)
+    @contextlib.contextmanager
+    def _status_reporting(self, status_cb):
+        """Install ``status_cb`` for the duration of a run.
 
-    def pull(self) -> Any:
+        The previous value is restored on exit so a nested run (a GroupNode
+        driving its subgraph) cannot leave a callable attached to a Graph that
+        is later copied or serialised.  ``None`` leaves any inherited callback
+        — e.g. one pushed in by ``GroupNode.execute()`` — untouched.
+        """
+        if status_cb is None:
+            yield
+            return
+        previous = getattr(self, "_status_cb", None)
+        self._status_cb = status_cb
+        try:
+            yield
+        finally:
+            self._status_cb = previous
+
+    @contextlib.contextmanager
+    def _cancellation(self, cancel):
+        """Install ``cancel`` — a ``threading.Event`` — for the duration of a run.
+
+        Mirrors :meth:`_status_reporting`: the previous value is restored on
+        exit so a nested run cannot leave an event attached to a Graph that is
+        later copied or serialised, and ``None`` leaves any inherited event
+        alone rather than clearing it.
+
+        The event is also published on the running thread — see
+        :func:`~core.cancellation.publish_cancel` — so that code *inside* a node
+        can reach it.  That is what lets a node shelling out to LAMMPS or VASP
+        kill its child process instead of running to completion: the check in
+        :meth:`_execute_nodes` only ever fires between nodes.
+        """
+        if cancel is None:
+            yield
+            return
+        previous = getattr(self, "_cancel", None)
+        self._cancel = cancel
+        try:
+            with publish_cancel(cancel):
+                yield
+        finally:
+            self._cancel = previous
+
+    def run(self, status_cb=None, cancel=None) -> Any:
+        """Execute all nodes in topological order."""
+        with self._status_reporting(status_cb), self._cancellation(cancel):
+            return self._execute_nodes(node_subset=None)
+
+    def pull(self, status_cb=None, cancel=None) -> Any:
         """Execute the graph and return the output of the last node."""
         last_node = self.topological_sort()[-1]
-        result = self.pull_node(last_node.label)
+        result = self.pull_node(last_node.label, status_cb=status_cb, cancel=cancel)
         if len(result) == 1:
             return list(result.values())[0]
         return tuple(result.values())
 
     def pull_node(
-        self, node_name: str, force_execute: str | None = None, logger=None
+        self,
+        node_name: str,
+        force_execute: str | None = None,
+        logger=None,
+        status_cb=None,
+        cancel=None,
     ) -> dict:
         """
         Execute only the nodes required to compute node_name.
@@ -2649,19 +2896,34 @@ class Graph:
         logger : optional
             A callback function for logging messages: logger(level, message)
             Passed to _execute_nodes for GUI integration.
+        status_cb : optional
+            A callback function for run-status changes: status_cb(label, status)
+            where status is a :class:`~core.node.NodeStatus` value.  Installed
+            for the duration of this call only.
+        cancel : optional
+            A ``threading.Event``.  Setting it stops the run at the next node
+            boundary — the node currently executing finishes, everything still
+            queued is marked ``Cancelled``, and :class:`GraphCancelled` is
+            raised.  Installed for the duration of this call only.
 
         Returns
         -------
         dict
             Mapping of output port label to computed value.
+
+        Raises
+        ------
+        GraphCancelled
+            If ``cancel`` was set before the run reached its last node.
         """
         if node_name not in self.nodes:
             raise ValueError(f"Node '{node_name}' not found")
 
         deps = self._collect_deps(node_name)
-        self._execute_nodes(
-            node_subset=deps, force_execute=force_execute, logger=logger
-        )
+        with self._status_reporting(status_cb), self._cancellation(cancel):
+            self._execute_nodes(
+                node_subset=deps, force_execute=force_execute, logger=logger
+            )
 
         target = self.nodes[node_name]
         return {

@@ -23,6 +23,12 @@ class ReactFlowWidget(anywidget.AnyWidget):
     # Graph data
     mydata          = traitlets.Unicode("{}").tag(sync=True)
 
+    # Per-node run status: JSON {label: status} — pushed incrementally while a
+    # run is in flight so the canvas can light up live.  Deliberately separate
+    # from `mydata`, which triggers a full ELK re-layout on the frontend and is
+    # therefore unusable for progress ticks.
+    node_status     = traitlets.Unicode("{}").tag(sync=True)
+
     # Sidebar
     tree_data       = traitlets.Unicode("[]").tag(sync=True)
 
@@ -36,6 +42,17 @@ class ReactFlowWidget(anywidget.AnyWidget):
     # Log / AI / app state / settings
     log_data        = traitlets.Unicode("[]").tag(sync=True)
     ai_data         = traitlets.Unicode("[]").tag(sync=True)
+
+    # AI assistant status: {running, step, config} — drives the chat's control
+    # bar and its Stop button while a run is in flight.
+    ai_state        = traitlets.Unicode("{}").tag(sync=True)
+
+    # Node run status: {running, node} — drives the node toolbar's Run/Stop
+    # swap and greys out every other Run button while a run is in flight.
+    # Separate from `node_status`, which is per-node and changes on every
+    # transition; this one changes exactly twice per run.
+    run_state       = traitlets.Unicode("{}").tag(sync=True)
+
     app_state       = traitlets.Unicode("{}").tag(sync=True)
     settings_data   = traitlets.Unicode("{}").tag(sync=True)
     db_data         = traitlets.Unicode("{}").tag(sync=True)

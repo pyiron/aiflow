@@ -9,6 +9,8 @@ timeout — because that is what turns a generated file into a benchmark number.
 import json
 import pathlib
 import subprocess
+import sys
+import time
 
 import pandas as pd
 import pytest
@@ -81,6 +83,91 @@ def test_timeout_kills_the_validator_child():
     assert subprocess.run(
         ["pgrep", "-f", "workflow_bench --validate"], capture_output=True
     ).returncode != 0
+
+
+# --------------------------------------------------------------------------- #
+#  stop_after — the GUI assistant's "check only, never run it" switch           #
+# --------------------------------------------------------------------------- #
+
+
+def test_stop_after_constructs_accepts_a_workflow_that_would_fail_at_runtime():
+    # runtime_error.py builds fine and blows up in wf.run(); with the ladder
+    # stopped at `constructs` it never runs, so the verdict is complete.
+    result = wb.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="constructs"
+    )
+
+    assert result.stage == "complete"
+    assert result.constructs_ok
+    assert not result.executes_ok       # the tier was skipped, not passed
+    assert result.error == ""
+    assert result.n_nodes == 2
+
+
+def test_stop_after_constructs_still_rejects_a_broken_module():
+    result = wb.validate_workflow_file(
+        FIXTURES / "no_wf.py", timeout_s=120, stop_after="constructs"
+    )
+
+    assert result.stage == "constructs_fail"
+    assert "no module-level `wf`" in result.error
+
+
+def test_stop_after_executes_still_fails_a_runtime_error():
+    result = wb.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="executes"
+    )
+
+    assert result.stage == "executes_fail"
+    assert "deliberate failure inside the node body" in result.error
+
+
+def test_stop_after_executes_skips_the_plausible_check():
+    # implausible.py runs but reports a nonsense number; `executes` stops before
+    # the physics check, so it passes.
+    result = wb.validate_workflow_file(
+        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER, stop_after="executes"
+    )
+
+    assert result.stage == "complete"
+    assert result.executes_ok
+    assert not result.plausible_ok
+
+
+def test_stop_after_syntax_never_starts_a_child_process():
+    result = wb.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="syntax"
+    )
+
+    assert result.stage == "complete"
+    assert result.syntax_ok
+    assert not result.constructs_ok
+
+
+def test_stop_after_rejects_an_unknown_tier():
+    with pytest.raises(ValueError, match="stop_after"):
+        wb.validate_workflow_file(FIXTURES / "good.py", stop_after="nonsense")
+
+
+def test_stop_after_defaults_to_the_full_five_tier_ladder():
+    # The benchmark's numbers must not move: the default is still roundtrip.
+    assert wb.validate_workflow_file(FIXTURES / "good.py", timeout_s=120).roundtrip_ok
+
+
+def test_validate_workflow_source_runs_the_ladder_on_in_memory_code(tmp_path):
+    code = (FIXTURES / "good.py").read_text()
+    result = wb.validate_workflow_source(code, timeout_s=120, workdir=tmp_path)
+
+    assert result.stage == "complete"
+    assert result.wf_name == "bench_good"
+    # The code is left behind under the caller's workdir so it can be inspected.
+    assert (tmp_path / "workflow.py").read_text() == code
+
+
+def test_validate_workflow_source_reports_a_syntax_error_without_a_workdir():
+    result = wb.validate_workflow_source("wf = Workflow(", stop_after="constructs")
+
+    assert result.stage == "syntax_fail"
 
 
 def test_missing_file_is_a_construct_failure(tmp_path):
@@ -1285,3 +1372,116 @@ def test_plot_gains_the_comparison_panel_only_with_two_arms(bench_nodes):
     plot.run()
 
     assert len(plot.outputs.figure.value.axes) == 3
+
+
+# --------------------------------------------------------------------------- #
+#  Streaming: the run reported while it happens                                #
+# --------------------------------------------------------------------------- #
+#
+#  These drive a real subprocess standing in for the CLI, because what is being
+#  checked — that events arrive before the process exits, and that a stop
+#  actually kills it — is exactly what a stubbed ``subprocess.run`` cannot show.
+
+
+def _fake_cli(tmp_path, body: str):
+    """A stand-in `claude` executable running *body*, with `sys` imported."""
+    script = tmp_path / "fake_claude.py"
+    script.write_text(f"import json, sys, time\n{body}\n")
+    launcher = tmp_path / "claude"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    launcher.chmod(0o755)
+    return launcher
+
+
+def test_streaming_hands_over_each_event_as_it_lands(monkeypatch, tmp_path):
+    seen, timestamps = [], []
+    launcher = _fake_cli(
+        tmp_path,
+        'sys.stdin.read()\n'
+        'for i in range(3):\n'
+        '    print(json.dumps({"type": "assistant", "n": i}), flush=True)\n'
+        '    time.sleep(0.05)\n'
+        'print(json.dumps({"type": "result", "is_error": False, '
+        '"result": "done", "session_id": "s-9", "total_cost_usd": 0.5}), flush=True)\n',
+    )
+    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
+
+    def on_event(event):
+        seen.append(event)
+        timestamps.append(time.time())
+
+    run = wb.run_claude_code("prompt", workdir=tmp_path, on_event=on_event)
+    finished = time.time()
+
+    assert [e.get("n") for e in seen if e["type"] == "assistant"] == [0, 1, 2]
+    # The agent sleeps 0.1 s after its first event, so an arrival time that
+    # close to the end would mean the whole lot was delivered at once.
+    assert finished - timestamps[0] >= 0.1, "events were reported only at the end"
+    # The final event is still parsed exactly as the single-blob path does.
+    assert run.text == "done"
+    assert run.session_id == "s-9"
+    assert run.cost_usd == 0.5
+    assert not run.is_error
+
+
+def test_streaming_is_only_asked_for_when_someone_is_listening(monkeypatch, tmp_path):
+    calls = []
+    _fake_claude(monkeypatch, record=calls)
+
+    wb.run_claude_code("p", workdir=tmp_path)
+
+    cmd = calls[0][0]
+    assert cmd[cmd.index("--output-format") + 1] == "json"
+    assert "--verbose" not in cmd
+
+
+def test_a_listener_that_throws_does_not_take_the_agent_down(monkeypatch, tmp_path):
+    launcher = _fake_cli(
+        tmp_path,
+        'sys.stdin.read()\n'
+        'print(json.dumps({"type": "assistant"}), flush=True)\n'
+        'print(json.dumps({"type": "result", "is_error": False, '
+        '"result": "finished anyway"}), flush=True)\n',
+    )
+    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
+
+    def explode(event):
+        raise RuntimeError("the panel is gone")
+
+    run = wb.run_claude_code("p", workdir=tmp_path, on_event=explode)
+
+    assert run.text == "finished anyway"
+
+
+def test_a_stop_ends_the_run_without_waiting_for_the_agent(monkeypatch, tmp_path):
+    launcher = _fake_cli(
+        tmp_path,
+        'sys.stdin.read()\n'
+        'print(json.dumps({"type": "assistant"}), flush=True)\n'
+        'time.sleep(60)\n',
+    )
+    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
+    stop = {"now": False}
+
+    started = time.time()
+    run = wb.run_claude_code(
+        "p",
+        workdir=tmp_path,
+        timeout_s=60,
+        on_event=lambda event: stop.__setitem__("now", True),
+        should_stop=lambda: stop["now"],
+    )
+
+    assert run.is_error and "stopped" in run.error
+    assert time.time() - started < 20, "the sleeping agent was waited out"
+
+
+def test_a_streamed_run_still_honours_its_timeout(monkeypatch, tmp_path):
+    launcher = _fake_cli(tmp_path, 'sys.stdin.read()\ntime.sleep(60)\n')
+    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
+
+    run = wb.run_claude_code(
+        "p", workdir=tmp_path, timeout_s=1, on_event=lambda event: None
+    )
+
+    assert run.is_error and "timed out" in run.error
