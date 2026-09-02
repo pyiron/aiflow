@@ -17,6 +17,8 @@ __version__ = "1.1"
 __status__ = "development"
 __date__ = "Feb 2025"
 
+_UNSET = object()  # sentinel: distinguish "not provided" from explicit None
+
 
 @dataclass
 class FunctionNode:
@@ -123,7 +125,7 @@ class TreeView:
         extensions: Optional[list] = None,
         output_widget: Optional[widgets.Output] = None,
         show_toolbar: bool = True,
-        catalog_base_url: Optional[str] = None,
+        catalog_base_url=_UNSET,
     ):
         """
         Parameters
@@ -179,13 +181,17 @@ class TreeView:
         self.output_widget = output_widget   # may be None
         self.show_toolbar = show_toolbar
 
-        # Remote catalog — resolve base URL (explicit arg > env variable)
+        # Remote catalog — resolve base URL (explicit arg > env variable).
+        # An explicit None means "disable remote"; omitting the arg reads the env var.
         import os as _os
-        self._catalog_url: Optional[str] = (
-            catalog_base_url.rstrip("/")
-            if catalog_base_url
-            else (_os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None)
-        )
+        if catalog_base_url is _UNSET:
+            self._catalog_url: Optional[str] = (
+                _os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None
+            )
+        elif catalog_base_url:
+            self._catalog_url = catalog_base_url.rstrip("/")
+        else:
+            self._catalog_url = None
         # Timer used for debouncing remote search requests
         self._search_timer: Optional[threading.Timer] = None
 

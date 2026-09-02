@@ -263,6 +263,15 @@ KNOWN_DUPLICATES = {
     # controls.Slice slices a matrix by a string spec; cp_models.Slice is used
     # inside its own module with module-specific semantics.
     "Slice",
+    # lammps_old.py is a transitional copy; lammps.py is the new canonical version.
+    "ListPotentials",
+    # Code appears in lammps_old.py (LAMMPS workflow macro) and controls.py (generic).
+    "Code",
+    # container_new.py is a richer replacement for container.py; merge is pending.
+    "AddPristine",
+    "GetStructureTable",
+    "GetDefectTable",
+    "GetPristineTable",
 }
 
 

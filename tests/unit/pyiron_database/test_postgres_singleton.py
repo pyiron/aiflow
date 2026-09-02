@@ -123,5 +123,6 @@ def test_reset_timer_cancels_previous():
     db = PostgreSQLInstanceDatabase(SQLITE_URL, inactivity_timeout=60)
     first_timer = db._timer
     db._reset_timer()
+    first_timer.join(timeout=1.0)  # wait for cancel to take effect before asserting
     assert not first_timer.is_alive()
     db._timer.cancel()

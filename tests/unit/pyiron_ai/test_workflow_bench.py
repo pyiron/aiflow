@@ -1315,7 +1315,7 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     graph = wf._graph
 
     assert set(graph.nodes) == {
-        "task_suite", "mirror", "pool", "agent_aiflow", "agent_scratch",
+        "task_suite", "mirror", "pool", "workdir", "agent_aiflow", "agent_scratch",
         "bench_aiflow", "bench_scratch", "results", "report", "figure",
     }
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}

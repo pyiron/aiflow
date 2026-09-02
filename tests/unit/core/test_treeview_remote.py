@@ -62,6 +62,7 @@ RemoteFunctionArtifact = _ncc.RemoteFunctionArtifact
 RemoteNode = _tv.RemoteNode
 TreeView = _tv.TreeView
 remote_artifact_to_node = _tv.remote_artifact_to_node
+_UNSET = _tv._UNSET
 
 
 # ---------------------------------------------------------------------------
@@ -80,7 +81,7 @@ def _make_artifact(name="Relax", python_import="pyiron_nodes.relax.Relax", **kw)
     return RemoteFunctionArtifact(**defaults)
 
 
-def _make_tree_view(tmp_path, catalog_url=None):
+def _make_tree_view(tmp_path, catalog_url=_UNSET):
     """Create a minimal TreeView pointing at a temp directory."""
     # Create a dummy .py file so the tree has something to show
     (tmp_path / "dummy.py").write_text("# empty\n")
