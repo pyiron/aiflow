@@ -510,6 +510,37 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             wf2.run()
             self.assertAlmostEqual(wf2.grp.outputs["result"].value, original)
 
+    def test_list_mode_default_input_alias_survives_roundtrip(self):
+        """Exposed group inputs still at their default value must survive a
+        group_style="list" round-trip.  Regression for the bug where the
+        codegen emitted ``wf.grp.inputs.alias = ...`` which hit
+        PortCollection.__setattr__ and silently no-op'd the alias binding
+        instead of routing to GroupNode._bind_input_alias via
+        GroupPortRegistry.__setattr__.
+        """
+        wf = Workflow("grp_alias_rt")
+        # x is changed away from default; y stays at default 0.0
+        wf.grp = AddGroup(x=3.0)
+
+        code, ns = regenerate(wf._graph, workflow_name="grp_alias_rt", group_style="list")
+        grp = ns["wf"].grp
+
+        # Both aliases must appear — y is the one that was silently lost before
+        self.assertIn("x", grp.input_aliases._aliases, "x alias missing after first round-trip")
+        self.assertIn("y", grp.input_aliases._aliases, "y alias (default value) missing after first round-trip")
+        self.assertIn("sum", grp.output_aliases._aliases, "sum output alias missing after first round-trip")
+
+        # Second round-trip: alias maps must be non-empty so next codegen can re-emit them
+        code2, ns2 = regenerate(ns["wf"]._graph, workflow_name="grp_alias_rt", group_style="list")
+        grp2 = ns2["wf"].grp
+        self.assertIn("x", grp2.input_aliases._aliases, "x alias missing after second round-trip")
+        self.assertIn("y", grp2.input_aliases._aliases, "y alias (default value) missing after second round-trip")
+        self.assertIn("sum", grp2.output_aliases._aliases, "sum output alias missing after second round-trip")
+
+        # The generated code must use input_aliases / output_aliases (not bare .inputs.)
+        self.assertIn(".input_aliases.", code)
+        self.assertIn(".output_aliases.", code)
+
 
 # =========================================================================== #
 #  8. Reserved port persistence through .py save/load                          #

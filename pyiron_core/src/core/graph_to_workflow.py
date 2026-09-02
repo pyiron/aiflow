@@ -753,7 +753,7 @@ def _group_node_list_code(
     emitted_in: Set[str] = set()
     for gport, bp in getattr(group_node, "_input_boundaries", {}).items():
         lines.append(
-            f"{wf_var}.{group_label}.inputs.{gport} = "
+            f"{wf_var}.{group_label}.input_aliases.{gport} = "
             f"{wf_var}.{bp.internal_node_label}"
             f".inputs.{bp.internal_port_name}"
         )
@@ -761,13 +761,13 @@ def _group_node_list_code(
     for gport, (nl, pl) in getattr(group_node, "_exposed_input_map", {}).items():
         if gport not in emitted_in:
             lines.append(
-                f"{wf_var}.{group_label}.inputs.{gport} = " f"{wf_var}.{nl}.inputs.{pl}"
+                f"{wf_var}.{group_label}.input_aliases.{gport} = " f"{wf_var}.{nl}.inputs.{pl}"
             )
 
     emitted_out: Set[str] = set()
     for gport, bp in getattr(group_node, "_output_boundaries", {}).items():
         lines.append(
-            f"{wf_var}.{group_label}.outputs.{gport} = "
+            f"{wf_var}.{group_label}.output_aliases.{gport} = "
             f"{wf_var}.{bp.internal_node_label}"
             f".outputs.{bp.internal_port_name}"
         )
@@ -775,7 +775,7 @@ def _group_node_list_code(
     for gport, (nl, pl) in getattr(group_node, "_exposed_output_map", {}).items():
         if gport not in emitted_out:
             lines.append(
-                f"{wf_var}.{group_label}.outputs.{gport} = "
+                f"{wf_var}.{group_label}.output_aliases.{gport} = "
                 f"{wf_var}.{nl}.outputs.{pl}"
             )
 
