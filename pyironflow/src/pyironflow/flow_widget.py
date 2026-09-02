@@ -146,6 +146,16 @@ def _is_blocked_during_run(command: str) -> bool:
     )
 
 
+def _fmt_node_list(labels: list[str]) -> str:
+    """Human-readable summary of a node label list, e.g. for log messages.
+
+    One label -> "node 'X'". Several -> "3 nodes: 'X', 'Y', 'Z'".
+    """
+    if len(labels) == 1:
+        return f"node '{labels[0]}'"
+    return f"{len(labels)} nodes: " + ", ".join(f"'{l}'" for l in labels)
+
+
 #: Tool arguments that hold Python source rather than a plain value.
 _CODE_ARGUMENTS = ("code", "source")
 
@@ -1332,7 +1342,12 @@ class PyironFlowWidget:
             )
             return
 
-        self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
+        # copyNodes/cutNodes/pasteNodes each log their own friendly one-liner
+        # once they've actually run (see _cmd_copy_nodes etc. below) — skip
+        # the generic raw-JSON line here so the log shows one clear message
+        # per action instead of a technical one followed by a nice one.
+        if command not in ("copyNodes", "cutNodes", "pasteNodes"):
+            self._add_log_entry("info", f"[cmd] '{command}' | '{payload[:80]}'")
 
         try:
             if command == "refreshGraphView":
@@ -1447,6 +1462,15 @@ class PyironFlowWidget:
                     self.update_gui()
                 except Exception as e:
                     self._add_log_entry("error", f"delete_edge: {e}")
+
+            elif command == "pasteNodes":
+                self._cmd_paste_nodes(payload)
+
+            elif command == "cutNodes":
+                self._cmd_cut_nodes(payload)
+
+            elif command == "copyNodes":
+                self._cmd_copy_nodes(payload)
 
             elif command == "change_node_value":
                 try:
@@ -2420,6 +2444,219 @@ class PyironFlowWidget:
                     }
                 ]
             )
+
+    def _clone_node_for_paste(self, node: Node) -> Node:
+        """Duplicate ``node`` (type, function/state, and current port
+        values) as a standalone ``Node`` not yet attached to any graph.
+
+        GroupNode already has a correct deep-copy in ``GroupNode.copy()``;
+        for plain nodes this mirrors ``Node.copy()`` but skips its graph
+        duplication, since the caller (paste) adds the clone into the
+        *existing* graph rather than a fresh one.
+        """
+        if isinstance(node, GroupNode):
+            return node.copy(name=node.label)
+
+        from core.ports import PortCollection
+
+        cls = node.__class__
+        clone = cls.__new__(cls)
+        clone.label = node.label
+        clone.parent = None
+        clone._graph = None
+        clone.expanded = getattr(node, "expanded", False)
+        for attr in ("func", "state", "_module_path"):
+            if hasattr(node, attr):
+                setattr(clone, attr, getattr(node, attr))
+
+        clone.inputs = PortCollection(clone)
+        for name, port in node.inputs.ports.items():
+            clone.inputs.add(
+                name,
+                port.type,
+                port.default,
+                port.value,
+                has_explicit_default=port._has_explicit_default,
+            )
+            clone.inputs[name].ready = port.ready
+
+        clone.outputs = PortCollection(clone)
+        for name, port in node.outputs.ports.items():
+            clone.outputs.add(
+                name,
+                port.type,
+                port.default,
+                port.default,
+                has_explicit_default=port._has_explicit_default,
+            )
+            clone.outputs[name].ready = False
+
+        return clone
+
+    def _clipboard_owner(self):
+        """The object that actually holds ``_clipboard_nodes`` /
+        ``_clipboard_edges``.
+
+        Each open tab is a separate ``PyironFlowWidget`` with its own
+        ``graph``; storing the clipboard on ``self`` would make it
+        invisible to a Paste issued after switching tabs. ``main_widget``
+        (the shared ``PyironFlow`` coordinator) is common to every tab, so
+        the clipboard lives there instead. Falls back to ``self`` when
+        there is no ``main_widget`` (e.g. a widget built standalone in
+        tests) — same fallback pattern already used for
+        ``allow_remote_source_exec`` in ``_cmd_drop_node``.
+        """
+        owner = getattr(self, "main_widget", None) or self
+        if not hasattr(owner, "_clipboard_nodes"):
+            owner._clipboard_nodes = {}
+        if not hasattr(owner, "_clipboard_edges"):
+            owner._clipboard_edges = []
+        return owner
+
+    def _snapshot_to_clipboard(self, labels: set[str]) -> None:
+        """Clone each node in *labels* into the shared clipboard now.
+
+        Shared by Copy and Cut so a later Paste always materialises
+        whatever the node looked like *at copy/cut time* — never a
+        possibly-edited, possibly-not-yet-committed, or (across tabs)
+        entirely different live value read at paste time.
+
+        Edges purely between two of the snapshotted nodes are saved too
+        (same rewiring the original pasteNodes did straight from
+        ``self.graph.edges``), since a Cut's edges disappear once both
+        endpoints are removed from the graph.
+        """
+        owner = self._clipboard_owner()
+        owner._clipboard_edges = [
+            e
+            for e in owner._clipboard_edges
+            if e.source not in labels and e.target not in labels
+        ] + [
+            Edge(e.source, e.sourceHandle, e.target, e.targetHandle)
+            for e in self.graph.edges
+            if e.source in labels and e.target in labels
+        ]
+        for label in labels:
+            node = self.graph.nodes.get(label)
+            if node is not None:
+                owner._clipboard_nodes[label] = self._clone_node_for_paste(node)
+
+    def _cmd_copy_nodes(self, payload: str):
+        """Snapshot the nodes named in ``payload`` (Ctrl/Cmd+C selection)
+        into the shared clipboard. See ``_snapshot_to_clipboard``.
+        """
+        try:
+            opts = json.loads(payload)
+            labels = {
+                item.get("id", "")
+                for item in opts.get("nodes", [])
+                if item.get("id") and "::" not in item["id"]
+            }
+            if labels:
+                self._snapshot_to_clipboard(labels)
+                self._add_log_entry("info", f"Copied {_fmt_node_list(sorted(labels))}")
+        except Exception as e:
+            self._add_log_entry("error", f"copyNodes: {e}")
+
+    def _cmd_cut_nodes(self, payload: str):
+        """Snapshot the nodes named in ``payload`` (Ctrl/Cmd+X selection)
+        into the shared clipboard, then remove them from the graph.
+        """
+        try:
+            opts = json.loads(payload)
+            cut_labels = {
+                item.get("id", "")
+                for item in opts.get("nodes", [])
+                if item.get("id") and "::" not in item["id"]
+            }
+            if not cut_labels:
+                return
+
+            self._snapshot_to_clipboard(cut_labels)
+
+            removed = []
+            for label in cut_labels:
+                if label not in self.graph.nodes:
+                    continue
+                try:
+                    self.graph.remove_node(label)
+                    removed.append(label)
+                except Exception as e:
+                    self._add_log_entry(
+                        "warning", f"cutNodes: could not remove '{label}' ({e})"
+                    )
+
+            if removed:
+                self._add_log_entry("info", f"Cut {_fmt_node_list(removed)}")
+            self.update_gui()
+        except Exception as e:
+            self._add_log_entry("error", f"cutNodes: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:400])
+
+    def _cmd_paste_nodes(self, payload: str):
+        """Clone the nodes named in ``payload`` from the shared clipboard
+        (filled by a preceding Copy or Cut, possibly in a different tab)
+        and add the copies to this graph, offset from their source
+        position.
+
+        Edges that ran purely between two copied nodes are re-created
+        between their clones; edges to nodes outside the selection are not
+        (a pasted node starts unconnected on that side, same as a fresh
+        node dropped from the catalog).
+        """
+        try:
+            opts = json.loads(payload)
+            items = opts.get("nodes", [])
+            if not items:
+                return
+
+            if not hasattr(self.graph, "_drop_positions"):
+                self.graph._drop_positions = {}
+
+            owner = self._clipboard_owner()
+
+            label_map: dict[str, str] = {}
+            for item in items:
+                old_label = item.get("id", "")
+                if not old_label or "::" in old_label:
+                    continue
+                source_node = owner._clipboard_nodes.get(old_label)
+                if source_node is None:
+                    continue
+
+                clone = self._clone_node_for_paste(source_node)
+                clone.label = old_label
+                self.graph.add_node(clone)  # dedups the label if taken
+                label_map[old_label] = clone.label
+
+                x = float(item.get("x", 100)) + 60
+                y = float(item.get("y", 100)) + 60
+                self.graph._drop_positions[clone.label] = {"x": x, "y": y}
+
+            for edge in owner._clipboard_edges:
+                if edge.source in label_map and edge.target in label_map:
+                    try:
+                        self.graph.add_edge(
+                            Edge(
+                                label_map[edge.source],
+                                edge.sourceHandle,
+                                label_map[edge.target],
+                                edge.targetHandle,
+                            )
+                        )
+                    except Exception as e:
+                        self._add_log_entry(
+                            "warning", f"pasteNodes: edge skipped ({e})"
+                        )
+
+            if label_map:
+                self._add_log_entry(
+                    "info", f"Pasted {_fmt_node_list(list(label_map.values()))}"
+                )
+            self.update_gui()
+        except Exception as e:
+            self._add_log_entry("error", f"pasteNodes: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:400])
 
     def _cmd_delete_tree_item(self, payload: str):
         try:
