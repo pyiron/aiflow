@@ -2022,11 +2022,14 @@ class FunctionNode(Node):
                 if label in values
             }
 
-        executor = self._executor_for_this_run(external_executor)
-        if executor is not None:
-            from .cancellation import submit_and_wait
-
-            result = submit_and_wait(executor, self.func, inputs, label=self.label)
+        if external_executor is not None:
+            executor_kwargs = (
+                getattr(external_executor, "info", None) or {}
+            ).get("executor_kwargs", {})
+            for key, val in executor_kwargs.items():
+                if key in func_params:
+                    inputs[key] = val
+            result = external_executor.submit(self.func, **inputs).result()
         else:
             result = self.func(**inputs)
 
