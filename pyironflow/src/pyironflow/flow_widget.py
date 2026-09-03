@@ -1672,6 +1672,9 @@ class PyironFlowWidget:
             elif command == "search_catalog":
                 self._cmd_search_catalog(payload)
 
+            elif command == "migrate":
+                self._cmd_migrate(payload)
+
             else:
                 from core.graph_utils import _find_node_and_graph
 
@@ -3501,6 +3504,74 @@ class PyironFlowWidget:
             "info", f"Renamed port '{node_label}.{old}' to '{new}'"
         )
         self.update_gui()
+
+    def _cmd_migrate(self, payload: str):
+        """Handle 'migrate' command from the migration panel.
+
+        Payload JSON:
+          { "kind": "node_type",
+            "old_path": "...", "new_path": "...",
+            "targets": [...] | null, "dry_run": false }
+          { "kind": "port",
+            "node_path": "...", "old_port": "...", "new_port": "...",
+            "is_input": true,
+            "targets": [...] | null, "dry_run": false }
+        """
+        try:
+            from core.migration import rename_node_type, rename_port
+
+            d = json.loads(payload)
+            kind = d.get("kind", "node_type")
+            dry_run = bool(d.get("dry_run", False))
+            db = getattr(self.graph, "_db", None)
+
+            # Resolve scan targets: explicit override > tree-view roots > cwd
+            raw_targets = d.get("targets") or None
+            if raw_targets:
+                targets = raw_targets
+            else:
+                try:
+                    tree = (
+                        json.loads(self.flow_widget.tree_data)
+                        if self.flow_widget.tree_data
+                        else []
+                    )
+                    targets = [
+                        node["path"]
+                        for node in tree
+                        if node.get("path") and node.get("type") == "directory"
+                    ] or None
+                except Exception:
+                    targets = None
+
+            if kind == "node_type":
+                report = rename_node_type(
+                    d["old_path"], d["new_path"],
+                    targets=targets, db=db, dry_run=dry_run,
+                )
+            elif kind == "port":
+                report = rename_port(
+                    d["node_path"], d["old_port"], d["new_port"],
+                    is_input=bool(d.get("is_input", True)),
+                    targets=targets, db=db, dry_run=dry_run,
+                )
+            else:
+                self._add_log_entry("error", f"migrate: unknown kind {kind!r}")
+                return
+
+            prefix = "[dry-run] " if dry_run else ""
+            for change in report.changes:
+                self._add_log_entry("info", f"{prefix}[migrate] {change}")
+            for err in report.errors:
+                self._add_log_entry("error", f"[migrate] {err}")
+            total = len(report.changes)
+            self._add_log_entry(
+                "info",
+                f"{prefix}Migration complete: {total} change(s), "
+                f"{len(report.errors)} error(s).",
+            )
+        except Exception as exc:
+            self._add_log_entry("error", f"migrate: {exc}")
 
     def _cmd_clear_flow(self):
         self.graph = Graph(label=self.graph.label)

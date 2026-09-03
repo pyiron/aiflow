@@ -399,7 +399,7 @@ export interface AppState {
   sidebarWidth: number;
 
   /** Which panel is visible in the lower sidebar */
-  selectedPanel: "output" | "log" | "ai" | "settings" | "db";
+  selectedPanel: "output" | "log" | "ai" | "settings" | "db" | "migrate";
 
   /** Whether the sidebar is currently shown */
   sidebarVisible: boolean;

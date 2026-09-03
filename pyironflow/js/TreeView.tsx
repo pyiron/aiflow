@@ -17,6 +17,10 @@ interface TreeViewProps {
   title?:                string;
   onBatchLoadFunctions?: () => void;
   allFunctionsLoaded?:   boolean;
+  /** When provided the tree acts as a node picker: clicking a function node
+   *  calls this instead of onFileClick, and the hover action area is replaced
+   *  with a compact "Select" button. */
+  onNodeSelect?:         (importPath: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -235,6 +239,7 @@ export default function TreeView({
   title              = "File Browser",
   onBatchLoadFunctions,
   allFunctionsLoaded = false,
+  onNodeSelect,
 }: TreeViewProps) {
   const sendCommand = React.useContext(SendCommandContext);
 
@@ -840,7 +845,10 @@ export default function TreeView({
                         onClick={(e) => {
                           e.stopPropagation();
                           if (hasNodeError) return;
-                          onFileClick?.(func as any);
+                          if (onNodeSelect && func.importPath)
+                            onNodeSelect(func.importPath);
+                          else
+                            onFileClick?.(func as any);
                         }}
                       >
                         {/* Invisible arrow for alignment */}
@@ -894,21 +902,39 @@ export default function TreeView({
                             }}
                             onClick={(e) => e.stopPropagation()}
                           >
-                            <button
-                              style={{
-                                ...actionBtn(),
-                                fontSize: "9px",
-                                width:    "auto",
-                                padding:  "1px 5px",
-                              }}
-                              title="Add to graph"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onFileClick?.(func as any);
-                              }}
-                            >
-                              + graph
-                            </button>
+                            {onNodeSelect ? (
+                              <button
+                                style={{
+                                  ...actionBtn(),
+                                  fontSize: "9px",
+                                  width:    "auto",
+                                  padding:  "1px 5px",
+                                }}
+                                title="Select this node"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (func.importPath) onNodeSelect(func.importPath);
+                                }}
+                              >
+                                Select
+                              </button>
+                            ) : (
+                              <button
+                                style={{
+                                  ...actionBtn(),
+                                  fontSize: "9px",
+                                  width:    "auto",
+                                  padding:  "1px 5px",
+                                }}
+                                title="Add to graph"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onFileClick?.(func as any);
+                                }}
+                              >
+                                + graph
+                              </button>
+                            )}
 
                             <button
                               style={actionBtn(true)}

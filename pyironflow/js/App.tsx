@@ -61,6 +61,7 @@ import LogPanel from "./LogPanel";
 import AIChat from "./AIChat";
 import SettingsPanelInline, { ControlSettings } from "./SettingsPanelInline";
 import DatabasePanel from "./DatabasePanel";
+import MigrationPanel from "./MigrationPanel";
 
 import {
   COLOR,
@@ -245,6 +246,7 @@ const CMD = {
   // Cancels the run in flight.  Answered before the command lock is taken, so
   // it never waits on the run it is ending.
   STOP_NODE: "stop",
+  MIGRATE: "migrate",
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -2185,7 +2187,7 @@ function AppInner({ model, dbg }: AppProps) {
                       gap: "2px",
                     }}
                   >
-                    {(["output", "log", "ai", "settings", "db"] as const).map(
+                    {(["output", "log", "ai", "settings", "db", "migrate"] as const).map(
                       (panel) => {
                         const active = appState.selectedPanel === panel;
                         return (
@@ -2230,7 +2232,9 @@ function AppInner({ model, dbg }: AppProps) {
                               ? "AI"
                               : panel === "db"
                                 ? "DB"
-                                : panel.charAt(0).toUpperCase() + panel.slice(1)}
+                                : panel === "migrate"
+                                  ? "Migrate"
+                                  : panel.charAt(0).toUpperCase() + panel.slice(1)}
                           </button>
                         );
                       },
@@ -2316,6 +2320,27 @@ function AppInner({ model, dbg }: AppProps) {
                         maxHeight={`${panelHeight}px`}
                       />
                     )}
+                    <div
+                      style={{
+                        display: appState.selectedPanel === "migrate" ? "flex" : "none",
+                        flexDirection: "column",
+                        height: "100%",
+                      }}
+                    >
+                      <MigrationPanel
+                        onRunMigration={(spec) =>
+                          sendCommand(CMD.MIGRATE, JSON.stringify(spec))
+                        }
+                        onShowLog={() =>
+                          setAppState((prev) => ({ ...prev, selectedPanel: "log" }))
+                        }
+                        treeData={treeData}
+                        onLoadFunctions={(path) =>
+                          sendCommand("get_module_functions", path)
+                        }
+                        maxHeight={`${panelHeight}px`}
+                      />
+                    </div>
                   </div>
                 </div>
 
