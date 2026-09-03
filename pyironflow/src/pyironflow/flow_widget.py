@@ -644,12 +644,25 @@ class PyironFlowWidget:
             executing=self._run_executing,
             stopping=True,
         )
-        self._add_log_entry(
-            "info",
-            f"Stopping '{self._run_label}' — waiting for the node currently "
-            f"executing to finish. A single long-running node cannot be "
-            f"interrupted part-way.",
-        )
+        from core.cancellation import fork_unsafe_reason
+
+        executing = self._run_executing or self._run_label
+        node_obj = self.graph.nodes.get(executing) if executing else None
+        # Only promise a kill when the node really is in a forked child: the
+        # engine declines to fork when this kernel cannot do it safely, and the
+        # node is then running here, uninterruptibly, like any other.
+        if getattr(node_obj, "isolate", False) and fork_unsafe_reason() is None:
+            self._add_log_entry(
+                "info",
+                f"Stop signal sent — killing forked worker for '{executing}'.",
+            )
+        else:
+            self._add_log_entry(
+                "info",
+                f"Stopping '{self._run_label}' — waiting for the node currently "
+                f"executing to finish. A single long-running node cannot be "
+                f"interrupted part-way.",
+            )
 
     def _set_mime_output(self, parts: list):
         """

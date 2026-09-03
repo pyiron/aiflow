@@ -24,6 +24,7 @@ import importlib
 import inspect
 import logging
 import textwrap
+import weakref
 from dataclasses import dataclass, fields, MISSING
 from typing import Any, Optional
 
@@ -1824,16 +1825,44 @@ class FunctionNode(Node):
         and cost a fork, the requirement that the result be picklable, and the
         ability to reach the node with a debugger.  The flag is free until it
         can pay off.
+
+        It is also declined when this interpreter cannot fork safely.  A node
+        holding a TensorFlow-backed calculator deadlocks in the child on its
+        first call and never comes back, which turns a three-second workflow
+        into an unbounded hang — much worse than losing Stop for that one node.
+        So the fork is skipped, the run continues in this process, and the
+        reason is logged where the GUI will show it.
         """
         if external_executor is not None:
             return external_executor
         if not getattr(self, "isolate", False):
             return None
 
-        from .cancellation import ForkExecutor, current_cancel
+        from .cancellation import ForkExecutor, current_cancel, fork_unsafe_reason
 
-        if current_cancel() is None:
+        cancel = current_cancel()
+        if cancel is None:
             return None
+
+        reason = fork_unsafe_reason()
+        if reason is not None:
+            # Once per node per run: a higher-order node pulling this one for
+            # every row of a DataFrame would otherwise repeat the warning
+            # dozens of times.  Each run gets a fresh cancel event, so the event
+            # itself is the "same run" key — held weakly, because remembering
+            # that we warned must not keep the run's event alive.
+            warned_for = getattr(self, "_isolation_declined_for", None)
+            if warned_for is None or warned_for() is not cancel:
+                self._isolation_declined_for = weakref.ref(cancel)
+                logging.warning(
+                    "Node '%s' is set to run isolated, but %s — a forked "
+                    "worker would deadlock there. Running it in this process "
+                    "instead; Stop cannot interrupt it part-way.",
+                    self.label,
+                    reason,
+                )
+            return None
+
         return ForkExecutor()
 
     def _setup_ports(self, output_labels: list[str] | str | None) -> None:
@@ -2589,6 +2618,19 @@ def as_out_dataclass_node(cls):
     """
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
+
+    # Register the raw dataclass under a distinct name so pickle can resolve it.
+    # as_out_dataclass_node returns DataclassOutputNode, which overwrites the
+    # original class name in the module namespace. Instances of the raw dataclass
+    # then share a (module, qualname) that resolves to DataclassOutputNode — a
+    # different object — causing pickle to raise "it's not the same object".
+    # Storing the raw class under a mangled name keeps it reachable for
+    # pickle.loads on the other side of a ForkExecutor boundary.
+    import sys as _sys
+    _dc_pickle_name = cls.__qualname__ + "__dataclass__"
+    cls.__qualname__ = _dc_pickle_name
+    if (_mod := _sys.modules.get(cls.__module__)) is not None:
+        setattr(_mod, _dc_pickle_name, cls)
 
     class DataclassOutputNode(Node):
         _original_dataclass = cls

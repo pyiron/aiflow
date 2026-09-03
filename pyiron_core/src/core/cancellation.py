@@ -26,9 +26,12 @@ supposed to prevent.
 
 Why *fork* rather than a ``ProcessPoolExecutor``: the arguments are the problem.
 A spawned worker needs every input pickled to it, and the calculators these
-nodes take are explicitly "neither cheap nor picklable" — a GRACE potential is a
-loaded TensorFlow model.  A forked child already has it in memory, so nothing
-crosses the boundary on the way in and only the result comes back.
+nodes take are explicitly "neither cheap nor picklable".  A forked child already
+has them in memory, so nothing crosses the boundary on the way in and only the
+result comes back.  The bill for that shortcut is that the child inherits the
+parent's *broken* state too — a calculator with live worker threads, such as
+anything built on TensorFlow, deadlocks in the child on its first call, so
+:func:`fork_unsafe_reason` says when forking is off the table.
 
 A fourth piece covers the executors we do *not* own.  A node running on a
 ``SlurmExecutor`` is not a child process at all — it is a job in a queue, and
@@ -47,6 +50,7 @@ import os
 import pickle
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -62,6 +66,7 @@ __all__ = [
     "kill_pid_group",
     "run_external",
     "ForkExecutor",
+    "fork_unsafe_reason",
     "attach_stopper",
     "stopper_for",
     "submit_and_wait",
@@ -346,6 +351,58 @@ def run_external(
 #  Running a node function where it can be killed                              #
 # --------------------------------------------------------------------------- #
 
+#: Modules that make :func:`os.fork` unusable once they are loaded, mapped to
+#: the sentence the user is shown.  ``os.fork`` copies only the calling thread,
+#: so any mutex a worker thread held at fork time stays locked forever in the
+#: child.  For a pure-Python library that is a theoretical risk; for these it is
+#: what actually happens — a GRACE relaxation in a forked child deadlocks in
+#: ``xla::LocalExecutable::AsyncCallAndBlockHostUntilDone`` and never returns.
+#:
+#: Membership is checked by *name in* :data:`sys.modules`, never by importing:
+#: asking whether TensorFlow is loaded must not be what loads it.
+_FORK_UNSAFE_MODULES = {
+    "tensorflow": "TensorFlow is loaded in this kernel (a GRACE engine loads it)",
+    "jaxlib": "JAX is loaded in this kernel",
+}
+
+#: Set this to run isolated nodes in a forked child anyway.  The check below is
+#: deliberately conservative, and a setup where forking does work — a different
+#: platform, a TensorFlow build that never starts its XLA host stream — should
+#: not be blocked by it.
+_ALLOW_UNSAFE_FORK_ENV = "AIFLOW_ALLOW_UNSAFE_FORK"
+
+
+def fork_unsafe_reason() -> str | None:
+    """Why this interpreter cannot fork, or ``None`` if it can.
+
+    Isolation is worth having only while it is *safe*: a node that hangs forever
+    in a deadlocked child is strictly worse than one that runs to completion and
+    cannot be stopped.  Callers use this to decline the fork and say why —
+    see :meth:`core.node.FunctionNode._executor_for_this_run`.
+
+    Cheap enough to call per node: a couple of dict lookups against
+    :data:`sys.modules`, and nothing is imported.
+    """
+    if os.environ.get(_ALLOW_UNSAFE_FORK_ENV):
+        return None
+
+    for module, reason in _FORK_UNSAFE_MODULES.items():
+        if module in sys.modules:
+            return reason
+
+    # A GPU or Metal context belongs to the process that created it and cannot
+    # be used from a forked child.  Only worth checking once torch is loaded,
+    # and only through the module already in sys.modules.
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        try:
+            if torch.cuda.is_initialized():
+                return "a CUDA context is active in this kernel"
+        except Exception:  # pragma: no cover - torch without a cuda submodule
+            pass
+
+    return None
+
 
 class _ForkFuture:
     """The handle :class:`ForkExecutor` hands back; only ``result()`` is used.
@@ -423,11 +480,17 @@ class ForkExecutor:
     process makes it killable, at the cost of a fork per call.
 
     The child is forked rather than spawned so that unpicklable inputs — a
-    loaded GRACE or MACE calculator — need not cross the process boundary; see
-    the module docstring.  Only the *return value* comes back, so it does have
-    to be picklable.  For the nodes this exists for that means arrays and
-    dataclasses, which are; a node returning a live widget or an open file
-    handle is not a candidate.
+    loaded LAMMPS potential, a ``calphy`` job — need not cross the process
+    boundary; see the module docstring.  Only the *return value* comes back, so
+    it does have to be picklable.  For the nodes this exists for that means
+    arrays and dataclasses, which are; a node returning a live widget or an open
+    file handle is not a candidate.
+
+    Not every input survives being forked *away from*, either.  A calculator
+    backed by TensorFlow or an initialised GPU context has worker threads whose
+    mutexes stay locked in the child, and the first call into it never returns —
+    :func:`fork_unsafe_reason` detects that case and :meth:`submit` refuses
+    rather than hanging.
 
     POSIX only.  There is no ``fork`` on Windows, and pretending to isolate
     while actually running inline would quietly promise a Stop that could never
@@ -449,6 +512,20 @@ class ForkExecutor:
                 "run to completion even if the run is stopped)."
             )
 
+        reason = fork_unsafe_reason()
+        if reason is not None:
+            # Loud, because getting here means the executor was *wired* — the
+            # isolate flag declines and falls back long before this.  Silently
+            # running in-process would substitute something the user did not
+            # ask for; forking would hang the kernel until they press Stop.
+            raise RuntimeError(
+                f"ForkExecutor cannot be used here: {reason}, and a forked "
+                f"child deadlocks the first time it touches that library. "
+                f"Remove the ForkExecutor from this node (it will then run in "
+                f"this process, and Stop will not interrupt it), or set "
+                f"{_ALLOW_UNSAFE_FORK_ENV}=1 to fork anyway."
+            )
+
         cancel = self.cancel if self.cancel is not None else current_cancel()
         label = getattr(fn, "__name__", None) or "the node"
 
@@ -459,7 +536,42 @@ class ForkExecutor:
         fd, outfile = tempfile.mkstemp(prefix="aiflow-fork-")
         os.close(fd)
 
+        # Limit thread pools to 1 before forking to prevent mutex deadlocks in
+        # the child.  os.fork() copies only the main thread; any worker thread
+        # that held a lock at fork time is dead in the child, leaving its mutex
+        # permanently locked.  Reducing pools to 1 removes those worker threads.
+        # Limits are applied immediately (not via a context manager), then
+        # restored in the parent only — the child inherits the limited state.
+        _blas_ctx = None
+        try:
+            from threadpoolctl import threadpool_limits as _tpl
+            _blas_ctx = _tpl(limits=1)        # applies in __init__, not __enter__
+        except ImportError:
+            pass
+
+        _torch_n = None
+        _torch_mod = None
+        try:
+            import torch as _torch_mod
+            _torch_n = _torch_mod.get_num_threads()
+            _torch_mod.set_num_threads(1)
+        except (ImportError, RuntimeError):
+            pass
+
         pid = os.fork()
+
+        if pid != 0:                          # parent only — restore thread pools
+            if _blas_ctx is not None:
+                try:
+                    _blas_ctx.unregister()    # restores original per-library counts
+                except AttributeError:
+                    pass
+            if _torch_n is not None:
+                try:
+                    _torch_mod.set_num_threads(_torch_n)
+                except RuntimeError:
+                    pass
+
         if pid == 0:
             self._child(fn, args, kwargs, outfile, label)  # never returns
 

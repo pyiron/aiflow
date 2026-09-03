@@ -18,9 +18,11 @@ Two claims carry the design and are tested hardest:
 
 import contextlib
 import os
+import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 import pytest
 
@@ -153,6 +155,48 @@ def test_the_decorator_default_can_be_turned_off_per_node():
     wf._graph.run(cancel=threading.Event())
 
     assert wf.p.outputs.pid.value == os.getpid()
+
+
+def test_the_flag_is_declined_when_this_interpreter_cannot_fork(caplog):
+    """The failure that made this necessary.
+
+    ``Minimize`` is wired to a GRACE engine, which loads TensorFlow; the forked
+    child deadlocks on its first call and the run never returns.  A node that
+    finishes but cannot be stopped is much better than one that never finishes,
+    so the fork is declined and the reason is logged where the GUI shows it.
+    """
+    with mock.patch.dict(sys.modules, {"tensorflow": object()}):
+        wf = Workflow("tf")
+        wf.p = WherePidIsolated()
+        with caplog.at_level("WARNING"):
+            wf._graph.run(cancel=threading.Event())
+
+    assert wf.p.outputs.pid.value == os.getpid(), "it forked anyway"
+    assert "TensorFlow" in caplog.text
+    assert "'p'" in caplog.text, "the message must name the node"
+
+
+def test_declining_is_warned_once_per_run_not_once_per_call(caplog):
+    """A higher-order node pulling this one per DataFrame row would otherwise
+    repeat the same warning dozens of times."""
+    node = WherePidIsolated()
+    event = threading.Event()
+
+    with mock.patch.dict(sys.modules, {"tensorflow": object()}):
+        with publish(event):
+            with caplog.at_level("WARNING"):
+                for _ in range(5):
+                    assert node._executor_for_this_run(None) is None
+
+    assert caplog.text.count("run isolated") == 1
+
+    # ...but a *new* run says it again, because its log starts empty.
+    with mock.patch.dict(sys.modules, {"tensorflow": object()}):
+        with publish(threading.Event()):
+            with caplog.at_level("WARNING"):
+                node._executor_for_this_run(None)
+
+    assert caplog.text.count("run isolated") == 2
 
 
 def test_an_explicit_executor_wins_over_the_flag():

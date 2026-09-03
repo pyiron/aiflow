@@ -14,6 +14,7 @@ then assert that the *child's* pid is gone, which is the claim that matters.
 launcher, so that shape is deliberately avoided.)
 """
 
+import builtins
 import itertools
 import os
 import pickle
@@ -31,6 +32,7 @@ from core.cancellation import (
     ForkExecutor,
     GraphCancelled,
     current_cancel,
+    fork_unsafe_reason,
     is_cancelled,
     kill_pid_group,
     kill_process_group,
@@ -667,3 +669,67 @@ def test_stopping_immediately_does_not_signal_this_process():
     # Reaching here at all is the assertion: a killpg of our own group would
     # have terminated the test process instead.
     assert not pid_alive(child)
+
+
+# --------------------------------------------------------------------------- #
+#  Interpreters that cannot fork at all                                        #
+# --------------------------------------------------------------------------- #
+#
+#  os.fork() copies only the calling thread, so a mutex a worker thread held at
+#  fork time stays locked in the child forever.  For TensorFlow that is not a
+#  theoretical risk: a GRACE relaxation in a forked child deadlocks inside
+#  xla::LocalExecutable and never returns, turning a three-second workflow into
+#  an unbounded hang.  Refusing to fork is the only honest answer.
+
+
+@pytest.fixture
+def pretend_tensorflow(monkeypatch):
+    """Put a stand-in ``tensorflow`` in sys.modules, without importing one."""
+    monkeypatch.delenv("AIFLOW_ALLOW_UNSAFE_FORK", raising=False)
+    monkeypatch.setitem(sys.modules, "tensorflow", object())
+
+
+def test_a_clean_interpreter_can_fork():
+    """The guard must not misfire: the calphy and LAMMPS nodes that isolation
+    was built for have no fork-hostile library loaded, and losing isolation for
+    them would be a silent regression."""
+    assert fork_unsafe_reason() is None
+
+
+def test_a_loaded_tensorflow_is_reported_by_name(pretend_tensorflow):
+    reason = fork_unsafe_reason()
+    assert reason is not None and "TensorFlow" in reason
+
+
+def test_the_check_never_imports_what_it_asks_about(monkeypatch):
+    """Asking whether TensorFlow is loaded must not be what loads it."""
+    monkeypatch.delenv("AIFLOW_ALLOW_UNSAFE_FORK", raising=False)
+
+    def _explode(name, *args, **kwargs):
+        raise AssertionError(f"fork_unsafe_reason imported {name!r}")
+
+    monkeypatch.setattr(builtins, "__import__", _explode)
+    assert fork_unsafe_reason() is None
+
+
+def test_an_explicitly_wired_fork_executor_refuses_rather_than_hangs(
+    pretend_tensorflow,
+):
+    """Wiring the ForkExecutor node is a direct request.  Quietly running
+    in-process would substitute something the user did not ask for, and forking
+    would wedge the kernel — so it says no, and says why."""
+    with pytest.raises(RuntimeError) as excinfo:
+        ForkExecutor().submit(_identity, value=1)
+
+    message = str(excinfo.value)
+    assert "TensorFlow" in message
+    assert "AIFLOW_ALLOW_UNSAFE_FORK" in message
+
+
+def test_the_escape_hatch_re_enables_forking(pretend_tensorflow, monkeypatch):
+    """The check is deliberately conservative; a setup where forking does work
+    must not be blocked by it."""
+    monkeypatch.setenv("AIFLOW_ALLOW_UNSAFE_FORK", "1")
+
+    assert fork_unsafe_reason() is None
+    assert ForkExecutor().submit(_pid).result() != os.getpid()
