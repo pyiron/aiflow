@@ -245,6 +245,7 @@ const CMD = {
   DROP_NODE: "dropNode",
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
+  DB_TO_DATAFRAME: "db_to_dataframe",
   DB_OPEN_WORKFLOW: "db_open_workflow",
   DB_ADD_AS_GROUP: "db_add_as_group",
   OPEN_WORKFLOW_FILE: "open_workflow_file",
@@ -2421,12 +2422,21 @@ function AppInner({ model, dbg }: AppProps) {
                         onCancel={() => setIsEditingSettings(false)}
                       />
                     )}
-                    {appState.selectedPanel === "db" && (
+                    <div
+                      style={{
+                        display: appState.selectedPanel === "db" ? "flex" : "none",
+                        flexDirection: "column",
+                        height: "100%",
+                      }}
+                    >
                       <DatabasePanel
                         dbData={dbData}
                         onRefresh={() => sendCommand(CMD.DB_REFRESH)}
                         onFilter={(f) =>
                           sendCommand(CMD.DB_FILTER, JSON.stringify(f))
+                        }
+                        onToDataFrame={(f) =>
+                          sendCommand(CMD.DB_TO_DATAFRAME, JSON.stringify(f))
                         }
                         onOpenWorkflow={(id) =>
                           sendCommand(CMD.DB_OPEN_WORKFLOW, String(id))
@@ -2436,7 +2446,7 @@ function AppInner({ model, dbg }: AppProps) {
                         }
                         maxHeight={`${panelHeight}px`}
                       />
-                    )}
+                    </div>
                     <div
                       style={{
                         display: appState.selectedPanel === "migrate" ? "flex" : "none",

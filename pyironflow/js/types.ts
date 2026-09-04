@@ -267,6 +267,8 @@ export interface DbRow {
 export interface DbData {
   status: "ok" | "no_db";
   rows: DbRow[];
+  /** Tabular data produced by "→ DF"; present only after that button is clicked. */
+  df_table?: { columns: string[]; rows: unknown[][] };
 }
 
 // ---------------------------------------------------------------------------

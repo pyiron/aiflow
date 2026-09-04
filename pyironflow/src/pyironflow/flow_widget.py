@@ -1046,11 +1046,11 @@ class PyironFlowWidget:
             session.close()
 
             if qualname:
-                df = df[df["qualname"] == qualname]
+                df = df[df["qualname"].str.contains(qualname, case=False, na=False)]
             if module:
-                df = df[df["module"] == module]
+                df = df[df["module"].str.contains(module, case=False, na=False)]
             if user:
-                df = df[df["user"] == user]
+                df = df[df["user"].str.contains(user, case=False, na=False)]
             if has_output:
                 df = df[df["output_path"].notna()]
             if is_terminal:
@@ -1080,6 +1080,115 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"_push_db_data: {e}")
             self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+
+    @staticmethod
+    def _collect_db_literal_inputs(node_hash, all_rows_by_hash, seen=None):
+        """Recursively collect literal (non-connected) input values from a DB row and its upstream nodes."""
+        if seen is None:
+            seen = set()
+        if not node_hash or node_hash in seen:
+            return {}
+        seen.add(node_hash)
+
+        row = all_rows_by_hash.get(node_hash)
+        if row is None:
+            return {}
+
+        raw_inputs = row.get("inputs") or {}
+        if isinstance(raw_inputs, str):
+            try:
+                raw_inputs = json.loads(raw_inputs)
+            except Exception:
+                raw_inputs = {}
+
+        raw_connected = row.get("connected_inputs") or []
+        if isinstance(raw_connected, str):
+            try:
+                raw_connected = json.loads(raw_connected)
+            except Exception:
+                raw_connected = []
+        connected = set(raw_connected)
+
+        result = {}
+        for k, v in raw_inputs.items():
+            if k not in connected:
+                result[k] = v
+            elif isinstance(v, str) and "@" in v:
+                upstream_hash = v.split("@", 1)[0]
+                upstream = PyironFlowWidget._collect_db_literal_inputs(
+                    upstream_hash, all_rows_by_hash, seen
+                )
+                result.update(upstream)
+
+        return result
+
+    def _db_to_dataframe(
+        self,
+        qualname: str = "",
+        module: str = "",
+        user: str = "",
+        has_output: bool = False,
+        is_terminal: bool = False,
+    ):
+        """Build a pandas DataFrame of literal inputs for filtered DB rows and display it."""
+        if self.db is None:
+            self._add_log_entry("error", "_db_to_dataframe: no database connected.")
+            return
+        try:
+            import pandas as pd
+            from sqlalchemy.orm import sessionmaker
+
+            Session = sessionmaker(bind=self.db.engine)
+            session = Session()
+            full_df = pd.read_sql(session.query(self.db.table).statement, session.bind)
+            session.close()
+
+            all_rows_by_hash = {
+                str(r.get("hash", "") or ""): r
+                for _, r in full_df.iterrows()
+            }
+
+            filtered = full_df
+            if qualname:
+                filtered = filtered[filtered["qualname"].str.contains(qualname, case=False, na=False)]
+            if module:
+                filtered = filtered[filtered["module"].str.contains(module, case=False, na=False)]
+            if user:
+                filtered = filtered[filtered["user"].str.contains(user, case=False, na=False)]
+            if has_output:
+                filtered = filtered[filtered["output_path"].notna()]
+            if is_terminal:
+                filtered = filtered[filtered["is_terminal"] == True]
+
+            records = []
+            for i, row in filtered.iterrows():
+                node_hash = str(row.get("hash", "") or "")
+                literal = self._collect_db_literal_inputs(node_hash, all_rows_by_hash)
+                record = {
+                    "id": int(i),
+                    "qualname": str(row.get("qualname", "") or ""),
+                    "module": str(row.get("module", "") or ""),
+                    **literal,
+                }
+                records.append(record)
+
+            result_df = pd.DataFrame(records)
+            if len(result_df) > 1:
+                keep = [c for c in result_df.columns if c == "id" or result_df[c].nunique() > 1]
+                result_df = result_df[keep]
+
+            # Serialise as {columns, rows} — to_json handles NaN → null cleanly.
+            split = json.loads(result_df.to_json(orient="split"))
+            df_table = {"columns": split["columns"], "rows": split["data"]}
+
+            try:
+                current = json.loads(self.flow_widget.db_data or "{}")
+            except Exception:
+                current = {"status": "ok", "rows": []}
+            current["df_table"] = df_table
+            self.flow_widget.db_data = json.dumps(current)
+        except Exception as e:
+            self._add_log_entry("error", f"_db_to_dataframe: {e}")
 
     def _cmd_db_open_workflow(self, node_index_str: str):
         """Restore the upstream workflow for the node at the given table index and open it in a new tab."""
@@ -1666,6 +1775,16 @@ class PyironFlowWidget:
             elif command == "db_filter":
                 f = json.loads(payload)
                 self._push_db_data(
+                    qualname=f.get("qualname", ""),
+                    module=f.get("module", ""),
+                    user=f.get("user", ""),
+                    has_output=bool(f.get("has_output", False)),
+                    is_terminal=bool(f.get("is_terminal", False)),
+                )
+
+            elif command == "db_to_dataframe":
+                f = json.loads(payload)
+                self._db_to_dataframe(
                     qualname=f.get("qualname", ""),
                     module=f.get("module", ""),
                     user=f.get("user", ""),

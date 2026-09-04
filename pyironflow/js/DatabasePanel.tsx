@@ -1,17 +1,20 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { DbData, DbRow } from "./types";
 import { COLOR, BORDER, SURFACE, TEXT, FONT } from "./theme";
+
+interface FilterArgs {
+  qualname: string;
+  module: string;
+  user: string;
+  has_output: boolean;
+  is_terminal: boolean;
+}
 
 interface DatabasePanelProps {
   dbData: DbData;
   onRefresh: () => void;
-  onFilter: (filters: {
-    qualname: string;
-    module: string;
-    user: string;
-    has_output: boolean;
-    is_terminal: boolean;
-  }) => void;
+  onFilter: (filters: FilterArgs) => void;
+  onToDataFrame: (filters: FilterArgs) => void;
   onOpenWorkflow: (id: number) => void;
   onAddAsGroup: (id: number) => void;
   maxHeight?: string;
@@ -57,10 +60,120 @@ const COLUMNS: Array<{ label: string; key: keyof DbRow | null; sortable: boolean
 
 const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 90, 52];
 
+// ---------------------------------------------------------------------------
+// DfTable — sortable, resizable dynamic table for the "→ DF" export view
+// ---------------------------------------------------------------------------
+function DfTable({
+  columns,
+  rows,
+  onOpenWorkflow,
+  onAddAsGroup,
+}: {
+  columns: string[];
+  rows: unknown[][];
+  onOpenWorkflow: (id: number) => void;
+  onAddAsGroup: (id: number) => void;
+}) {
+  const idColIdx = columns.indexOf("id");
+  const [sortCol, setSortCol] = useState<number | null>(null);
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [colWidths, setColWidths] = useState<number[]>(() => columns.map(() => 100));
+
+  useEffect(() => {
+    setColWidths(columns.map(() => 100));
+    setSortCol(null);
+  }, [columns.join("\0")]);
+
+  const handleSort = (i: number) => {
+    if (sortCol === i) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    else { setSortCol(i); setSortDir("asc"); }
+  };
+
+  const startResize = (colIndex: number, e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = colWidths[colIndex];
+    const onMouseMove = (me: MouseEvent) => {
+      const newW = Math.max(40, startW + me.clientX - startX);
+      setColWidths((ws) => ws.map((w, i) => (i === colIndex ? newW : w)));
+    };
+    const onMouseUp = () => {
+      document.removeEventListener("mousemove", onMouseMove);
+      document.removeEventListener("mouseup", onMouseUp);
+    };
+    document.addEventListener("mousemove", onMouseMove);
+    document.addEventListener("mouseup", onMouseUp);
+  };
+
+  const sortedRows = useMemo(() => {
+    if (sortCol === null) return rows;
+    return [...rows].sort((a, b) => {
+      const av = a[sortCol] ?? "";
+      const bv = b[sortCol] ?? "";
+      if (av < bv) return sortDir === "asc" ? -1 : 1;
+      if (av > bv) return sortDir === "asc" ? 1 : -1;
+      return 0;
+    });
+  }, [rows, sortCol, sortDir]);
+
+  return (
+    <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", fontSize: `${FONT.baseUI}px` }}>
+      <colgroup>
+        {colWidths.map((w, i) => <col key={i} style={{ width: `${w}px` }} />)}
+        <col style={{ width: "52px" }} />
+      </colgroup>
+      <thead>
+        <tr>
+          {columns.map((col, i) => (
+            <th
+              key={i}
+              style={{ ...HEADER_CELL, cursor: "pointer", userSelect: "none", position: "relative" }}
+              onClick={() => handleSort(i)}
+            >
+              {col}
+              {sortCol === i ? (sortDir === "asc" ? " ▲" : " ▼") : null}
+              <div
+                onMouseDown={(e) => startResize(i, e)}
+                style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: "5px", cursor: "col-resize", zIndex: 2 }}
+              />
+            </th>
+          ))}
+          <th style={{ ...HEADER_CELL, cursor: "default" }} />
+        </tr>
+      </thead>
+      <tbody>
+        {sortedRows.map((row, ri) => {
+          const rowId = idColIdx >= 0 ? Number((row as unknown[])[idColIdx]) : ri;
+          return (
+            <tr key={ri} style={{ background: ri % 2 === 0 ? COLOR.white : COLOR.gray50 }}>
+              {(row as unknown[]).map((cell, ci) => (
+                <td key={ci} style={{ ...CELL, maxWidth: "none" }} title={cell !== null && cell !== undefined ? String(cell) : undefined}>
+                  {cell === null || cell === undefined ? "—" : String(cell)}
+                </td>
+              ))}
+              <td style={{ ...CELL, padding: "2px 4px" }}>
+                <button title="Open upstream workflow as a new canvas tab" onClick={() => onOpenWorkflow(rowId)}
+                  style={{ padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
+                  ↗
+                </button>
+                <button title="Add upstream workflow as a group node to current canvas" onClick={() => onAddAsGroup(rowId)}
+                  style={{ marginLeft: "3px", padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
+                  ⊕
+                </button>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
 export default function DatabasePanel({
   dbData,
   onRefresh,
   onFilter,
+  onToDataFrame,
   onOpenWorkflow,
   onAddAsGroup,
   maxHeight = "400px",
@@ -76,8 +189,16 @@ export default function DatabasePanel({
 
   const [colWidths, setColWidths] = useState(DEFAULT_WIDTHS);
 
+  const currentFilters = () => ({
+    qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
+  });
+
   const handleFilter = () => {
-    onFilter({ qualname, module, user, has_output: hasOutput, is_terminal: isTerminal });
+    onFilter(currentFilters());
+  };
+
+  const handleToDataFrame = () => {
+    onToDataFrame(currentFilters());
   };
 
   const handleClear = () => {
@@ -263,12 +384,23 @@ export default function DatabasePanel({
           />
           terminal
         </label>
-        <button style={btnStyle(true)} onClick={handleFilter}>
-          Filter
-        </button>
-        <button style={btnStyle()} onClick={handleClear}>
-          Clear
-        </button>
+        {dbData.df_table ? (
+          <button style={btnStyle()} onClick={handleFilter} title="Return to table view">
+            ← Table
+          </button>
+        ) : (
+          <>
+            <button style={btnStyle(true)} onClick={handleFilter}>
+              Filter
+            </button>
+            <button style={btnStyle()} onClick={handleToDataFrame} title="Export filtered rows as a pandas DataFrame shown here">
+              → DF
+            </button>
+            <button style={btnStyle()} onClick={handleClear}>
+              Clear
+            </button>
+          </>
+        )}
       </div>
 
       {/* Body */}
@@ -281,7 +413,14 @@ export default function DatabasePanel({
           paddingBottom: "1px",
         }}
       >
-        {dbData.status === "no_db" ? (
+        {dbData.df_table ? (
+          <DfTable
+            columns={dbData.df_table.columns}
+            rows={dbData.df_table.rows}
+            onOpenWorkflow={onOpenWorkflow}
+            onAddAsGroup={onAddAsGroup}
+          />
+        ) : dbData.status === "no_db" ? (
           <div
             style={{
               padding: "20px",
