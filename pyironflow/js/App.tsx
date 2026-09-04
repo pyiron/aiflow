@@ -37,7 +37,11 @@ import {
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
-import { shouldDeferToNativeUndo } from "./utils";
+import {
+  shouldDeferToNativeUndo,
+  computeGroupCandidateUpdate,
+  SelectionDelta,
+} from "./utils";
 import { PersistentDebugLog } from "./widget";
 import { UpdateDataContext, SendCommandContext, RunStateContext } from "./contexts";
 import type { RunState } from "./contexts";
@@ -74,6 +78,7 @@ import {
   GLOBAL_CSS,
   ERROR_CARD_STYLE,
   nodeStatusStyle,
+  groupCandidateStyle,
 } from "./theme";
 import logoImage from "./og-logo-281c44f14f2114ed3fe50e666618ff96341055a2f8ce31aa0fd70471a30ca9ed.jpg";
 
@@ -868,6 +873,41 @@ function AppInner({ model, dbg }: AppProps) {
   const [containerHeight, setContainerHeight] = useState(600);
   const [containerWidth, setContainerWidth] = useState(1200);
 
+  // ── Selection ──────────────────────────────────────────────────────
+  // Node ids eligible for "Group selected nodes" — i.e. selected via
+  // Ctrl/Cmd+click or a drag-select box, never via a bare click. Drives the
+  // amber ring (theme.ts .pf-group-candidate) and is what actually gets
+  // sent to the backend as the group's membership (see onNodesChangeHandler
+  // below) — React Flow's own node.selected stays untouched by any of this,
+  // so a plain click still selects a node for copy/cut/delete exactly as
+  // before, it just isn't a group candidate.
+  //
+  // groupCandidateIdsRef mirrors the state so onNodesChangeHandler can read
+  // the just-computed value synchronously (setState is async) when sending
+  // it to the backend, without needing the state itself in its deps.
+  const [groupCandidateIds, setGroupCandidateIdsState] = useState<
+    Set<string>
+  >(() => new Set());
+  const groupCandidateIdsRef = useRef<Set<string>>(new Set());
+  const setGroupCandidateIds = useCallback((next: Set<string>) => {
+    groupCandidateIdsRef.current = next;
+    setGroupCandidateIdsState(next);
+  }, []);
+
+  // Set by a capture-phase mousedown listener on the ReactFlow wrapper —
+  // capture phase, and mousedown rather than click, because node selection
+  // here actually fires on mousedown (via d3-drag's drag-start handler,
+  // since selectNodesOnDrag defaults to true for draggable nodes) which
+  // happens before any click event would. This guarantees the modifier key
+  // state is known before React Flow updates selection, which is what
+  // onNodesChangeHandler reacts to.
+  const modClickRef = useRef(false);
+  // True between a drag-select box starting and ending (onSelectionStart /
+  // onSelectionEnd below) — treated the same as a Ctrl/Cmd click: nodes
+  // caught by the box are also group candidates, per the "either box-select
+  // or Ctrl+click" requirement.
+  const isBoxSelectingRef = useRef(false);
+
   // ── Refs ───────────────────────────────────────────────────────────
   const containerRef = useRef<HTMLDivElement>(null);
   const keyboardRef = useRef<HTMLDivElement>(null);
@@ -1041,6 +1081,17 @@ function AppInner({ model, dbg }: AppProps) {
           (source ? ` (source=${source})` : ""),
       );
 
+      // Every path below calls setNodes(...) directly rather than going
+      // through onNodesChangeHandler, so none of them generate the 'select'
+      // NodeChanges that function relies on to keep groupCandidateIds in
+      // sync. Left stale, that shows the amber ring on nodes an undo/redo,
+      // group, ungroup, layout refresh, or drop just replaced — and since
+      // nothing is left in React Flow's own selection to change afterwards,
+      // no subsequent plain click can trigger onNodesChangeHandler to clear
+      // it either. A backend-driven graph replacement makes any prior
+      // selection stale by definition, so clear it here unconditionally.
+      setGroupCandidateIds(new Set());
+
       // Undo/redo restore a graph the user has already laid out. The
       // backend hands back the *exact* arrangement it had right before the
       // edit now being undone/redone (see _current_frontend_positions in
@@ -1185,7 +1236,7 @@ function AppInner({ model, dbg }: AppProps) {
           setTimeout(() => fitView({ padding: 0.1 }), 100);
         });
     },
-    [model, dbg, fitView, setCenter, getZoom],
+    [model, dbg, fitView, setCenter, getZoom, setGroupCandidateIds],
   );
 
   // ── Model listeners ────────────────────────────────────────────────
@@ -1460,20 +1511,55 @@ function AppInner({ model, dbg }: AppProps) {
   // ── ReactFlow handlers ─────────────────────────────────────────────
   const onNodesChangeHandler: OnNodesChange = useCallback(
     (changes) => {
+      // computeGroupCandidateUpdate (utils.ts) owns the actual candidacy
+      // rules and is unit-tested there directly; this just wires it to the
+      // click state (modClickRef/isBoxSelectingRef) and the current set.
+      const hasSelectChange = changes.some((c) => c.type === "select");
+      let reselectIds = new Set<string>();
+      let nextCandidateIds: Set<string> | null = null;
+      if (hasSelectChange) {
+        const selectionChanges: SelectionDelta[] = [];
+        for (const c of changes) {
+          if (c.type === "select") {
+            selectionChanges.push({ id: c.id, selected: c.selected });
+          }
+        }
+        const result = computeGroupCandidateUpdate(
+          selectionChanges,
+          groupCandidateIdsRef.current,
+          modClickRef.current || isBoxSelectingRef.current,
+        );
+        reselectIds = result.reselectIds;
+        nextCandidateIds = result.candidateIds;
+      }
+
       let updated: Node[] = [];
       setNodes((nds) => {
         updated = applyNodeChanges(changes, nds);
+        if (reselectIds.size) {
+          updated = updated.map((n) =>
+            reselectIds.has(n.id) ? { ...n, selected: true } : n,
+          );
+        }
         selectedNodesRef.current = updated.filter((n) => n.selected);
         return updated;
       });
+
+      if (nextCandidateIds) {
+        setGroupCandidateIds(nextCandidateIds);
+      }
+
+      // What "Group selected nodes" acts on server-side — see the
+      // "selected_nodes" command handler in flow_widget.py — so this must
+      // be the group-candidate set, not every React-Flow-selected node.
       sendCommand(
         CMD.SELECTED_NODES,
-        selectedNodesRef.current.map((n) => n.id).join(","),
+        Array.from(groupCandidateIdsRef.current).join(","),
       );
       model.set("nodes", JSON.stringify(updated));
       model.save_changes();
     },
-    [model, sendCommand],
+    [model, sendCommand, setGroupCandidateIds],
   );
 
   const onEdgesChangeHandler: OnEdgesChange = useCallback(
@@ -1574,6 +1660,7 @@ function AppInner({ model, dbg }: AppProps) {
             ),
           );
           selectedNodesRef.current = [];
+          setGroupCandidateIds(new Set());
           keyboardRef.current?.focus();
         } else {
           sendCommand(
@@ -1606,6 +1693,7 @@ function AppInner({ model, dbg }: AppProps) {
         ),
       );
       selectedNodesRef.current = [];
+      setGroupCandidateIds(new Set());
       // Deleting the focused node's DOM element makes the browser drop
       // focus to <body>, outside this handler's element — Ctrl+V right
       // after a Cut would then go unheard. Reclaim focus explicitly.
@@ -1856,6 +1944,35 @@ function AppInner({ model, dbg }: AppProps) {
         ),
     }),
     [sendCommand, groupStyle, inlineLocalNodes],
+  );
+
+  // Merges the amber group-candidate ring onto exactly those nodes, the
+  // same inline-style mechanism nodeStatusStyle() uses for the run-status
+  // ring (see groupCandidateStyle() in theme.ts for why: inline style can't
+  // be blocked by a stale <style id="pf-global-styles"> tag left behind by
+  // an earlier widget render in the same browser tab, the way a stylesheet
+  // class rule can). Also passes candidacy down via `data` (rather than
+  // context) so CustomNode's NodeToolbar can hide the Run/Source/Ports
+  // buttons for a group-candidate node — up there they'd read as "you can
+  // act on this node right now", which isn't true while it's queued for
+  // grouping. Kept out of `nodes` itself, in a derived layer used only for
+  // rendering, so this purely presentational state never gets persisted —
+  // nodes is what onNodesChange hands to the backend via
+  // model.set("nodes", ...).
+  const styledNodes = useMemo(
+    () =>
+      nodes.map((n) => {
+        const isCandidate = groupCandidateIds.has(n.id);
+        return {
+          ...n,
+          data: { ...n.data, isGroupCandidate: isCandidate },
+          style: {
+            ...n.style,
+            ...groupCandidateStyle(isCandidate),
+          },
+        };
+      }),
+    [nodes, groupCandidateIds],
   );
 
   const styledEdges = useMemo(
@@ -2410,13 +2527,35 @@ function AppInner({ model, dbg }: AppProps) {
               dbg={dbg}
             >
               <ReactFlow
-                nodes={nodes}
+                nodes={styledNodes}
                 edges={styledEdges}
                 onNodesChange={onNodesChangeHandler}
                 onEdgesChange={onEdgesChangeHandler}
                 onConnect={onConnectHandler}
                 onEdgesDelete={onEdgesDelete}
                 onPaneClick={() => keyboardRef.current?.focus()}
+                // Selection here fires on *mousedown*, not click: draggable
+                // nodes select via d3-drag's drag-start handler
+                // (selectNodesOnDrag defaults to true), which listens on
+                // mousedown, before any click event would fire. A
+                // capture-phase listener up on the wrapper still runs before
+                // that native listener on the node itself, so by the time
+                // the resulting selection change reaches
+                // onNodesChangeHandler, modClickRef already reflects
+                // whether *this* press held Ctrl/Cmd.
+                onMouseDownCapture={(e) => {
+                  modClickRef.current = e.ctrlKey || e.metaKey;
+                }}
+                // Drag-select box: nodes it catches become group candidates
+                // too (see onNodesChangeHandler), regardless of any
+                // modifier key — the box itself is the "I mean to group
+                // these" signal, same as Ctrl+click.
+                onSelectionStart={() => {
+                  isBoxSelectingRef.current = true;
+                }}
+                onSelectionEnd={() => {
+                  isBoxSelectingRef.current = false;
+                }}
                 nodeTypes={NODE_TYPES}
                 fitView
                 style={{ background: SURFACE.canvas }}

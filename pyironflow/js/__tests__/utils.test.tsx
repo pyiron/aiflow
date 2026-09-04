@@ -1,4 +1,9 @@
-import { parseLiteralType, shouldDeferToNativeUndo } from "../utils";
+import {
+  parseLiteralType,
+  shouldDeferToNativeUndo,
+  computeGroupCandidateUpdate,
+  SelectionDelta,
+} from "../utils";
 
 describe("parseLiteralType", () => {
   test("plain Literal with several items", () => {
@@ -159,5 +164,119 @@ describe("shouldDeferToNativeUndo", () => {
 
   test("a plain canvas element (e.g. the pane background) does not defer", () => {
     expect(shouldDeferToNativeUndo(el("div"))).toBe(false);
+  });
+});
+
+describe("computeGroupCandidateUpdate", () => {
+  const sel = (
+    ...pairs: [string, boolean][]
+  ): SelectionDelta[] => pairs.map(([id, selected]) => ({ id, selected }));
+
+  test("not eligible (a plain click) always clears candidacy, even if the batch selects nodes", () => {
+    // A plain click's own change batch can still carry selected: true (for
+    // the node it just selected) — eligibility, not the batch content, is
+    // what decides candidacy.
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false], ["c", true]),
+      new Set(["a", "b"]),
+      false,
+    );
+    expect(result.candidateIds).toEqual(new Set());
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("Ctrl+click a single node with nothing selected before: it becomes a candidate", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["a", true]),
+      new Set(),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["a"]));
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("Ctrl+click a second node: it's added alongside the existing candidate", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["b", true]),
+      new Set(["a"]),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["a", "b"]));
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("Ctrl+click an existing candidate again: genuine toggle-off, no reselect", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false]),
+      new Set(["a", "b"]),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["b"]));
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("drag-select box catching two nodes at once: both become candidates in one batch", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["a", true], ["b", true]),
+      new Set(),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["a", "b"]));
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("pane click (deselect-all) is not eligible: clears every prior candidate", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false], ["b", false]),
+      new Set(["a", "b"]),
+      false,
+    );
+    expect(result.candidateIds).toEqual(new Set());
+  });
+
+  test("a mixed eligible batch removes a real candidate and adds a new one in the same update", () => {
+    // e.g. a drag-select box that moved off "a" (a real candidate) and onto
+    // "b" in the same gesture.
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false], ["b", true]),
+      new Set(["a"]),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["b"]));
+    expect(result.reselectIds).toEqual(new Set());
+  });
+
+  test("stale-selection misread: Ctrl+clicking a plain-clicked-earlier node reads as deselect, corrected to add", () => {
+    // "a" was plain-clicked earlier (so it's still React Flow-selected, for
+    // Delete/Copy) but was never a group candidate. Ctrl+clicking it now,
+    // React Flow's own click handler sees .selected === true and takes its
+    // "already selected + multi-select held -> toggle off" branch, so the
+    // change batch says selected: false — even though the user's intent was
+    // clearly to add it.
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false]),
+      new Set(["b"]),
+      true,
+    );
+    expect(result.candidateIds).toEqual(new Set(["a", "b"]));
+    expect(result.reselectIds).toEqual(new Set(["a"]));
+  });
+
+  test("the reselect fix-up doesn't disturb an unrelated genuine toggle-off in the same batch", () => {
+    const result = computeGroupCandidateUpdate(
+      sel(["a", false], ["c", false]),
+      new Set(["a", "b"]),
+      true,
+    );
+    // "a" is a real candidate being removed; "c" is the stale-selection case
+    // and gets added back.
+    expect(result.candidateIds).toEqual(new Set(["b", "c"]));
+    expect(result.reselectIds).toEqual(new Set(["c"]));
+  });
+
+  test("no selection changes in the batch: candidacy is untouched (empty in, empty out)", () => {
+    const result = computeGroupCandidateUpdate([], new Set(["a"]), true);
+    expect(result.candidateIds).toEqual(new Set(["a"]));
+    expect(result.reselectIds).toEqual(new Set());
   });
 });

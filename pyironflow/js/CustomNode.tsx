@@ -42,6 +42,14 @@ interface NodeData {
    */
   status?: string;
   forceToolbarVisible?: boolean;
+  /**
+   * Set by App.tsx's styledNodes memo — true while this node is queued for
+   * "Group selected nodes" (Ctrl/Cmd+click or a drag-select box, never a
+   * bare click). Suppresses the NodeToolbar below: those buttons read as
+   * "act on this node now", which doesn't apply while it's just queued for
+   * grouping.
+   */
+  isGroupCandidate?: boolean;
   toolbarPosition?: Position;
   reserved_ports_active?: string[];
   /**
@@ -1049,7 +1057,9 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
 
       {/* ── Toolbar ──────────────────────────────────────────────── */}
       <NodeToolbar
-        isVisible={data.forceToolbarVisible || undefined}
+        isVisible={
+          data.isGroupCandidate ? false : data.forceToolbarVisible || undefined
+        }
         position={data.toolbarPosition}
       >
         {isRunningNode ? (

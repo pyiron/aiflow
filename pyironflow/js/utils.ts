@@ -175,3 +175,85 @@ export function shouldDeferToNativeUndo(target: HTMLElement): boolean {
     target.isContentEditable
   );
 }
+
+/** One React Flow "select" NodeChange, trimmed to the two fields this needs. */
+export interface SelectionDelta {
+  id: string;
+  selected: boolean;
+}
+
+export interface GroupCandidateUpdate {
+  /**
+   * Node ids whose `.selected` must be forced back to `true` in the same
+   * update — see computeGroupCandidateUpdate's doc for why.
+   */
+  reselectIds: Set<string>;
+  /** The group-candidate set (App.tsx's groupCandidateIds) after this batch. */
+  candidateIds: Set<string>;
+}
+
+/**
+ * Turns one batch of React Flow "select" changes into the next
+ * group-candidate set — the nodes eligible for "Group selected nodes",
+ * which is only ever Ctrl/Cmd-click or a drag-select box, never a bare
+ * click (see App.tsx's onNodesChangeHandler for where this plugs in, and
+ * groupCandidateStyle() in theme.ts for the ring it drives).
+ *
+ * Not eligible (a plain click, or a programmatic deselect-all): candidacy
+ * always clears entirely, regardless of what the change batch contains —
+ * a plain click always replaces React Flow's *entire* selection in one
+ * batch, however many nodes that touches, and none of them should become
+ * candidates just because they used to be selected.
+ *
+ * Eligible (Ctrl/Cmd held, or a drag-select box in progress): each change's
+ * own selected: true/false is applied as an add/remove against the
+ * previous candidate set — deliberately not "copy whatever React Flow now
+ * has selected", because React Flow's selection is a single flat set with
+ * no memory of *how* each member got there. Once a plain-clicked node
+ * (left selected on purpose, so Delete/Copy still work on it) and a
+ * Ctrl-clicked one are both simply "selected" in its model — Ctrl+click
+ * adds to an existing selection rather than replacing it — copying that
+ * set wholesale would wrongly promote the plain-clicked one to a candidate
+ * too.
+ *
+ * reselectIds handles one more wrinkle from that same stale-selection
+ * problem: React Flow's own click handler picks toggle-off vs add purely
+ * from its `.selected` flag, with no notion of "candidate" at all. Ctrl+
+ * clicking a node that's `.selected === true` only because of an earlier,
+ * unrelated plain click reads to React Flow as "already selected + multi-
+ * select key held", which it always takes as toggle off — even though the
+ * user's intent was clearly "add this node". Left alone, that costs a
+ * wasted click (toggle off, then a second Ctrl+click, now seeing
+ * `.selected === false`, finally adds it). A selected: false change for a
+ * node that was never actually a candidate is exactly that misread — this
+ * function corrects it to an add (candidateIds) and reports the id back
+ * via reselectIds so the caller can also restore `.selected = true` on the
+ * actual Node object, keeping the two in sync (leaving `.selected` at
+ * `false` while treating the node as a candidate would flip the next
+ * Ctrl+click on it the wrong way too: React Flow would see `.selected ===
+ * false` and take the "add" branch again instead of removing it).
+ */
+export function computeGroupCandidateUpdate(
+  selectionChanges: SelectionDelta[],
+  prevCandidateIds: Set<string>,
+  eligible: boolean,
+): GroupCandidateUpdate {
+  if (!eligible) {
+    return { reselectIds: new Set(), candidateIds: new Set() };
+  }
+
+  const reselectIds = new Set<string>();
+  for (const { id, selected } of selectionChanges) {
+    if (!selected && !prevCandidateIds.has(id)) {
+      reselectIds.add(id);
+    }
+  }
+
+  const candidateIds = new Set(prevCandidateIds);
+  for (const { id, selected } of selectionChanges) {
+    if (selected || reselectIds.has(id)) candidateIds.add(id);
+    else candidateIds.delete(id);
+  }
+
+  return { reselectIds, candidateIds };
+}
