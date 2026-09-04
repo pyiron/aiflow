@@ -135,6 +135,36 @@ export function nodeStatusStyle(status?: string): {
   };
 }
 
+/**
+ * Inline style for the group-candidate ring (Ctrl+click / drag-select box —
+ * see groupCandidateIds in App.tsx). Amber to match the existing GroupNode
+ * border colour (rgba(251,191,36,...), see CustomNode.tsx's NodeLabel), so
+ * "these will become a group" reads consistently with what a group node
+ * already looks like.
+ *
+ * Inline, for the same reason as nodeStatusStyle() above: GLOBAL_CSS is
+ * injected into document.head only once per document (see the "Global CSS"
+ * effect in App.tsx), guarded by an element id. A leftover <style> tag from
+ * an earlier widget render in the same browser tab silently blocks any
+ * *new* rule added to GLOBAL_CSS from ever reaching the page, since the
+ * guard sees the id already present and skips injecting the rebuilt CSS.
+ * Inline style has no such gap — it is set directly on this node's wrapper
+ * every render, unaffected by whatever stylesheet is or isn't in the page.
+ *
+ * box-shadow rather than outline so it never fights the status ring above:
+ * both can be present on the same node (a running node can also be a group
+ * candidate) without either disappearing.
+ */
+export function groupCandidateStyle(isCandidate: boolean): {
+  boxShadow: string | undefined;
+} {
+  return {
+    boxShadow: isCandidate
+      ? `0 0 0 ${RING_GAP}px ${COLOR.canvas}, 0 0 0 ${RING_GAP + 2}px #fbbf24`
+      : undefined,
+  };
+}
+
 /** Tooltip text for the header badge. */
 export const NODE_STATE_LABEL: Record<string, string> = {
   NotRun:          "Not run",
