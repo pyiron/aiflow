@@ -1061,6 +1061,11 @@ def graph_to_workflow_code(
 
     lines: List[str] = []
 
+    if getattr(graph, "description", ""):
+        escaped = graph.description.replace('"""', r'\"\"\"')
+        lines.append(f'"""\n{escaped}\n"""')
+        lines.append("")
+
     for module in sorted(module_to_names):
         names = sorted(module_to_names[module])
         lines.append(f"from {module} import {', '.join(names)}")

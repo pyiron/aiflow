@@ -76,6 +76,7 @@ class Workflow:
     _PROTECTED: frozenset[str] = frozenset(
         [
             "name",
+            "description",
             "run",
             "pull",
             "copy",
@@ -95,6 +96,14 @@ class Workflow:
         super().__setattr__("_groups", {})
         super().__setattr__("_protected_names", set(self._PROTECTED))
         self.name = name
+
+    @property
+    def description(self) -> str:
+        return self._graph.description
+
+    @description.setter
+    def description(self, value: str) -> None:
+        self._graph.description = value
 
     # ================================================================== #
     #  Attribute assignment dispatch                                       #

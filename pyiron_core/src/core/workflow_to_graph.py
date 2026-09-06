@@ -73,6 +73,10 @@ def workflow_code_to_graph(
 
     graph = _extract_graph(namespace)
     if graph is not None:
+        import ast as _ast
+        _doc = _ast.get_docstring(_ast.parse(clean_code))
+        if _doc:
+            graph.description = _doc
         return graph
 
     raise ValueError(

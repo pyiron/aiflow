@@ -686,6 +686,36 @@ class PyironFlowWidget:
         if text_parts:
             self.flow_widget.output_data = "\n".join(text_parts)
 
+    def _show_workflow_description(self):
+        """Render wf.description as a markdown preview in the output panel."""
+        description = getattr(self.graph, "description", "") or ""
+        if not description.strip():
+            return
+        try:
+            import markdown as _md
+            body = _md.markdown(description, extensions=["fenced_code", "tables"])
+        except Exception:
+            body = f"<pre>{description}</pre>"
+        html = (
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            "<style>"
+            "body{font-family:system-ui,sans-serif;padding:12px 16px;"
+            "color:#1e293b;line-height:1.5;margin:0}"
+            "h1,h2,h3{margin:0.6em 0 0.3em}"
+            "p{margin:0.4em 0}"
+            "code{background:#f1f5f9;padding:2px 5px;border-radius:3px;"
+            "font-family:'JetBrains Mono','Fira Code',monospace;font-size:0.9em}"
+            "pre{background:#f1f5f9;padding:10px 12px;border-radius:5px;"
+            "overflow-x:auto;font-size:0.88em}"
+            "pre code{background:none;padding:0}"
+            "table{border-collapse:collapse;width:100%}"
+            "th,td{border:1px solid #e2e8f0;padding:6px 10px;text-align:left}"
+            "th{background:#f8fafc}"
+            "</style></head>"
+            f"<body>{body}</body></html>"
+        )
+        self._set_mime_output([{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}])
+
     def _show_widget_in_ipy_output(self, widget):
         """Display an interactive widget in the ipywidgets.Output panel."""
         self.ipy_output.layout.visibility = "visible"
@@ -3463,6 +3493,7 @@ class PyironFlowWidget:
                 self.graph._db = self.db
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
+                self._show_workflow_description()
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
                 if p.suffix == ".py":
@@ -3491,6 +3522,7 @@ class PyironFlowWidget:
                 self.graph._db = self.db
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
+                self._show_workflow_description()
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()
             except Exception as e:

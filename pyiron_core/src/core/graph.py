@@ -336,6 +336,7 @@ class Graph:
 
     def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
         self.label = label
+        self.description: str = ""
         self.nodes = NodesDict()  # label -> Node
         self.edges = EdgeCollection()  # list of Edge objects
 
@@ -3084,6 +3085,7 @@ class Graph:
 
         return {
             "label": self.label,
+            "description": self.description,
             "force_module_reload": self.force_module_reload,
             "_db": None, # self._db,
             "nodes": nodes_state,
@@ -3092,6 +3094,7 @@ class Graph:
 
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
+        self.description = state.get("description", "")
         self.force_module_reload = state.get("force_module_reload")
         # _db is not persisted; must be set explicitly after unpickling
         self._db = None

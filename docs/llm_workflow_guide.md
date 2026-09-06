@@ -460,7 +460,13 @@ items: PortList[str]                                  # typed, no ports yet
 
 ```python
 wf = Workflow("my_workflow")
+wf.description = "One-paragraph markdown description of what this workflow does."
 ```
+
+Set `wf.description` to a markdown string immediately after creating the
+workflow.  It is saved as a module-level docstring in the `.py` file, loaded
+back automatically, and shown as a rendered markdown preview in the GUI.
+See §9 for full details and formatting rules.
 
 Nodes are added by **attribute assignment**.  The attribute name becomes the
 node's label inside the graph.
@@ -1465,6 +1471,51 @@ reconstructs the graph programmatically.  Group nodes defined with
 `@group_node` are serialised as self-contained factory functions with their
 imports inlined.
 
+### Workflow description (markdown)
+
+Every workflow has a `description` string property.  Set it to a markdown
+string to document what the workflow does, what inputs it expects, and what
+results it produces.  The description:
+
+- Is saved as a **module-level docstring** at the top of the `.py` file and
+  is therefore human-readable in any text editor.
+- Survives a `.py` round-trip: `Workflow.load()` reads the docstring back
+  automatically, including docstrings written by hand or by an AI agent.
+- Survives a `.json` round-trip via the normal state dict.
+- Is shown as a **markdown preview** in the PyironFlow output panel whenever
+  the workflow is loaded from the GUI.
+
+```python
+wf = Workflow("ev_curve_al")
+wf.description = """\
+# Energy–volume curve for fcc Al
+
+Computes E(V) with the EMT potential and fits a Birch–Murnaghan EOS.
+
+## Inputs
+- `lattice_constants` — range of lattice parameters to scan (Å)
+
+## Outputs
+- `eos_fit` — fitted bulk modulus, equilibrium volume, and cohesive energy
+"""
+
+wf.save("ev_curve_al.py")   # docstring appears at the top of the file
+
+wf2 = Workflow.load("ev_curve_al.py")
+assert wf2.description == wf.description   # round-trip preserved
+```
+
+**Rules for description content:**
+
+- Write in standard markdown.  Headings, bullet lists, bold/italic, fenced
+  code blocks, and tables all render correctly in PyironFlow.
+- Do **not** use triple-double-quotes (`"""`) inside the description string
+  itself — they would break the docstring delimiter.  Use triple-single-quotes
+  or escaped variants if needed.
+- Keep the description focused on the scientific purpose and parameter
+  meaning.  Node-level implementation details belong in node docstrings, not
+  here.
+
 ---
 
 ## 10. Non-serializable engine objects
@@ -1555,12 +1606,14 @@ def ScaledAdd(x: float = 1.0, scale: float = 2.0):
 
 # Top-level workflow
 wf = Workflow("demo")
+wf.description = "Demonstrates ScaledAdd followed by a constant offset."
 wf.scaled_add    = ScaledAdd(x=3.0, scale=5.0)
 wf.final_offset  = Add(x=wf.scaled_add.outputs.out, y=100.0)
 
 result = wf.run()   # (3 + 1) * 5 + 100 = 120.0
 
-wf.save(".")        # writes demo.py
+wf.save(".")        # writes demo.py  (docstring at the top)
 wf2 = Workflow.load("demo.py")
+assert wf2.description == wf.description
 assert wf2.run() == result
 ```
