@@ -463,6 +463,17 @@ import builtins as _builtins_module
 _BUILTIN_ANNOTATION_NAMES: frozenset = frozenset(dir(_builtins_module))
 _SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})
 
+# Names that may not be in a user function's __globals__ but have a well-known
+# canonical import.  Covers core API types (e.g. lazy-annotation "Node") and
+# the standard scientific-Python aliases (pd, np, plt) that appear in function
+# bodies but are often absent from the exec namespace used for code generation.
+_KNOWN_IMPORT_FALLBACKS: dict = {
+    "Node": "from core import Node",
+    "pd": "import pandas as pd",
+    "np": "import numpy as np",
+    "plt": "import matplotlib.pyplot as plt",
+}
+
 
 def _annotation_root_names(ann_node: ast.expr) -> Set[str]:
     """Return top-level names referenced in an annotation AST node."""
@@ -504,6 +515,26 @@ def _annotation_names_in_source(source: str) -> Set[str]:
     return names
 
 
+def _body_names_in_source(source: str) -> Set[str]:
+    """Return all bare names (ast.Name) used in function bodies in *source*.
+
+    These are candidates for global dependencies (e.g. ``pd`` from
+    ``pd.DataFrame(...)``).  The caller filters them against the function's
+    ``__globals__`` so only real imports survive.
+    """
+    names: Set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return names
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef):
+            for child in ast.walk(node):
+                if isinstance(child, ast.Name):
+                    names.add(child.id)
+    return names
+
+
 def _collect_annotation_imports(
     graph: Graph,
     inlined_class_names: Set[str],
@@ -536,12 +567,17 @@ def _collect_annotation_imports(
             continue
 
         func = getattr(node, "_original_func", None)
-        if func is None:
-            continue
-        globs = getattr(func, "__globals__", {})
+        # Keep func=None path alive so the _KNOWN_IMPORT_FALLBACKS table can
+        # still fire even when the original function object is unavailable.
+        globs = getattr(func, "__globals__", {}) if func is not None else {}
 
-        ann_names = _annotation_names_in_source(src)
-        for name in sorted(ann_names):
+        # Annotation names (from source AST) + all bare names used anywhere in
+        # function bodies.  Body names are matched against globs first; for any
+        # name missing from globs we fall back to _KNOWN_IMPORT_FALLBACKS so
+        # that well-known aliases (pd, np, Node …) are always emitted.
+        names_to_check = _annotation_names_in_source(src) | _body_names_in_source(src)
+
+        for name in sorted(names_to_check):
             if name in _BUILTIN_ANNOTATION_NAMES or name in _SKIP_ANNOTATION_NAMES:
                 continue
             if name in already:
@@ -549,9 +585,12 @@ def _collect_annotation_imports(
 
             obj = globs.get(name)
             if obj is None:
-                continue
-
-            if isinstance(obj, _types.ModuleType):
+                # Fall back to canonical imports for well-known names (core
+                # types, standard scientific-Python aliases, etc.).
+                line = _KNOWN_IMPORT_FALLBACKS.get(name)
+                if line is None:
+                    continue
+            elif isinstance(obj, _types.ModuleType):
                 mod_name = obj.__name__
                 line = (
                     f"import {mod_name}"

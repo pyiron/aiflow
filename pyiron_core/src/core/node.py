@@ -1980,7 +1980,7 @@ class FunctionNode(Node):
 
     def _resolve_port_arg(self, port: Port) -> Any:
         """Return the value to pass to the wrapped function for *port*."""
-        if _is_plain_node_type(port.type):
+        if _is_plain_node_type(port.type) or (isinstance(port.type, str) and port.type == "Node"):
             val = (
                 port.value.copy()
                 if hasattr(port.value, "copy")
