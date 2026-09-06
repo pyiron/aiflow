@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import { DbData, DbRow } from "./types";
 import { COLOR, BORDER, SURFACE, TEXT, FONT } from "./theme";
 
@@ -12,6 +12,7 @@ interface FilterArgs {
 
 interface DatabasePanelProps {
   dbData: DbData;
+  isVisible: boolean;
   onRefresh: () => void;
   onFilter: (filters: FilterArgs) => void;
   onToDataFrame: (filters: FilterArgs) => void;
@@ -78,10 +79,16 @@ function DfTable({
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [colWidths, setColWidths] = useState<number[]>(() => columns.map(() => 100));
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [showOnlySelected, setShowOnlySelected] = useState(false);
+  const [lastClickedId, setLastClickedId] = useState<number | null>(null);
 
   useEffect(() => {
     setColWidths(columns.map(() => 100));
     setSortCol(null);
+    setSelectedIds(new Set());
+    setShowOnlySelected(false);
+    setLastClickedId(null);
   }, [columns.join("\0")]);
 
   const handleSort = (i: number) => {
@@ -116,61 +123,158 @@ function DfTable({
     });
   }, [rows, sortCol, sortDir]);
 
+  const rowId = (row: unknown[]) =>
+    idColIdx >= 0 ? Number(row[idColIdx]) : -1;
+
+  const displayedRows = showOnlySelected
+    ? sortedRows.filter((r) => selectedIds.has(rowId(r as unknown[])))
+    : sortedRows;
+
+  const allDisplayedSelected =
+    displayedRows.length > 0 &&
+    displayedRows.every((r) => selectedIds.has(rowId(r as unknown[])));
+
+  const handleCheckboxClick = (id: number, e: React.MouseEvent<HTMLInputElement>) => {
+    if (e.shiftKey && lastClickedId !== null) {
+      // Range-select: add all rows between lastClickedId and id (inclusive).
+      const ids = displayedRows.map((r) => rowId(r as unknown[]));
+      const lastIdx = ids.indexOf(lastClickedId);
+      const currIdx = ids.indexOf(id);
+      if (lastIdx >= 0 && currIdx >= 0) {
+        const [from, to] = lastIdx < currIdx ? [lastIdx, currIdx] : [currIdx, lastIdx];
+        const rangeIds = ids.slice(from, to + 1);
+        setSelectedIds((prev) => {
+          const next = new Set(prev);
+          rangeIds.forEach((rid) => next.add(rid));
+          return next;
+        });
+      }
+    } else {
+      // Plain click or Cmd/Ctrl+click: toggle individual row.
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id); else next.add(id);
+        return next;
+      });
+    }
+    setLastClickedId(id);
+  };
+
+  const toggleAll = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allDisplayedSelected) {
+        displayedRows.forEach((r) => next.delete(rowId(r as unknown[])));
+      } else {
+        displayedRows.forEach((r) => next.add(rowId(r as unknown[])));
+      }
+      return next;
+    });
+  };
+
+  const btnStyle: React.CSSProperties = {
+    padding: "3px 10px",
+    border: `1px solid ${BORDER.medium}`,
+    borderRadius: "3px",
+    background: COLOR.white,
+    color: TEXT.primary,
+    cursor: "pointer",
+    fontSize: `${FONT.smallUI}px`,
+  };
+
   return (
-    <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", fontSize: `${FONT.baseUI}px` }}>
-      <colgroup>
-        {colWidths.map((w, i) => <col key={i} style={{ width: `${w}px` }} />)}
-        <col style={{ width: "52px" }} />
-      </colgroup>
-      <thead>
-        <tr>
-          {columns.map((col, i) => (
-            <th
-              key={i}
-              style={{ ...HEADER_CELL, cursor: "pointer", userSelect: "none", position: "relative" }}
-              onClick={() => handleSort(i)}
-            >
-              {col}
-              {sortCol === i ? (sortDir === "asc" ? " ▲" : " ▼") : null}
-              <div
-                onMouseDown={(e) => startResize(i, e)}
-                style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: "5px", cursor: "col-resize", zIndex: 2 }}
+    <>
+      {selectedIds.size > 0 && (
+        <div style={{ display: "flex", gap: "6px", alignItems: "center", padding: "4px 0" }}>
+          <span style={{ fontSize: `${FONT.smallUI}px`, color: TEXT.secondary }}>
+            {selectedIds.size} selected
+          </span>
+          {showOnlySelected ? (
+            <button style={btnStyle} onClick={() => setShowOnlySelected(false)}>
+              Show all
+            </button>
+          ) : (
+            <button style={btnStyle} onClick={() => setShowOnlySelected(true)}>
+              Filter to selected
+            </button>
+          )}
+        </div>
+      )}
+      <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", fontSize: `${FONT.baseUI}px` }}>
+        <colgroup>
+          <col style={{ width: "28px" }} />
+          <col style={{ width: "64px" }} />
+          {colWidths.map((w, i) => <col key={i} style={{ width: `${w}px` }} />)}
+        </colgroup>
+        <thead>
+          <tr>
+            <th style={{ ...HEADER_CELL, cursor: "default", padding: "4px 6px" }}>
+              <input
+                type="checkbox"
+                checked={allDisplayedSelected}
+                onChange={toggleAll}
+                style={{ cursor: "pointer" }}
               />
             </th>
-          ))}
-          <th style={{ ...HEADER_CELL, cursor: "default" }} />
-        </tr>
-      </thead>
-      <tbody>
-        {sortedRows.map((row, ri) => {
-          const rowId = idColIdx >= 0 ? Number((row as unknown[])[idColIdx]) : ri;
-          return (
-            <tr key={ri} style={{ background: ri % 2 === 0 ? COLOR.white : COLOR.gray50 }}>
-              {(row as unknown[]).map((cell, ci) => (
-                <td key={ci} style={{ ...CELL, maxWidth: "none" }} title={cell !== null && cell !== undefined ? String(cell) : undefined}>
-                  {cell === null || cell === undefined ? "—" : String(cell)}
+            <th style={{ ...HEADER_CELL, cursor: "default" }} />
+            {columns.map((col, i) => (
+              <th
+                key={i}
+                style={{ ...HEADER_CELL, cursor: "pointer", userSelect: "none", position: "relative" }}
+                onClick={() => handleSort(i)}
+              >
+                {col}
+                {sortCol === i ? (sortDir === "asc" ? " ▲" : " ▼") : null}
+                <div
+                  onMouseDown={(e) => startResize(i, e)}
+                  style={{ position: "absolute", right: 0, top: 0, bottom: 0, width: "5px", cursor: "col-resize", zIndex: 2 }}
+                />
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {displayedRows.map((row, ri) => {
+            const id = rowId(row as unknown[]);
+            const checked = selectedIds.has(id);
+            return (
+              <tr key={ri} style={{ background: checked ? COLOR.accentGlow : ri % 2 === 0 ? COLOR.white : COLOR.gray50 }}>
+                <td style={{ ...CELL, padding: "2px 6px" }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => {}}
+                    onClick={(e) => handleCheckboxClick(id, e)}
+                    style={{ cursor: "pointer" }}
+                  />
                 </td>
-              ))}
-              <td style={{ ...CELL, padding: "2px 4px" }}>
-                <button title="Open upstream workflow as a new canvas tab" onClick={() => onOpenWorkflow(rowId)}
-                  style={{ padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
-                  ↗
-                </button>
-                <button title="Add upstream workflow as a group node to current canvas" onClick={() => onAddAsGroup(rowId)}
-                  style={{ marginLeft: "3px", padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
-                  ⊕
-                </button>
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+                <td style={{ ...CELL, padding: "2px 4px", overflow: "visible", whiteSpace: "nowrap" }}>
+                  <button title="Open upstream workflow as a new canvas tab" onClick={() => onOpenWorkflow(id)}
+                    style={{ padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
+                    ↗
+                  </button>
+                  <button title="Add upstream workflow as a group node to current canvas" onClick={() => onAddAsGroup(id)}
+                    style={{ marginLeft: "3px", padding: "2px 6px", border: `1px solid ${COLOR.accent}`, borderRadius: "3px", background: COLOR.accentGlow, color: COLOR.accentText, cursor: "pointer", fontSize: `${FONT.tinyUI}px`, fontWeight: 600 }}>
+                    ⊕
+                  </button>
+                </td>
+                {(row as unknown[]).map((cell, ci) => (
+                  <td key={ci} style={{ ...CELL, maxWidth: "none" }} title={cell !== null && cell !== undefined ? String(cell) : undefined}>
+                    {cell === null || cell === undefined ? "—" : String(cell)}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </>
   );
 }
 
 export default function DatabasePanel({
   dbData,
+  isVisible,
   onRefresh,
   onFilter,
   onToDataFrame,
@@ -188,6 +292,34 @@ export default function DatabasePanel({
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
 
   const [colWidths, setColWidths] = useState(DEFAULT_WIDTHS);
+
+  // Refs keep current values for the isVisible effect without causing stale closures.
+  const filtersRef = useRef({ qualname, module, user, has_output: hasOutput, is_terminal: isTerminal });
+  useEffect(() => {
+    filtersRef.current = { qualname, module, user, has_output: hasOutput, is_terminal: isTerminal };
+  }, [qualname, module, user, hasOutput, isTerminal]);
+
+  const dfActiveRef = useRef(!!dbData.df_table);
+  useEffect(() => { dfActiveRef.current = !!dbData.df_table; }, [dbData.df_table]);
+
+  // On first activation: load all rows. On re-activation: re-apply last state.
+  const initializedRef = useRef(false);
+  useEffect(() => {
+    if (!isVisible) return;
+    if (!initializedRef.current) {
+      initializedRef.current = true;
+      onRefresh();
+      return;
+    }
+    if (dfActiveRef.current) {
+      onToDataFrame(filtersRef.current);
+    } else {
+      const f = filtersRef.current;
+      const hasFilter = f.qualname || f.module || f.user || f.has_output || f.is_terminal;
+      if (hasFilter) onFilter(f);
+      else onRefresh();
+    }
+  }, [isVisible]);
 
   const currentFilters = () => ({
     qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,

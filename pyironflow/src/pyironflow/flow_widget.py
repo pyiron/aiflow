@@ -1174,7 +1174,12 @@ class PyironFlowWidget:
 
             result_df = pd.DataFrame(records)
             if len(result_df) > 1:
-                keep = [c for c in result_df.columns if c == "id" or result_df[c].nunique() > 1]
+                def _nunique(s):
+                    try:
+                        return s.nunique()
+                    except TypeError:
+                        return s.apply(str).nunique()
+                keep = [c for c in result_df.columns if c == "id" or _nunique(result_df[c]) > 1]
                 result_df = result_df[keep]
 
             # Serialise as {columns, rows} — to_json handles NaN → null cleanly.

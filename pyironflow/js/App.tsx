@@ -304,7 +304,7 @@ function useSidebarDrag(
   initial: number,
   min: number,
   getMax: () => number,
-): [number, React.PointerEventHandler<HTMLDivElement>] {
+): [number, React.PointerEventHandler<HTMLDivElement>, (w: number) => void] {
   const [width, setWidth] = useState(initial);
   const ref = useRef({ startX: 0, startW: 0 });
   const onPointerDown: React.PointerEventHandler<HTMLDivElement> = useCallback(
@@ -337,7 +337,7 @@ function useSidebarDrag(
     },
     [width, min, getMax],
   );
-  return [width, onPointerDown];
+  return [width, onPointerDown, setWidth];
 }
 
 // ---------------------------------------------------------------------------
@@ -347,7 +347,7 @@ function usePanelDrag(
   initial: number,
   min: number,
   getMax: () => number,
-): [number, React.PointerEventHandler<HTMLDivElement>] {
+): [number, React.PointerEventHandler<HTMLDivElement>, (h: number) => void] {
   const [height, setHeight] = useState(initial);
   const ref = useRef({ startY: 0, startH: 0 });
   const onPointerDown: React.PointerEventHandler<HTMLDivElement> = useCallback(
@@ -375,7 +375,7 @@ function usePanelDrag(
     },
     [height, min, getMax],
   );
-  return [height, onPointerDown];
+  return [height, onPointerDown, setHeight];
 }
 
 // ---------------------------------------------------------------------------
@@ -953,16 +953,34 @@ function AppInner({ model, dbg }: AppProps) {
       Math.min(CHROME.panelHeightMax, mainHeight - CHROME.panelTabsHeight - 60),
     [mainHeight],
   );
-  const [sidebarWidth, sidebarDragDown] = useSidebarDrag(
+  const [sidebarWidth, sidebarDragDown, setSidebarWidth] = useSidebarDrag(
     CHROME.sidebarWidthInit,
     CHROME.sidebarWidthMin,
     getSidebarMax,
   );
-  const [panelHeight, panelDragDown] = usePanelDrag(
+  const [panelHeight, panelDragDown, setPanelHeight] = usePanelDrag(
     CHROME.panelHeightInit,
     CHROME.panelHeightMin,
     getPanelMax,
   );
+  const [isPanelMaximized, setIsPanelMaximized] = useState(false);
+  const prevPanelHeightRef = useRef(CHROME.panelHeightInit);
+  const prevSidebarWidthRef = useRef(CHROME.sidebarWidthInit);
+  const panelFullHeight = mainHeight - CHROME.panelTabsHeight - CHROME.dragHandleSize - 40;
+  const sidebarFullWidth = containerWidth - CHROME.dragHandleSize - CHROME.toggleBtnWidth;
+  const togglePanelMaximize = useCallback(() => {
+    if (isPanelMaximized) {
+      setPanelHeight(prevPanelHeightRef.current);
+      setSidebarWidth(prevSidebarWidthRef.current);
+      setIsPanelMaximized(false);
+    } else {
+      prevPanelHeightRef.current = panelHeight;
+      prevSidebarWidthRef.current = sidebarWidth;
+      setPanelHeight(panelFullHeight);
+      setSidebarWidth(sidebarFullWidth);
+      setIsPanelMaximized(true);
+    }
+  }, [isPanelMaximized, panelHeight, sidebarWidth, panelFullHeight, sidebarFullWidth]);
   const treeHeight = Math.max(
     40,
     mainHeight - panelHeight - CHROME.panelTabsHeight - 5,
@@ -1502,12 +1520,6 @@ function AppInner({ model, dbg }: AppProps) {
     return () => window.removeEventListener("unhandledrejection", handler);
   }, [dbg]);
 
-  // Auto-refresh DB panel when the user switches to it.
-  useEffect(() => {
-    if (appState.selectedPanel === "db") {
-      sendCommand(CMD.DB_REFRESH);
-    }
-  }, [appState.selectedPanel]);
 
   // ── ReactFlow handlers ─────────────────────────────────────────────
   const onNodesChangeHandler: OnNodesChange = useCallback(
@@ -2357,6 +2369,26 @@ function AppInner({ model, dbg }: AppProps) {
                         );
                       },
                     )}
+                    <button
+                      title={isPanelMaximized ? "Restore panel size" : "Expand to full height"}
+                      onClick={togglePanelMaximize}
+                      style={{
+                        flexShrink: 0,
+                        width: "22px",
+                        height: "100%",
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        color: TEXT.secondary,
+                        fontSize: "11px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        paddingBottom: "2px",
+                      }}
+                    >
+                      {isPanelMaximized ? "▼" : "▲"}
+                    </button>
                   </div>
 
                   <div
@@ -2431,6 +2463,7 @@ function AppInner({ model, dbg }: AppProps) {
                     >
                       <DatabasePanel
                         dbData={dbData}
+                        isVisible={appState.selectedPanel === "db"}
                         onRefresh={() => sendCommand(CMD.DB_REFRESH)}
                         onFilter={(f) =>
                           sendCommand(CMD.DB_FILTER, JSON.stringify(f))
@@ -2568,6 +2601,8 @@ function AppInner({ model, dbg }: AppProps) {
                 }}
                 nodeTypes={NODE_TYPES}
                 fitView
+                minZoom={0.05}
+                maxZoom={20}
                 style={{ background: SURFACE.canvas }}
               >
                 <Background
