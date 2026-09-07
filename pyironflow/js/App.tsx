@@ -60,10 +60,9 @@ import {
 import CustomNodeImport from "./CustomNode";
 import BoundaryPortNode from "./BoundaryPortNode";
 import TreeView from "./TreeView";
-import OutputPanel from "./OutputPanel";
-import LogPanel from "./LogPanel";
+import FlowPanel, { FlowSubTab } from "./FlowPanel";
 import AIChat from "./AIChat";
-import SettingsPanelInline, { ControlSettings } from "./SettingsPanelInline";
+import { ControlSettings } from "./SettingsPanelInline";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
 
@@ -833,9 +832,10 @@ function AppInner({ model, dbg }: AppProps) {
     tabs: [],
     activeTabIndex: 0,
     sidebarWidth: CHROME.sidebarWidthInit,
-    selectedPanel: "output",
+    selectedPanel: "flow",
     sidebarVisible: true,
   });
+  const [selectedFlowTab, setSelectedFlowTab] = useState<FlowSubTab>("output");
   const [isDragOver, setIsDragOver] = useState(false);
 
   // ── Panel data ─────────────────────────────────────────────────────
@@ -1316,7 +1316,15 @@ function AppInner({ model, dbg }: AppProps) {
         const p = JSON.parse(raw);
         if (Array.isArray(p) && p.length > 0) {
           setOutputMime(raw);
-          setAppState((prev) => ({ ...prev, selectedPanel: "output" }));
+          setAppState((prev) => ({ ...prev, selectedPanel: "flow" }));
+          const meta = (p[0]?.metadata ?? {}) as Record<string, unknown>;
+          if (meta.editor_mode === "view") {
+            setSelectedFlowTab("source");
+          } else if (meta.content_type === "description") {
+            setSelectedFlowTab("description");
+          } else if (meta.content_type !== "description_edit") {
+            setSelectedFlowTab("output");
+          }
         }
       } catch (e) {
         dbg.log("error", `onOutputMime: ${e}`);
@@ -1330,7 +1338,8 @@ function AppInner({ model, dbg }: AppProps) {
         if (!Array.isArray(p)) return;
         const newErrorCount = (p as LogEntry[]).filter(e => e.level === "error").length;
         if (newErrorCount > prevErrorCountRef.current) {
-          setAppState(prev => ({ ...prev, selectedPanel: "log" }));
+          setAppState(prev => ({ ...prev, selectedPanel: "flow" }));
+          setSelectedFlowTab("log");
           setLogFilterLevel("error");
         }
         prevErrorCountRef.current = newErrorCount;
@@ -2317,7 +2326,7 @@ function AppInner({ model, dbg }: AppProps) {
                       gap: "2px",
                     }}
                   >
-                    {(["output", "log", "ai", "settings", "db", "migrate"] as const).map(
+                    {(["flow", "ai", "db", "migrate"] as const).map(
                       (panel) => {
                         const active = appState.selectedPanel === panel;
                         return (
@@ -2364,7 +2373,7 @@ function AppInner({ model, dbg }: AppProps) {
                                 ? "DB"
                                 : panel === "migrate"
                                   ? "Migrate"
-                                  : panel.charAt(0).toUpperCase() + panel.slice(1)}
+                                  : "Flow"}
                           </button>
                         );
                       },
@@ -2402,14 +2411,12 @@ function AppInner({ model, dbg }: AppProps) {
                       minHeight: 0,
                     }}
                   >
-                    {appState.selectedPanel === "output" && (
-                      <OutputPanel
+                    {appState.selectedPanel === "flow" && (
+                      <FlowPanel
                         outputData={outputData}
                         outputMime={outputMime}
                         onClear={handleClearOutput}
                         onRegenerateCode={handleRegenerateCode}
-                        title="Output"
-                        maxHeight={`${panelHeight}px`}
                         groupStyle={groupStyle}
                         setGroupStyle={setGroupStyle}
                         inlineLocalNodes={inlineLocalNodes}
@@ -2417,16 +2424,17 @@ function AppInner({ model, dbg }: AppProps) {
                         onOpenWorkflowFile={(path) =>
                           sendCommand(CMD.OPEN_WORKFLOW_FILE, path)
                         }
-                      />
-                    )}
-                    {appState.selectedPanel === "log" && (
-                      <LogPanel
                         logData={logData}
-                        onClear={handleClearLog}
-                        title="Log"
-                        maxHeight={`${panelHeight}px`}
-                        filterLevel={logFilterLevel}
-                        onFilterChange={setLogFilterLevel}
+                        onClearLog={handleClearLog}
+                        logFilterLevel={logFilterLevel}
+                        onLogFilterChange={setLogFilterLevel}
+                        currentSettings={currentSettings}
+                        onSaveSettings={handleSaveSettings}
+                        isEditingSettings={isEditingSettings}
+                        onEditSettings={() => setIsEditingSettings(true)}
+                        onCancelSettings={() => setIsEditingSettings(false)}
+                        selectedSubTab={selectedFlowTab}
+                        onSelectSubTab={setSelectedFlowTab}
                       />
                     )}
                     {appState.selectedPanel === "ai" && (
@@ -2443,15 +2451,6 @@ function AppInner({ model, dbg }: AppProps) {
                         onClear={handleClearAI}
                         title="AI Assistant"
                         maxHeight={`${panelHeight}px`}
-                      />
-                    )}
-                    {appState.selectedPanel === "settings" && (
-                      <SettingsPanelInline
-                        currentSettings={currentSettings}
-                        onSave={handleSaveSettings}
-                        isEditing={isEditingSettings}
-                        onEdit={() => setIsEditingSettings(true)}
-                        onCancel={() => setIsEditingSettings(false)}
                       />
                     )}
                     <div
@@ -2491,9 +2490,10 @@ function AppInner({ model, dbg }: AppProps) {
                         onRunMigration={(spec) =>
                           sendCommand(CMD.MIGRATE, JSON.stringify(spec))
                         }
-                        onShowLog={() =>
-                          setAppState((prev) => ({ ...prev, selectedPanel: "log" }))
-                        }
+                        onShowLog={() => {
+                          setAppState((prev) => ({ ...prev, selectedPanel: "flow" }));
+                          setSelectedFlowTab("log");
+                        }}
                         treeData={treeData}
                         onLoadFunctions={(path) =>
                           sendCommand("get_module_functions", path)

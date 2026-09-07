@@ -714,7 +714,21 @@ class PyironFlowWidget:
             "</style></head>"
             f"<body>{body}</body></html>"
         )
-        self._set_mime_output([{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}])
+        self._set_mime_output([{"mime_type": "application/x-widget-html", "data": html, "metadata": {"content_type": "description"}}])
+
+    def _cmd_edit_workflow_description(self):
+        """Send the current description text to the frontend for editing."""
+        desc = getattr(self.graph, "description", "") or ""
+        self._set_mime_output([{
+            "mime_type": "text/plain",
+            "data": desc,
+            "metadata": {"content_type": "description_edit"},
+        }])
+
+    def _cmd_save_workflow_description(self, text: str):
+        """Save description text received from the frontend editor."""
+        self.graph.description = text
+        self._show_workflow_description()
 
     def _show_widget_in_ipy_output(self, widget):
         """Display an interactive widget in the ipywidgets.Output panel."""
@@ -1841,6 +1855,12 @@ class PyironFlowWidget:
 
             elif command == "migrate":
                 self._cmd_migrate(payload)
+
+            elif command == "editWorkflowDescription":
+                self._cmd_edit_workflow_description()
+
+            elif command == "saveWorkflowDescription":
+                self._cmd_save_workflow_description(payload)
 
             else:
                 from core.graph_utils import _find_node_and_graph
@@ -3772,7 +3792,7 @@ class PyironFlowWidget:
                     {
                         "mime_type": "text/html",
                         "data": highlighted,
-                        "metadata": {},
+                        "metadata": {"editor_mode": "view"},
                     }
                 ]
             )
@@ -3813,7 +3833,7 @@ class PyironFlowWidget:
                     {
                         "mime_type": "text/html",
                         "data": highlighted,
-                        "metadata": {},
+                        "metadata": {"editor_mode": "view"},
                     }
                 ]
             )
