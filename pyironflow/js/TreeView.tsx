@@ -15,12 +15,16 @@ interface TreeViewProps {
   searchQuery?:          string;
   extensions?:           string[];
   title?:                string;
+  /** Extra buttons/elements rendered in the title bar alongside the refresh button. */
+  extraActions?:         React.ReactNode;
   onBatchLoadFunctions?: () => void;
   allFunctionsLoaded?:   boolean;
   /** When provided the tree acts as a node picker: clicking a function node
    *  calls this instead of onFileClick, and the hover action area is replaced
    *  with a compact "Select" button. */
   onNodeSelect?:         (importPath: string) => void;
+  /** Called whenever the hovered tree node changes. Receives null on mouse-leave. */
+  onHoverNode?:          (path: string | null, isDirectory: boolean, fileType?: string) => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -236,10 +240,12 @@ export default function TreeView({
   onRefresh,
   searchQuery        = "",
   extensions,
-  title              = "File Browser",
+  title              = "Workflow & Node Explorer",
+  extraActions,
   onBatchLoadFunctions,
   allFunctionsLoaded = false,
   onNodeSelect,
+  onHoverNode,
 }: TreeViewProps) {
   const sendCommand = React.useContext(SendCommandContext);
 
@@ -251,6 +257,42 @@ export default function TreeView({
   const [caseSensitive,   setCaseSensitive]   = useState(false);
   const [isBatchLoading,  setIsBatchLoading]  = useState(false);
   const [hasSearchedOnce, setHasSearchedOnce] = useState(false);
+
+  // ── Auto-scroll during drag ──────────────────────────────────────
+  const scrollRef    = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+
+  const stopAutoScroll = useCallback(() => {
+    if (scrollRafRef.current !== null) {
+      cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
+    }
+  }, []);
+
+  const handleDragOverScroll = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ZONE = 60;
+    const SPEED = 8;
+    const rect = el.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    const height = rect.height;
+
+    stopAutoScroll();
+    if (y < ZONE) {
+      const step = () => {
+        el.scrollTop -= SPEED * (1 - y / ZONE);
+        scrollRafRef.current = requestAnimationFrame(step);
+      };
+      scrollRafRef.current = requestAnimationFrame(step);
+    } else if (y > height - ZONE) {
+      const step = () => {
+        el.scrollTop += SPEED * (1 - (height - y) / ZONE);
+        scrollRafRef.current = requestAnimationFrame(step);
+      };
+      scrollRafRef.current = requestAnimationFrame(step);
+    }
+  }, [stopAutoScroll]);
 
   // ── Interaction state ────────────────────────────────────────────
   const [hoveredPath,   setHoveredPath]   = useState<string | null>(null);
@@ -286,12 +328,12 @@ export default function TreeView({
   }, [autoExpandPaths]);
 
   useEffect(() => {
-    if (allFunctionsLoaded && isBatchLoading) {
+    if (isBatchLoading) {
       setIsBatchLoading(false);
       if (localSearch.trim())
         setFilteredData(filterBySearch(treeData, localSearch.trim()));
     }
-  }, [allFunctionsLoaded, localSearch, treeData]);
+  }, [treeData]);
 
   // ── Remote catalog search (debounced) ────────────────────────────
   useEffect(() => {
@@ -340,8 +382,8 @@ export default function TreeView({
       if (node.type === "file" && node.path.endsWith(".py") && node.functions) {
         const mf = node.functions.filter((f) =>
           caseSensitive
-            ? f.name.includes(query)
-            : f.name.toLowerCase().includes(lq),
+            ? f.name.includes(query) || (f.importPath?.includes(query) ?? false)
+            : f.name.toLowerCase().includes(lq) || (f.importPath?.toLowerCase().includes(lq) ?? false),
         );
         if (mf.length > 0 || matches) {
           if (mf.length > 0) paths.add(node.path);
@@ -493,7 +535,8 @@ export default function TreeView({
     // prevent collapsing a previously-expanded module).
     const isExpanded   = expandedDirs.has(node.path);
     const isPyFile     = node.type === "file" && node.path.endsWith(".py");
-    const isJsonFile   = node.type === "file" && node.path.endsWith(".json");
+    const isJsonFile      = node.type === "file" && node.path.endsWith(".json");
+    const isWorkflowFile  = node.type === "file" && (node.fileType === "workflow" || node.path.endsWith(".json"));
     const hasFunctions = !!(node.functions && node.functions.length > 0);
     const isHovered    = hoveredPath === node.path;
     const showActions  = isInNodesSection(node);
@@ -517,9 +560,22 @@ export default function TreeView({
             alignItems:  "center",
             position:    "relative",
           }}
-          draggable={node.type === "function" && !node.hasError}
+          draggable={(node.type === "function" && !node.hasError) || isWorkflowFile}
           onDragStart={
-            node.type === "function" && !node.hasError
+            isWorkflowFile
+              ? (e) => {
+                  e.stopPropagation();
+                  e.dataTransfer.setData(
+                    "application/pyironflow-workflow",
+                    JSON.stringify({ path: node.path, name: node.name }),
+                  );
+                  e.dataTransfer.effectAllowed = "copy";
+                  const ghost = makeDragGhost(node.name);
+                  document.body.appendChild(ghost);
+                  e.dataTransfer.setDragImage(ghost, ghost.offsetWidth / 2, 14);
+                  setTimeout(() => document.body.removeChild(ghost), 0);
+                }
+              : node.type === "function" && !node.hasError
               ? (e) => {
                   e.stopPropagation();
                   const data = JSON.stringify({
@@ -547,9 +603,9 @@ export default function TreeView({
                 }
               : undefined
           }
-          onDragEnd={node.type === "function" ? (e) => e.stopPropagation() : undefined}
-          onMouseEnter={() => setHoveredPath(node.path)}
-          onMouseLeave={() => setHoveredPath(null)}
+          onDragEnd={(node.type === "function" || isWorkflowFile) ? (e) => e.stopPropagation() : undefined}
+          onMouseEnter={() => { setHoveredPath(node.path); onHoverNode?.(node.path, node.type === "directory", node.fileType); }}
+          onMouseLeave={() => { setHoveredPath(null); onHoverNode?.(null, false); }}
           onClick={() => {
             if (node.type === "directory") {
               toggleDir(node.path);
@@ -1042,6 +1098,7 @@ export default function TreeView({
   // ── Render ────────────────────────────────────────────────────────
   return (
     <div
+      ref={scrollRef}
       className="tree-view"
       style={{
         fontFamily:   "'Segoe UI',Tahoma,Geneva,Verdana,sans-serif",
@@ -1051,6 +1108,10 @@ export default function TreeView({
         borderRadius: "4px",
         overflow:     "auto",
       }}
+      onDragOver={handleDragOverScroll}
+      onDragLeave={stopAutoScroll}
+      onDrop={stopAutoScroll}
+      onDragEnd={stopAutoScroll}
     >
       {/* ── Header ──────────────────────────────────────────────── */}
       {title && (
@@ -1068,36 +1129,39 @@ export default function TreeView({
           }}
         >
           <span>{title}</span>
-          {onRefresh && (
-            <button
-              onClick={onRefresh}
-              title="Refresh library"
-              style={{
-                padding:      "4px 8px",
-                border:       "1px solid #ccc",
-                borderRadius: "4px",
-                background:   "#ffffff",
-                cursor:       "pointer",
-                display:      "flex",
-                alignItems:   "center",
-                gap:          "4px",
-                fontSize:     "12px",
-                transition:   "all 0.15s",
-              }}
-              onMouseEnter={(e) => {
-                const b = e.currentTarget;
-                b.style.background  = "#f0f0f0";
-                b.style.borderColor = "#999";
-              }}
-              onMouseLeave={(e) => {
-                const b = e.currentTarget;
-                b.style.background  = "#ffffff";
-                b.style.borderColor = "#ccc";
-              }}
-            >
-              <ReloadIcon width={14} height={14} />
-            </button>
-          )}
+          <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+            {onRefresh && (
+              <button
+                onClick={onRefresh}
+                title="Refresh library"
+                style={{
+                  padding:      "4px 8px",
+                  border:       "1px solid #ccc",
+                  borderRadius: "4px",
+                  background:   "#ffffff",
+                  cursor:       "pointer",
+                  display:      "flex",
+                  alignItems:   "center",
+                  gap:          "4px",
+                  fontSize:     "12px",
+                  transition:   "all 0.15s",
+                }}
+                onMouseEnter={(e) => {
+                  const b = e.currentTarget;
+                  b.style.background  = "#f0f0f0";
+                  b.style.borderColor = "#999";
+                }}
+                onMouseLeave={(e) => {
+                  const b = e.currentTarget;
+                  b.style.background  = "#ffffff";
+                  b.style.borderColor = "#ccc";
+                }}
+              >
+                <ReloadIcon width={14} height={14} />
+              </button>
+            )}
+            {extraActions}
+          </div>
         </div>
       )}
 

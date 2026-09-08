@@ -387,6 +387,7 @@ interface CanvasDropZoneProps {
   onDragEnter: React.DragEventHandler<HTMLDivElement>;
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
   onNodeDrop: (importPath: string, name: string, x: number, y: number, source?: string) => void;
+  onWorkflowDrop: (path: string) => void;
   setIsDragOver: (v: boolean) => void;
   dbg: PersistentDebugLog;
   children: React.ReactNode;
@@ -399,6 +400,7 @@ function CanvasDropZone({
   onDragEnter,
   onDragLeave,
   onNodeDrop,
+  onWorkflowDrop,
   setIsDragOver,
   dbg,
   children,
@@ -410,6 +412,19 @@ function CanvasDropZone({
       e.preventDefault();
       e.stopPropagation();
       setIsDragOver(false);
+
+      const wfRaw = e.dataTransfer.getData("application/pyironflow-workflow");
+      if (wfRaw) {
+        try {
+          const wfData: { path: string; name: string } = JSON.parse(wfRaw);
+          dbg.log("info", `Drop workflow: ${wfData.name}`);
+          onWorkflowDrop(wfData.path);
+        } catch {
+          dbg.log("error", `Drop workflow: bad JSON: ${wfRaw}`);
+        }
+        return;
+      }
+
       const raw = e.dataTransfer.getData("application/pyironflow-node");
       if (!raw) return;
       let nodeData: { import_path?: string; name: string; decorator?: string; source?: string };
@@ -435,7 +450,7 @@ function CanvasDropZone({
         nodeData.source ?? "",
       );
     },
-    [screenToFlowPosition, onNodeDrop, setIsDragOver, dbg],
+    [screenToFlowPosition, onNodeDrop, onWorkflowDrop, setIsDragOver, dbg],
   );
 
   return (
@@ -826,6 +841,8 @@ function AppInner({ model, dbg }: AppProps) {
   // ── Graph state ────────────────────────────────────────────────────
   const [nodes, setNodes] = useState<Node[]>([]);
   const [edges, setEdges] = useState<Edge[]>([]);
+  useEffect(() => { setNodesRef.current = setNodes; }, [setNodes]);
+  useEffect(() => { setEdgesRef.current = setEdges; }, [setEdges]);
 
   // ── UI state ───────────────────────────────────────────────────────
   const [appState, setAppState] = useState<AppState>({
@@ -894,6 +911,7 @@ function AppInner({ model, dbg }: AppProps) {
     groupCandidateIdsRef.current = next;
     setGroupCandidateIdsState(next);
   }, []);
+  useEffect(() => { setGroupCandidateIdsRef.current = setGroupCandidateIds; }, [setGroupCandidateIds]);
 
   // Set by a capture-phase mousedown listener on the ReactFlow wrapper —
   // capture phase, and mousedown rather than click, because node selection
@@ -920,6 +938,12 @@ function AppInner({ model, dbg }: AppProps) {
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
   );
+  const setNodesRef = useRef<React.Dispatch<React.SetStateAction<Node[]>>>(() => {});
+  const setEdgesRef = useRef<React.Dispatch<React.SetStateAction<Edge[]>>>(() => {});
+  const setGroupCandidateIdsRef = useRef<(next: Set<string>) => void>(() => {});
+  const treeClipboardRef = useRef<string | null>(null);
+  const hoveredTreeWorkflowRef = useRef<string | null>(null);
+  const hoveredTreeDirRef = useRef<string | null>(null);
   // Last-known canvas position per node id, kept live from `nodes` below.
   // Undo/redo reads it to put a restored node back where it was instead of
   // running the usual ELK layout (which would also reset the viewport).
@@ -966,6 +990,7 @@ function AppInner({ model, dbg }: AppProps) {
   const [isPanelMaximized, setIsPanelMaximized] = useState(false);
   const prevPanelHeightRef = useRef(CHROME.panelHeightInit);
   const prevSidebarWidthRef = useRef(CHROME.sidebarWidthInit);
+  const libraryPrevPanelHeightRef = useRef(CHROME.panelHeightInit);
   const panelFullHeight = mainHeight - CHROME.panelTabsHeight - CHROME.dragHandleSize - 40;
   const sidebarFullWidth = containerWidth - CHROME.dragHandleSize - CHROME.toggleBtnWidth;
   const togglePanelMaximize = useCallback(() => {
@@ -1747,7 +1772,10 @@ function AppInner({ model, dbg }: AppProps) {
       const key = e.key.toLowerCase();
       const isUndo = key === "z" && !e.shiftKey;
       const isRedo = key === "y" || (key === "z" && e.shiftKey);
-      if (!isUndo && !isRedo) return;
+      const isCopy = key === "c";
+      const isCut  = key === "x";
+      const isPaste = key === "v";
+      if (!isUndo && !isRedo && !isCopy && !isCut && !isPaste) return;
 
       // Outside this widget entirely (another cell, another app) — leave
       // it alone so the host's own undo/redo still works there.
@@ -1755,12 +1783,73 @@ function AppInner({ model, dbg }: AppProps) {
       const target = e.target as HTMLElement | null;
       if (!root || !target || !root.contains(target)) return;
 
+      if (isUndo || isRedo) {
+        if (shouldDeferToNativeUndo(target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+        sendCommandRef.current(isUndo ? CMD.UNDO : CMD.REDO, "");
+        return;
+      }
+
+      // Defer to native for Monaco editor, text inputs, etc.
       if (shouldDeferToNativeUndo(target)) return;
 
-      e.preventDefault();
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      sendCommandRef.current(isUndo ? CMD.UNDO : CMD.REDO, "");
+      // Copy / Cut: canvas nodes take priority; fall back to tree workflow.
+      if (isCopy || isCut) {
+        const sel = selectedNodesRef.current.filter((n) => !n.id.includes("::"));
+        if (sel.length > 0) {
+          // ── Canvas node copy / cut ──
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          clipboardRef.current = sel.map((n) => ({
+            id: n.id,
+            x: (n as any).position?.x ?? 0,
+            y: (n as any).position?.y ?? 0,
+          }));
+          treeClipboardRef.current = null;
+          if (isCut) {
+            sendCommandRef.current(CMD.CUT_NODES, JSON.stringify({ nodes: clipboardRef.current }));
+            setNodesRef.current((nds) => nds.filter((n) => !sel.some((s) => s.id === n.id)));
+            setEdgesRef.current((eds) =>
+              eds.filter((ed) => !sel.some((s) => s.id === ed.source || s.id === ed.target)),
+            );
+            selectedNodesRef.current = [];
+            setGroupCandidateIdsRef.current(new Set());
+            keyboardRef.current?.focus();
+          } else {
+            sendCommandRef.current(CMD.COPY_NODES, JSON.stringify({ nodes: clipboardRef.current }));
+          }
+        } else if (isCopy && hoveredTreeWorkflowRef.current) {
+          // ── Tree workflow copy (hover-based) ──
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          treeClipboardRef.current = hoveredTreeWorkflowRef.current;
+          clipboardRef.current = [];
+          sendCommandRef.current("treeClipboardCopy", hoveredTreeWorkflowRef.current);
+        }
+        return;
+      }
+
+      // Paste: prefer tree clipboard over canvas clipboard.
+      if (isPaste) {
+        if (treeClipboardRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          sendCommandRef.current(
+            "duplicateWorkflowFile",
+            JSON.stringify({ path: treeClipboardRef.current, target_dir: hoveredTreeDirRef.current ?? null }),
+          );
+        } else if (clipboardRef.current.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          sendCommandRef.current(CMD.PASTE_NODES, JSON.stringify({ nodes: clipboardRef.current }));
+        }
+      }
     };
     window.addEventListener("keydown", onWindowKeyDown, { capture: true });
     return () =>
@@ -1772,7 +1861,10 @@ function AppInner({ model, dbg }: AppProps) {
   // ── Canvas drag handlers ───────────────────────────────────────────
   const handleCanvasDragOver = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      if (e.dataTransfer.types.includes("application/pyironflow-node")) {
+      if (
+        e.dataTransfer.types.includes("application/pyironflow-node") ||
+        e.dataTransfer.types.includes("application/pyironflow-workflow")
+      ) {
         e.preventDefault();
         e.dataTransfer.dropEffect = "copy";
         setIsDragOver(true);
@@ -1782,7 +1874,10 @@ function AppInner({ model, dbg }: AppProps) {
   );
   const handleCanvasDragEnter = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
-      if (e.dataTransfer.types.includes("application/pyironflow-node")) {
+      if (
+        e.dataTransfer.types.includes("application/pyironflow-node") ||
+        e.dataTransfer.types.includes("application/pyironflow-workflow")
+      ) {
         e.preventDefault();
         setIsDragOver(true);
       }
@@ -1812,6 +1907,11 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
 
+  const handleWorkflowDrop = useCallback(
+    (path: string) => { sendCommand("loadWorkflowFile:", path); },
+    [sendCommand],
+  );
+
   // ── Tree / tab / panel handlers ────────────────────────────────────
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
@@ -1819,9 +1919,9 @@ function AppInner({ model, dbg }: AppProps) {
         if (node.importPath)
           sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
-        if (node.path.endsWith(".json") || node.fileType === "workflow")
+        if (node.path.endsWith(".json") || node.fileType === "workflow") {
           sendCommand("loadWorkflowFile:", node.path);
-        else if (node.path.endsWith(".py"))
+        } else if (node.path.endsWith(".py"))
           sendCommand("get_module_functions", node.path);
       }
     },
@@ -2273,30 +2373,48 @@ function AppInner({ model, dbg }: AppProps) {
                     style={{
                       height: `${treeHeight}px`,
                       overflow: "auto",
-                      padding: "10px 8px 6px",
                       boxSizing: "border-box",
                       flexShrink: 0,
                     }}
                   >
-                    <div
-                      style={{
-                        fontSize: `${FONT.tinyUI + 1}px`,
-                        fontWeight: 700,
-                        letterSpacing: "0.08em",
-                        textTransform: "uppercase",
-                        color: TEXT.muted,
-                        padding: "0 6px 8px",
-                        borderBottom: `1px solid ${BORDER.light}`,
-                        marginBottom: "6px",
-                      }}
-                    >
-                      Library
-                    </div>
                     <TreeView
                       treeData={treeData}
                       onFileClick={handleTreeNodeClick}
                       onRefresh={handleRefreshTree}
-                      title="Workflow & Node Library"
+                      onBatchLoadFunctions={() => sendCommand("loadAllNodeFunctions")}
+                      onHoverNode={(path, isDir, fileType) => {
+                        hoveredTreeDirRef.current = isDir ? path : null;
+                        hoveredTreeWorkflowRef.current = (!isDir && fileType === "workflow") ? path : null;
+                      }}
+                      extraActions={
+                        <button
+                          onClick={() => {
+                            if (panelHeight <= CHROME.panelHeightMin) {
+                              setPanelHeight(libraryPrevPanelHeightRef.current);
+                            } else {
+                              libraryPrevPanelHeightRef.current = panelHeight;
+                              setPanelHeight(CHROME.panelHeightMin);
+                            }
+                          }}
+                          title={panelHeight <= CHROME.panelHeightMin ? "Restore panel size" : "Expand to full height"}
+                          style={{
+                            flexShrink:     0,
+                            width:          "22px",
+                            height:         "22px",
+                            border:         "none",
+                            background:     "transparent",
+                            cursor:         "pointer",
+                            color:          TEXT.secondary,
+                            fontSize:       "11px",
+                            display:        "flex",
+                            alignItems:     "center",
+                            justifyContent: "center",
+                            paddingBottom:  "2px",
+                          }}
+                        >
+                          {panelHeight <= CHROME.panelHeightMin ? "▼" : "▲"}
+                        </button>
+                      }
                     />
                   </div>
 
@@ -2566,6 +2684,7 @@ function AppInner({ model, dbg }: AppProps) {
               onDragEnter={handleCanvasDragEnter}
               onDragLeave={handleCanvasDragLeave}
               onNodeDrop={handleNodeDrop}
+              onWorkflowDrop={handleWorkflowDrop}
               setIsDragOver={setIsDragOver}
               dbg={dbg}
             >

@@ -700,6 +700,11 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
       text = (mode === "edit" || mode === "node") ? editedCode : extractCodeFromMime(sourceMime);
     } else if (selectedSubTab === "description") {
       text = descriptionText;
+    } else if (selectedSubTab === "log") {
+      text = logData
+        .filter((e) => logFilterLevel === "all" || e.level === logFilterLevel)
+        .map((e) => `[${e.timestamp}] ${e.level.toUpperCase()}: ${e.message}`)
+        .join("\n");
     } else {
       text = extractCodeFromMime(runOutputMime) || outputData;
     }
@@ -707,7 +712,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
       setCopiedRecently(true);
       setTimeout(() => setCopiedRecently(false), 2000);
     }).catch(() => {});
-  }, [selectedSubTab, mode, editedCode, descriptionText, sourceMime, runOutputMime, outputData]);
+  }, [selectedSubTab, mode, editedCode, descriptionText, logData, logFilterLevel, sourceMime, runOutputMime, outputData]);
 
   const handleRegenerate = useCallback(() => {
     onRegenerateCode(groupStyle, inlineLocalNodes);
@@ -801,6 +806,14 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
               <option value="info">Info</option>
               <option value="debug">Debug</option>
             </select>
+            <button onClick={handleCopy}
+              style={{
+                ...btn(copiedRecently),
+                ...(copiedRecently ? { borderColor: "#22c55e", color: "#22c55e" } : {}),
+                fontSize: "10px", padding: "1px 7px",
+              }}>
+              {copiedRecently ? "✓ Copied" : "Copy"}
+            </button>
             <button onClick={onClearLog}
               style={{ ...btn(false, true), fontSize: "10px", padding: "1px 7px" }}>
               Clear
@@ -846,30 +859,43 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
               }}>
               {copiedRecently ? "✓ Copied" : "Copy"}
             </button>
-            {(mode === "edit" || mode === "node") ? (
+            {mode === "view" && hasSource && (
+              <>
+                <button onClick={handleRegenerate}
+                  style={{ ...btn(), fontSize: "10px", padding: "1px 7px" }}
+                  title="Regenerate code">
+                  ↺
+                </button>
+                {RunBtn(handleRunFromView, btnDisabled, "Run saved workflow (graph mode)")}
+              </>
+            )}
+            {mode === "edit" && (
+              <>
+                {RunBtn(handleRun, btnDisabled, "Run editor code")}
+                <button onClick={handleCancel}
+                  style={{ ...btn(false, true), fontSize: "10px", padding: "1px 7px" }}
+                  title="Exit editing mode">
+                  ✗ Cancel
+                </button>
+                <button onClick={handleApply} disabled={btnDisabled}
+                  style={{ ...btn(true), fontSize: "10px", padding: "1px 7px", opacity: btnDisabled ? 0.4 : 1 }}>
+                  ✓ Apply
+                </button>
+              </>
+            )}
+            {mode === "node" && (
               <button onClick={handleCancel}
                 style={{ ...btn(false, true), fontSize: "10px", padding: "1px 7px" }}
                 title="Exit editing mode">
                 ✗ Cancel
               </button>
-            ) : (
-              <>
-                <button onClick={enterEditMode} disabled={btnDisabled}
-                  title="Edit source code"
-                  style={{ ...btn(), fontSize: "10px", padding: "1px 7px", opacity: btnDisabled ? 0.4 : 1 }}>
-                  ✎ Edit code
-                </button>
-                {!!editedCode && (
-                  <button onClick={() => { setMode("edit"); setRunOutputReady(false); }}
-                    style={{
-                      padding: "1px 8px", border: `1px solid ${COLOR.accent}`,
-                      borderRadius: "4px", background: COLOR.accentGlow, color: COLOR.accentText,
-                      cursor: "pointer", fontSize: "10px", flexShrink: 0,
-                    }}>
-                    ✎ Back to editor
-                  </button>
-                )}
-              </>
+            )}
+            {mode === "view" && (
+              <button onClick={enterEditMode} disabled={btnDisabled}
+                title="Edit source code"
+                style={{ ...btn(), fontSize: "10px", padding: "1px 7px", opacity: btnDisabled ? 0.4 : 1 }}>
+                ✎ Edit code
+              </button>
             )}
           </>
         );
@@ -905,75 +931,6 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
         <div style={{ flex: 1 }} />
         {renderContextButtons()}
       </div>
-
-      {/* ── Code-gen row (Source tab, view mode, source present) ─────── */}
-      {selectedSubTab === "source" && hasSource && mode === "view" && (
-        <div style={{
-          display: "flex", alignItems: "center", gap: "4px",
-          padding: "2px 8px", borderBottom: `1px solid ${BORDER.light}`,
-          flexShrink: 0, background: SURFACE.panelTabs, minHeight: "26px", overflow: "hidden",
-        }}>
-          <select value={groupStyle} onChange={(e) => setGroupStyle(e.target.value as "list" | "decorator")}
-            style={{
-              fontSize: "11px", padding: "1px 4px",
-              border: `1px solid ${BORDER.darkMedium}`, borderRadius: "4px",
-              background: "transparent", color: TEXT.secondary,
-              cursor: "pointer", maxWidth: "90px",
-            }}>
-            <option value="decorator">@decorator</option>
-            <option value="list">list</option>
-          </select>
-          <label style={{
-            display: "flex", alignItems: "center", gap: "3px",
-            fontSize: "11px", color: TEXT.secondary, cursor: "pointer",
-            flexShrink: 0, whiteSpace: "nowrap",
-          }}>
-            <input type="checkbox" checked={inlineLocalNodes}
-              onChange={(e) => setInlineLocalNodes(e.target.checked)} style={{ margin: 0 }} />
-            nodes
-          </label>
-          <button onClick={handleRegenerate} style={btn()} title="Regenerate code">↺</button>
-          <div style={{ flex: 1 }} />
-          {RunBtn(handleRunFromView, btnDisabled, "Run saved workflow (graph mode)")}
-        </div>
-      )}
-
-      {/* ── Edit toolbar (Source tab, edit mode) ─────────────────────── */}
-      {selectedSubTab === "source" && mode === "edit" && (
-        <div style={{
-          display: "flex", alignItems: "center", gap: "4px",
-          padding: "2px 8px", borderBottom: `1px solid ${BORDER.light}`,
-          flexShrink: 0, background: SURFACE.panelContent, minHeight: "28px", overflow: "hidden",
-        }}>
-          <div style={{
-            display: "flex", border: `1px solid ${BORDER.darkMedium}`,
-            borderRadius: "4px", overflow: "hidden", flexShrink: 0,
-          }}>
-            {(["graph", "script"] as RunMode[]).map((rm) => (
-              <button key={rm} onClick={() => setRunMode(rm)} style={{
-                padding: "1px 8px", border: "none",
-                background: runMode === rm ? COLOR.accentGlow : "transparent",
-                color: runMode === rm ? COLOR.accentText : TEXT.secondary,
-                cursor: "pointer", fontSize: "11px", fontWeight: runMode === rm ? 600 : 400,
-              }}>
-                {rm}
-              </button>
-            ))}
-          </div>
-          <button onClick={handleApply} disabled={btnDisabled}
-            style={{ ...btn(true), opacity: btnDisabled ? 0.4 : 1 }}>
-            ✓ Apply
-          </button>
-          {RunBtn(handleRun, btnDisabled, "Run editor code in selected mode")}
-          <div style={{ flex: 1 }} />
-          <button onClick={handleNewNode} disabled={btnDisabled}
-            style={{ ...btn(), opacity: btnDisabled ? 0.4 : 1 }}
-            title="Add a new node to the library">
-            + Node
-          </button>
-          <ValidBadge status={validStatus} error={validError} />
-        </div>
-      )}
 
       {/* ── Node editor toolbar ──────────────────────────────────────── */}
       {mode === "node" && (
@@ -1133,29 +1090,6 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
             )}
             {mode === "edit" && (
               <>
-                {runOutputReady && (
-                  <div style={{
-                    display: "flex", alignItems: "center", gap: "8px",
-                    padding: "3px 10px", background: "rgba(34,197,94,0.12)",
-                    borderBottom: "1px solid rgba(34,197,94,0.3)",
-                    flexShrink: 0, fontSize: "11px", color: "#22c55e",
-                  }}>
-                    <span>✓ Run complete</span>
-                    <button onClick={handleViewOutput} style={{
-                      padding: "1px 8px", border: "1px solid rgba(34,197,94,0.4)",
-                      borderRadius: "4px", background: "rgba(34,197,94,0.15)",
-                      color: "#22c55e", cursor: "pointer", fontSize: "11px",
-                    }}>
-                      View output
-                    </button>
-                    <button onClick={() => setRunOutputReady(false)} style={{
-                      padding: "1px 6px", border: "none", background: "transparent",
-                      color: "#22c55e", cursor: "pointer", fontSize: "11px", opacity: 0.6,
-                    }}>
-                      ✗
-                    </button>
-                  </div>
-                )}
                 <div style={{ flex: 1, overflow: "hidden", minHeight: 0 }}>
                   <Editor
                     height="100%"
@@ -1175,6 +1109,34 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
         {/* SETTINGS sub-tab */}
         {selectedSubTab === "settings" && (
           <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
+            <div style={{
+              display: "flex", alignItems: "center", gap: "8px",
+              padding: "6px 12px", borderBottom: `1px solid ${BORDER.light}`,
+              flexShrink: 0,
+            }}>
+              <span style={{ fontSize: "11px", color: TEXT.secondary, fontWeight: 600, flexShrink: 0 }}>
+                Code generation:
+              </span>
+              <select value={groupStyle} onChange={(e) => setGroupStyle(e.target.value as "list" | "decorator")}
+                style={{
+                  fontSize: "11px", padding: "1px 4px",
+                  border: `1px solid ${BORDER.darkMedium}`, borderRadius: "4px",
+                  background: "transparent", color: TEXT.secondary,
+                  cursor: "pointer",
+                }}>
+                <option value="decorator">@decorator</option>
+                <option value="list">list</option>
+              </select>
+              <label style={{
+                display: "flex", alignItems: "center", gap: "3px",
+                fontSize: "11px", color: TEXT.secondary, cursor: "pointer",
+                flexShrink: 0, whiteSpace: "nowrap",
+              }}>
+                <input type="checkbox" checked={inlineLocalNodes}
+                  onChange={(e) => setInlineLocalNodes(e.target.checked)} style={{ margin: 0 }} />
+                nodes
+              </label>
+            </div>
             <SettingsPanelInline
               currentSettings={currentSettings}
               onSave={onSaveSettings}

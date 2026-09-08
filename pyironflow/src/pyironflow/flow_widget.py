@@ -285,6 +285,7 @@ class PyironFlowWidget:
         db=None,
         flow_widget: ReactFlowWidget = None,
         extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
+        node_store_path: Optional[str] = None,
     ):
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
@@ -293,6 +294,7 @@ class PyironFlowWidget:
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
         self.extra_workflow_paths = [pathlib.Path(p) for p in (extra_workflow_paths or [])]
+        self.node_store_path = node_store_path
         self._loaded_from_path: Optional[pathlib.Path] = None
         self._counter = 0
         self._selected_nodes: List[str] = []
@@ -916,6 +918,14 @@ class PyironFlowWidget:
                     f"[tree] extra_workflow_path missing: {ep.resolve()}",
                 )
 
+        # Exclude extra_workflow_paths from the Nodes tree to avoid duplication
+        if self.extra_workflow_paths:
+            ep_resolved = {str(ep.resolve()) for ep in self.extra_workflow_paths}
+            node_tree = [
+                n for n in node_tree
+                if str(pathlib.Path(n["path"]).resolve()) not in ep_resolved
+            ]
+
         combined.append(
             {
                 "name": "Nodes",
@@ -1006,6 +1016,51 @@ class PyironFlowWidget:
                 "warning",
                 f"_reload_file_functions_in_tree: {e}",
             )
+
+    def _load_all_node_functions(self):
+        """Load function lists for all .py files in the nodes section in one pass."""
+        try:
+            np_ = pathlib.Path(self.nodes_path)
+            if not np_.exists():
+                return
+            nodes_root = np_.resolve()
+            current_tree = json.loads(self.flow_widget.tree_data) if self.flow_widget.tree_data else []
+
+            def _inject_all(nodes):
+                for node in nodes:
+                    if node.get("type") == "file" and node.get("path", "").endswith(".py"):
+                        file_path = node["path"]
+                        try:
+                            rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
+                            fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
+                        except ValueError:
+                            fqn = pathlib.Path(file_path).stem
+                        try:
+                            functions = backend_api.list_module_functions(file_path, self.nodes_path)
+                            fn_nodes = []
+                            for f in functions:
+                                raw_import = f.get("import_path", "")
+                                fn_nodes.append({
+                                    "name": f["name"],
+                                    "path": file_path,
+                                    "type": "function",
+                                    "nodeType": f.get("type", "function"),
+                                    "importPath": raw_import if raw_import else f"{fqn}.{f['name']}",
+                                    "decorator": f.get("decorator", ""),
+                                    "error": f.get("error", ""),
+                                })
+                            if fn_nodes:
+                                node["functions"] = fn_nodes
+                        except Exception:
+                            pass
+                    if "children" in node:
+                        _inject_all(node["children"])
+
+            _inject_all(current_tree)
+            self.flow_widget.tree_data = json.dumps(current_tree)
+            self._add_log_entry("info", "All node functions loaded for search.")
+        except Exception as e:
+            self._add_log_entry("error", f"loadAllNodeFunctions: {e}")
 
     @staticmethod
     def _manual_file_tree(
@@ -1440,15 +1495,10 @@ class PyironFlowWidget:
         """
         Handle the ``search_catalog`` command sent from the React sidebar.
 
-        Calls the Simulation Atlas catalog backend with *query*, maps the
-        function-artifact results to tree-data dicts, and injects them as a
-        top-level "🔍 Remote Results" section into ``tree_data``.
-
-        The section is *always* injected so the outcome is visible in the
-        sidebar: a warning header on network/HTTP failure or when the client
-        is unavailable, a "no matches" header on an empty result set, and the
-        ranked hits on success.  Details also go to the log.
+        Only active when ``node_store_path`` was supplied to PyironFlow.
         """
+        if not self.node_store_path:
+            return
         try:
             from pyironflow import node_catalog_client
         except ImportError:
@@ -1766,6 +1816,13 @@ class PyironFlowWidget:
             elif command == "renameTreeItem":
                 self._cmd_rename_tree_item(payload)
 
+            elif command == "duplicateWorkflowFile":
+                self._cmd_duplicate_workflow_file(payload)
+
+            elif command == "treeClipboardCopy":
+                name = pathlib.Path(payload).name
+                self._add_log_entry("info", f"Copied '{name}' — press Ctrl+V to duplicate")
+
             elif command == "editNodeSource":
                 if payload in self.graph.nodes:
                     self._dispatch_node_command("source", payload)
@@ -1852,6 +1909,9 @@ class PyironFlowWidget:
 
             elif command == "search_catalog":
                 self._cmd_search_catalog(payload)
+
+            elif command == "loadAllNodeFunctions":
+                self._load_all_node_functions()
 
             elif command == "migrate":
                 self._cmd_migrate(payload)
@@ -3080,10 +3140,14 @@ class PyironFlowWidget:
             opts = json.loads(payload)
             path = pathlib.Path(opts["path"])
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not path.resolve().is_relative_to(nodes_root):
+            wp = pathlib.Path(self.workflow_path).resolve()
+            allowed = [nodes_root, wp] + [
+                pathlib.Path(p).resolve() for p in self.extra_workflow_paths
+            ]
+            if not any(path.resolve().is_relative_to(a) for a in allowed):
                 self._add_log_entry(
                     "error",
-                    f"deleteTreeItem: '{path}' is outside nodes_path — refused",
+                    f"deleteTreeItem: '{path.name}' is outside allowed paths — refused",
                 )
                 return
             if path.is_dir():
@@ -3102,18 +3166,86 @@ class PyironFlowWidget:
             old_path = pathlib.Path(opts["old_path"])
             new_name = opts["new_name"].strip()
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not old_path.resolve().is_relative_to(nodes_root):
+            wp = pathlib.Path(self.workflow_path).resolve()
+            allowed = [nodes_root, wp] + [
+                pathlib.Path(p).resolve() for p in self.extra_workflow_paths
+            ]
+            if not any(old_path.resolve().is_relative_to(a) for a in allowed):
                 self._add_log_entry(
                     "error",
-                    f"renameTreeItem: '{old_path}' is outside nodes_path",
+                    f"renameTreeItem: '{old_path.name}' is outside allowed paths",
                 )
                 return
+            # Preserve the original extension if the user omitted it
+            orig_ext = old_path.suffix
+            if orig_ext and not pathlib.Path(new_name).suffix:
+                new_name = new_name + orig_ext
             new_path = old_path.parent / new_name
             old_path.rename(new_path)
             self._add_log_entry("info", f"Renamed '{old_path.name}' → '{new_name}'")
             self._refresh_tree_data()
         except Exception as e:
             self._add_log_entry("error", f"renameTreeItem: {e}")
+
+    def _cmd_duplicate_workflow_file(self, payload: str):
+        try:
+            import shutil
+
+            opts = json.loads(payload) if payload.startswith("{") else {"path": payload}
+            src = pathlib.Path(opts["path"]).resolve()
+            target_dir_str = opts.get("target_dir")
+
+            wp = pathlib.Path(self.workflow_path).resolve()
+            allowed = [wp] + [
+                pathlib.Path(p).resolve() for p in self.extra_workflow_paths
+            ]
+            if not any(src.is_relative_to(a) for a in allowed):
+                self._add_log_entry(
+                    "error",
+                    f"duplicateWorkflowFile: '{src.name}' is outside allowed workflow paths",
+                )
+                return
+            if not src.is_file():
+                self._add_log_entry(
+                    "error", f"duplicateWorkflowFile: '{src}' not found"
+                )
+                return
+
+            if target_dir_str:
+                dest_dir = pathlib.Path(target_dir_str).resolve()
+                if not any(dest_dir.is_relative_to(a) for a in allowed):
+                    self._add_log_entry(
+                        "error",
+                        f"duplicateWorkflowFile: target '{dest_dir.name}' is outside allowed workflow paths",
+                    )
+                    return
+                if not dest_dir.is_dir():
+                    self._add_log_entry(
+                        "error", f"duplicateWorkflowFile: target '{dest_dir}' is not a directory"
+                    )
+                    return
+            else:
+                dest_dir = src.parent
+
+            stem, ext = src.stem, src.suffix
+            same_dir = dest_dir.resolve() == src.parent.resolve()
+            if same_dir:
+                dst = dest_dir / f"{stem}_copy{ext}"
+                counter = 2
+                while dst.exists():
+                    dst = dest_dir / f"{stem}_copy{counter}{ext}"
+                    counter += 1
+            else:
+                dst = dest_dir / f"{stem}{ext}"
+                counter = 2
+                while dst.exists():
+                    dst = dest_dir / f"{stem}_{counter}{ext}"
+                    counter += 1
+            shutil.copy2(src, dst)
+            self._add_log_entry("info", f"Duplicated '{src.name}' → '{dst.relative_to(wp.parent) if dst.is_relative_to(wp.parent) else dst.name}'")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"duplicateWorkflowFile: {e}")
 
     # -----------------------------------------------------------------------
     # Helpers
