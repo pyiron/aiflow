@@ -1241,16 +1241,106 @@ class GroupNode(Node):
         self._reset_injected_flags()
         self._forward_inputs()
         self._unmark_boundary_connected()
-        # Propagate _db from the outer graph so inner nodes with store=True
-        # can persist their results.  Done here (at execution time) so that
-        # _db set after graph construction (e.g. by flow_widget) is picked up.
-        outer_db = getattr(self._graph, "_db", None)
-        if outer_db is not None:
-            self.subgraph._db = outer_db
-        # The run-status callback that lets child nodes report individually on
-        # the canvas is lent to self.subgraph by the driving graph — see
-        # Graph._status_reporting_subgraph_of.  Nothing to do here.
-        self.subgraph.run()
+
+        # Check for a reserved executor port.
+        external_executor = None
+        _executor_port = self.inputs.ports.get("executor")
+        if _executor_port is not None and _executor_port._value is not None:
+            external_executor = _executor_port._value
+
+        if external_executor is not None:
+            # Inject executor resource kwargs (e.g. threads_per_core) into any
+            # inner FunctionNode whose function signature declares them.
+            _executor_kwargs = (
+                getattr(external_executor, "info", None) or {}
+            ).get("executor_kwargs", {})
+            if _executor_kwargs:
+                for _inner_node in self.subgraph.nodes.values():
+                    if not hasattr(_inner_node, "func"):
+                        continue
+                    _func_params = set(
+                        inspect.signature(_inner_node.func).parameters
+                    )
+                    for _key, _val in _executor_kwargs.items():
+                        if _key in _func_params and _key in _inner_node.inputs.ports:
+                            _p = _inner_node.inputs.ports[_key]
+                            _p._value = _val
+                            _p.ready = True
+                            _p._injected = True
+
+            # Capture: static schema (structure + edges + primitive defaults)
+            # and dynamic runtime state (boundary-injected non-primitive values).
+            _graph_state = self.subgraph.__getstate__()
+            _dynamic_inputs = {
+                _label: {
+                    _name: _port._value
+                    for _name, _port in _node.inputs.ports.items()
+                    if getattr(_port, "_injected", False)
+                }
+                for _label, _node in self.subgraph.nodes.items()
+                if any(
+                    getattr(_p, "_injected", False)
+                    for _p in _node.inputs.ports.values()
+                )
+            }
+
+            # Define the runner as a local function so cloudpickle serialises
+            # it by value (bytecode), not by reference.  A module-level
+            # function would be pickled as "core.node._execute_subgraph_remotely"
+            # and fail on a remote worker that runs the installed package
+            # (which may not have this function yet).
+            def _subgraph_runner(g_state, d_inputs):
+                from core.graph import Graph as _Graph
+                from core.ports import NotData as _NotData
+                _graph = _Graph()
+                _graph.__setstate__(g_state)
+                for _nl, _pvs in d_inputs.items():
+                    _n = _graph.nodes.get(_nl)
+                    if _n is None:
+                        continue
+                    for _pn, _pv in _pvs.items():
+                        _p = _n.inputs.ports.get(_pn)
+                        if _p is not None:
+                            _p._value = _pv
+                            _p.ready = True
+                            _p._injected = True
+                _graph.run()
+                return {
+                    _nl: {
+                        _pn: _p._value
+                        for _pn, _p in _n.outputs.ports.items()
+                        if _p._value is not _NotData
+                    }
+                    for _nl, _n in _graph.nodes.items()
+                }
+
+            # Submit the entire subgraph as one remote job.
+            _result_snapshot = external_executor.submit(
+                _subgraph_runner, _graph_state, _dynamic_inputs
+            ).result()
+
+            # Apply remote output values back to the local subgraph so that
+            # _collect_subgraph_outputs() can pull them onto GroupNode ports.
+            for _node_label, _port_values in _result_snapshot.items():
+                _node = self.subgraph.nodes.get(_node_label)
+                if _node is None:
+                    continue
+                for _port_name, _value in _port_values.items():
+                    _port = _node.outputs.ports.get(_port_name)
+                    if _port is not None:
+                        _port.set_value(_value)
+        else:
+            # Propagate _db from the outer graph so inner nodes with store=True
+            # can persist their results.  Done here (at execution time) so that
+            # _db set after graph construction (e.g. by flow_widget) is picked up.
+            outer_db = getattr(self._graph, "_db", None)
+            if outer_db is not None:
+                self.subgraph._db = outer_db
+            # The run-status callback that lets child nodes report individually
+            # on the canvas is lent to self.subgraph by the driving graph — see
+            # Graph._status_reporting_subgraph_of.  Nothing to do here.
+            self.subgraph.run()
+
         self._collect_subgraph_outputs()
 
     def _reset_injected_flags(self) -> None:
