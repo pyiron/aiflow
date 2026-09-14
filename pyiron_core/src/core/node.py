@@ -1251,22 +1251,7 @@ class GroupNode(Node):
         if external_executor is not None:
             # Inject executor resource kwargs (e.g. threads_per_core) into any
             # inner FunctionNode whose function signature declares them.
-            _executor_kwargs = (
-                getattr(external_executor, "info", None) or {}
-            ).get("executor_kwargs", {})
-            if _executor_kwargs:
-                for _inner_node in self.subgraph.nodes.values():
-                    if not hasattr(_inner_node, "func"):
-                        continue
-                    _func_params = set(
-                        inspect.signature(_inner_node.func).parameters
-                    )
-                    for _key, _val in _executor_kwargs.items():
-                        if _key in _func_params and _key in _inner_node.inputs.ports:
-                            _p = _inner_node.inputs.ports[_key]
-                            _p._value = _val
-                            _p.ready = True
-                            _p._injected = True
+            inject_executor_resource_kwargs(self, external_executor)
 
             # Capture: static schema (structure + edges + primitive defaults)
             # and dynamic runtime state (boundary-injected non-primitive values).
@@ -1461,7 +1446,17 @@ class GroupNode(Node):
         if child_port is None:
             return
         if group_port.ready or group_port._has_explicit_default:
-            child_port._value = group_port._value
+            # Resolve Port-object chain references stored by add_edge() so the
+            # child receives the concrete value, not a Port proxy.  Without
+            # resolution the value serialised into _dynamic_inputs would be a
+            # Port object rather than the actual data, causing failures on
+            # remote workers (e.g. SLURM via IterToDataFrame).
+            val = group_port._value
+            depth = 0
+            while isinstance(val, Port) and depth < 100:
+                val = val._value
+                depth += 1
+            child_port._value = val
             child_port.ready = group_port.ready
             child_port._connected = False
             child_port._injected = True
@@ -1701,6 +1696,18 @@ class GroupNode(Node):
                 port = node_map[nl].outputs.ports.get(pl)
                 if port and gport not in wg.outputs.ports:
                     wg._bind_output_alias(gport, port)
+
+        # Transfer the current surface port values from the original to the copy.
+        # _bind_input_alias above populates boundary ports from the child ports,
+        # which hold NotData for externally-wired inputs (cleared by
+        # _clear_sentinels in the @group_node factory). Override with the live
+        # surface values so the copy can execute standalone — e.g. on a SLURM
+        # worker dispatched by IterToDataFrame.
+        for gport_name, orig_port in self.inputs.ports.items():
+            copy_port = wg.inputs.ports.get(gport_name)
+            if copy_port is not None and orig_port._value is not NotData:
+                copy_port._value = orig_port._value
+                copy_port.ready = orig_port.ready
 
         import logging
         logging.info(
@@ -2787,6 +2794,42 @@ def as_out_dataclass_node(cls):
 def as_macro_node(x):
     """Placeholder macro-node decorator. Returns the argument unchanged."""
     return x
+
+
+def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
+    """Set input ports on *node* — and, if *node* is a GroupNode, on its
+    inner subgraph nodes — from ``executor``'s resource kwargs (e.g.
+    ``threads_per_core``), wherever a port name matches a parameter the
+    target function actually declares.
+
+    Used by :meth:`GroupNode.execute` when an executor is wired directly to
+    the GroupNode's own ``executor`` port, and by ``IterToDataFrame``'s
+    parallel dispatch (``pyiron_nodes.controls._iterate_node``) when the
+    executor instead lives on the *iterating* node rather than on the
+    GroupNode being iterated — the two are separate submission paths that
+    would otherwise each need this logic duplicated.
+    """
+    if executor is None:
+        return
+    exec_kwargs = (getattr(executor, "info", None) or {}).get("executor_kwargs", {})
+    if not exec_kwargs:
+        return
+
+    def _inject(n: Node) -> None:
+        if not hasattr(n, "func"):
+            return
+        func_params = set(inspect.signature(n.func).parameters)
+        for key, val in exec_kwargs.items():
+            if key in func_params and key in n.inputs.ports:
+                port = n.inputs.ports[key]
+                port._value = val
+                port.ready = True
+                port._injected = True
+
+    _inject(node)
+    if hasattr(node, "subgraph"):
+        for inner_node in node.subgraph.nodes.values():
+            _inject(inner_node)
 
 
 def run_closure_with_input(node: Node, **kwargs: Any) -> Any:
