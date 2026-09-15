@@ -965,6 +965,44 @@ outputs.
 template is run once per loop iteration; caching per-iteration results is
 almost never the intent and breaks gracefully only if `store` is absent.
 
+### Parallel execution with `IterToDataFrame`
+
+By default `IterToDataFrame` runs iterations **sequentially**.  Pass a
+`concurrent.futures`-compatible executor to run them in parallel.
+
+```python
+from pyiron_nodes.executors import ThreadPoolExecutor
+
+wf = Workflow("parallel_sweep")
+wf.scale_template = Scale(factor=3.0)
+wf.pool  = ThreadPoolExecutor(max_workers=4)
+wf.sweep = IterToDataFrame(
+    node=wf.scale_template,
+    input_label="x",
+    values=[1.0, 2.0, 3.0, 4.0],
+    executor=wf.pool,          # ← iterations run in parallel
+)
+```
+
+Two practical choices from `pyiron_nodes/executors.py`:
+
+| Executor | Best for |
+|----------|----------|
+| `ThreadPoolExecutor(max_workers=N)` | I/O-bound or GIL-releasing work: LAMMPS, Quantum ESPRESSO, file I/O.  N jobs run simultaneously; threads share memory so the calculator object is not reloaded. |
+| `ProcessPoolExecutor(max_workers=N)` | CPU-bound pure-Python work needing true parallelism.  Return values must be picklable; engines that hold unpicklable objects (GRACE, MACE) cannot use this executor. |
+
+For nodes that do long work **inside the interpreter** (ASE MD loops, calphy), wire
+in a `ForkExecutor` node (also in `executors.py`) or annotate the node with
+`isolate=True` — the run then becomes stoppable via the GUI Stop button.  See §6
+for details.
+
+### `iterate` — list-returning variant
+
+`iterate(node, input_label, values, executor=None)` has the same signature and
+parallel-execution support as `IterToDataFrame` but returns a plain Python `list`
+instead of a `pd.DataFrame`.  Use it when downstream nodes expect a list, or when
+the results are not tabular.
+
 ### Why template nodes cannot receive outer-workflow inputs via edges
 
 Template nodes are **reference-only**: the execution engine detects that all
@@ -1092,6 +1130,57 @@ def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, v
         records.append({"shift_y": sv, "gsfe_mJ_per_m2": node()})
     return pd.DataFrame(records)
 ```
+
+### Built-in convergence loop — `loop_until`
+
+`controls.py` provides a ready-made `loop_until` node for simple convergence jobs.
+
+**Contract**: the template node must return a **2-tuple `(value, done: bool)`**.
+`loop_until` repeats the call until `done` is `True` or `max_steps` is reached,
+then exposes the final `value` as its output.
+
+```python
+from pyiron_nodes.controls import loop_until
+# loop_until(recursive_function: Node, max_steps: int = 10)
+```
+
+A self-contained example using the companion `recursive` node (also in
+`controls.py`), which returns `(x + 1, x + 1 >= stop_at)`:
+
+```python
+from pyiron_nodes.controls import loop_until, recursive
+
+wf = Workflow("counter_loop")
+wf.counter  = recursive(x=0, stop_at=5)          # template: returns (x+1, done)
+wf.converge = loop_until(recursive_function=wf.counter, max_steps=20)
+wf.run()
+# wf.converge.outputs.x.value == 5
+```
+
+To use `loop_until` with a custom node, define the function so it returns
+`(result_value, converged: bool)`:
+
+```python
+@as_function_node
+def RefineEstimate(x: float = 0.0, target: float = 1.0, step: float = 0.1):
+    x_new = x + step
+    done  = abs(x_new - target) < 1e-3
+    return x_new, done
+
+wf = Workflow("refinement")
+wf.refine   = RefineEstimate(target=1.0, step=0.1)
+wf.converge = loop_until(recursive_function=wf.refine, max_steps=50)
+```
+
+**When to use `loop_until` vs. a custom convergence node:**
+
+- **`loop_until`** — when convergence depends only on the *current* return value
+  and the template itself can signal `done`.  Right choice for DFT energy-cutoff
+  convergence, geometry relaxation steps, or any fixed-point iteration.
+- **Custom `@as_function_node`** — when the stopping criterion requires a
+  **history** of outputs (e.g. `|energy[-2] - energy[-1]| < threshold`), or when
+  you need to return multiple named outputs (convergence flag, history list, final
+  parameter value).  See the pattern below.
 
 ### While-loop pattern — convergence node
 

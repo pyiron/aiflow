@@ -553,6 +553,12 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
       if (meta.content_type === "description_edit") return;
 
       if (mimeIsSourceCode(outputMime)) {
+        // Node source view — show in Output tab only; Source tab keeps workflow source
+        setRunOutputMime(outputMime);
+        setHasRunOutput(true);
+        onSelectSubTabRef.current("output");
+      } else if (meta.editor_mode === "view") {
+        // Workflow source — overwrites any stale node source in the Source tab
         if (modeRef.current !== "edit") {
           setSourceMime(outputMime);
         }
@@ -675,8 +681,8 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   }, [_doRun, editedCode, runMode]);
 
   const handleRunFromView = useCallback(() => {
-    _doRun(extractCodeFromMime(sourceMime || outputMime), "graph", false);
-  }, [_doRun, sourceMime, outputMime]);
+    _doRun(extractCodeFromMime(sourceMime), "graph", false);
+  }, [_doRun, sourceMime]);
 
   const handleViewOutput = useCallback(() => {
     setRunOutputReady(false);
@@ -739,7 +745,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
 
   // ── Derived ───────────────────────────────────────────────────────────
   const btnDisabled = sendCommand === null;
-  const hasSource = !!sourceMime || mimeIsSourceCode(outputMime);
+  const hasSource = !!sourceMime;
   const hasDescription = !!descriptionText || !!descriptionMime;
 
   const handleSelectSubTab = useCallback((tab: FlowSubTab) => {
@@ -1054,7 +1060,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
           <div style={{ flex: 1, overflow: "hidden", minHeight: 0, display: "flex", flexDirection: "column" }}>
             {mode === "view" && (
               <SourceView
-                code={extractCodeFromMime(sourceMime || outputMime)}
+                code={extractCodeFromMime(sourceMime)}
                 onEditorMount={handleSourceEditorMount}
               />
             )}

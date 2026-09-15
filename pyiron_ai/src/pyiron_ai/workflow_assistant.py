@@ -146,7 +146,9 @@ Hard requirements for the workflow module:
 6. Build a graph, not a script in disguise: every physically distinct step is
    its own node, wired through ports.
 7. Prefer existing library nodes; only write a new `@as_function_node` once you
-   have checked that nothing equivalent exists.
+   have checked that nothing equivalent exists. To save a new node permanently
+   to the library use the `create_node_in_library` tool — after it returns the
+   node appears in `search_node_library` and can be imported in the workflow.
 """
 
 ASSISTANT_GEN_PROMPT = """\
@@ -199,8 +201,10 @@ invested in them, and a rewrite loses it.
 
 MANDATORY FIRST STEPS
 ---------------------
-1. Read `./{index}` before introducing any node you have not already seen there.
-2. Consult `{guide}` for any API question. The node library is at `{nodes}`.
+1. Read `./{index}` — required before adding or changing ANY node, even if
+   you think you know its ports from the code above. Port names change.
+2. Read `{guide}` in full for any API question. The node library is at
+   `{nodes}`. Read a node's source once you intend to use it.
 
 {rules}
 OUTPUT
@@ -245,7 +249,9 @@ You have tools for inspecting and editing the canvas directly. Use them:
 - `search_node_library` before assuming any node exists — never invent one;
 - `list_nodes` / `get_workflow_code` to see what is already there;
 - `validate_workflow` to check code before you deliver it;
-- `apply_workflow_code` to put a workflow you wrote onto the canvas.
+- `apply_workflow_code` to put a workflow you wrote onto the canvas;
+- `create_node_in_library` to save a brand-new @as_function_node permanently
+  to pyiron_nodes (it becomes importable immediately after).
 
 When you write a workflow module:
 {rules}
@@ -957,15 +963,30 @@ def handle_ai_request(
     config = config or load_config()
     emit = widget._ai_emit
 
-    ctx = GraphToolContext(widget, confirm=widget._ai_request_confirmation)
+    session_dir = _session_dir()
+    ctx = GraphToolContext(
+        widget,
+        confirm=widget._ai_request_confirmation,
+        auto_apply_code=(config.mode == "edit"),
+        session_dir=session_dir,
+    )
     widget._ai_ctx = ctx
 
-    session_dir = _session_dir()
     current_code = ""
     if config.mode == "edit":
-        current_code = ctx.call("get_workflow_code", {})
-        if current_code.startswith("Error"):
-            current_code = ""
+        if not getattr(ctx.graph, "nodes", None):
+            emit(
+                "system",
+                "The canvas is empty — nothing to edit. "
+                "Switching to 'create' mode.",
+                status="warn",
+            )
+            config = AssistantConfig(**{**config.to_dict(), "mode": "create"})
+            ctx.auto_apply_code = False
+        else:
+            current_code = ctx.call("get_workflow_code", {})
+            if current_code.startswith("Error"):
+                current_code = ""
 
     mcp_config = None
     env = None

@@ -225,6 +225,28 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         _schema({"name": {**_STR, "description": "File name, with or without extension"}}),
         destructive=True,
     ),
+    ToolSpec(
+        "create_node_in_library",
+        "Write a new @as_function_node permanently to the pyiron_nodes library. "
+        "The code must be a complete Python function decorated with "
+        "@as_function_node, with ALL imports inside the function body "
+        "(never at module scope). "
+        "module is a dot-separated path relative to pyiron_nodes "
+        "(e.g. 'math_utils' or 'atomistic.structure.custom'). "
+        "After writing, NODE_INDEX.md is refreshed so the node appears in "
+        "search_node_library immediately.",
+        _schema({
+            "module": {
+                **_STR,
+                "description": "Target module, e.g. 'math_utils' or 'atomistic.structure.custom'",
+            },
+            "code": {
+                **_STR,
+                "description": "Full @as_function_node decorated function source",
+            },
+        }),
+        destructive=True,
+    ),
 )
 
 
@@ -304,6 +326,8 @@ class GraphToolContext:
         widget,
         confirm: Optional[Callable[[PendingConfirmation], None]] = None,
         auto_approve: bool = False,
+        auto_apply_code: bool = False,
+        session_dir: Optional[Path] = None,
     ):
         """
         Parameters
@@ -317,10 +341,20 @@ class GraphToolContext:
         auto_approve :
             Skip confirmation entirely.  Used by tests and by headless callers
             that have no chat to ask in.
+        auto_apply_code :
+            Skip confirmation for ``apply_workflow_code`` only.  Set to
+            ``True`` in edit mode: the user clicked Send, which is implicit
+            consent to replacing the canvas with the edited result.
+        session_dir :
+            The scratch directory for this assistant session.  Used by
+            ``create_node_in_library`` to refresh ``NODE_INDEX.md`` after
+            writing a new node.
         """
         self.widget = widget
         self._confirm = confirm
         self.auto_approve = auto_approve
+        self.auto_apply_code = auto_apply_code
+        self.session_dir = Path(session_dir) if session_dir is not None else None
         self.pending: dict[str, PendingConfirmation] = {}
         self._n_calls = 0
         self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
@@ -412,10 +446,15 @@ class GraphToolContext:
         when something they have is at risk, not when the destructive-looking
         call would in fact destroy nothing.  Writing a workflow file for the
         first time, or putting a graph on an empty canvas, is not a loss.
+
+        ``apply_workflow_code`` is also skipped when ``auto_apply_code`` is
+        set — edit mode treats clicking Send as implicit approval.
         """
         if spec.name == "save_workflow":
             return save_would_overwrite(self.widget, str(args.get("name", "")))
         if spec.name == "apply_workflow_code":
+            if self.auto_apply_code:
+                return False
             return bool(getattr(self.graph, "nodes", None))
         return spec.destructive
 
@@ -681,6 +720,53 @@ class GraphToolContext:
         self._refresh()
         rendered = ", ".join(f"{k}={v!r:.200}" for k, v in outputs.items())
         return f"Ran '{label}'. Outputs: {rendered}"
+
+    def _tool_create_node_in_library(self, module: str, code: str) -> str:
+        from pyiron_ai.workflow_bench import PYIRON_NODES_ROOT, write_node_index
+
+        # Validate syntax before touching the filesystem.
+        try:
+            compile(code, "<node>", "exec")
+        except SyntaxError as exc:
+            return f"Error: syntax error in the provided code — {exc}."
+        if "@as_function_node" not in code:
+            return (
+                "Error: the code does not contain @as_function_node. "
+                "Only @as_function_node decorated functions can be added."
+            )
+
+        # Resolve the target file path.
+        rel = module.strip().replace(".", "/")
+        if not rel:
+            return "Error: module must be a non-empty dot-separated path."
+        target = Path(PYIRON_NODES_ROOT) / f"{rel}.py"
+        if target.suffix != ".py":
+            target = target.with_suffix(".py")
+
+        # Safety: do not escape the library root.
+        try:
+            target.resolve().relative_to(Path(PYIRON_NODES_ROOT).resolve())
+        except ValueError:
+            return f"Error: module path {module!r} escapes the node library root."
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        separator = "\n\n" if target.is_file() else ""
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(separator + code.strip() + "\n")
+
+        # Refresh NODE_INDEX.md so the model can discover the new node immediately.
+        if self.session_dir is not None:
+            try:
+                write_node_index(PYIRON_NODES_ROOT, self.session_dir)
+            except Exception as exc:
+                return (
+                    f"Node written to {target}, but NODE_INDEX.md could not be "
+                    f"refreshed ({exc}). Use search_node_library to verify."
+                )
+        return (
+            f"Node written to {target}. "
+            "NODE_INDEX.md refreshed — use search_node_library to confirm."
+        )
 
     def _tool_save_workflow(self, name: str) -> str:
         stem = Path(name).stem

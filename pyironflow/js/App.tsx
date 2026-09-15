@@ -853,6 +853,8 @@ function AppInner({ model, dbg }: AppProps) {
     sidebarVisible: true,
   });
   const [selectedFlowTab, setSelectedFlowTab] = useState<FlowSubTab>("output");
+  const selectedFlowTabRef = useRef<FlowSubTab>("output");
+  useEffect(() => { selectedFlowTabRef.current = selectedFlowTab; }, [selectedFlowTab]);
   const [isDragOver, setIsDragOver] = useState(false);
 
   // ── Panel data ─────────────────────────────────────────────────────
@@ -938,6 +940,7 @@ function AppInner({ model, dbg }: AppProps) {
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
   );
+  const autoRegenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const setNodesRef = useRef<React.Dispatch<React.SetStateAction<Node[]>>>(() => {});
   const setEdgesRef = useRef<React.Dispatch<React.SetStateAction<Edge[]>>>(() => {});
   const setGroupCandidateIdsRef = useRef<(next: Set<string>) => void>(() => {});
@@ -1313,6 +1316,15 @@ function AppInner({ model, dbg }: AppProps) {
           data.focus,
           data.positions,
         );
+        if (selectedFlowTabRef.current === "source") {
+          if (autoRegenTimerRef.current) clearTimeout(autoRegenTimerRef.current);
+          autoRegenTimerRef.current = setTimeout(() => {
+            sendCommandRef.current(
+              "regenerate_code_with_options",
+              JSON.stringify({ groupStyle: groupStyleRef.current, inlineLocalNodes: inlineLocalNodesRef.current }),
+            );
+          }, 300);
+        }
       } catch (e) {
         dbg.log("error", `onMyData: ${e}`);
       }
@@ -2040,7 +2052,11 @@ function AppInner({ model, dbg }: AppProps) {
   const [groupStyle, setGroupStyle] = useState<"list" | "decorator">(
     "decorator",
   );
+  const groupStyleRef = useRef<"list" | "decorator">("decorator");
+  useEffect(() => { groupStyleRef.current = groupStyle; }, [groupStyle]);
   const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
+  const inlineLocalNodesRef = useRef(true);
+  useEffect(() => { inlineLocalNodesRef.current = inlineLocalNodes; }, [inlineLocalNodes]);
 
   const handleRegenerateCode = useCallback(
     (gs: "list" | "decorator", il: boolean) => {

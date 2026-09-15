@@ -16,6 +16,7 @@ import pandas as pd
 import pytest
 
 from pyiron_ai import workflow_bench as wb
+from pyiron_ai import bench_stats as bs
 
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
@@ -1485,3 +1486,151 @@ def test_a_streamed_run_still_honours_its_timeout(monkeypatch, tmp_path):
     )
 
     assert run.is_error and "timed out" in run.error
+
+
+# --------------------------------------------------------------------------- #
+#  bench_stats                                                                 #
+# --------------------------------------------------------------------------- #
+
+class TestWilsonCI:
+    def test_certainty_all_successes(self):
+        lo, hi = bs.wilson_ci(10, 10)
+        assert lo > 0.7 and hi == 1.0
+
+    def test_certainty_all_failures(self):
+        lo, hi = bs.wilson_ci(0, 10)
+        assert lo == 0.0 and hi < 0.3
+
+    def test_midpoint_near_half(self):
+        lo, hi = bs.wilson_ci(5, 10)
+        assert 0.2 < lo < 0.5 and 0.5 < hi < 0.8
+
+    def test_no_trials_returns_full_range(self):
+        lo, hi = bs.wilson_ci(0, 0)
+        assert lo == 0.0 and hi == 1.0
+
+    def test_interval_contains_empirical_proportion(self):
+        for k, n in [(3, 6), (1, 10), (9, 10)]:
+            lo, hi = bs.wilson_ci(k, n)
+            assert lo <= k / n <= hi
+
+
+def _make_rep_csvs(tmp_path, n_reps=3):
+    """Write n_reps rep_NNN/results.csv fixture files under tmp_path."""
+    rows_per_rep = [
+        # rep 1: aiflow passes, scratch fails
+        [
+            {"task": "t1", "arm": "aiflow", "model": "sonnet", "tier": "generic",
+             "executes_ok": True, "executes_ok_first": True, "repair_cycles": 0,
+             "final_stage": "complete", "scored": False},
+            {"task": "t1", "arm": "scratch", "model": "sonnet", "tier": "generic",
+             "executes_ok": False, "executes_ok_first": False, "repair_cycles": 3,
+             "final_stage": "executes_fail", "scored": False},
+        ],
+        # rep 2: both pass
+        [
+            {"task": "t1", "arm": "aiflow", "model": "sonnet", "tier": "generic",
+             "executes_ok": True, "executes_ok_first": False, "repair_cycles": 1,
+             "final_stage": "complete", "scored": False},
+            {"task": "t1", "arm": "scratch", "model": "sonnet", "tier": "generic",
+             "executes_ok": True, "executes_ok_first": True, "repair_cycles": 0,
+             "final_stage": "complete", "scored": False},
+        ],
+        # rep 3: aiflow passes, scratch fails
+        [
+            {"task": "t1", "arm": "aiflow", "model": "sonnet", "tier": "generic",
+             "executes_ok": True, "executes_ok_first": True, "repair_cycles": 0,
+             "final_stage": "complete", "scored": False},
+            {"task": "t1", "arm": "scratch", "model": "sonnet", "tier": "generic",
+             "executes_ok": False, "executes_ok_first": False, "repair_cycles": 3,
+             "final_stage": "executes_fail", "scored": False},
+        ],
+    ]
+    for i, rows in enumerate(rows_per_rep[:n_reps], 1):
+        rep_dir = tmp_path / f"rep_{i:03d}"
+        rep_dir.mkdir()
+        pd.DataFrame(rows).to_csv(rep_dir / "results.csv", index=False)
+    return tmp_path
+
+
+class TestAggregateRepeats:
+    def test_missing_rep_dirs_raises(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            bs.aggregate_repeats(tmp_path)
+
+    def test_returns_one_row_per_cell(self, tmp_path):
+        _make_rep_csvs(tmp_path)
+        stats = bs.aggregate_repeats(tmp_path)
+        # 2 arms × 1 task × 1 model = 2 cells
+        assert len(stats) == 2
+
+    def test_writes_aggregated_csv(self, tmp_path):
+        _make_rep_csvs(tmp_path)
+        bs.aggregate_repeats(tmp_path)
+        assert (tmp_path / "results_aggregated.csv").is_file()
+        assert (tmp_path / "stats_per_cell.csv").is_file()
+
+    def test_binary_col_mean_is_proportion(self, tmp_path):
+        _make_rep_csvs(tmp_path)
+        stats = bs.aggregate_repeats(tmp_path)
+        aiflow = stats[stats["arm"] == "aiflow"].iloc[0]
+        assert aiflow["executes_ok_mean"] == pytest.approx(1.0)
+        scratch = stats[stats["arm"] == "scratch"].iloc[0]
+        assert scratch["executes_ok_mean"] == pytest.approx(1 / 3)
+
+    def test_wilson_ci_columns_present(self, tmp_path):
+        _make_rep_csvs(tmp_path)
+        stats = bs.aggregate_repeats(tmp_path)
+        for col in ("executes_ok_lo95", "executes_ok_hi95"):
+            assert col in stats.columns
+
+    def test_complete_ok_derived_from_final_stage(self, tmp_path):
+        _make_rep_csvs(tmp_path)
+        stats = bs.aggregate_repeats(tmp_path)
+        aiflow = stats[stats["arm"] == "aiflow"].iloc[0]
+        assert aiflow["complete_ok_mean"] == pytest.approx(1.0)
+
+    def test_n_reps_column(self, tmp_path):
+        _make_rep_csvs(tmp_path, n_reps=3)
+        stats = bs.aggregate_repeats(tmp_path)
+        assert all(stats["n_reps"] == 3)
+
+
+class TestRepairCurve:
+    def _df(self):
+        return pd.DataFrame([
+            {"arm": "aiflow", "model": "s", "executes_ok": True,  "repair_cycles": 0},
+            {"arm": "aiflow", "model": "s", "executes_ok": True,  "repair_cycles": 1},
+            {"arm": "aiflow", "model": "s", "executes_ok": False, "repair_cycles": 3},
+            {"arm": "scratch", "model": "s", "executes_ok": False, "repair_cycles": 3},
+            {"arm": "scratch", "model": "s", "executes_ok": True,  "repair_cycles": 2},
+            {"arm": "scratch", "model": "s", "executes_ok": False, "repair_cycles": 3},
+        ])
+
+    def test_k0_is_first_attempt_rate(self):
+        curve = bs.repair_curve(self._df(), arm="aiflow")
+        assert curve[curve["k"] == 0]["rate"].iloc[0] == pytest.approx(1 / 3)
+
+    def test_cumulative_increases_with_k(self):
+        curve = bs.repair_curve(self._df(), arm="aiflow")
+        rates = list(curve["rate"])
+        assert rates == sorted(rates)
+
+    def test_k_max_reaches_total_successes(self):
+        curve = bs.repair_curve(self._df(), arm="aiflow", max_k=3)
+        assert curve[curve["k"] == 3]["k_success"].iloc[0] == 2
+
+    def test_empty_df_returns_empty(self):
+        curve = bs.repair_curve(pd.DataFrame(), arm="aiflow")
+        assert len(curve) == 0
+
+    def test_ci_columns_present(self):
+        curve = bs.repair_curve(self._df())
+        assert {"lo95", "hi95"}.issubset(curve.columns)
+
+    def test_arm_filter_isolates_rows(self):
+        df = self._df()
+        aiflow_curve = bs.repair_curve(df, arm="aiflow")
+        scratch_curve = bs.repair_curve(df, arm="scratch")
+        assert aiflow_curve[aiflow_curve["k"] == 3]["rate"].iloc[0] != \
+               scratch_curve[scratch_curve["k"] == 3]["rate"].iloc[0]
