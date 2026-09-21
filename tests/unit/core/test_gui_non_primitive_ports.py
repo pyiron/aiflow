@@ -134,19 +134,35 @@ def test_non_primitive_port_value_detection():
     assert _is_non_primitive_value((1, 2, 3)) == True
 
 
-def test_gui_data_non_primitive_ports_with_defaults():
+def test_non_primitive_default_is_rejected():
     """
-    Test that gui_data sends 'NonPrimitive' as type for ports with non-primitive defaults.
+    Port *defaults* must be JSON primitives so the GUI can render an editable
+    field and the workflow can be saved as JSON.  Non-primitives belong on the
+    value side, not the default side.
+    """
+    import pytest
+    from core.graph import Node
+
+    node = Node("TestNode")
+    with pytest.raises(TypeError, match="CustomClass"):
+        node.add_input("non_prim_port", port_type=CustomClass,
+                       default=CustomClass("test_value"))
+
+
+def test_gui_data_non_primitive_ports_with_values():
+    """
+    Test that gui_data sends 'NonPrimitive' as type for ports holding a
+    non-primitive value.
     """
     from core.graph import Graph, Node
     from pyironflow.gui_utilities import gui_data
-    
+
     graph = Graph()
     node = Node("TestNode")
-    
-    # Add a port with a non-primitive default value
+
+    # Add a port carrying a non-primitive value
     custom_obj = CustomClass("test_value")
-    node.add_input("non_prim_port", port_type=CustomClass, default=custom_obj)
+    node.add_input("non_prim_port", port_type=CustomClass, value=custom_obj)
     node.add_output("out")
     
     graph.add_node(node)
@@ -165,7 +181,7 @@ def test_gui_data_non_primitive_ports_with_defaults():
     assert target_types[idx] == "NonPrimitive", \
         f"Expected 'NonPrimitive' but got '{target_types[idx]}'"
     
-    # Value should be something non-empty (the default value exists)
+    # Value should be something non-empty (the value exists)
     # but we don't check exact value since it's _to_jsonifyable result
     assert target_values[idx] != "", "Non-primitive port with default should not have empty value"
 
@@ -319,7 +335,7 @@ def test_gui_data_with_node_port_type():
     
     node_b = Node("NodeB")
     # Port with Node type (non-primitive)
-    node_b.add_input("node_input", port_type=Node, default=node_a)
+    node_b.add_input("node_input", port_type=Node, value=node_a)
     node_b.add_output("out")
     
     graph.add_node(node_a)
