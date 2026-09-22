@@ -614,19 +614,19 @@ export default function TreeView({
             if (node.type === "directory") {
               toggleDir(node.path);
               onDirectoryClick?.(node);
+            } else if (isWorkflowFile) {
+              onFileClick?.(node);
             } else if (isPyFile) {
               const nowExpanded = !isExpanded;
               toggleDir(node.path);
               if (nowExpanded && !hasFunctions) onFileClick?.(node);
-            } else if (isJsonFile) {
-              onFileClick?.(node);
             } else if (node.type === "function") {
               onFileClick?.(node);
             }
           }}
         >
           {/* Expand arrow */}
-          {(node.type === "directory" || isPyFile) && (
+          {(node.type === "directory" || (isPyFile && !isWorkflowFile)) && (
             <span className="tree-expand-icon">
               {isExpanded ? "▼" : "▶"}
             </span>

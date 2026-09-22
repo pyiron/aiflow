@@ -1773,6 +1773,8 @@ def _validate_child(
         result["n_edges"] = len(wf._graph.edges)
     except Exception:
         pass
+    result["c1_violations"] = count_c1_violations(wf)
+    result["c2_violations"] = count_c2_violations(wf)
 
     if stop_after == "constructs":
         result["stage"] = "complete"

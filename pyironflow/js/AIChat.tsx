@@ -103,6 +103,7 @@ const DEFAULT_CONFIG: AIConfig = {
   mode: "create",
   verify: "executes",
   max_repairs: 3,
+  optimize: true,
 };
 
 /**
@@ -995,6 +996,20 @@ export default function AIChat({
             style={{ ...CONTROL_STYLE, width: "48px" }}
             title="How many times the assistant may fix a failing workflow"
           />
+        </label>
+
+        <label
+          style={{ display: "flex", alignItems: "center", gap: "4px" }}
+          title="After the workflow passes validation, ask the model to fix C1/C2 graph layout violations (long edges, multi-output terminals)"
+        >
+          <input
+            className="ai-optimize-check"
+            type="checkbox"
+            checked={!!config.optimize}
+            disabled={running}
+            onChange={(e) => updateConfig({ optimize: e.target.checked })}
+          />
+          Optimize
         </label>
 
         <span

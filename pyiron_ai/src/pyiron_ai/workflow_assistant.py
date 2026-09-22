@@ -39,6 +39,7 @@ from pyiron_ai.workflow_bench import (
     PYIRON_NODES_ROOT,
     STAGE_HINTS,
     WORKFLOW_GUIDE,
+    WORKFLOW_OPT_GUIDE,
     normalise_error,
     validate_workflow_source,
     write_node_index,
@@ -75,6 +76,8 @@ class AssistantConfig:
     agent_timeout_s: int = 900
     #: Hard spend cap per LLM turn (Claude Code only).
     max_budget_usd: float = 2.0
+    #: After a successful workflow, ask the model to fix C1/C2 layout violations.
+    optimize: bool = True
 
     def __post_init__(self):
         if self.backend not in BACKENDS:
@@ -238,6 +241,24 @@ that achieves the same thing rather than reimplementing its job by hand.
 Reply with one sentence; the corrected file is the deliverable.
 """
 
+ASSISTANT_OPT_PROMPT = """\
+The workflow passed validation, but the graph layout has {violations}.
+
+Read `{opt_guide}` for the two hard criteria (C1 / C2) and the four fix
+strategies (group nodes, context bundles, passthrough ports,
+``@as_out_dataclass_node``).  Then fix `workflow.py` in place so that:
+
+- every terminal node (sink, no outgoing edges) exposes exactly ONE output
+  port (C1);
+- no edge connects nodes more than one topological layer apart (C2).
+
+Do not change what the workflow computes — only its graph structure.  Every
+rule from the original prompt still applies.  Re-check `./{index}` for port
+names if you add, rename, or rewire nodes.
+
+Reply with one sentence; the corrected file is the deliverable.
+"""
+
 #: Prepended to the OpenAI backend's conversation.  Claude Code gets its rules
 #: in the turn prompt instead, because it has no separate system channel here.
 OPENAI_SYSTEM_PROMPT = """\
@@ -264,10 +285,21 @@ def _fmt(template: str, **kwargs: Any) -> str:
     return template.format(
         index=NODE_INDEX_NAME,
         guide=WORKFLOW_GUIDE,
+        opt_guide=WORKFLOW_OPT_GUIDE,
         nodes=PYIRON_NODES_ROOT,
         rules=_RULES,
         **kwargs,
     )
+
+
+def _violations_summary(c1: int, c2: int) -> str:
+    """Human-readable summary of C1/C2 violation counts."""
+    parts = []
+    if c1 > 0:
+        parts.append(f"{c1} C1 {'violation' if c1 == 1 else 'violations'}")
+    if c2 > 0:
+        parts.append(f"{c2} C2 {'violation' if c2 == 1 else 'violations'}")
+    return ", ".join(parts) or "no violations"
 
 
 # --------------------------------------------------------------------------- #
@@ -290,14 +322,16 @@ class Reply:
 class Backend(Protocol):
     """What the loop needs from an LLM, whichever one it is.
 
-    Both implementations keep their own continuation state, so ``repair`` is a
-    follow-up turn in the same conversation rather than a fresh ask — the model
-    still remembers what it wrote and why.
+    Both implementations keep their own continuation state, so ``repair`` and
+    ``optimize`` are follow-up turns in the same conversation rather than fresh
+    asks — the model still remembers what it wrote and why.
     """
 
     def generate(self, task: str) -> Reply: ...
 
     def repair(self, stage: str, error: str) -> Reply: ...
+
+    def optimize(self, c1: int, c2: int) -> Reply: ...
 
 
 def _extract_code(text: str) -> str:
@@ -599,6 +633,13 @@ class ClaudeCodeBackend:
         )
         return self._run(prompt, resume=self.session_id)
 
+    def optimize(self, c1: int, c2: int) -> Reply:
+        prompt = _fmt(
+            ASSISTANT_OPT_PROMPT,
+            violations=_violations_summary(c1, c2),
+        )
+        return self._run(prompt, resume=self.session_id)
+
 
 class OpenAIBackend:
     """An OpenAI-compatible endpoint, with the graph tools attached.
@@ -695,6 +736,19 @@ class OpenAIBackend:
                     stage=stage,
                     stage_hint=STAGE_HINTS.get(stage, ""),
                     error=normalise_error(error),
+                ).replace("workflow.py", "the workflow")
+                + "\nReturn the full corrected module in one ```python block.",
+            }
+        )
+        return self._turn()
+
+    def optimize(self, c1: int, c2: int) -> Reply:
+        self.messages.append(
+            {
+                "role": "user",
+                "content": _fmt(
+                    ASSISTANT_OPT_PROMPT,
+                    violations=_violations_summary(c1, c2),
                 ).replace("workflow.py", "the workflow")
                 + "\nReturn the full corrected module in one ```python block.",
             }
@@ -874,6 +928,7 @@ def run_assistant(
     cancel = cancel or threading.Event()
     result = AssistantResult()
     t0 = time.time()
+    last_violations: list[tuple[int, int]] = [(-1, -1)]
 
     def cancelled() -> bool:
         if cancel.is_set():
@@ -965,6 +1020,7 @@ def run_assistant(
 
         snapshot(code, error, cycle)
         result.attempts.append({"cycle": cycle, "stage": stage, "seconds": seconds})
+        last_violations[0] = (validation.c1_violations, validation.c2_violations)
         emit(
             "system",
             _verdict(stage, error, cycle),
@@ -1002,6 +1058,60 @@ def run_assistant(
     result.stage = stage
     result.error = error
     result.code = code
+
+    # ── optimize ─────────────────────────────────────────────────────────── #
+    c1, c2 = last_violations[0]
+    if config.optimize and stage == "complete" and not result.cancelled:
+        if c1 == 0 and c2 == 0:
+            emit("system", "Graph layout: no violations (C1 ✓, C2 ✓).", status="ok")
+        elif c1 < 0 and c2 < 0:
+            # Violations were not measured (should not happen after tier-2 counting).
+            pass
+        else:
+            emit(
+                "system",
+                f"Optimizing graph layout ({_violations_summary(c1, c2)}) …",
+                status="running",
+            )
+            if ctx is not None:
+                ctx.applied_code = ""
+            opt_reply = backend.optimize(c1, c2)
+            result.cost_usd += opt_reply.cost_usd
+            if opt_reply.text:
+                emit("assistant", opt_reply.text, reasoning=opt_reply.reasoning or None)
+            if opt_reply.error:
+                emit(
+                    "system",
+                    f"Optimization turn reported an error: {opt_reply.error}",
+                    status="warn",
+                )
+            opt_code = _delivered(opt_reply, ctx)
+            if opt_code:
+                opt_stage, _opt_error = check_and_deliver(
+                    opt_code, result.repair_cycles + 1, opt_reply.seconds
+                )
+                c1_opt, c2_opt = last_violations[0]
+                if opt_stage == "complete":
+                    result.code = opt_code
+                    remaining = _violations_summary(c1_opt, c2_opt)
+                    emit(
+                        "system",
+                        (
+                            f"Optimization done — {remaining} remaining."
+                            if (c1_opt > 0 or c2_opt > 0)
+                            else "Optimization done — no violations remain."
+                        ),
+                        status="ok",
+                    )
+                else:
+                    emit(
+                        "system",
+                        "Optimization produced an invalid workflow; "
+                        "the validated version is on the canvas.",
+                        status="warn",
+                    )
+            else:
+                emit("system", "Optimization turn produced no code.", status="warn")
 
     if stage != "complete":
         # Truthful about the canvas: a model with graph tools may already have

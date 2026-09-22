@@ -383,6 +383,8 @@ export interface AIConfig {
   exec_timeout_s?: number;
   agent_timeout_s?: number;
   max_budget_usd?: number;
+  /** After validation, ask the model to fix C1/C2 graph layout violations */
+  optimize?: boolean;
 }
 
 // ---------------------------------------------------------------------------

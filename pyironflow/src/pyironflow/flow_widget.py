@@ -1028,7 +1028,9 @@ class PyironFlowWidget:
 
             def _inject_all(nodes):
                 for node in nodes:
-                    if node.get("type") == "file" and node.get("path", "").endswith(".py"):
+                    if (node.get("type") == "file"
+                            and node.get("path", "").endswith(".py")
+                            and node.get("fileType") != "workflow"):
                         file_path = node["path"]
                         try:
                             rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
