@@ -238,6 +238,7 @@ const CMD = {
   AI_APPLY_CODE: "ai_apply_code",
   AI_GET_CONFIG: "ai_get_config",
   AI_SET_CONFIG: "ai_set_config",
+  AI_LIST_MODELS: "ai_list_models",
   AI_SAVE_CONVERSATION: "ai_save_conversation",
   AI_LOAD_CONVERSATION: "ai_load_conversation",
   UPDATE_SETTINGS: "updateSettings",
@@ -2027,6 +2028,14 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
+  // Ask the engine which models it offers.  On demand rather than on open:
+  // the answer is a network round trip for the OpenAI-compatible endpoint.
+  const handleRefreshModels = useCallback(
+    (backend: string) => {
+      sendCommand(CMD.AI_LIST_MODELS, JSON.stringify({ backend }));
+    },
+    [sendCommand],
+  );
   const handleSaveConversation = useCallback(
     (name: string) => {
       sendCommand(CMD.AI_SAVE_CONVERSATION, JSON.stringify({ name }));
@@ -2398,6 +2407,8 @@ function AppInner({ model, dbg }: AppProps) {
                       onFileClick={handleTreeNodeClick}
                       onRefresh={handleRefreshTree}
                       onBatchLoadFunctions={() => sendCommand("loadAllNodeFunctions")}
+                      onSearchFocus={() => jupyterKM.disable()}
+                      onSearchBlur={() => jupyterKM.enable()}
                       onHoverNode={(path, isDir, fileType) => {
                         hoveredTreeDirRef.current = isDir ? path : null;
                         hoveredTreeWorkflowRef.current = (!isDir && fileType === "workflow") ? path : null;
@@ -2580,6 +2591,7 @@ function AppInner({ model, dbg }: AppProps) {
                         onConfirm={handleConfirmAI}
                         onApplyCode={handleApplyAICode}
                         onConfigChange={handleAIConfigChange}
+                        onRefreshModels={handleRefreshModels}
                         onSaveConversation={handleSaveConversation}
                         onLoadConversation={handleLoadConversation}
                         onClear={handleClearAI}

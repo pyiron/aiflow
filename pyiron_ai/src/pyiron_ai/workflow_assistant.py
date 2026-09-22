@@ -318,13 +318,42 @@ def _extract_code(text: str) -> str:
 #: both engines, so switching Engine in the panel leaves the other engine's
 #: model behind; each backend maps a name it cannot use back to its default
 #: rather than sending it and getting a 404 from the provider.
-_CLAUDE_MODELS = ("sonnet", "opus", "haiku", "fable")
+CLAUDE_MODELS = ("sonnet", "opus", "haiku", "fable")
+
+#: Models the OpenAI-compatible endpoint offers, once somebody has asked it.
+#: Empty until :func:`available_models` is called with ``refresh=True`` — the
+#: list is a network call away, and the panel has to open without one.
+_openai_models: tuple[str, ...] = ()
+
+
+def available_models(backend: str, *, refresh: bool = False) -> list[str]:
+    """The models *backend* can be asked for, best guess first.
+
+    Claude Code's aliases are fixed and known, so that list costs nothing.  The
+    OpenAI-compatible endpoint has to be asked, which is why *refresh* is opt-in:
+    the panel opens on whatever is already cached (the default model, at worst)
+    and the user fetches the real list when they want it.
+    """
+    if backend == "claude_code":
+        return list(CLAUDE_MODELS)
+
+    from pyiron_ai.node_store import MODEL
+
+    global _openai_models
+    if refresh:
+        from pyiron_ai.node_store import API_KEY, _list_available_models
+
+        # Deliberately unguarded: a failure here is the answer to a question the
+        # user asked out loud, so the caller reports it rather than silently
+        # handing back the same list again.
+        _openai_models = tuple(sorted(_list_available_models(api_key=API_KEY)))
+    return list(_openai_models) or [MODEL]
 
 
 def _model_for(config: AssistantConfig) -> str:
     """The model to ask for, given the backend that is about to be used."""
     model = (config.model or "").strip()
-    is_claude = model.lower().startswith("claude") or model.lower() in _CLAUDE_MODELS
+    is_claude = model.lower().startswith("claude") or model.lower() in CLAUDE_MODELS
     if config.backend == "openai":
         if not model or is_claude:
             from pyiron_ai.node_store import MODEL
@@ -332,6 +361,47 @@ def _model_for(config: AssistantConfig) -> str:
             return MODEL
         return model
     return model if model and is_claude else "sonnet"
+
+
+def check_model(config: AssistantConfig) -> dict[str, str]:
+    """Whether the chosen engine can actually use ``config.model``.
+
+    Honest about how much can be known.  Only the OpenAI-compatible endpoint can
+    be asked for the truth, and only once its list has been fetched — there a
+    model that is not in the list is genuinely wrong.  Claude Code has no models
+    endpoint, so an id that is not one of its aliases is reported as *unchecked*
+    rather than as bad: ``claude-haiku-4-5-20251001`` works and no list here
+    could stay current enough to say so.
+
+    The one thing that is always certain is what will be sent, because
+    :func:`_model_for` silently substitutes a model the backend cannot use.  A
+    substitution the user cannot see is the failure mode worth reporting.
+
+    Returns the verdict as ``status``/``message``/``effective``, alongside the
+    ``model`` and ``backend`` it was reached for — the panel asks one round trip
+    behind the user's typing, and needs to know which answer it is looking at.
+    """
+    wanted = (config.model or "").strip()
+    effective = _model_for(config)
+    verdict = {"model": config.model or "", "backend": config.backend,
+               "effective": effective}
+
+    if not wanted:
+        return {**verdict, "status": "replaced",
+                "message": f"No model set — {effective} will be used."}
+    if effective != wanted:
+        return {**verdict, "status": "replaced",
+                "message": f"{config.backend} cannot use '{wanted}'. "
+                           f"{effective} will be used instead."}
+    if wanted in available_models(config.backend):
+        return {**verdict, "status": "ok", "message": f"{wanted} is available."}
+    if config.backend == "openai" and _openai_models:
+        # The endpoint has listed what it serves, and this is not on it.
+        return {**verdict, "status": "invalid",
+                "message": f"The endpoint does not offer '{wanted}'."}
+    return {**verdict, "status": "unchecked",
+            "message": f"'{wanted}' is not in the list and cannot be checked "
+                       "here; it will be sent as typed."}
 
 
 #: Input fields worth showing next to a tool name, most telling first.  A
@@ -829,6 +899,8 @@ def run_assistant(
     # ── generate ─────────────────────────────────────────────────────────── #
     verb = "Editing the workflow" if config.mode == "edit" else "Building a workflow"
     emit("system", f"{verb} with {config.model} …", status="running")
+    if ctx is not None:
+        ctx.applied_code = ""
     reply = backend.generate(task)
     result.cost_usd += reply.cost_usd
     result.text = reply.text
@@ -838,7 +910,8 @@ def run_assistant(
     if reply.error:
         emit("system", f"The model reported an error: {reply.error}", status="error")
 
-    if not reply.code:
+    code = _delivered(reply, ctx)
+    if not code:
         result.stage = "no_code"
         result.error = reply.error or "the assistant produced no workflow code"
         result.seconds = round(time.time() - t0, 1)
@@ -846,15 +919,60 @@ def run_assistant(
         return result
 
     # ── validate, then repair until it passes or the budget runs out ─────── #
-    code = reply.code
-    emit("system", _checking(config), status="running")
-    validation = validate_workflow_source(
-        code, timeout_s=config.exec_timeout_s, stop_after=config.verify
-    )
-    stage, error = validation.stage, validation.error
-    snapshot(code, error, 0)
-    result.attempts.append({"cycle": 0, "stage": stage, "seconds": reply.seconds})
-    emit("system", _verdict(stage, error, 0), status="ok" if stage == "complete" else "warn")
+    def check_and_deliver(code: str, cycle: int, seconds: float) -> tuple[str, str]:
+        """Put *code* through the ladder and, if it passes, onto the canvas.
+
+        The canvas is the last rung, and it is two rungs deep.  It has its own
+        importer, so source that validated as a file can still be turned down
+        there; and what the canvas accepts still has to survive being stored
+        and read back, which is the form the user will meet it in again.  Both
+        are faults in the workflow like any other, which means they belong in
+        front of a repair turn rather than at the end of the run.
+        """
+        emit("system", _checking(config), status="running")
+        validation = validate_workflow_source(
+            code, timeout_s=config.exec_timeout_s, stop_after=config.verify
+        )
+        stage, error = validation.stage, validation.error
+
+        on_canvas = False
+        if stage == "complete" and ctx is not None and not result.cancelled:
+            applied = ctx.call("apply_workflow_code", {"code": code})
+            on_canvas = not applied.startswith("Error") and "declined" not in applied
+            result.applied = on_canvas
+            if on_canvas or "declined" in applied:
+                # A decline is the user's answer, not something to repair.
+                emit("system", applied, status="ok" if on_canvas else "warn")
+            else:
+                stage, error = "apply_fail", applied
+
+        # Only ever for the code this call just put there: a canvas filled by
+        # an earlier attempt has already been through this.
+        roundtrip = getattr(ctx, "roundtrip_canvas", None) if on_canvas else None
+        if roundtrip is not None and not result.cancelled:
+            failure = roundtrip()
+            if failure:
+                # The canvas keeps the workflow that was applied — only the
+                # copy that came back is in doubt — so `applied` stays true.
+                stage, error = "reload_fail", failure
+            else:
+                emit(
+                    "system",
+                    "Stored and read back — the canvas holds the reloaded "
+                    "workflow, description and all.",
+                    status="ok",
+                )
+
+        snapshot(code, error, cycle)
+        result.attempts.append({"cycle": cycle, "stage": stage, "seconds": seconds})
+        emit(
+            "system",
+            _verdict(stage, error, cycle),
+            status="ok" if stage == "complete" else "warn",
+        )
+        return stage, error
+
+    stage, error = check_and_deliver(code, 0, reply.seconds)
 
     while stage != "complete" and result.repair_cycles < config.max_repairs:
         if cancelled():
@@ -867,45 +985,38 @@ def run_assistant(
             f"failed at {failed_tier}: {_one_line(error)}",
             status="running",
         )
+        if ctx is not None:
+            ctx.applied_code = ""
         reply = backend.repair(failed_tier, error)
         result.cost_usd += reply.cost_usd
         if reply.text:
             emit("assistant", reply.text, reasoning=reply.reasoning or None)
-        if not reply.code:
+        repaired = _delivered(reply, ctx)
+        if not repaired:
             emit("system", "The repair turn produced no code.", status="error")
             break
-        code = reply.code
+        code = repaired
 
-        emit("system", _checking(config), status="running")
-        validation = validate_workflow_source(
-            code, timeout_s=config.exec_timeout_s, stop_after=config.verify
-        )
-        stage, error = validation.stage, validation.error
-        snapshot(code, error, result.repair_cycles)
-        result.attempts.append(
-            {"cycle": result.repair_cycles, "stage": stage, "seconds": reply.seconds}
-        )
-        emit(
-            "system",
-            _verdict(stage, error, result.repair_cycles),
-            status="ok" if stage == "complete" else "warn",
-        )
+        stage, error = check_and_deliver(code, result.repair_cycles, reply.seconds)
 
     result.stage = stage
     result.error = error
     result.code = code
 
-    # ── deliver ──────────────────────────────────────────────────────────── #
-    if stage == "complete" and ctx is not None and not result.cancelled:
-        applied = ctx.call("apply_workflow_code", {"code": code})
-        result.applied = not applied.startswith("Error") and "declined" not in applied
-        emit("system", applied, status="ok" if result.applied else "error")
-    elif stage != "complete":
+    if stage != "complete":
+        # Truthful about the canvas: a model with graph tools may already have
+        # put this very workflow there itself, in which case claiming otherwise
+        # would send the user looking for work that is in front of them.
+        fate = (
+            "the canvas holds it as the assistant left it"
+            if ctx is not None and getattr(ctx, "canvas_written", False)
+            else "the canvas was left untouched"
+        )
         emit(
             "system",
             f"Gave up after {result.repair_cycles} repair "
             f"{'cycle' if result.repair_cycles == 1 else 'cycles'}; still failing "
-            f"at {stage}. The code is below — the canvas was left untouched.",
+            f"at {stage}. The code is below — {fate}.",
             status="error",
         )
         # As its own field rather than a fenced block: the panel renders it as
@@ -914,6 +1025,27 @@ def run_assistant(
 
     result.seconds = round(time.time() - t0, 1)
     return result
+
+
+def _delivered(reply: Reply, ctx: Optional[GraphToolContext]) -> str:
+    """The workflow source this turn produced, whichever way it was handed over.
+
+    A model with graph tools has two routes: write the file the prompt asks for,
+    or call ``apply_workflow_code`` and put the workflow straight on the canvas.
+    Only the first goes through the ladder on its own, so a model that took the
+    second one would deliver a workflow that was never built and never run — the
+    repair loop would have nothing to work on.  Reading the tool's copy back
+    here puts both routes on the same footing.
+
+    The read clears it, so a turn that produces nothing is still recognised as
+    having produced nothing rather than re-checking the turn before.
+    """
+    if reply.code:
+        return reply.code
+    if ctx is None:
+        return ""
+    code, ctx.applied_code = getattr(ctx, "applied_code", ""), ""
+    return code
 
 
 def _checking(config: AssistantConfig) -> str:
@@ -969,6 +1101,7 @@ def handle_ai_request(
         confirm=widget._ai_request_confirmation,
         auto_apply_code=(config.mode == "edit"),
         session_dir=session_dir,
+        verify=config.verify,
     )
     widget._ai_ctx = ctx
 

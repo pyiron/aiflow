@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { AIConfig, AIState, ChatMessage } from "./types";
+import { AIConfig, AIState, ChatMessage, ModelCheck } from "./types";
 import CodeBlock from "./CodeBlock";
 
 interface AIChatProps {
@@ -17,6 +17,8 @@ interface AIChatProps {
   onApplyCode?: (code: string) => void;
   /** Persist a control-bar change without sending a request */
   onConfigChange?: (config: AIConfig) => void;
+  /** Ask the engine which models it offers, for the model combo box */
+  onRefreshModels?: (backend: string) => void;
   /** Write the whole transcript to disk under this name */
   onSaveConversation?: (name: string) => void;
   /** Replace the transcript with a saved one */
@@ -97,9 +99,33 @@ export function suggestedName(messages: ChatMessage[]): string {
 /** What the panel falls back to before Python has sent its saved settings. */
 const DEFAULT_CONFIG: AIConfig = {
   backend: "claude_code",
+  model: "sonnet",
   mode: "create",
   verify: "executes",
   max_repairs: 3,
+};
+
+/**
+ * Models to offer before Python has sent its own lists.
+ *
+ * Mirrors pyiron_ai.workflow_assistant.available_models: Claude Code's aliases
+ * are fixed, while the OpenAI-compatible endpoint only gives up its real list
+ * when asked over the network — hence the refresh button next to the field.
+ */
+const FALLBACK_MODELS: Record<string, string[]> = {
+  claude_code: ["sonnet", "opus", "haiku", "fable"],
+  openai: ["openai-gpt-oss-120b"],
+};
+
+/** The select entry that swaps the dropdown for a free-text model id. */
+const CUSTOM_MODEL = "__custom__";
+
+/** How Python's verdict on the model is drawn next to the field. */
+const MODEL_CHECK_STYLE: Record<string, { mark: string; colour: string }> = {
+  ok: { mark: "✓", colour: "#198754" },
+  replaced: { mark: "⚠", colour: "#fd7e14" },
+  invalid: { mark: "✗", colour: "#dc3545" },
+  unchecked: { mark: "?", colour: "#6c757d" },
 };
 
 const CONTROL_STYLE: React.CSSProperties = {
@@ -240,6 +266,7 @@ export default function AIChat({
   onConfirm,
   onApplyCode,
   onConfigChange,
+  onRefreshModels,
   onSaveConversation,
   onLoadConversation,
   title = "AI Assistant",
@@ -252,6 +279,7 @@ export default function AIChat({
   const [activityOverrides, setActivityOverrides] = useState<Record<string, boolean>>({});
   const [saveName, setSaveName] = useState("");
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const running = !!aiState?.running;
   // Python owns the settings; the panel only overlays what the user just
@@ -264,6 +292,42 @@ export default function AIChat({
     const next = { ...config, ...change };
     setOverrides((prev) => ({ ...prev, ...change }));
     onConfigChange?.(next);
+  };
+
+  /** The models *backend* offers, as far as the panel knows. */
+  const modelsFor = (backend: string): string[] =>
+    aiState?.models?.[backend] ?? FALLBACK_MODELS[backend] ?? [];
+
+  const models = modelsFor(config.backend as string);
+  // A model the engine's list does not have can only have been typed in, so the
+  // free-text field is what should be showing it.
+  const [customPicked, setCustomPicked] = useState(false);
+  const customModel =
+    customPicked || (!!config.model && !models.includes(config.model));
+
+  /** Python's verdict, if it is about the model currently on screen. */
+  const check: ModelCheck | undefined = aiState?.model_check;
+  const modelCheck =
+    check &&
+    check.model === config.model &&
+    check.backend === config.backend &&
+    MODEL_CHECK_STYLE[check.status ?? ""]
+      ? check
+      : undefined;
+
+  /**
+   * Switch engine, taking the model with it.
+   *
+   * One settings file serves both engines, so a Claude alias left in the field
+   * after switching to OpenAI would be sent to a provider that has never heard
+   * of it.  Python's `_model_for` corrects that before the request goes out;
+   * moving the field too is what makes the panel agree with what it will send.
+   */
+  const updateBackend = (backend: AIConfig["backend"]) => {
+    const next = modelsFor(backend as string);
+    const keep = config.model && next.includes(config.model);
+    if (!keep) setCustomPicked(false);
+    updateConfig({ backend, ...(keep ? {} : { model: next[0] ?? "" }) });
   };
 
   // Auto-scroll to bottom when messages change
@@ -280,12 +344,37 @@ export default function AIChat({
     }
   };
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      handleSend();
-    }
-  };
+  // Read inside the window listener below, which is registered once and so
+  // cannot close over this render's handleSend.
+  const sendRef = useRef(handleSend);
+  sendRef.current = handleSend;
+
+  /**
+   * Enter sends, Shift+Enter adds a line — the usual chat-input contract.
+   *
+   * Both have to be taken off the event before the notebook host sees it: the
+   * widget sits in a Jupyter cell where Shift+Enter means "run this cell",
+   * which rebuilds the whole GUI and throws the conversation away with it.
+   * The host binds it on `document`, and during the capture phase `window`
+   * fires strictly before `document` regardless of registration order, so a
+   * window-level capture listener is the only place that reliably runs first —
+   * the same reasoning as the undo/redo keys in App.tsx.
+   */
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || e.target !== inputRef.current) return;
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      if (!e.shiftKey) {
+        // Shift+Enter is left to the browser, whose default in a textarea is
+        // exactly the new line the user asked for.
+        e.preventDefault();
+        sendRef.current();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
 
   const toggleExpand = (messageId: string) => {
     setExpandedMessages((prev) => {
@@ -781,7 +870,7 @@ export default function AIChat({
             value={config.backend}
             disabled={running}
             onChange={(e) =>
-              updateConfig({ backend: e.target.value as AIConfig["backend"] })
+              updateBackend(e.target.value as AIConfig["backend"])
             }
             style={CONTROL_STYLE}
           >
@@ -789,6 +878,88 @@ export default function AIChat({
             <option value="openai">OpenAI</option>
           </select>
         </label>
+
+        {/* The refresh button and the verdict are siblings of the label, not
+            children: inside it, every click would also focus the field. */}
+        <span style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+          <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+            Model
+            {/* A select rather than an <input list>: a datalist filters its
+                suggestions against whatever is already in the field, so with
+                "sonnet" in it the browser hides every other model.  Free-text
+                ids stay reachable through the "Custom …" entry. */}
+            <select
+              className="ai-model-select"
+              value={customModel ? CUSTOM_MODEL : config.model}
+              disabled={running}
+              onChange={(e) => {
+                if (e.target.value === CUSTOM_MODEL) {
+                  setCustomPicked(true);
+                  return;
+                }
+                setCustomPicked(false);
+                updateConfig({ model: e.target.value });
+              }}
+              style={CONTROL_STYLE}
+              title="Which model to ask"
+            >
+              {models.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              <option value={CUSTOM_MODEL}>Custom …</option>
+            </select>
+          </label>
+
+          {customModel && (
+            <input
+              className="ai-model-input"
+              value={config.model ?? ""}
+              disabled={running}
+              onChange={(e) => updateConfig({ model: e.target.value })}
+              placeholder="model id"
+              style={{ ...CONTROL_STYLE, width: "150px" }}
+              title="Any model id the engine accepts, e.g. claude-haiku-4-5-20251001"
+            />
+          )}
+
+          {onRefreshModels && (
+            <button
+              className="ai-refresh-models"
+              onClick={() => onRefreshModels(config.backend as string)}
+              disabled={running}
+              style={{
+                ...CONTROL_STYLE,
+                cursor: running ? "not-allowed" : "pointer",
+                opacity: running ? 0.5 : 1,
+              }}
+              title="Fetch the list of models this engine offers, and check the one that is set"
+            >
+              ↻
+            </button>
+          )}
+
+          {/* Python's verdict, shown only when it is about what is on screen —
+              it arrives one round trip behind the user's typing. */}
+          {modelCheck && (
+            <span
+              className={`ai-model-check ${modelCheck.status}`}
+              style={{
+                color: MODEL_CHECK_STYLE[modelCheck.status ?? ""]?.colour,
+                cursor: "help",
+              }}
+              title={modelCheck.message}
+            >
+              {MODEL_CHECK_STYLE[modelCheck.status ?? ""]?.mark}
+              {modelCheck.status === "replaced" && (
+                <span style={{ marginLeft: "3px" }}>
+                  sends {modelCheck.effective}
+                </span>
+              )}
+            </span>
+          )}
+        </span>
 
         <label style={{ display: "flex", alignItems: "center", gap: "4px" }}>
           Verify
@@ -945,13 +1116,13 @@ export default function AIChat({
         }}
       >
         <textarea
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          onKeyPress={handleKeyPress}
           placeholder={
             running
               ? "The assistant is working — press Stop to interrupt it."
-              : "Type your prompt here... (Press Enter to send)"
+              : "Type your prompt here... (Enter to send, Shift+Enter for a new line)"
           }
           disabled={disabled || running}
           style={{

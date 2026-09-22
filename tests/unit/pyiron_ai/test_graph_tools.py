@@ -16,6 +16,25 @@ from pyiron_ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
 
 BULK = "pyiron_nodes.atomistic.structure.build.Bulk"
 
+WORKFLOW_CODE = (
+    "from core import Workflow\n"
+    f"from {BULK.rsplit('.', 1)[0]} import {BULK.rsplit('.', 1)[1]}\n"
+    'wf = Workflow("w")\n'
+    f"wf.al = {BULK.rsplit('.', 1)[1]}(name='Al')\n"
+)
+
+#: Builds without complaint and only fails once something runs it.
+RUNTIME_ERROR_CODE = (
+    "from core import Workflow, as_function_node\n"
+    '\n@as_function_node("out")\n'
+    "def Boom(x: int = 1):\n"
+    '    raise RuntimeError("only reachable by running it")\n'
+    "    out = x\n"
+    "    return out\n"
+    '\nwf = Workflow("boom")\n'
+    "wf.b = Boom(x=1)\n"
+)
+
 
 @pytest.fixture
 def widget(tmp_path):
@@ -227,6 +246,69 @@ def test_apply_workflow_code_reports_a_parse_failure_without_touching_the_canvas
 # --------------------------------------------------------------------------- #
 
 
+def test_applying_code_leaves_it_where_the_validation_loop_looks(widget, tmp_path):
+    """Delivering through the tool must not be a way round the ladder.
+
+    ``apply_workflow_code`` puts a workflow on the canvas without anything
+    having built or run it, so the source is kept for the assistant loop and
+    mirrored into the ``workflow.py`` the repair turn is told to fix.
+    """
+    ctx = GraphToolContext(widget, auto_approve=True, session_dir=tmp_path)
+
+    ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
+
+    assert ctx.applied_code == WORKFLOW_CODE
+    assert ctx.canvas_written
+    assert (tmp_path / "workflow.py").read_text() == WORKFLOW_CODE
+
+
+#: Applies cleanly and then cannot be read back: the stored file is written
+#: from the graph, and `_SCALE` is not part of the graph.
+LEANS_ON_MODULE_STATE = (
+    "from core import Workflow, as_function_node\n"
+    "\n_SCALE = 3\n"
+    '\n@as_function_node("out")\n'
+    "def Scaled(x: int = 1, scale: int = _SCALE):\n"
+    "    out = x * scale\n"
+    "    return out\n"
+    '\nwf = Workflow("w")\n'
+    "wf.s = Scaled(x=2)\n"
+)
+
+
+def test_a_workflow_the_canvas_can_store_and_read_back_passes(ctx):
+    ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
+
+    assert ctx.roundtrip_canvas() == ""
+    assert list(ctx.graph.nodes) == ["al"]
+
+
+def test_state_beside_the_nodes_is_caught_when_the_workflow_is_stored(ctx):
+    """The failure the user meets on reopening the file, found while it can be fixed."""
+    ctx.call("apply_workflow_code", {"code": LEANS_ON_MODULE_STATE})
+
+    failure = ctx.roundtrip_canvas()
+
+    assert "_SCALE" in failure and "not defined" in failure
+    # The canvas keeps what was applied — only the copy that came back is lost.
+    assert list(ctx.graph.nodes) == ["s"]
+
+
+def test_a_widget_that_cannot_store_is_not_treated_as_a_failure():
+    """Stub widgets have no round trip; that is not the workflow's fault."""
+    assert GraphToolContext(object(), auto_approve=True).roundtrip_canvas() == ""
+
+
+def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(widget, tmp_path):
+    ctx = GraphToolContext(widget, auto_approve=True, session_dir=tmp_path)
+
+    ctx.call("apply_workflow_code", {"code": "this is not a workflow at all"})
+
+    assert ctx.applied_code == ""
+    assert not ctx.canvas_written
+    assert not (tmp_path / "workflow.py").exists()
+
+
 def test_search_node_library_finds_a_node_by_name(ctx):
     out = ctx.call("search_node_library", {"query": "Bulk"})
 
@@ -255,6 +337,19 @@ def test_validate_workflow_reports_the_tier_that_failed(ctx):
     out = ctx.call("validate_workflow", {"code": "wf = (", "stop_after": "constructs"})
 
     assert "Failed at syntax_fail" in out
+
+
+def test_a_self_check_with_no_depth_given_goes_as_deep_as_the_user_asked(widget):
+    """The model omitting ``stop_after`` must not quietly downgrade "Run it"."""
+    ctx = GraphToolContext(widget, auto_approve=True, verify="executes")
+
+    out = ctx.call("validate_workflow", {"code": RUNTIME_ERROR_CODE})
+
+    # It builds; only running it finds the fault.
+    assert "Failed at executes_fail" in out
+    assert ctx.call(
+        "validate_workflow", {"code": RUNTIME_ERROR_CODE, "stop_after": "constructs"}
+    ).startswith("OK")
 
 
 # --------------------------------------------------------------------------- #
@@ -339,19 +434,29 @@ def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
         ctx.resolve(pending.id, True)
 
     ctx = GraphToolContext(widget, confirm=confirm)
-    code = (
-        "from core import Workflow\n"
-        f"from {BULK.rsplit('.', 1)[0]} import {BULK.rsplit('.', 1)[1]}\n"
-        'wf = Workflow("w")\n'
-        f"wf.al = {BULK.rsplit('.', 1)[1]}(name='Al')\n"
-    )
 
-    ctx.call("apply_workflow_code", {"code": code})
+    ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
     assert asked == []
     assert "al" in ctx.graph.nodes
 
-    # But replacing a canvas the user has worked on does ask.
-    ctx.call("apply_workflow_code", {"code": code})
+    # Nor is replacing what this same run just put there — the only work at
+    # risk is its own.
+    ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
+    assert asked == []
+
+
+def test_replacing_a_canvas_the_user_brought_does_ask(widget):
+    asked = []
+
+    def confirm(pending):
+        asked.append(pending.tool)
+        ctx.resolve(pending.id, True)
+
+    ctx = GraphToolContext(widget, confirm=confirm)
+    widget.add_node(BULK, "cu")          # already there when the run started
+
+    ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
+
     assert asked == ["apply_workflow_code"]
 
 

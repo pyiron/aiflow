@@ -681,7 +681,26 @@ STAGE_HINTS = {
         "causes: node inputs that cannot be serialised, or state captured from "
         "the enclosing scope instead of passed through ports."
     ),
+    "reload": (
+        "The workflow reached the canvas but did not survive being stored and "
+        "read back. The stored file is written from the graph — the node "
+        "definitions, their input values and the connections — so nothing that "
+        "merely stood beside them in your module is written with it. A "
+        "`NameError` for a module-level constant is the usual form. Put that "
+        "state where the graph carries it: a default argument on the node that "
+        "needs it, a literal inside the node body, or a node of its own wired "
+        "to the port that reads it."
+    ),
     "timeout": "The workflow did not finish within the time limit — make it cheaper.",
+    "apply": (
+        "The workflow is valid as a file but the editor could not turn it into "
+        "a graph on the canvas. The canvas executes the module in one namespace "
+        "rather than importing it, so what it rejects is usually module-level "
+        "scaffolding rather than the workflow itself: an `if __name__` block, a "
+        "conditional or wrapped `wf`, or state built outside the nodes. Keep the "
+        "imports, the node definitions and a plainly assigned module-level `wf`, "
+        "and drop the rest."
+    ),
 }
 
 

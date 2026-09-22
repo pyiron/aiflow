@@ -19,6 +19,7 @@ the workflow) do not run until the user approves them in the chat; see
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import traceback
 from dataclasses import dataclass, field
@@ -117,7 +118,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "stop_after": {
                     **_STR,
                     "enum": ["syntax", "constructs", "executes"],
-                    "description": "Highest check to run; 'constructs' never executes the workflow",
+                    "description": "Highest check to run; 'constructs' never "
+                    "executes the workflow. Omit it to use the depth the user "
+                    "asked for in the panel.",
                 },
             },
             ["code"],
@@ -328,6 +331,7 @@ class GraphToolContext:
         auto_approve: bool = False,
         auto_apply_code: bool = False,
         session_dir: Optional[Path] = None,
+        verify: str = "executes",
     ):
         """
         Parameters
@@ -348,13 +352,26 @@ class GraphToolContext:
         session_dir :
             The scratch directory for this assistant session.  Used by
             ``create_node_in_library`` to refresh ``NODE_INDEX.md`` after
-            writing a new node.
+            writing a new node, and to hold the ``workflow.py`` the assistant
+            loop validates.
+        verify :
+            How deep ``validate_workflow`` checks when the model does not say —
+            the user's Verify setting, so a model checking its own work runs it
+            exactly when the user asked for it to be run.
         """
         self.widget = widget
         self._confirm = confirm
         self.auto_approve = auto_approve
         self.auto_apply_code = auto_apply_code
         self.session_dir = Path(session_dir) if session_dir is not None else None
+        self.verify = verify
+        #: Source the model put on the canvas through ``apply_workflow_code``,
+        #: cleared by whoever picks it up.  That tool is a second delivery route
+        #: that goes round the generate → validate → repair loop, so the loop
+        #: reads this to pull the code back into the ladder.
+        self.applied_code = ""
+        #: Whether any tool call has already changed the canvas this run.
+        self.canvas_written = False
         self.pending: dict[str, PendingConfirmation] = {}
         self._n_calls = 0
         self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
@@ -387,6 +404,45 @@ class GraphToolContext:
             self.widget.update_gui()
         except Exception:
             self._log("warning", "[ai] canvas refresh failed after a tool call")
+
+    def _write_artifact(self, code: str) -> None:
+        """Put *code* in the session's ``workflow.py``.
+
+        That file is the deliverable the generation prompt asks for and the one
+        the repair prompt says to fix in place, so a model that delivered
+        through a tool instead still leaves the next turn something to edit.
+        """
+        if self.session_dir is None:
+            return
+        try:
+            (self.session_dir / "workflow.py").write_text(code, encoding="utf-8")
+        except OSError as exc:
+            self._log("warning", f"[ai] could not write workflow.py: {exc}")
+
+    def roundtrip_canvas(self) -> str:
+        """Check that the canvas survives being stored and read back.
+
+        Returns ``""`` when it does, otherwise the reason it does not.  This is
+        not a tool: it is part of handing a workflow over, so the loop calls it
+        directly rather than leaving it to the model to think of.
+
+        The file the canvas is stored to is written from the graph, so it holds
+        the nodes, their inputs and the connections and nothing else.  Source
+        that leans on something standing beside the nodes — a constant at module
+        level, a value computed once outside them — applies cleanly and then
+        comes back a ``NameError``.  Finding that here puts it in front of a
+        repair turn instead of in front of the user the next time they open the
+        file.
+        """
+        widget_roundtrip = getattr(self.widget, "roundtrip_workflow", None)
+        if widget_roundtrip is None:
+            return ""
+        with tempfile.TemporaryDirectory(prefix="aiflow_roundtrip_") as tmp:
+            # Scratch, not the session directory: what is stored here is the
+            # graph's own rendering of the workflow, not the source the loop
+            # validates and the repair prompt edits, and the two must not be
+            # confused for each other.
+            return widget_roundtrip(tmp)
 
     # -- dispatch ---------------------------------------------------------- #
 
@@ -448,12 +504,14 @@ class GraphToolContext:
         first time, or putting a graph on an empty canvas, is not a loss.
 
         ``apply_workflow_code`` is also skipped when ``auto_apply_code`` is
-        set — edit mode treats clicking Send as implicit approval.
+        set — edit mode treats clicking Send as implicit approval — and when
+        this run is the only thing that has put anything on the canvas, since
+        then it is its own work it would be overwriting.
         """
         if spec.name == "save_workflow":
             return save_would_overwrite(self.widget, str(args.get("name", "")))
         if spec.name == "apply_workflow_code":
-            if self.auto_apply_code:
+            if self.auto_apply_code or self.canvas_written:
                 return False
             return bool(getattr(self.graph, "nodes", None))
         return spec.destructive
@@ -590,9 +648,13 @@ class GraphToolContext:
         unique = sorted(set(names))
         return "\n".join(unique) if unique else "No saved workflows found."
 
-    def _tool_validate_workflow(self, code: str, stop_after: str = "constructs") -> str:
+    def _tool_validate_workflow(self, code: str, stop_after: str = "") -> str:
         from pyiron_ai.workflow_bench import validate_workflow_source
 
+        # No answer from the model means the user's Verify setting decides: with
+        # "Run it" chosen, a self-check that stopped at "constructs" would be
+        # exactly the shallower check they turned off.
+        stop_after = stop_after or self.verify
         result = validate_workflow_source(code, stop_after=stop_after, timeout_s=300)
         if result.stage == "complete":
             return f"OK — reached '{stop_after}' with {result.n_nodes} nodes."
@@ -703,6 +765,13 @@ class GraphToolContext:
                 "Error: the code could not be turned into a graph. Check the "
                 "Log panel; the canvas is unchanged."
             )
+        # This tool is the assistant's other way of delivering a workflow, and
+        # on its own it reaches the canvas without ever being run.  Recording
+        # the source — and mirroring it to the file the loop and the repair
+        # prompt both name — puts it back on the ladder.
+        self.applied_code = code
+        self.canvas_written = True
+        self._write_artifact(code)
         return (
             f"Applied. The canvas now holds {len(self.graph.nodes)} nodes and "
             f"{len(self.graph.edges)} connections."
