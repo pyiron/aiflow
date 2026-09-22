@@ -149,6 +149,36 @@ def test_non_primitive_default_is_rejected():
                        default=CustomClass("test_value"))
 
 
+def test_literal_string_default_is_accepted():
+    """Literal["a"] and Literal["a", "b"] with string args must not raise.
+
+    Pattern used by nodes like SlurmExecutor:  partition: str = Literal["normal"]
+    The Literal is normalized to its first arg so the port holds a real string.
+    """
+    from typing import Literal
+    from core.graph import Node
+
+    node = Node("TestNode")
+    node.add_input("partition", port_type=str, default=Literal["normal"])
+    assert node.inputs["partition"].value == "normal"
+    assert node.inputs["partition"].default == "normal"
+
+    node2 = Node("TestNode2")
+    node2.add_input("mode", default=Literal["a", "b"])
+    assert node2.inputs["mode"].value == "a"
+    assert node2.inputs["mode"].default == "a"
+
+
+def test_literal_non_string_primitives_accepted():
+    """Literal of ints/bools is also valid — args are still JSON primitives."""
+    from typing import Literal
+    from core.graph import Node
+
+    node = Node("TestNode")
+    node.add_input("count", default=Literal[1, 2, 3])
+    assert node.inputs["count"].value == 1
+
+
 def test_gui_data_non_primitive_ports_with_values():
     """
     Test that gui_data sends 'NonPrimitive' as type for ports holding a

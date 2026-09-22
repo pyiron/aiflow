@@ -606,6 +606,24 @@ class Port:
     ):
         self.label = label
         self.node = node
+        # Normalize Literal defaults: Literal["a", "b"] → use "a" as the stored
+        # default so the port always holds a real JSON primitive.  The Literal is
+        # promoted to port_type when no explicit type was provided, preserving the
+        # dropdown hint for the GUI.
+        from typing import get_origin, get_args, Literal as _Literal
+        _lit_origin = get_origin(default)
+        if _lit_origin is _Literal:
+            _lit_args = get_args(default)
+            if not _lit_args or not all(_is_json_primitive(a) for a in _lit_args):
+                node_label = getattr(node, "label", None) or type(node).__name__
+                raise TypeError(
+                    f"Default for port '{label}' on node '{node_label}': "
+                    f"Literal args must all be JSON primitives "
+                    f"(bool, int, float, str, or None)."
+                )
+            if port_type is None:
+                port_type = default
+            default = _lit_args[0]
         self.type = port_type
         validate_port_default(label, node, default)
         self.default = default

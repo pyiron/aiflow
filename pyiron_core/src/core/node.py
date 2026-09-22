@@ -1944,7 +1944,7 @@ class FunctionNode(Node):
                     default=param.default,
                     has_explicit_default=True,
                 )
-                self.inputs[name]._value = param.default
+                self.inputs[name]._value = self.inputs[name].default
                 self.inputs[name].ready = True
             else:
                 self.add_input(name, port_type=port_type, has_explicit_default=False)
