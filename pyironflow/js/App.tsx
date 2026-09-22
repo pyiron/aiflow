@@ -972,8 +972,14 @@ function AppInner({ model, dbg }: AppProps) {
 
   // ── Derived sizes ──────────────────────────────────────────────────
   const mainHeight = containerHeight - CHROME.tabBarHeight;
+  // Ref lets getSidebarMax (defined before isPanelMaximized) see the
+  // maximized state at drag time, so the max matches sidebarFullWidth
+  // when the panel is maximized and the drag tracks correctly.
+  const isPanelMaximizedRef = useRef(false);
   const getSidebarMax = useCallback(
-    () => Math.max(CHROME.sidebarWidthMin + 100, containerWidth - 100),
+    () => isPanelMaximizedRef.current
+      ? containerWidth - CHROME.dragHandleSize - CHROME.toggleBtnWidth
+      : Math.max(CHROME.sidebarWidthMin + 100, containerWidth - 100),
     [containerWidth],
   );
   const getPanelMax = useCallback(
@@ -992,6 +998,7 @@ function AppInner({ model, dbg }: AppProps) {
     getPanelMax,
   );
   const [isPanelMaximized, setIsPanelMaximized] = useState(false);
+  isPanelMaximizedRef.current = isPanelMaximized;
   const prevPanelHeightRef = useRef(CHROME.panelHeightInit);
   const prevSidebarWidthRef = useRef(CHROME.sidebarWidthInit);
   const libraryPrevPanelHeightRef = useRef(CHROME.panelHeightInit);
@@ -1043,6 +1050,13 @@ function AppInner({ model, dbg }: AppProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // When the notebook is resized while the panel is maximized, the canvas
+  // (flex:1) is 0 px wide and cannot absorb the width change — so we must
+  // keep sidebarWidth in sync with the new sidebarFullWidth manually.
+  useEffect(() => {
+    if (isPanelMaximizedRef.current) setSidebarWidth(sidebarFullWidth);
+  }, [containerWidth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── sendCommand ────────────────────────────────────────────────────
   const sendCommand = useCallback(
