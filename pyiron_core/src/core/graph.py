@@ -1424,39 +1424,10 @@ class Graph:
             ):
                 removed = self.edges.pop(i)
 
-                # Clean up GroupNode output port if no other edge uses it.
-                if removed.source in self.nodes and isinstance(
-                    self.nodes[removed.source], GroupNode
-                ):
-                    group = self.nodes[removed.source]
-                    if not any(
-                        e.source == removed.source
-                        and e.sourceHandle == removed.sourceHandle
-                        for e in self.edges
-                    ):
-                        if removed.sourceHandle in group.outputs.ports:
-                            del group.outputs.ports[removed.sourceHandle]
-                        group._output_boundaries.pop(removed.sourceHandle, None)
-                        getattr(group, "_exposed_output_map", {}).pop(
-                            removed.sourceHandle, None
-                        )
-
-                # Clean up GroupNode input port if no other edge uses it.
-                if removed.target in self.nodes and isinstance(
-                    self.nodes[removed.target], GroupNode
-                ):
-                    group = self.nodes[removed.target]
-                    if not any(
-                        e.target == removed.target
-                        and e.targetHandle == removed.targetHandle
-                        for e in self.edges
-                    ):
-                        if removed.targetHandle in group.inputs.ports:
-                            del group.inputs.ports[removed.targetHandle]
-                        group._input_boundaries.pop(removed.targetHandle, None)
-                        getattr(group, "_exposed_input_map", {}).pop(
-                            removed.targetHandle, None
-                        )
+                # GroupNode ports define the group's interface and must NOT be
+                # removed just because the last downstream/upstream edge was
+                # disconnected.  Port removal only happens when the GroupNode
+                # itself is deleted (delete_node) or explicitly ungrouped.
 
                 # Reset the target input port to its default value.
                 tgt_node = self.nodes.get(removed.target)

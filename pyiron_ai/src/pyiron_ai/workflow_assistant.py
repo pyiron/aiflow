@@ -148,7 +148,12 @@ Hard requirements for the workflow module:
 5. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
 6. Build a graph, not a script in disguise: every physically distinct step is
    its own node, wired through ports.
-7. Prefer existing library nodes; only write a new `@as_function_node` once you
+7. Every `@as_function_node` function body that uses a third-party library
+   (numpy, pandas, matplotlib, scipy, …) must import it **inside the function
+   body** (e.g., `import numpy as np`). Do not rely on module-level imports —
+   each node function executes in an isolated namespace where only the
+   decorators and `Node` are pre-seeded.
+8. Prefer existing library nodes; only write a new `@as_function_node` once you
    have checked that nothing equivalent exists. To save a new node permanently
    to the library use the `create_node_in_library` tool — after it returns the
    node appears in `search_node_library` and can be imported in the workflow.

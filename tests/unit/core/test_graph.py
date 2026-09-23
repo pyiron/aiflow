@@ -301,8 +301,11 @@ class TestGraphGrouping(unittest.TestCase):
         self.assertEqual(len(self.graph.edges), 0)
 
         self.assertIn("group_A_B", self.graph.nodes)
-        # After edge deletion, the "out" boundary port is removed.
-        self.assertEqual(len(group.outputs.ports), 0)
+        # After edge deletion, the "out" boundary port must survive:
+        # GroupNode ports define the group's interface and are not removed
+        # just because no downstream consumer is currently connected.
+        self.assertEqual(len(group.outputs.ports), 1)
+        self.assertIn("out", group.outputs.ports)
 
     # ------------------------------------------------------------------
     # Node deletion

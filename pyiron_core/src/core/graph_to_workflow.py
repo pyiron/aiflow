@@ -472,6 +472,17 @@ _KNOWN_IMPORT_FALLBACKS: dict = {
     "pd": "import pandas as pd",
     "np": "import numpy as np",
     "plt": "import matplotlib.pyplot as plt",
+    # typing names — emitted when found in annotations but absent from __globals__
+    "Any": "from typing import Any",
+    "Callable": "from typing import Callable",
+    "Dict": "from typing import Dict",
+    "List": "from typing import List",
+    "Literal": "from typing import Literal",
+    "Optional": "from typing import Optional",
+    "Sequence": "from typing import Sequence",
+    "Set": "from typing import Set",
+    "Tuple": "from typing import Tuple",
+    "Union": "from typing import Union",
 }
 
 
