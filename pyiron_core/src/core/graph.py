@@ -1315,6 +1315,13 @@ class Graph:
             else:  # edge.target == group_name
                 bp = group_node._input_boundaries.get(edge.targetHandle)
                 if bp is None:
+                    # Reserved ports (executor, store, debug) may have been
+                    # added to the GroupNode after grouping via toggle_reserved_port.
+                    # They have no inner boundary target, so there is nowhere to
+                    # rewire the edge on ungroup — drop it silently.
+                    from .node import RESERVED_PORTS as _RESERVED
+                    if edge.targetHandle in _RESERVED:
+                        continue
                     raise ValueError(
                         f"No input boundary metadata for port "
                         f"'{edge.targetHandle}' on group '{group_name}'. "
