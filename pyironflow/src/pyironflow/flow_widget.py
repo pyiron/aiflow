@@ -336,6 +336,9 @@ class PyironFlowWidget:
         # even when the caller passes db= here.  Always inject it explicitly.
         if hasattr(self, "graph"):
             self.graph._db = db
+            self.graph._recording_enabled = getattr(
+                main_widget, "recording_enabled", True
+            )
 
         # ----------------------------------------------------------------
         # ipywidgets.Output fallback panel
@@ -1445,6 +1448,9 @@ class PyironFlowWidget:
                 path, force_module_reload=self._force_reload()
             )
             graph._db = self.db
+            graph._recording_enabled = getattr(
+                self.main_widget, "recording_enabled", True
+            )
             if not graph.label:
                 graph.label = path.parent.name
             self._open_graph_in_new_tab(graph)
@@ -2065,6 +2071,9 @@ class PyironFlowWidget:
         new_graph = workflow_code_to_graph(code, force_module_reload=self._force_reload())
         new_graph.label = self.graph.label
         new_graph._db = self.db
+        new_graph._recording_enabled = getattr(
+            self.main_widget, "recording_enabled", True
+        )
         self.graph = new_graph
         if self.main_widget is not None:
             self.main_widget.graph = new_graph
@@ -2148,6 +2157,9 @@ class PyironFlowWidget:
             new_graph.label = self.graph.label
             self.graph = new_graph
             self.graph._db = self.db
+            self.graph._recording_enabled = getattr(
+                self.main_widget, "recording_enabled", True
+            )
             if self.main_widget is not None:
                 self.main_widget.graph = new_graph
                 self.main_widget._broadcast_app_state()
@@ -3688,6 +3700,9 @@ class PyironFlowWidget:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
+                self.graph._recording_enabled = getattr(
+                    self.main_widget, "recording_enabled", True
+                )
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
                 self._show_workflow_description()
@@ -3717,6 +3732,9 @@ class PyironFlowWidget:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
+                self.graph._recording_enabled = getattr(
+                    self.main_widget, "recording_enabled", True
+                )
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
                 self._show_workflow_description()

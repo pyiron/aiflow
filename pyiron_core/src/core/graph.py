@@ -2385,6 +2385,13 @@ class Graph:
 
         else:
             # ==================== STORE AFTER EXECUTION ====================
+            if not getattr(self, "_recording_enabled", True):
+                log(
+                    "info",
+                    f"Recording to database disabled — skipping storage for: {node.label}",
+                )
+                return True
+
             log("info", "STORE mode (after execution)")
 
             # Store to database (if db is provided)
@@ -2765,7 +2772,11 @@ class Graph:
                 "store" in node.inputs
                 and getattr(node.inputs.ports.get("store"), "value", False)
             )
-            if self._db is not None and not _wants_storage:
+            if (
+                self._db is not None
+                and not _wants_storage
+                and getattr(self, "_recording_enabled", True)
+            ):
                 try:
                     import pyiron_database as _pyd
                     _pyd.store_node_in_database(

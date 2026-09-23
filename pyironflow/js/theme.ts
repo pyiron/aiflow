@@ -338,6 +338,15 @@ export const GLOBAL_CSS = `
     fill:         ${COLOR.accent} !important;
     border-color: rgba(99,102,241,0.40) !important;
   }
+  /* Wider variant for a control button that shows a text label (e.g. the
+     "REC" recording indicator) alongside its icon — the base rule above
+     pins width to 26px !important, which an inline style can never beat,
+     so this needs its own (more specific) !important rule instead. */
+  .react-flow__controls-button.pf-recording-toggle {
+    width:   auto !important;
+    padding: 0 8px !important;
+    gap:     4px !important;
+  }
   .react-flow__controls-button svg {
     width:  14px !important;
     height: 14px !important;

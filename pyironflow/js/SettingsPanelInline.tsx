@@ -25,6 +25,7 @@ export interface ControlSettings {
   nodes_path: string;
   database: DatabaseConfig | null;
   allow_remote_source_exec: boolean;
+  recording_enabled: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -141,8 +142,11 @@ export default function SettingsPanelInline({
             <div style={{ marginBottom: "6px" }}>
               <strong style={{ color: TEXT.primary }}>Hash nodes:</strong> {settings.hash_nodes ? "Enabled" : "Disabled"}
             </div>
-            <div>
+            <div style={{ marginBottom: "6px" }}>
               <strong style={{ color: TEXT.primary }}>Allow remote source exec:</strong> {settings.allow_remote_source_exec ? "Enabled" : "Disabled"}
+            </div>
+            <div>
+              <strong style={{ color: TEXT.primary }}>Recording to database:</strong> {settings.recording_enabled ? "On" : "Off"}
             </div>
           </div>
         </div>
