@@ -505,6 +505,52 @@ def _type_check(value: Any, typ: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+#: Types allowed as a port *default*.  Defaults are rendered and edited in the
+#: GUI and are written verbatim into the JSON workflow file, so they have to
+#: round-trip through JSON unchanged.  Runtime port *values* are deliberately
+#: unconstrained — they carry structures, arrays and engine objects.
+_JSON_PRIMITIVE_TYPES = (bool, int, float, str, type(None))
+
+
+def _is_json_primitive(value: Any) -> bool:
+    """True for a JSON primitive, or a list/tuple/dict built only from those."""
+    if isinstance(value, _JSON_PRIMITIVE_TYPES):
+        return True
+    if isinstance(value, (list, tuple)):
+        return all(_is_json_primitive(v) for v in value)
+    if isinstance(value, dict):
+        return all(
+            isinstance(k, str) and _is_json_primitive(v) for k, v in value.items()
+        )
+    return False
+
+
+def validate_port_default(label: str, node: "Node", default: Any) -> None:
+    """Raise :class:`TypeError` if *default* is not a JSON primitive.
+
+    Keeping defaults primitive is what lets the GUI render an editable field for
+    every port and lets ``Workflow.save()`` emit plain JSON.  It also keeps the
+    "has this port been changed from its default?" test — used throughout
+    serialisation — cheap and total: see
+    :func:`core.node._differs_from_default`.
+
+    :class:`PortList` is exempt: it is an internal variadic-port marker, not a
+    user-supplied value, and is expanded into real ports before serialisation.
+    """
+    if isinstance(default, PortList) or _is_json_primitive(default):
+        return
+    node_label = getattr(node, "label", None) or type(node).__name__
+    raise TypeError(
+        f"Default for port '{label}' on node '{node_label}' has type "
+        f"'{type(default).__name__}', which is not supported. Port defaults must "
+        f"be JSON primitives (bool, int, float, str, None, or lists/dicts of "
+        f"those) so that the GUI can display them and the workflow can be saved "
+        f"as JSON. Declare the port with a primitive default (typically None) "
+        f"and supply the {type(default).__name__} as a value or via a connection "
+        f"from another node instead."
+    )
+
+
 class Port:
     """A single typed data port belonging to a :class:`Node`.
 
@@ -560,7 +606,26 @@ class Port:
     ):
         self.label = label
         self.node = node
+        # Normalize Literal defaults: Literal["a", "b"] → use "a" as the stored
+        # default so the port always holds a real JSON primitive.  The Literal is
+        # promoted to port_type when no explicit type was provided, preserving the
+        # dropdown hint for the GUI.
+        from typing import get_origin, get_args, Literal as _Literal
+        _lit_origin = get_origin(default)
+        if _lit_origin is _Literal:
+            _lit_args = get_args(default)
+            if not _lit_args or not all(_is_json_primitive(a) for a in _lit_args):
+                node_label = getattr(node, "label", None) or type(node).__name__
+                raise TypeError(
+                    f"Default for port '{label}' on node '{node_label}': "
+                    f"Literal args must all be JSON primitives "
+                    f"(bool, int, float, str, or None)."
+                )
+            if port_type is None:
+                port_type = default
+            default = _lit_args[0]
         self.type = port_type
+        validate_port_default(label, node, default)
         self.default = default
         # None for value means "not provided — use default".
         # To store an explicit None, set port._value = None directly after

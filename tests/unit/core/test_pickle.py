@@ -499,3 +499,84 @@ class TestPickleEdgeCases:
         assert list(pickled.inputs.ports.keys()) == list(
             deepcopied.inputs.ports.keys()
         )
+
+# ---------------------------------------------------------------------------
+# Array-valued ports
+#
+# Serialisation asks "does this port still hold its default?".  A bare
+# `value != default` returns an element-wise array for numpy values, and
+# bool() of that raises ValueError.  numpy broadcasts against *any* default —
+# None, 0, "x" alike — so this has to be handled on the comparison, not by
+# constraining defaults.
+# ---------------------------------------------------------------------------
+
+import copy as _copy
+import dataclasses as _dataclasses
+
+import numpy as np
+
+from core.node import as_inp_dataclass_node, as_out_dataclass_node
+
+
+@as_function_node("arr")
+def MakeArray(n: int = 3):
+    arr = np.arange(n, dtype=float)
+    return arr
+
+
+@as_function_node("total")
+def SumArray(arr=None):
+    total = float(np.sum(arr))
+    return total
+
+
+@as_inp_dataclass_node
+@_dataclasses.dataclass
+class ArrayConfig:
+    weights: object = None
+    scale: float = 1.0
+
+
+@as_out_dataclass_node
+@_dataclasses.dataclass
+class ArrayResult:
+    forces: object = None
+    energy: float = 0.0
+
+
+def test_getstate_with_array_valued_input():
+    """Node.__getstate__ must not raise for an array-valued port."""
+    node = SumArray(arr=np.arange(4, dtype=float))
+    assert node.__getstate__()["label"] == node.label
+
+
+def test_deepcopy_with_array_valued_input_function_node():
+    clone = _copy.deepcopy(SumArray(arr=np.arange(4, dtype=float)))
+    assert np.array_equal(clone.inputs["arr"].value, np.arange(4, dtype=float))
+
+
+def test_deepcopy_with_array_valued_input_inp_dataclass_node():
+    clone = _copy.deepcopy(ArrayConfig(weights=np.arange(3, dtype=float), scale=2.0))
+    assert np.array_equal(clone.inputs["weights"].value, np.arange(3, dtype=float))
+    assert clone.inputs["scale"].value == 2.0
+
+
+def test_deepcopy_with_array_valued_input_out_dataclass_node():
+    instance = ArrayResult._original_dataclass(
+        forces=np.arange(3, dtype=float), energy=-1.5
+    )
+    clone = _copy.deepcopy(ArrayResult(instance))
+    assert set(clone.outputs.ports) == {"forces", "energy"}
+    assert np.array_equal(clone.inputs["input"].value.forces, np.arange(3, dtype=float))
+
+
+def test_connected_array_port_survives_getstate_and_deepcopy():
+    """After wf.run() a connected port holds a real ndarray."""
+    wf = Workflow("array_roundtrip")
+    wf.mk = MakeArray(n=4)
+    wf.sm = SumArray(arr=wf.mk)
+    wf.run()
+
+    assert isinstance(wf.sm.inputs["arr"].value, np.ndarray)
+    wf.sm.__getstate__()
+    _copy.deepcopy(wf.sm)

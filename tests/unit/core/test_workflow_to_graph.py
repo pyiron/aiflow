@@ -1,0 +1,167 @@
+"""
+tests/unit/core/test_workflow_to_graph.py
+─────────────────────────────────────────
+Tests for ``core.workflow_to_graph.workflow_code_to_graph``.
+
+Two things are interesting here.
+
+What happens to a module *before* it is executed: PEP 563 lazy annotations are
+asked for on the module's behalf so that type hints on locally-defined
+``@as_function_node`` functions are not evaluated at exec time.  That rewriting
+has to leave a module that already asks for them alone.
+
+And what the nodes it produces are like afterwards: their classes exist only in
+the namespace the workflow ran in, so copying one cannot go through an import
+and has to go through the definition the decorator captured.
+"""
+
+import copy
+import pickle
+
+import pytest
+
+from core.workflow_to_graph import workflow_code_to_graph
+
+
+LONG_DOCSTRING = '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
+
+BODY = (
+    "from core import Workflow, as_function_node\n"
+    "\n"
+    '@as_function_node("out")\n'
+    "def Double(x: int = 2):\n"
+    "    out = 2 * x\n"
+    "    return out\n"
+    "\n"
+    'wf = Workflow("w")\n'
+    "wf.d = Double(x=3)\n"
+)
+
+
+def test_a_workflow_that_asks_for_lazy_annotations_itself_still_applies():
+    """Regression: the second `from __future__` line was a SyntaxError.
+
+    Prepending one demotes the docstring above it to an ordinary statement, so
+    the module's own future import is no longer at the top of the file.  A long
+    markdown docstring is how a generated workflow usually gets there.
+    """
+    code = f"{LONG_DOCSTRING}\n\nfrom __future__ import annotations\n\n{BODY}"
+
+    graph = workflow_code_to_graph(code)
+
+    assert list(graph.nodes) == ["d"]
+    assert graph.description.startswith("documentation line 0")
+
+
+def test_a_workflow_without_one_is_given_lazy_annotations_anyway():
+    """The point of the rewriting: an unimportable hint must not stop exec."""
+    code = (
+        "from core import Workflow, as_function_node\n"
+        "\n"
+        '@as_function_node("out")\n'
+        "def Wrap(thing: NotDefinedAnywhere = None):\n"
+        "    out = thing\n"
+        "    return out\n"
+        "\n"
+        'wf = Workflow("w")\n'
+        "wf.w = Wrap()\n"
+    )
+
+    assert list(workflow_code_to_graph(code).nodes) == ["w"]
+
+
+def test_a_syntax_error_is_reported_as_the_one_the_user_wrote():
+    with pytest.raises(SyntaxError) as exc:
+        workflow_code_to_graph("wf = (\n")
+
+    assert "__future__" not in str(exc.value)
+
+
+# --------------------------------------------------------------------------- #
+#  Copying a node whose class was defined by the workflow file                 #
+# --------------------------------------------------------------------------- #
+
+
+ALLOY = (
+    "from core import Workflow, as_function_node, group_node\n"
+    '\n@as_function_node("composition")\n'
+    "def AlloyComposition(host: str = 'Ni', solute: str = 'Al', x: float = 0.1):\n"
+    "    composition = (host, solute, x)\n"
+    "    return composition\n"
+    '\n@group_node("composition")\n'
+    "def SfeModel(host: str = 'Ni', solute: str = 'Al', x: float = 0.1):\n"
+    '    wf = Workflow("sfe")\n'
+    "    wf.sweep_alloy = AlloyComposition(host=host, solute=solute, x=x)\n"
+    "    return wf.sweep_alloy\n"
+    '\nwf = Workflow("w")\n'
+    "wf.a = AlloyComposition(x=0.2)\n"
+    "wf.g = SfeModel(x=0.3)\n"
+)
+
+
+def test_a_node_defined_in_the_workflow_file_keeps_its_ports_when_copied():
+    """Regression: the copy came back with no ports at all.
+
+    Nothing rebuilt them, because the class is not importable and the fallback
+    (``__new__`` plus ``__setstate__``) can only put port values back into
+    ports that already exist.
+    """
+    node = workflow_code_to_graph(ALLOY).nodes["a"]
+
+    duplicate = copy.deepcopy(node)
+
+    assert list(duplicate.inputs.ports) == ["host", "solute", "x"]
+    assert list(duplicate.outputs.ports) == ["composition"]
+    assert duplicate.inputs["x"].value == 0.2
+    assert duplicate.label == "a"
+
+
+def test_a_group_of_such_nodes_can_be_copied():
+    """What the port loss actually broke.
+
+    A group is copied whenever it is passed to another node as a value — a
+    plotting node reading a parameter sweep, say — so a workflow that ran
+    perfectly well failed the moment anything consumed the group.
+    """
+    group = workflow_code_to_graph(ALLOY).nodes["g"]
+
+    duplicate = group.copy()
+
+    assert list(duplicate.subgraph.nodes) == ["sweep_alloy"]
+    child = duplicate.subgraph.nodes["sweep_alloy"]
+    assert list(child.inputs.ports) == ["host", "solute", "x"]
+
+
+def test_such_a_node_can_also_be_pickled():
+    """Same mechanism, and the same silent corruption before it was there."""
+    node = workflow_code_to_graph(ALLOY).nodes["a"]
+
+    duplicate = pickle.loads(pickle.dumps(node))
+
+    assert list(duplicate.inputs.ports) == ["host", "solute", "x"]
+    assert duplicate.inputs["x"].value == 0.2
+
+
+def test_a_node_that_cannot_stand_on_its_own_says_so():
+    """A definition that reaches outside itself cannot be rebuilt from itself.
+
+    Silence here is what produced the portless copies; the message names the
+    node and the reason instead.
+    """
+    code = (
+        "from core import Workflow, as_function_node\n"
+        "\n_SCALE = 3\n"
+        '\n@as_function_node("out")\n'
+        "def Scaled(x: int = 1, scale: int = _SCALE):\n"
+        "    out = x * scale\n"
+        "    return out\n"
+        '\nwf = Workflow("w")\n'
+        "wf.s = Scaled(x=2)\n"
+    )
+    node = workflow_code_to_graph(code).nodes["s"]
+
+    with pytest.raises(RuntimeError) as exc:
+        copy.deepcopy(node)
+
+    assert "Scaled" in str(exc.value)
+    assert "_SCALE" in str(exc.value)

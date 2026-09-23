@@ -238,6 +238,7 @@ const CMD = {
   AI_APPLY_CODE: "ai_apply_code",
   AI_GET_CONFIG: "ai_get_config",
   AI_SET_CONFIG: "ai_set_config",
+  AI_LIST_MODELS: "ai_list_models",
   AI_SAVE_CONVERSATION: "ai_save_conversation",
   AI_LOAD_CONVERSATION: "ai_load_conversation",
   UPDATE_SETTINGS: "updateSettings",
@@ -853,6 +854,8 @@ function AppInner({ model, dbg }: AppProps) {
     sidebarVisible: true,
   });
   const [selectedFlowTab, setSelectedFlowTab] = useState<FlowSubTab>("output");
+  const selectedFlowTabRef = useRef<FlowSubTab>("output");
+  useEffect(() => { selectedFlowTabRef.current = selectedFlowTab; }, [selectedFlowTab]);
   const [isDragOver, setIsDragOver] = useState(false);
 
   // ── Panel data ─────────────────────────────────────────────────────
@@ -938,6 +941,7 @@ function AppInner({ model, dbg }: AppProps) {
   const sendCommandRef = useRef<(cmd: string, payload?: string) => void>(
     () => {},
   );
+  const autoRegenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const setNodesRef = useRef<React.Dispatch<React.SetStateAction<Node[]>>>(() => {});
   const setEdgesRef = useRef<React.Dispatch<React.SetStateAction<Edge[]>>>(() => {});
   const setGroupCandidateIdsRef = useRef<(next: Set<string>) => void>(() => {});
@@ -968,8 +972,14 @@ function AppInner({ model, dbg }: AppProps) {
 
   // ── Derived sizes ──────────────────────────────────────────────────
   const mainHeight = containerHeight - CHROME.tabBarHeight;
+  // Ref lets getSidebarMax (defined before isPanelMaximized) see the
+  // maximized state at drag time, so the max matches sidebarFullWidth
+  // when the panel is maximized and the drag tracks correctly.
+  const isPanelMaximizedRef = useRef(false);
   const getSidebarMax = useCallback(
-    () => Math.max(CHROME.sidebarWidthMin + 100, containerWidth - 100),
+    () => isPanelMaximizedRef.current
+      ? containerWidth - CHROME.dragHandleSize - CHROME.toggleBtnWidth
+      : Math.max(CHROME.sidebarWidthMin + 100, containerWidth - 100),
     [containerWidth],
   );
   const getPanelMax = useCallback(
@@ -988,6 +998,7 @@ function AppInner({ model, dbg }: AppProps) {
     getPanelMax,
   );
   const [isPanelMaximized, setIsPanelMaximized] = useState(false);
+  isPanelMaximizedRef.current = isPanelMaximized;
   const prevPanelHeightRef = useRef(CHROME.panelHeightInit);
   const prevSidebarWidthRef = useRef(CHROME.sidebarWidthInit);
   const libraryPrevPanelHeightRef = useRef(CHROME.panelHeightInit);
@@ -1039,6 +1050,13 @@ function AppInner({ model, dbg }: AppProps) {
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
+
+  // When the notebook is resized while the panel is maximized, the canvas
+  // (flex:1) is 0 px wide and cannot absorb the width change — so we must
+  // keep sidebarWidth in sync with the new sidebarFullWidth manually.
+  useEffect(() => {
+    if (isPanelMaximizedRef.current) setSidebarWidth(sidebarFullWidth);
+  }, [containerWidth]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── sendCommand ────────────────────────────────────────────────────
   const sendCommand = useCallback(
@@ -1313,6 +1331,15 @@ function AppInner({ model, dbg }: AppProps) {
           data.focus,
           data.positions,
         );
+        if (selectedFlowTabRef.current === "source") {
+          if (autoRegenTimerRef.current) clearTimeout(autoRegenTimerRef.current);
+          autoRegenTimerRef.current = setTimeout(() => {
+            sendCommandRef.current(
+              "regenerate_code_with_options",
+              JSON.stringify({ groupStyle: groupStyleRef.current, inlineLocalNodes: inlineLocalNodesRef.current }),
+            );
+          }, 300);
+        }
       } catch (e) {
         dbg.log("error", `onMyData: ${e}`);
       }
@@ -2015,6 +2042,14 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
+  // Ask the engine which models it offers.  On demand rather than on open:
+  // the answer is a network round trip for the OpenAI-compatible endpoint.
+  const handleRefreshModels = useCallback(
+    (backend: string) => {
+      sendCommand(CMD.AI_LIST_MODELS, JSON.stringify({ backend }));
+    },
+    [sendCommand],
+  );
   const handleSaveConversation = useCallback(
     (name: string) => {
       sendCommand(CMD.AI_SAVE_CONVERSATION, JSON.stringify({ name }));
@@ -2040,7 +2075,11 @@ function AppInner({ model, dbg }: AppProps) {
   const [groupStyle, setGroupStyle] = useState<"list" | "decorator">(
     "decorator",
   );
+  const groupStyleRef = useRef<"list" | "decorator">("decorator");
+  useEffect(() => { groupStyleRef.current = groupStyle; }, [groupStyle]);
   const [inlineLocalNodes, setInlineLocalNodes] = useState(true);
+  const inlineLocalNodesRef = useRef(true);
+  useEffect(() => { inlineLocalNodesRef.current = inlineLocalNodes; }, [inlineLocalNodes]);
 
   const handleRegenerateCode = useCallback(
     (gs: "list" | "decorator", il: boolean) => {
@@ -2382,6 +2421,8 @@ function AppInner({ model, dbg }: AppProps) {
                       onFileClick={handleTreeNodeClick}
                       onRefresh={handleRefreshTree}
                       onBatchLoadFunctions={() => sendCommand("loadAllNodeFunctions")}
+                      onSearchFocus={() => jupyterKM.disable()}
+                      onSearchBlur={() => jupyterKM.enable()}
                       onHoverNode={(path, isDir, fileType) => {
                         hoveredTreeDirRef.current = isDir ? path : null;
                         hoveredTreeWorkflowRef.current = (!isDir && fileType === "workflow") ? path : null;
@@ -2564,6 +2605,7 @@ function AppInner({ model, dbg }: AppProps) {
                         onConfirm={handleConfirmAI}
                         onApplyCode={handleApplyAICode}
                         onConfigChange={handleAIConfigChange}
+                        onRefreshModels={handleRefreshModels}
                         onSaveConversation={handleSaveConversation}
                         onLoadConversation={handleLoadConversation}
                         onClear={handleClearAI}

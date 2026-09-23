@@ -43,6 +43,25 @@ def _strip_run_calls(code: str) -> str:
     return "\n".join(result)
 
 
+def _imports_future_annotations(code: str) -> bool:
+    """Whether *code* already has ``from __future__ import annotations``.
+
+    A file that cannot be parsed is reported as not having it, so the caller
+    goes on to ``compile`` and raises the real syntax error rather than one
+    about the future import.
+    """
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    return any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "__future__"
+        and any(alias.name == "annotations" for alias in node.names)
+        for node in tree.body
+    )
+
+
 def workflow_code_to_graph(
     code: str,
     force_module_reload: bool | None = None,
@@ -52,10 +71,20 @@ def workflow_code_to_graph(
     # Strip bare .run() calls — we run the graph ourselves if needed
     clean_code = _strip_run_calls(code)
 
-    # Prepend PEP 563 lazy annotations so that type hints in locally-defined
+    # Ask for PEP 563 lazy annotations so that type hints in locally-defined
     # @as_function_node functions (e.g. `structure: Atoms`) are not evaluated
     # eagerly at exec time.  The same approach is used by _recreate_node_from_source.
-    exec_code = "from __future__ import annotations\n" + textwrap.dedent(clean_code)
+    #
+    # Code that already asks for them is left as it is: prepending a second
+    # `from __future__` line demotes whatever came first — a module docstring,
+    # typically — to an ordinary statement, and the file's own future import is
+    # then no longer at the top, which is a SyntaxError.
+    clean_code = textwrap.dedent(clean_code)
+    exec_code = (
+        clean_code
+        if _imports_future_annotations(clean_code)
+        else "from __future__ import annotations\n" + clean_code
+    )
 
     try:
         compile(exec_code, "<workflow>", "exec")
@@ -256,13 +285,38 @@ class _ModuleProxy:
 # ---------------------------------------------------------------------------
 
 
+def _reconstruct_exec_function_node(
+    source: str, qualname: str, label: str, kwargs: dict
+):
+    """Rebuild a node whose class was defined by exec'ing a workflow file.
+
+    Such a class cannot be reached by import — it exists only in the namespace
+    the workflow ran in — so the node is rebuilt from the definition the
+    decorator captured, the same way one restored from the database is.
+    """
+    from core.node import create_node_from_source
+
+    node, why = create_node_from_source(source or "", qualname)
+    if node is None:
+        raise RuntimeError(
+            f"Could not rebuild '{qualname}' from its own definition: {why}. "
+            "A node written inside a workflow file has to stand on its own — "
+            "check that it does not reach for anything declared beside it."
+        )
+    node.label = label
+    for key, value in kwargs.items():
+        if key in node.inputs:
+            node.inputs[key].value = value
+    return node
+
+
 def _make_exec_safe_as_function_node(workflow_source: str = ""):
     """
     Return a version of @as_function_node that infers output labels by
     parsing the original workflow source string rather than calling
     inspect.getsource (which always fails for exec'd functions).
     """
-    from core.node import FunctionNode, Port
+    from core.node import FunctionNode, NotData, Port, _differs_from_default
     from core.node import Node as _Node
 
     # Parse the full workflow source once and build maps:
@@ -368,6 +422,30 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                                 f'Input port "{key}" does not exist on '
                                 f'"{self.label}"'
                             )
+
+                def __reduce__(self):
+                    # Without this, copy and pickle fall back to
+                    # ``cls.__new__`` plus ``Node.__setstate__``, which can put
+                    # port *values* back but cannot rebuild the port
+                    # *structure* this ``__init__`` creates.  The copy then
+                    # comes back with no ports at all, and the first thing to
+                    # notice is ``GroupNode.copy`` refusing to build a group
+                    # out of it — which is how a workflow that runs perfectly
+                    # well fails the moment a group of it is passed to another
+                    # node.  ``as_function_node`` carries its own ``__reduce__``
+                    # for the same reason; this one cannot name the class,
+                    # which no import can reach, so it carries the definition.
+                    kwargs = {
+                        name: port._value
+                        for name, port in self.inputs.ports.items()
+                        if port._value is not NotData
+                        and not isinstance(port._value, (Port, _Node))
+                        and _differs_from_default(port._value, port.default)
+                    }
+                    return (
+                        _reconstruct_exec_function_node,
+                        (_captured_source, func.__name__, self.label, kwargs),
+                    )
 
             ExecFunctionNodeClass.__name__ = func.__name__
             ExecFunctionNodeClass.__qualname__ = func.__qualname__

@@ -19,6 +19,7 @@ the workflow) do not run until the user approves them in the chat; see
 from __future__ import annotations
 
 import json
+import tempfile
 import threading
 import traceback
 from dataclasses import dataclass, field
@@ -117,7 +118,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "stop_after": {
                     **_STR,
                     "enum": ["syntax", "constructs", "executes"],
-                    "description": "Highest check to run; 'constructs' never executes the workflow",
+                    "description": "Highest check to run; 'constructs' never "
+                    "executes the workflow. Omit it to use the depth the user "
+                    "asked for in the panel.",
                 },
             },
             ["code"],
@@ -225,6 +228,28 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         _schema({"name": {**_STR, "description": "File name, with or without extension"}}),
         destructive=True,
     ),
+    ToolSpec(
+        "create_node_in_library",
+        "Write a new @as_function_node permanently to the pyiron_nodes library. "
+        "The code must be a complete Python function decorated with "
+        "@as_function_node, with ALL imports inside the function body "
+        "(never at module scope). "
+        "module is a dot-separated path relative to pyiron_nodes "
+        "(e.g. 'math_utils' or 'atomistic.structure.custom'). "
+        "After writing, NODE_INDEX.md is refreshed so the node appears in "
+        "search_node_library immediately.",
+        _schema({
+            "module": {
+                **_STR,
+                "description": "Target module, e.g. 'math_utils' or 'atomistic.structure.custom'",
+            },
+            "code": {
+                **_STR,
+                "description": "Full @as_function_node decorated function source",
+            },
+        }),
+        destructive=True,
+    ),
 )
 
 
@@ -304,6 +329,9 @@ class GraphToolContext:
         widget,
         confirm: Optional[Callable[[PendingConfirmation], None]] = None,
         auto_approve: bool = False,
+        auto_apply_code: bool = False,
+        session_dir: Optional[Path] = None,
+        verify: str = "executes",
     ):
         """
         Parameters
@@ -317,10 +345,33 @@ class GraphToolContext:
         auto_approve :
             Skip confirmation entirely.  Used by tests and by headless callers
             that have no chat to ask in.
+        auto_apply_code :
+            Skip confirmation for ``apply_workflow_code`` only.  Set to
+            ``True`` in edit mode: the user clicked Send, which is implicit
+            consent to replacing the canvas with the edited result.
+        session_dir :
+            The scratch directory for this assistant session.  Used by
+            ``create_node_in_library`` to refresh ``NODE_INDEX.md`` after
+            writing a new node, and to hold the ``workflow.py`` the assistant
+            loop validates.
+        verify :
+            How deep ``validate_workflow`` checks when the model does not say —
+            the user's Verify setting, so a model checking its own work runs it
+            exactly when the user asked for it to be run.
         """
         self.widget = widget
         self._confirm = confirm
         self.auto_approve = auto_approve
+        self.auto_apply_code = auto_apply_code
+        self.session_dir = Path(session_dir) if session_dir is not None else None
+        self.verify = verify
+        #: Source the model put on the canvas through ``apply_workflow_code``,
+        #: cleared by whoever picks it up.  That tool is a second delivery route
+        #: that goes round the generate → validate → repair loop, so the loop
+        #: reads this to pull the code back into the ladder.
+        self.applied_code = ""
+        #: Whether any tool call has already changed the canvas this run.
+        self.canvas_written = False
         self.pending: dict[str, PendingConfirmation] = {}
         self._n_calls = 0
         self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
@@ -353,6 +404,45 @@ class GraphToolContext:
             self.widget.update_gui()
         except Exception:
             self._log("warning", "[ai] canvas refresh failed after a tool call")
+
+    def _write_artifact(self, code: str) -> None:
+        """Put *code* in the session's ``workflow.py``.
+
+        That file is the deliverable the generation prompt asks for and the one
+        the repair prompt says to fix in place, so a model that delivered
+        through a tool instead still leaves the next turn something to edit.
+        """
+        if self.session_dir is None:
+            return
+        try:
+            (self.session_dir / "workflow.py").write_text(code, encoding="utf-8")
+        except OSError as exc:
+            self._log("warning", f"[ai] could not write workflow.py: {exc}")
+
+    def roundtrip_canvas(self) -> str:
+        """Check that the canvas survives being stored and read back.
+
+        Returns ``""`` when it does, otherwise the reason it does not.  This is
+        not a tool: it is part of handing a workflow over, so the loop calls it
+        directly rather than leaving it to the model to think of.
+
+        The file the canvas is stored to is written from the graph, so it holds
+        the nodes, their inputs and the connections and nothing else.  Source
+        that leans on something standing beside the nodes — a constant at module
+        level, a value computed once outside them — applies cleanly and then
+        comes back a ``NameError``.  Finding that here puts it in front of a
+        repair turn instead of in front of the user the next time they open the
+        file.
+        """
+        widget_roundtrip = getattr(self.widget, "roundtrip_workflow", None)
+        if widget_roundtrip is None:
+            return ""
+        with tempfile.TemporaryDirectory(prefix="aiflow_roundtrip_") as tmp:
+            # Scratch, not the session directory: what is stored here is the
+            # graph's own rendering of the workflow, not the source the loop
+            # validates and the repair prompt edits, and the two must not be
+            # confused for each other.
+            return widget_roundtrip(tmp)
 
     # -- dispatch ---------------------------------------------------------- #
 
@@ -412,10 +502,17 @@ class GraphToolContext:
         when something they have is at risk, not when the destructive-looking
         call would in fact destroy nothing.  Writing a workflow file for the
         first time, or putting a graph on an empty canvas, is not a loss.
+
+        ``apply_workflow_code`` is also skipped when ``auto_apply_code`` is
+        set — edit mode treats clicking Send as implicit approval — and when
+        this run is the only thing that has put anything on the canvas, since
+        then it is its own work it would be overwriting.
         """
         if spec.name == "save_workflow":
             return save_would_overwrite(self.widget, str(args.get("name", "")))
         if spec.name == "apply_workflow_code":
+            if self.auto_apply_code or self.canvas_written:
+                return False
             return bool(getattr(self.graph, "nodes", None))
         return spec.destructive
 
@@ -551,9 +648,13 @@ class GraphToolContext:
         unique = sorted(set(names))
         return "\n".join(unique) if unique else "No saved workflows found."
 
-    def _tool_validate_workflow(self, code: str, stop_after: str = "constructs") -> str:
+    def _tool_validate_workflow(self, code: str, stop_after: str = "") -> str:
         from pyiron_ai.workflow_bench import validate_workflow_source
 
+        # No answer from the model means the user's Verify setting decides: with
+        # "Run it" chosen, a self-check that stopped at "constructs" would be
+        # exactly the shallower check they turned off.
+        stop_after = stop_after or self.verify
         result = validate_workflow_source(code, stop_after=stop_after, timeout_s=300)
         if result.stage == "complete":
             return f"OK — reached '{stop_after}' with {result.n_nodes} nodes."
@@ -664,6 +765,13 @@ class GraphToolContext:
                 "Error: the code could not be turned into a graph. Check the "
                 "Log panel; the canvas is unchanged."
             )
+        # This tool is the assistant's other way of delivering a workflow, and
+        # on its own it reaches the canvas without ever being run.  Recording
+        # the source — and mirroring it to the file the loop and the repair
+        # prompt both name — puts it back on the ladder.
+        self.applied_code = code
+        self.canvas_written = True
+        self._write_artifact(code)
         return (
             f"Applied. The canvas now holds {len(self.graph.nodes)} nodes and "
             f"{len(self.graph.edges)} connections."
@@ -681,6 +789,53 @@ class GraphToolContext:
         self._refresh()
         rendered = ", ".join(f"{k}={v!r:.200}" for k, v in outputs.items())
         return f"Ran '{label}'. Outputs: {rendered}"
+
+    def _tool_create_node_in_library(self, module: str, code: str) -> str:
+        from pyiron_ai.workflow_bench import PYIRON_NODES_ROOT, write_node_index
+
+        # Validate syntax before touching the filesystem.
+        try:
+            compile(code, "<node>", "exec")
+        except SyntaxError as exc:
+            return f"Error: syntax error in the provided code — {exc}."
+        if "@as_function_node" not in code:
+            return (
+                "Error: the code does not contain @as_function_node. "
+                "Only @as_function_node decorated functions can be added."
+            )
+
+        # Resolve the target file path.
+        rel = module.strip().replace(".", "/")
+        if not rel:
+            return "Error: module must be a non-empty dot-separated path."
+        target = Path(PYIRON_NODES_ROOT) / f"{rel}.py"
+        if target.suffix != ".py":
+            target = target.with_suffix(".py")
+
+        # Safety: do not escape the library root.
+        try:
+            target.resolve().relative_to(Path(PYIRON_NODES_ROOT).resolve())
+        except ValueError:
+            return f"Error: module path {module!r} escapes the node library root."
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        separator = "\n\n" if target.is_file() else ""
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write(separator + code.strip() + "\n")
+
+        # Refresh NODE_INDEX.md so the model can discover the new node immediately.
+        if self.session_dir is not None:
+            try:
+                write_node_index(PYIRON_NODES_ROOT, self.session_dir)
+            except Exception as exc:
+                return (
+                    f"Node written to {target}, but NODE_INDEX.md could not be "
+                    f"refreshed ({exc}). Use search_node_library to verify."
+                )
+        return (
+            f"Node written to {target}. "
+            "NODE_INDEX.md refreshed — use search_node_library to confirm."
+        )
 
     def _tool_save_workflow(self, name: str) -> str:
         stem = Path(name).stem

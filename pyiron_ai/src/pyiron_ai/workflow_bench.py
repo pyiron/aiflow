@@ -85,6 +85,7 @@ from typing import Any, Optional
 
 AIFLOW_ROOT = Path(__file__).resolve().parents[3]          # …/aiflow
 WORKFLOW_GUIDE = AIFLOW_ROOT / "docs" / "llm_workflow_guide.md"
+WORKFLOW_OPT_GUIDE = AIFLOW_ROOT / "docs" / "workflow_optimization_guide.md"
 
 
 def _pyiron_nodes_root() -> Path:
@@ -680,7 +681,26 @@ STAGE_HINTS = {
         "causes: node inputs that cannot be serialised, or state captured from "
         "the enclosing scope instead of passed through ports."
     ),
+    "reload": (
+        "The workflow reached the canvas but did not survive being stored and "
+        "read back. The stored file is written from the graph — the node "
+        "definitions, their input values and the connections — so nothing that "
+        "merely stood beside them in your module is written with it. A "
+        "`NameError` for a module-level constant is the usual form. Put that "
+        "state where the graph carries it: a default argument on the node that "
+        "needs it, a literal inside the node body, or a node of its own wired "
+        "to the port that reads it."
+    ),
     "timeout": "The workflow did not finish within the time limit — make it cheaper.",
+    "apply": (
+        "The workflow is valid as a file but the editor could not turn it into "
+        "a graph on the canvas. The canvas executes the module in one namespace "
+        "rather than importing it, so what it rejects is usually module-level "
+        "scaffolding rather than the workflow itself: an `if __name__` block, a "
+        "conditional or wrapped `wf`, or state built outside the nodes. Keep the "
+        "imports, the node definitions and a plainly assigned module-level `wf`, "
+        "and drop the rest."
+    ),
 }
 
 
@@ -796,6 +816,30 @@ class ClaudeRun:
     seconds: float = 0.0
     is_error: bool = False
     error: str = ""
+    #: actual model identifier from the API response (e.g. ``claude-sonnet-4-5-20251022``)
+    model_id: str = ""
+
+
+#: Cached output of ``claude --version``, populated once on first use.
+_CLAUDE_VERSION_CACHE: Optional[str] = None
+
+
+def _claude_version() -> str:
+    """Return the installed ``claude`` CLI version string (cached after first call)."""
+    global _CLAUDE_VERSION_CACHE
+    if _CLAUDE_VERSION_CACHE is not None:
+        return _CLAUDE_VERSION_CACHE
+    try:
+        claude = shutil.which("claude")
+        if claude is None:
+            _CLAUDE_VERSION_CACHE = "unknown (claude not on PATH)"
+        else:
+            _CLAUDE_VERSION_CACHE = subprocess.check_output(
+                [claude, "--version"], stderr=subprocess.DEVNULL, text=True
+            ).strip()
+    except Exception as exc:
+        _CLAUDE_VERSION_CACHE = f"unknown ({exc})"
+    return _CLAUDE_VERSION_CACHE
 
 
 def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple[str, ...]:
@@ -826,6 +870,7 @@ def run_claude_code(
     env: Optional[dict[str, str]] = None,
     on_event: Optional[Any] = None,
     should_stop: Optional[Any] = None,
+    effort: Optional[str] = None,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -905,6 +950,8 @@ def run_claude_code(
         cmd += ["--allowedTools", allowed_tools]
     if resume:
         cmd += ["--resume", resume]
+    if effort:
+        cmd += ["--effort", effort]
 
     # Scratch arm: run in a fresh OS temp dir that has no connection to the aiflow
     # or pyiron_nodes repos, so the agent cannot browse its way to API hints.
@@ -986,6 +1033,10 @@ def run_claude_code(
         )
 
     usage = payload.get("usage") or {}
+    # `model` field absent in Claude Code ≥2.1; the resolved model identifier is
+    # the first key of `modelUsage` (a dict keyed by canonical model name).
+    model_usage = payload.get("modelUsage") or {}
+    model_id = next(iter(model_usage), "") or str(payload.get("model", ""))
     return ClaudeRun(
         text=str(payload.get("result", "")),
         session_id=str(payload.get("session_id", "")),
@@ -998,6 +1049,7 @@ def run_claude_code(
         seconds=seconds,
         is_error=bool(payload.get("is_error")),
         error=str(payload.get("api_error_status") or ""),
+        model_id=model_id,
     )
 
 
@@ -1225,6 +1277,46 @@ SCRATCH_VARIANT_RULES = (
     "time, and `core` / `pyiron_nodes` remain off limits."
 )
 
+OPTIMIZE_PROMPT = """\
+Your workflow.py passed validation. Now improve its graph structure and naming for
+readability, following the optimization guide at `{guide_opt}`.
+
+Read the guide in full before editing. Then apply every applicable rule:
+
+STRUCTURAL RULES (from the guide)
+----------------------------------
+C1 — every terminal (sink) node must expose exactly ONE output.
+     Split multi-output terminal nodes into separate single-output nodes,
+     or wrap each result in a thin single-output group.
+C2 — no edge may skip a topological layer (N -> N+2 or beyond).
+     Use Strategy B (context bundle) or Strategy C (passthrough port) to eliminate them.
+
+Strategy A — wrap 3+ nodes sharing the same inputs into a @group_node.
+Strategy B — introduce a BuildXxxContext function node to consolidate fan-out.
+Strategy C — thread a value through an intermediate group via a passthrough parameter.
+Strategy D — use @as_out_dataclass_node (not a plain dict) when a bundle crosses
+             a group boundary.
+
+NAMING AND DOCUMENTATION (always apply these)
+----------------------------------------------
+N1 — Node labels must be CamelCase nouns that describe the physical or computational
+     step, not generic indices or snake_case verbs.
+     Good: `wf.BulkStructure`, `wf.EnergyVolumeCurve`, `wf.MeltingTemperature`
+     Bad:  `wf.n1`, `wf.run_md`, `wf.result`
+N2 — The Workflow name (first argument to `Workflow(...)`) must be a concise,
+     human-readable slug that identifies the study, e.g.
+     `Workflow("al_vacancy_formation_energy")` or `Workflow("gan_surface_phase_diagram")`.
+     Replace generic names like `Workflow("workflow")` or `Workflow("task")`.
+N3 — Add or replace the module-level docstring (the very first string literal in
+     the file) with one to three sentences describing what the workflow computes,
+     which material system it targets, and which property it reports.
+
+Edit workflow.py in place. The workflow must still pass full validation after your
+edits — do not change what it computes, only how it is structured and named.
+
+Reply with a one-line summary of what you changed.
+"""
+
 VARIANT_RESULT_CONTRACT = """\
 The result the harness reads is unchanged in form: {names} must still be
 available, {each} a plain number.
@@ -1279,6 +1371,9 @@ class ValidationResult:
     stdout_tail: str = ""
     #: Named results extracted for the ``plausible`` tier, ``{}`` when unscored.
     measured: dict[str, Any] = field(default_factory=dict)
+    #: Graph-quality metrics; -1 when not checked (e.g. executes tier was not reached).
+    c1_violations: int = -1   # terminal nodes with more than one output port
+    c2_violations: int = -1   # edges that skip at least one topological layer
 
     @property
     def complete(self) -> bool:
@@ -1649,6 +1744,8 @@ def _validate_child(
         "n_edges": 0,
         "wf_name": "",
         "measured": {},
+        "c1_violations": -1,
+        "c2_violations": -1,
     }
 
     buf = io.StringIO()
@@ -1676,6 +1773,8 @@ def _validate_child(
         result["n_edges"] = len(wf._graph.edges)
     except Exception:
         pass
+    result["c1_violations"] = count_c1_violations(wf)
+    result["c2_violations"] = count_c2_violations(wf)
 
     if stop_after == "constructs":
         result["stage"] = "complete"
@@ -1691,6 +1790,8 @@ def _validate_child(
 
     result["executes_ok"] = True
     result["stage"] = "plausible_fail"
+    result["c1_violations"] = count_c1_violations(wf)
+    result["c2_violations"] = count_c2_violations(wf)
 
     # ── tier 4 — is the answer physically sensible? ──────────────────────────
     measured = extract_named_results_aiflow(wf, list(expect)) if expect else {}
@@ -1775,6 +1876,8 @@ def _validate_child_scratch(
         "n_edges": 0,
         "wf_name": "",
         "measured": {},
+        "c1_violations": -1,
+        "c2_violations": -1,
     }
 
     buf = io.StringIO()
@@ -2004,6 +2107,73 @@ def count_edit(before: str, after: str) -> int:
     )
 
 
+# --------------------------------------------------------------------------- #
+#  Graph-quality metrics — C1/C2 violation counters                           #
+# --------------------------------------------------------------------------- #
+
+
+def count_c1_violations(wf) -> int:
+    """Count terminal (sink) nodes that expose more than one output port.
+
+    C1 from ``workflow_optimization_guide.md``: every terminal node must expose
+    exactly ONE output.  Counted *structurally* — number of output ports, not
+    whether each port has a value — to stay meaningful before and after a run.
+    Returns -1 on any graph-access error.
+    """
+    try:
+        graph = wf._graph
+        sources = {e.source for e in graph.edges}
+        violations = 0
+        for label, node in graph.nodes.items():
+            if label in sources:
+                continue
+            try:
+                if len(list(node.outputs.keys())) > 1:
+                    violations += 1
+            except Exception:
+                continue
+        return violations
+    except Exception:
+        return -1
+
+
+def _topological_layers(graph) -> dict:
+    """Map each node label to its BFS depth from all source nodes."""
+    in_degree: dict[str, int] = {label: 0 for label in graph.nodes}
+    children: dict[str, list[str]] = {label: [] for label in graph.nodes}
+    for edge in graph.edges:
+        in_degree[edge.target] = in_degree.get(edge.target, 0) + 1
+        children[edge.source].append(edge.target)
+    queue = [label for label, deg in in_degree.items() if deg == 0]
+    layer: dict[str, int] = {label: 0 for label in queue}
+    while queue:
+        nxt: list[str] = []
+        for node in queue:
+            for child in children[node]:
+                layer[child] = max(layer.get(child, 0), layer[node] + 1)
+                in_degree[child] -= 1
+                if in_degree[child] == 0:
+                    nxt.append(child)
+        queue = nxt
+    return layer
+
+
+def count_c2_violations(wf) -> int:
+    """Count edges that skip at least one topological layer (N to N+2 or beyond).
+
+    C2 from ``workflow_optimization_guide.md``: no edge may connect nodes more
+    than one layer apart.  Returns -1 on any graph-access error.
+    """
+    try:
+        layers = _topological_layers(wf._graph)
+        return sum(
+            1 for e in wf._graph.edges
+            if layers.get(e.target, 0) - layers.get(e.source, 0) > 1
+        )
+    except Exception:
+        return -1
+
+
 _TB_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+', re.MULTILINE)
 
 
@@ -2143,11 +2313,133 @@ class BenchOutcome:
     #: statement about the framework, the other about the ceiling.
     timed_out: bool = False
 
+    #: full model identifier returned by the API (e.g. ``claude-sonnet-4-5-20251022``);
+    #: differs from ``model`` which is the alias passed to the CLI.
+    model_id_actual: str = ""
+
+    #: C1/C2 violation counts for the final validated workflow (-1 = not checked).
+    c1_violations: int = -1
+    c2_violations: int = -1
+
+    #: Post-optimization fields — populated only when ``--optimize`` / ``run_optimize``
+    #: is enabled and the task reached ``complete`` in the repair loop.
+    optimize_attempted: bool = False
+    optimize_ok: bool = False
+    optimize_stage: str = ""
+    optimize_error: str = ""
+    optimize_diff_loc: int = 0
+    optimize_cost_usd: float = 0.0
+    optimize_seconds: float = 0.0
+    c1_violations_after: int = -1
+    c2_violations_after: int = -1
+
 
 def slugify(text: str, max_len: int = 40) -> str:
     """Filesystem-safe stub of a task prompt, for naming scratch directories."""
     slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
     return slug[:max_len] or "task"
+
+
+# --------------------------------------------------------------------------- #
+#  Freeze manifest — reproducibility record for one benchmark run              #
+# --------------------------------------------------------------------------- #
+
+
+def write_freeze_manifest(
+    run_dir: Path,
+    model: str,
+    tier: str,
+    arms: list[str],
+    max_repairs: int,
+    exec_timeout: int,
+    effort: Optional[str] = None,
+) -> dict:
+    """Write ``freeze_manifest.json`` to *run_dir* before any tasks are launched.
+
+    Captures everything an independent reviewer would need to reproduce the run:
+    git commit hashes for both source repos, SHA-256 digests of every prompt
+    template and reference document, and the API/harness parameters.
+
+    ``model_id_actual`` is left ``null`` and back-filled by
+    :func:`update_freeze_manifest_model_id` once the first Claude Code response
+    arrives with the resolved model identifier.
+    """
+    import hashlib
+    import datetime
+
+    def _git_rev(cwd: Path) -> str:
+        try:
+            return subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=cwd, stderr=subprocess.DEVNULL
+            ).decode().strip()
+        except Exception:
+            return "unknown"
+
+    def _sha256_file(path: Path) -> str:
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except Exception:
+            return "missing"
+
+    def _sha256_str(s: str) -> str:
+        return hashlib.sha256(s.encode()).hexdigest()
+
+    manifest = {
+        "timestamp_utc": datetime.datetime.utcnow().isoformat() + "Z",
+        "aiflow_commit": _git_rev(AIFLOW_ROOT),
+        "pyiron_nodes_commit": _git_rev(PYIRON_NODES_ROOT),
+        "model_alias": model,
+        "model_id_actual": None,
+        "tier": tier,
+        "arms": arms,
+        "max_repairs": max_repairs,
+        "exec_timeout_s": exec_timeout,
+        "agent_budget_usd": AGENT_BUDGET_USD,
+        "agent_timeout_s": AGENT_TIMEOUT_S,
+        "tools": AGENT_TOOLS,
+        "effort": effort or "cli_default",
+        "backend": "claude_code",
+        "claude_code_version": _claude_version(),
+        "api_provider": "Anthropic (Claude Code CLI)",
+        "temperature": "model default (not configurable via Claude Code CLI)",
+        "top_p": "model default (not configurable via Claude Code CLI)",
+        "max_tokens": None,
+        "system_prompt": None,
+        "gen_prompt_sha256": _sha256_str(GEN_PROMPT),
+        "scratch_gen_prompt_sha256": _sha256_str(SCRATCH_GEN_PROMPT),
+        "repair_prompt_sha256": _sha256_str(REPAIR_PROMPT),
+        "scratch_repair_prompt_sha256": _sha256_str(SCRATCH_REPAIR_PROMPT),
+        "stage_hints_sha256": _sha256_str(repr(STAGE_HINTS)),
+        "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
+        "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
+    }
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    manifest_path = run_dir / "freeze_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # Snapshot the workflow guide alongside the manifest so the run is
+    # self-contained even if the file is later edited.
+    frozen_dir = run_dir / "frozen_inputs"
+    frozen_dir.mkdir(exist_ok=True)
+    if WORKFLOW_GUIDE.is_file():
+        shutil.copy2(WORKFLOW_GUIDE, frozen_dir / WORKFLOW_GUIDE.name)
+
+    return manifest
+
+
+def update_freeze_manifest_model_id(run_dir: Path, model_id: str) -> None:
+    """Back-fill the actual model ID into the manifest after the first API response."""
+    manifest_path = run_dir / "freeze_manifest.json"
+    if not manifest_path.is_file() or not model_id:
+        return
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if manifest.get("model_id_actual") is None:
+            manifest["model_id_actual"] = model_id
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
 
 # --------------------------------------------------------------------------- #
@@ -2324,6 +2616,30 @@ def format_summary(stats, df=None) -> str:
         if key in overall and overall[key] == overall[key]:  # not NaN
             lines.append(f"  {label:<40} {fmt.format(overall[key])}")
 
+    # Per-arm repair curve (first-attempt → after each repair)
+    if df is not None and {"arm", "executes_ok", "repair_cycles"} <= set(df.columns):
+        from pyiron_ai.bench_stats import repair_curve
+        arm_vals = sorted(df["arm"].dropna().unique())
+        if len(arm_vals) > 1:
+            lines += ["", "Cumulative completion vs. repair budget by arm:"]
+            for a in arm_vals:
+                curve_df = repair_curve(df, arm=a)
+                if len(curve_df):
+                    cells = "  ".join(
+                        f"k≤{int(r.k)}: {r.rate:.0%}" for _, r in curve_df.iterrows()
+                    )
+                    lines.append(f"  {a:<8} {cells}")
+
+    # Failure-stage distribution by arm
+    if df is not None and {"arm", "final_stage"} <= set(df.columns):
+        arm_vals = sorted(df["arm"].dropna().unique())
+        if len(arm_vals) > 1:
+            lines += ["", "Failure stage distribution by arm:"]
+            for a in arm_vals:
+                counts = df[df["arm"] == a]["final_stage"].value_counts().to_dict()
+                summary_parts = [f"{stage}: {n}" for stage, n in sorted(counts.items())]
+                lines.append(f"  {a:<8} {', '.join(summary_parts)}")
+
     arm_rows = stats[stats["group"].str.startswith("arm=")]
     if len(arm_rows):
         lines += ["", "aiflow vs. from scratch (same tasks, same model, same budget):", ""]
@@ -2398,6 +2714,21 @@ def _main(argv: list[str]) -> int:
                         help="skip the follow-up-edit turn on solved tasks")
     parser.add_argument("--allow-reference-workflows", action="store_true",
                         help="do NOT hide pyiron_nodes/Workflows/ from the agent")
+    parser.add_argument("--effort", default=None,
+                        choices=["low", "medium", "high", "max"],
+                        help="reasoning effort level forwarded as --effort to claude "
+                             "(default: omitted — CLI uses its own default)")
+    parser.add_argument("--repeats", type=int, default=1, metavar="N",
+                        help="number of independent repetitions per cell (default: 1); "
+                             "each rep is saved to <workdir>/rep_NNN/ and results are "
+                             "aggregated across all reps at the end")
+    parser.add_argument("--aggregate", metavar="DIR",
+                        help="post-hoc: load rep_*/results.csv under DIR and write "
+                             "stats_per_cell.csv; does not run any tasks")
+    parser.add_argument("--optimize", action="store_true",
+                        help="after a task reaches complete, run one LLM turn applying "
+                             "workflow_optimization_guide.md, then re-validate "
+                             "(aiflow arm only; scratch arm is skipped)")
     args = parser.parse_args(argv)
 
     if args.validate:
@@ -2422,6 +2753,16 @@ def _main(argv: list[str]) -> int:
             print(payload)
         return 0
 
+    if args.aggregate:
+        from pyiron_ai.bench_stats import aggregate_repeats
+        agg_dir = Path(args.aggregate).resolve()
+        print(f"aggregating repetitions under {agg_dir} …")
+        stats = aggregate_repeats(agg_dir)
+        out_path = agg_dir / "stats_per_cell.csv"
+        print(f"wrote {len(stats)} cell(s) to {out_path}")
+        print(stats.to_string())
+        return 0
+
     if args.smoke:
         import pandas as pd
 
@@ -2433,38 +2774,80 @@ def _main(argv: list[str]) -> int:
         arms = list(ARMS) if args.arms == "both" else [args.arms]
         root = Path(args.workdir).resolve()
         lib_dir = str(build_node_library_mirror(args.allow_reference_workflows))
+        n_reps = max(1, args.repeats)
         print(
-            f"running {len(tasks)} task(s) × {len(arms)} arm(s) "
+            f"running {len(tasks)} task(s) × {len(arms)} arm(s) × {n_reps} rep(s) "
             f"with model={args.model} into {root}\n"
             f"node library visible to the agent: {lib_dir}\n"
         )
-        outcomes = []
-        for arm in arms:
-            for task in tasks:
-                agent = WorkflowAgent(
-                    task=task,
-                    arm=arm,
-                    lib_dir=lib_dir,
-                    model=args.model,
-                    max_repairs=args.max_repairs,
-                    workdir=str(root),
-                    exec_timeout_s=args.exec_timeout,
-                    run_variant=not args.no_variant,
-                    verbose=True,
-                )
-                agent.run()
-                outcomes.append(agent.outputs.result.value)
-        df = pd.DataFrame([asdict(o) for o in outcomes])
-        cols = ["arm", "tier", "stage_first", "final_stage", "repair_cycles",
-                "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
-                "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
-                "measured_json", "total_seconds", "cost_usd"]
-        print()
-        print(df[[c for c in cols if c in df.columns]].to_string())
-        print()
-        print(format_summary(summarize(df, args.max_repairs), df))
-        df.to_csv(root / "results.csv", index=False)
-        print(f"\nper-task results written to {root / 'results.csv'}")
+
+        DISPLAY_COLS = [
+            "arm", "tier", "stage_first", "final_stage", "repair_cycles",
+            "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
+            "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
+            "measured_json", "total_seconds", "cost_usd", "model_id_actual",
+        ]
+
+        for rep in range(1, n_reps + 1):
+            rep_dir = root / f"rep_{rep:03d}" if n_reps > 1 else root
+            rep_label = f"rep {rep}/{n_reps}" if n_reps > 1 else "run"
+
+            # Write freeze manifest before launching any tasks.
+            write_freeze_manifest(
+                rep_dir,
+                model=args.model,
+                tier=args.tier,
+                arms=arms,
+                max_repairs=args.max_repairs,
+                exec_timeout=args.exec_timeout,
+                effort=args.effort,
+            )
+
+            print(f"\n{'=' * 70}")
+            print(f"  {rep_label.upper()}  →  {rep_dir}")
+            print(f"{'=' * 70}\n")
+
+            outcomes = []
+            for arm in arms:
+                for task in tasks:
+                    agent = WorkflowAgent(
+                        task=task,
+                        arm=arm,
+                        lib_dir=lib_dir,
+                        model=args.model,
+                        max_repairs=args.max_repairs,
+                        workdir=str(rep_dir),
+                        exec_timeout_s=args.exec_timeout,
+                        run_variant=not args.no_variant,
+                        run_optimize=getattr(args, "optimize", False),
+                        verbose=True,
+                        effort=args.effort or "",
+                    )
+                    agent.run()
+                    result = agent.outputs.result.value
+                    # Back-fill model_id_actual into the freeze manifest on first occurrence.
+                    model_id = getattr(result, "model_id_actual", "")
+                    if model_id:
+                        update_freeze_manifest_model_id(rep_dir, model_id)
+                    outcomes.append(result)
+
+            df = pd.DataFrame([asdict(o) for o in outcomes])
+            print()
+            print(df[[c for c in DISPLAY_COLS if c in df.columns]].to_string())
+            print()
+            print(format_summary(summarize(df, args.max_repairs), df))
+            df.to_csv(rep_dir / "results.csv", index=False)
+            print(f"\nper-task results written to {rep_dir / 'results.csv'}")
+
+        if n_reps > 1:
+            from pyiron_ai.bench_stats import aggregate_repeats
+            print(f"\n{'=' * 70}")
+            print(f"  AGGREGATING {n_reps} REPETITIONS")
+            print(f"{'=' * 70}\n")
+            stats = aggregate_repeats(root)
+            print(f"wrote {len(stats)} cell(s) to {root / 'stats_per_cell.csv'}")
+            print(stats.to_string())
+
         return 0
 
     parser.print_help()

@@ -782,6 +782,7 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
     )
 
     rows = []
+    _child_idx: dict[str, int] = {}  # parent_label → next child slot index
     for i, node in enumerate(sorted_nodes):
         # Skip nodes whose parent group is collapsed
         raw_parent = getattr(node, "parent", None)
@@ -830,6 +831,14 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         if is_expanded_group:
             node_data = asdict(gui_data_expanded_group(node, key=k))
+            # Size the container to fit all children side-by-side plus padding.
+            n_children = len(node.subgraph.nodes)
+            child_h = max(
+                (_get_node_height(c) for c in node.subgraph.nodes.values()),
+                default=200,
+            )
+            style.width = max(node_width, 20 + n_children * (node_width + 20) + 20)
+            style.height = 40 + child_h + 20  # top-pad + tallest child + bottom-pad
         else:
             node_data = asdict(
                 gui_data(node, key=k, expanded=getattr(node, "expanded", False))
@@ -862,6 +871,12 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
         if parent_label is not None and graph.nodes.get(parent_label) is not None:
             gui_node.parentId = parent_label
             gui_node.extent = "parent"
+            # Position is relative to the parent container, not the canvas.
+            # Override the global sequential pos_x (which would place the node
+            # far outside the parent's bounds) with a parent-local position.
+            cidx = _child_idx.get(parent_label, 0)
+            _child_idx[parent_label] = cidx + 1
+            gui_node.position = {"x": 20 + cidx * (node_width + 20), "y": 40}
 
         node_dict = asdict(gui_node)
 

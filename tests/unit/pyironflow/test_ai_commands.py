@@ -163,6 +163,8 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
         "handle_ai_request",
         lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
     )
+    # "edit" only survives over something to edit — see the canvas tests below.
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
 
     widget.dispatch_command(
         "ai_request",
@@ -212,6 +214,164 @@ def test_an_unreadable_config_payload_is_logged_not_raised(widget):
     widget.dispatch_command("ai_set_config", "{oops")
 
     assert wa.load_config() == AssistantConfig()
+
+
+# --------------------------------------------------------------------------- #
+#  The Task setting follows the canvas                                         #
+# --------------------------------------------------------------------------- #
+
+
+def test_an_empty_canvas_opens_the_panel_on_new_workflow(widget):
+    """There is nothing to edit, so offering "Edit current" is just a dead end."""
+    wa.save_config(AssistantConfig(mode="edit"))
+
+    widget.dispatch_command("ai_get_config", "")
+
+    assert ai_state(widget)["config"]["mode"] == "create"
+    assert wa.load_config().mode == "create"       # and it stays that way
+
+
+def test_a_canvas_with_work_on_it_leaves_the_task_setting_alone(widget):
+    """"New workflow" over an existing canvas is a real choice, not a mistake."""
+    wa.save_config(AssistantConfig(mode="create"))
+    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
+
+    widget.dispatch_command("ai_get_config", "")
+
+    assert ai_state(widget)["config"]["mode"] == "create"
+
+
+def test_a_request_on_an_empty_canvas_runs_as_a_new_workflow(widget, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(
+        wa,
+        "handle_ai_request",
+        lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
+    )
+
+    widget.dispatch_command(
+        "ai_request", json.dumps({"prompt": "x", "mode": "edit"})
+    )
+
+    assert wait_for(lambda: "config" in seen)
+    assert seen["config"].mode == "create"
+
+
+def test_once_a_workflow_has_been_built_the_next_request_edits_it(widget, monkeypatch):
+    def fake(widget_, prompt, config, cancel):
+        widget_.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+        return AssistantResult(stage="complete")
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "create"}))
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+    assert ai_state(widget)["config"]["mode"] == "edit"
+    assert wa.load_config().mode == "edit"
+
+
+def test_a_run_that_built_nothing_stays_on_new_workflow(widget, monkeypatch):
+    monkeypatch.setattr(
+        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="executes_fail")
+    )
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "create"}))
+
+    assert wait_for(lambda: ai_state(widget).get("running") is False)
+    assert ai_state(widget)["config"]["mode"] == "create"
+
+
+# --------------------------------------------------------------------------- #
+#  The model combo box                                                         #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
+    widget.dispatch_command("ai_get_config", "")
+
+    models = ai_state(widget)["models"]
+    assert "sonnet" in models["claude_code"]
+    assert models["openai"]                      # at least the default
+
+
+def test_listing_models_asks_the_engine_and_publishes_what_it_says(
+    widget, monkeypatch
+):
+    from pyiron_ai import node_store
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(
+        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+    )
+
+    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
+
+    assert wait_for(lambda: ai_state(widget).get("models", {}).get("openai")
+                    == ["qwen3-32b"])
+
+
+def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
+    from pyiron_ai import node_store
+
+    def boom(**kw):
+        raise RuntimeError("no api key")
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(node_store, "_list_available_models", boom)
+
+    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
+
+    # The state push is the last thing the thread does, so waiting on it means
+    # the chat message that came before it has certainly landed too.
+    assert wait_for(lambda: "models" in ai_state(widget))
+    assert any("no api key" in m["content"] for m in messages(widget))
+    # The engine that was not asked still answers from what it knows.
+    assert "sonnet" in ai_state(widget)["models"]["claude_code"]
+
+
+def test_an_unreadable_model_request_is_logged_not_raised(widget):
+    widget.dispatch_command("ai_list_models", "{oops")
+
+    assert messages(widget) == []
+
+
+def test_choosing_a_model_gets_a_verdict_on_it_straight_back(widget):
+    widget.dispatch_command("ai_set_config", json.dumps({"model": "opus"}))
+
+    check = ai_state(widget)["model_check"]
+    assert check["status"] == "ok"
+    assert check["model"] == "opus"
+
+
+def test_a_model_the_engine_will_swap_out_is_flagged_as_it_is_set(widget):
+    widget.dispatch_command(
+        "ai_set_config", json.dumps({"backend": "claude_code", "model": "gpt-4o"})
+    )
+
+    check = ai_state(widget)["model_check"]
+    assert check["status"] == "replaced"
+    assert check["effective"] == "sonnet"
+
+
+def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
+    """An authoritative list turns "cannot be checked" into a real answer."""
+    from pyiron_ai import node_store
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(
+        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+    )
+    widget.dispatch_command(
+        "ai_set_config", json.dumps({"backend": "openai", "model": "gpt-4o-mini"})
+    )
+    assert ai_state(widget)["model_check"]["status"] == "unchecked"
+
+    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
+
+    assert wait_for(
+        lambda: ai_state(widget)["model_check"]["status"] == "invalid"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -435,7 +595,13 @@ def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch)
 
     widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
     backend = ScriptedBackend(GOOD_WORKFLOW)
-    monkeypatch.setattr(assistant, "make_backend", lambda *a, **k: backend)
+    seen = {}
+
+    def make_backend(config, **kwargs):
+        seen.update(kwargs)
+        return backend
+
+    monkeypatch.setattr(assistant, "make_backend", make_backend)
 
     widget.dispatch_command(
         "ai_request",
@@ -445,18 +611,13 @@ def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch)
         ),
     )
 
-    # Replacing a canvas that has work on it is not done behind the user's back.
-    assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)),
-                    timeout=120)
-    ask = next(m for m in messages(widget) if m["role"] == "confirm")
-    assert ask["tool"] == "apply_workflow_code"
-    assert "cu" in widget.graph.nodes
-
-    widget.dispatch_command(
-        "ai_confirm", json.dumps({"id": ask["pendingId"], "approve": True})
-    )
-
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+    # The backend is handed the canvas as it stands, so the model changes that
+    # workflow instead of guessing at one.
+    assert "cu" in seen["current_code"]
+    # Choosing "Edit current" and pressing Send is the approval; the result
+    # lands without a second question.
+    assert not any(m["role"] == "confirm" for m in messages(widget))
     assert "cu" not in widget.graph.nodes
     assert "al" in widget.graph.nodes
 
@@ -690,3 +851,58 @@ def test_restoring_nothing_is_logged_not_raised(widget):
 
     log = json.loads(widget.flow_widget.log_data or "[]")
     assert any("no code in the payload" in entry["message"] for entry in log)
+
+
+# --------------------------------------------------------------------------- #
+#  Storing the canvas and reading it back                                      #
+# --------------------------------------------------------------------------- #
+
+
+DOCUMENTED_WORKFLOW = '"""What this workflow is for."""\n' + WORKFLOW
+
+
+def test_a_stored_workflow_comes_back_with_its_description(widget, tmp_path):
+    """The reloaded graph is what stays, which is how the description appears.
+
+    ``apply_workflow_code`` alone leaves the description in the source and
+    nowhere the user can see it.
+    """
+    widget._cmd_apply_workflow_code(DOCUMENTED_WORKFLOW)
+
+    assert widget.roundtrip_workflow(tmp_path) == ""
+    assert "al" in widget.graph.nodes
+    assert widget.graph.description.startswith("What this workflow is for")
+    shown = json.loads(widget.flow_widget.output_mime or "[]")
+    assert any("What this workflow is for" in item["data"] for item in shown)
+
+
+def test_storing_the_canvas_does_not_move_where_save_writes(widget, tmp_path):
+    """The round trip uses scratch space; Save still means the user's folder."""
+    widget._cmd_apply_workflow_code(WORKFLOW)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+
+    widget.roundtrip_workflow(scratch)
+
+    assert widget._loaded_from_path is None
+
+
+def test_a_workflow_that_cannot_be_read_back_says_why_and_keeps_the_canvas(
+    widget, tmp_path
+):
+    leans_on_module_state = (
+        "from core import Workflow, as_function_node\n"
+        "\n_SCALE = 3\n"
+        '\n@as_function_node("out")\n'
+        "def Scaled(x: int = 1, scale: int = _SCALE):\n"
+        "    out = x * scale\n"
+        "    return out\n"
+        '\nwf = Workflow("w")\n'
+        "wf.s = Scaled(x=2)\n"
+    )
+    widget._cmd_apply_workflow_code(leans_on_module_state)
+
+    failure = widget.roundtrip_workflow(tmp_path)
+
+    assert "_SCALE" in failure and "not defined" in failure
+    assert "s" in widget.graph.nodes

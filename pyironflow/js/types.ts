@@ -341,6 +341,27 @@ export interface AIState {
   config?: AIConfig;
   /** Saved conversations that can be loaded back, newest first */
   conversations?: string[];
+  /** Models each engine can be asked for, keyed by backend name */
+  models?: Record<string, string[]>;
+  /** Whether the chosen model works; mirrors workflow_assistant.check_model */
+  model_check?: ModelCheck;
+}
+
+/**
+ * Python's verdict on the model in the control bar.
+ *
+ * `model`/`backend` say what the verdict was reached for: the panel asks one
+ * round trip behind the user's typing, so it has to recognise a stale answer.
+ */
+export interface ModelCheck {
+  /** "ok" available · "replaced" the engine will send something else ·
+   *  "invalid" the endpoint has no such model · "unchecked" cannot be known */
+  status?: "ok" | "replaced" | "invalid" | "unchecked";
+  message?: string;
+  /** The model that will actually be sent */
+  effective?: string;
+  model?: string;
+  backend?: string;
 }
 
 /**
@@ -362,6 +383,8 @@ export interface AIConfig {
   exec_timeout_s?: number;
   agent_timeout_s?: number;
   max_budget_usd?: number;
+  /** After validation, ask the model to fix C1/C2 graph layout violations */
+  optimize?: boolean;
 }
 
 // ---------------------------------------------------------------------------

@@ -247,6 +247,118 @@ def test_a_passing_workflow_is_applied_to_the_canvas():
     assert canvas.applied == fixture("good.py")
 
 
+def test_a_canvas_that_turns_the_workflow_down_gets_a_repair_turn():
+    """The canvas is the last rung of the ladder, not an epilogue to it.
+
+    It has its own importer, so code that validated as a file can still be
+    rejected there — and that has to reach the model, which is the only thing
+    that can fix it.
+    """
+    class PickyCanvas:
+        def __init__(self):
+            self.refusals = 0
+
+        def call(self, name, args=None):
+            if "from __future__" in args["code"]:
+                self.refusals += 1
+                return (
+                    "Error: the code could not be turned into a graph. Check "
+                    "the Log panel; the canvas is unchanged."
+                )
+            return "Applied. The canvas now holds 2 nodes and 1 connections."
+
+    canvas = PickyCanvas()
+    rejected = "from __future__ import annotations\n" + fixture("good.py")
+    backend = ScriptedBackend(rejected, fixture("good.py"))
+    emit = Recorder()
+
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
+
+    assert canvas.refusals == 1
+    assert result.repair_cycles == 1
+    assert result.applied
+    assert result.stage == "complete"
+    # The model is told what actually went wrong, and where.
+    assert backend.repairs[0][0] == "apply"
+    assert "could not be turned into a graph" in backend.repairs[0][1]
+    assert "failed at apply" in emit.text()
+
+
+class ReloadCanvas:
+    """A ctx that applies anything and reloads all but what it is told to refuse.
+
+    Standing in for the real round trip, where the file is written from the
+    graph: whatever the source leaned on but the graph does not carry is gone
+    by the time it is read back.
+    """
+
+    def __init__(self, refuse: str = ""):
+        self.refuse = refuse
+        self.code = ""
+        self.roundtrips = 0
+
+    def call(self, name, args=None):
+        self.code = args["code"]
+        return "Applied. The canvas now holds 2 nodes and 1 connections."
+
+    def roundtrip_canvas(self):
+        self.roundtrips += 1
+        if self.refuse and self.refuse in self.code:
+            return f"NameError: name '{self.refuse}' is not defined"
+        return ""
+
+
+def test_a_workflow_that_does_not_survive_being_stored_gets_a_repair_turn():
+    """Storing loses whatever the graph does not carry, so the loop checks.
+
+    The user meets the workflow again through the stored file; a workflow that
+    only works before it has been saved is not finished.
+    """
+    canvas = ReloadCanvas(refuse="CONSTANT")
+    backend = ScriptedBackend("CONSTANT = 1\n" + fixture("good.py"), fixture("good.py"))
+    emit = Recorder()
+
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
+
+    assert canvas.roundtrips == 2
+    assert result.repair_cycles == 1
+    assert result.stage == "complete"
+    assert backend.repairs[0][0] == "reload"
+    assert "is not defined" in backend.repairs[0][1]
+    assert "failed at reload" in emit.text()
+
+
+def test_a_workflow_that_survives_being_stored_says_so():
+    canvas = ReloadCanvas()
+    emit = Recorder()
+
+    result = run_assistant(
+        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas, emit=emit
+    )
+
+    assert result.stage == "complete"
+    assert canvas.roundtrips == 1
+    assert "Stored and read back" in emit.text()
+
+
+def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
+    """The round trip belongs to the code that was just applied, nothing else.
+
+    A later attempt that never reaches the canvas has nothing new to store, and
+    re-storing what is there would blame this workflow for the last one.
+    """
+    canvas = ReloadCanvas(refuse="CONSTANT")
+    # Applies and fails the round trip; the repair then fails before the canvas.
+    backend = ScriptedBackend(
+        "CONSTANT = 1\n" + fixture("good.py"), fixture("bad_syntax.py")
+    )
+
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=Recorder())
+
+    assert result.stage == "syntax_fail"
+    assert canvas.roundtrips == 1
+
+
 def test_a_declined_apply_is_not_reported_as_applied():
     class Canvas:
         def call(self, name, args=None):
@@ -258,6 +370,90 @@ def test_a_declined_apply_is_not_reported_as_applied():
 
     assert result.stage == "complete"
     assert not result.applied
+
+
+class ToolCanvas:
+    """A ctx whose ``apply_workflow_code`` behaves like the real one.
+
+    Standing in for a model that delivers by calling the tool rather than by
+    writing the file the prompt asks for.
+    """
+
+    def __init__(self):
+        self.applied_code = ""
+        self.canvas_written = False
+        self.calls: list[str] = []
+
+    def call(self, name, args=None):
+        self.calls.append(name)
+        if name == "apply_workflow_code":
+            self.applied_code = args["code"]
+            self.canvas_written = True
+        return "Applied. The canvas now holds 2 nodes and 1 connections."
+
+
+def test_a_workflow_handed_over_by_tool_is_still_put_through_the_ladder():
+    """The tool route is the one that skips the checks, so the loop reclaims it."""
+    canvas = ToolCanvas()
+
+    class ToolOnlyBackend:
+        def generate(self, task):
+            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
+            return Reply(text="Done — it is on your canvas.", code="")
+
+        def repair(self, stage, error):
+            self.repaired = (stage, error)
+            return Reply(text="Fixed.", code=fixture("good.py"))
+
+    backend = ToolOnlyBackend()
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas)
+
+    assert result.stage == "complete"
+    # Running it is exactly what the tool route never did.
+    assert backend.repaired[0] == "executes"
+    assert result.code == fixture("good.py")
+
+
+def test_a_turn_that_delivers_nothing_is_not_credited_with_the_one_before():
+    canvas = ToolCanvas()
+
+    class StopsTalking:
+        def __init__(self):
+            self.turns = 0
+
+        def generate(self, task):
+            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
+            return Reply(text="on the canvas", code="")
+
+        def repair(self, stage, error):
+            self.turns += 1
+            return Reply(text="", code="")
+
+    backend = StopsTalking()
+    emit = Recorder()
+    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
+
+    # Without clearing it, the stale applied code would be re-checked forever.
+    assert backend.turns == 1
+    assert result.stage == "executes_fail"
+    assert "The repair turn produced no code." in emit.text()
+
+
+def test_the_canvas_is_not_called_untouched_when_a_tool_has_already_filled_it():
+    canvas = ToolCanvas()
+
+    class ToolOnlyBackend:
+        def generate(self, task):
+            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
+            return Reply(text="done", code="")
+
+        def repair(self, stage, error):
+            return Reply(text="", code="")
+
+    emit = Recorder()
+    run_assistant("x", EXECUTES, ToolOnlyBackend(), ctx=canvas, emit=emit)
+
+    assert "the canvas holds it as the assistant left it" in emit.text()
 
 
 def test_a_backend_that_produces_nothing_is_reported_not_raised():
@@ -488,6 +684,106 @@ def test_an_empty_model_falls_back_to_the_backend_s_default():
 
     assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
     assert wa._model_for(AssistantConfig(backend="openai", model="")) == MODEL
+
+
+def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
+    """Opening the panel must not cost a network call."""
+    from pyiron_ai import node_store
+
+    monkeypatch.setattr(
+        node_store,
+        "_list_available_models",
+        lambda **kw: pytest.fail("the Claude list is fixed; nothing to fetch"),
+    )
+    assert "sonnet" in wa.available_models("claude_code")
+
+
+def test_the_openai_model_list_is_fetched_only_when_asked_for(monkeypatch):
+    from pyiron_ai import node_store
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(
+        node_store, "_list_available_models", lambda **kw: ["qwen3-32b", "a-model"]
+    )
+
+    # Without a refresh the panel gets the default, not the endpoint's list.
+    assert wa.available_models("openai") == [node_store.MODEL]
+    assert wa.available_models("openai", refresh=True) == ["a-model", "qwen3-32b"]
+    # Cached: the next open shows the fetched list without asking again.
+    assert wa.available_models("openai") == ["a-model", "qwen3-32b"]
+
+
+def test_a_model_the_engine_lists_is_reported_as_available():
+    verdict = wa.check_model(AssistantConfig(backend="claude_code", model="opus"))
+
+    assert verdict["status"] == "ok"
+    assert verdict["effective"] == "opus"
+    # The panel is one round trip behind the typing and has to spot a stale answer.
+    assert verdict["model"] == "opus" and verdict["backend"] == "claude_code"
+
+
+def test_a_silent_substitution_is_the_one_thing_always_worth_reporting():
+    """`_model_for` swaps a model the engine cannot use; saying so is the point."""
+    verdict = wa.check_model(AssistantConfig(backend="claude_code", model="gpt-4o"))
+
+    assert verdict["status"] == "replaced"
+    assert verdict["effective"] == "sonnet"
+    assert "gpt-4o" in verdict["message"] and "sonnet" in verdict["message"]
+
+
+def test_an_empty_model_says_which_one_will_stand_in_for_it():
+    assert wa.check_model(AssistantConfig(model=""))["status"] == "replaced"
+
+
+def test_a_full_claude_id_is_unchecked_rather_than_called_wrong(monkeypatch):
+    """Claude Code has no models endpoint, so there is nothing to check against.
+
+    A hardcoded list of full ids would go stale and start calling working
+    models invalid, which is worse than admitting the limit.
+    """
+    verdict = wa.check_model(
+        AssistantConfig(backend="claude_code", model="claude-haiku-4-5-20251001")
+    )
+
+    assert verdict["status"] == "unchecked"
+    assert verdict["effective"] == "claude-haiku-4-5-20251001"
+
+
+def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatch):
+    """Once the endpoint has enumerated what it serves, absence is an answer."""
+    from pyiron_ai import node_store
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(
+        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+    )
+    config = AssistantConfig(backend="openai", model="gpt-4o-mini")
+
+    # Before the list is fetched there is nothing to be sure about.
+    assert wa.check_model(config)["status"] == "unchecked"
+
+    wa.available_models("openai", refresh=True)
+    verdict = wa.check_model(config)
+    assert verdict["status"] == "invalid"
+    assert "gpt-4o-mini" in verdict["message"]
+    assert wa.check_model(
+        AssistantConfig(backend="openai", model="qwen3-32b")
+    )["status"] == "ok"
+
+
+def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
+    """The user clicked refresh, so they get to hear why it did not work."""
+    from pyiron_ai import node_store
+
+    def boom(**kw):
+        raise RuntimeError("no api key")
+
+    monkeypatch.setattr(wa, "_openai_models", ())
+    monkeypatch.setattr(node_store, "_list_available_models", boom)
+
+    with pytest.raises(RuntimeError, match="no api key"):
+        wa.available_models("openai", refresh=True)
+    assert wa.available_models("openai") == [node_store.MODEL]
 
 
 # --------------------------------------------------------------------------- #

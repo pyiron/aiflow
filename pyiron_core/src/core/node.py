@@ -348,6 +348,36 @@ _RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
 }
 
 # ---------------------------------------------------------------------------
+# Port default comparison
+# ---------------------------------------------------------------------------
+
+
+def _differs_from_default(value: Any, default: Any) -> bool:
+    """Return ``True`` when *value* is meaningfully different from *default*.
+
+    Serialisation needs to know which ports still carry their declared default
+    (and can therefore be omitted) and which carry user data.  A bare
+    ``value != default`` is not safe for that test: numpy arrays, pandas frames
+    and similar objects return an element-wise result from ``__ne__``, and
+    ``bool()`` of it raises ``ValueError: The truth value of an array with more
+    than one element is ambiguous``.  That happens for *any* default — numpy
+    broadcasts against ``None``, ``0`` and ``"x"`` alike — so the failure is on
+    the value side and cannot be avoided by constraining defaults.
+
+    Defaults are restricted to JSON primitives (see
+    :func:`~core.ports.validate_port_default`), so a value whose comparison
+    does not yield a plain ``bool`` is necessarily not that primitive and
+    therefore differs.
+    """
+    if value is default:
+        return False
+    try:
+        return bool(value != default)
+    except (ValueError, TypeError):
+        return True
+
+
+# ---------------------------------------------------------------------------
 # Execution status
 # ---------------------------------------------------------------------------
 
@@ -646,7 +676,7 @@ class Node:
             "inputs": {
                 name: {"value": port.value}
                 for name, port in self.inputs.ports.items()
-                if port.value != port.default
+                if _differs_from_default(port.value, port.default)
                 and not isinstance(port.value, (Node, Port))
                 and not (hasattr(port, "connections") and port.connections)
             },
@@ -854,6 +884,7 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     }
     canonical = json.dumps(fingerprint, sort_keys=True, default=str)
     return hashlib.sha256(canonical.encode()).hexdigest()
+
 
 
 class GroupNode(Node):
@@ -1603,6 +1634,20 @@ class GroupNode(Node):
 
         for lbl, original in self.subgraph.nodes.items():
             new_node = _copy.deepcopy(original)
+            # A node class whose ports are built in __init__ but which defines
+            # no __reduce__ comes back from deepcopy empty (Node.__setstate__
+            # can only restore port *values*, not port *structure*).  Fail here
+            # with an actionable message rather than handing back a corrupt
+            # group that only breaks later, at execute() time.
+            lost_in = set(original.inputs.ports) - set(new_node.inputs.ports)
+            lost_out = set(original.outputs.ports) - set(new_node.outputs.ports)
+            if lost_in or lost_out:
+                raise RuntimeError(
+                    f"Copying group '{self.label}': node '{lbl}' "
+                    f"({type(original).__name__}) lost ports during deepcopy "
+                    f"(inputs={sorted(lost_in)}, outputs={sorted(lost_out)}). "
+                    f"Its class needs a __reduce__ that rebuilds its ports."
+                )
             new_node.label = lbl
             new_node._workflow = None
             new_node.inputs.node = new_node
@@ -1997,7 +2042,7 @@ class FunctionNode(Node):
                     default=param.default,
                     has_explicit_default=True,
                 )
-                self.inputs[name]._value = param.default
+                self.inputs[name]._value = self.inputs[name].default
                 self.inputs[name].ready = True
             else:
                 self.add_input(name, port_type=port_type, has_explicit_default=False)
@@ -2344,6 +2389,30 @@ def _reconstruct_dataclass_node(
     return node
 
 
+def _reconstruct_dataclass_output_node(
+    module_path: str,
+    label: str | None,
+    kwargs: dict,
+) -> "Node":
+    """Reconstruct an :func:`as_out_dataclass_node`-produced node during unpickling."""
+    node = get_node_from_path(module_path)
+    if node is None:
+        raise ImportError(
+            f"Cannot reconstruct dataclass output node from path: {module_path!r}"
+        )
+    if label is not None:
+        node.label = label
+    for key, val in kwargs.items():
+        if key in node.inputs:
+            port = node.inputs[key]
+            if isinstance(val, (Port, Node)):
+                port._value = val
+                port.ready = True
+            else:
+                port.value = val
+    return node
+
+
 # ---------------------------------------------------------------------------
 # as_function_node
 # ---------------------------------------------------------------------------
@@ -2516,7 +2585,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
                         continue
                     if name in children:
                         continue
-                    if port._value != port.default:
+                    if _differs_from_default(port._value, port.default):
                         kwargs[name] = port._value
                 return (
                     _reconstruct_function_node,
@@ -2676,7 +2745,7 @@ def as_inp_dataclass_node(cls):
                 val = port._value
                 if val is NotData or isinstance(val, (Node, Port)):
                     continue
-                if val != port.default:
+                if _differs_from_default(val, port.default):
                     kwargs[name] = val
             return (
                 _reconstruct_dataclass_node,
@@ -2769,6 +2838,23 @@ def as_out_dataclass_node(cls):
                 )
             for field in fields(cls):
                 self.outputs[field.name].set_value(getattr(instance, field.name))
+
+        def __reduce__(self):
+            # Without this, copy/pickle fall back to ``cls.__new__`` +
+            # ``Node.__setstate__``, which cannot rebuild the ports this class
+            # creates in ``__init__`` — the copy would silently come back with
+            # no ports at all and corrupt any enclosing GroupNode.
+            kwargs: dict = {}
+            for name, port in self.inputs.ports.items():
+                val = port._value
+                if val is NotData or isinstance(val, (Node, Port)):
+                    continue
+                if _differs_from_default(val, port.default):
+                    kwargs[name] = val
+            return (
+                _reconstruct_dataclass_output_node,
+                (f"{cls.__module__}.{cls.__name__}", self.label, kwargs),
+            )
 
         @classmethod
         def dataclass(cls_, **kwargs):

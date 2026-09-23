@@ -1028,7 +1028,9 @@ class PyironFlowWidget:
 
             def _inject_all(nodes):
                 for node in nodes:
-                    if node.get("type") == "file" and node.get("path", "").endswith(".py"):
+                    if (node.get("type") == "file"
+                            and node.get("path", "").endswith(".py")
+                            and node.get("fileType") != "workflow"):
                         file_path = node["path"]
                         try:
                             rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
@@ -1862,6 +1864,8 @@ class PyironFlowWidget:
                 self._cmd_ai_get_config()
             elif command == "ai_set_config":
                 self._cmd_ai_set_config(payload)
+            elif command == "ai_list_models":
+                self._cmd_ai_list_models(payload)
             elif command == "ai_save_conversation":
                 self._cmd_ai_save_conversation(payload)
             elif command == "ai_load_conversation":
@@ -2166,6 +2170,47 @@ class PyironFlowWidget:
                     }
                 ]
             )
+
+    def roundtrip_workflow(self, directory) -> str:
+        """Store the canvas as code under *directory*, load it back, keep it.
+
+        Returns ``""`` when the workflow came back, otherwise the reason it did
+        not.  The stored file is regenerated from the graph rather than copied
+        from whatever source built it, so this is the first moment anything the
+        nodes rely on but the graph does not carry — a constant defined beside
+        them, say — goes missing.  It is also how the user will meet the
+        workflow again, which is why the reloaded graph, not the applied one,
+        is what stays on the canvas.
+
+        ``_loaded_from_path`` is deliberately left alone: *directory* is
+        scratch space, and Save must keep pointing at the user's own folder.
+        """
+        path = pathlib.Path(directory) / f"{self.graph.label or 'workflow'}.py"
+        try:
+            self.graph.save_as_code(path)
+        except Exception as e:
+            self._add_log_entry("error", f"[roundtrip] could not store: {e}")
+            return f"The workflow could not be stored as code: {e}"
+
+        try:
+            reloaded = backend_api.load_workflow(
+                path, force_module_reload=self._force_reload()
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"[roundtrip] reload failed: {e}")
+            self._add_log_entry("error", traceback.format_exc()[:600])
+            return str(e) or repr(e)
+
+        reloaded.label = self.graph.label
+        self.graph = reloaded
+        self.graph._db = self.db
+        if self.main_widget is not None:
+            self.main_widget.graph = reloaded
+            self.main_widget._broadcast_app_state()
+        self._add_log_entry("info", f"[roundtrip] stored and reloaded ← {path}")
+        self._show_workflow_description()
+        self.update_gui()
+        return ""
 
     def _cmd_run_workflow_code(self, payload: str):
         try:
@@ -4067,7 +4112,7 @@ class PyironFlowWidget:
 
         stored = load_config().to_dict()
         stored.update(options)
-        config = AssistantConfig.from_dict(stored)
+        config = self._ai_canvas_mode(AssistantConfig.from_dict(stored))
         save_config(config)
 
         self._add_log_entry(
@@ -4082,8 +4127,10 @@ class PyironFlowWidget:
         self._push_ai_state(running=True, config=config.to_dict())
 
         def work():
+            built = False
             try:
                 result = handle_ai_request(self, str(prompt), config, cancel)
+                built = result.stage == "complete"
                 self._add_log_entry(
                     "info",
                     f"[AI] finished: stage={result.stage}, "
@@ -4094,7 +4141,10 @@ class PyironFlowWidget:
                 self._add_log_entry("error", traceback.format_exc()[:2000])
                 self._ai_emit("system", f"The assistant failed: {e}", status="error")
             finally:
-                self._push_ai_state(running=False)
+                # A run that ended with a workflow on the canvas makes the next
+                # request an edit of it, so the Task setting follows it over.
+                after = self._ai_canvas_mode(load_config(), created=built)
+                self._push_ai_state(running=False, config=after.to_dict())
                 self._ai_ctx = None
 
         self._ai_thread = threading.Thread(
@@ -4174,15 +4224,100 @@ class PyironFlowWidget:
                 message.update(changes)
         self.flow_widget.ai_data = json.dumps(messages)
 
-    def _cmd_ai_get_config(self):
-        from pyiron_ai.workflow_assistant import load_config
+    def _ai_canvas_mode(self, config, *, created: bool = False):
+        """*config* with its Task setting brought in line with the canvas.
 
+        Two things the user should never have to set by hand: there is nothing
+        to edit on an empty canvas, and once the assistant has built a workflow
+        the next request is about that workflow rather than a replacement for
+        it.  Anything else — "New workflow" over a canvas the user means to
+        replace — is a real choice and is left alone.
+
+        The changed config is saved here so the panel and the next run agree
+        with what is returned.
+        """
+        from pyiron_ai.workflow_assistant import AssistantConfig, save_config
+
+        if not getattr(self.graph, "nodes", None):
+            wanted = "create"
+        elif created:
+            wanted = "edit"
+        else:
+            return config
+        if wanted == config.mode:
+            return config
+        config = AssistantConfig(**{**config.to_dict(), "mode": wanted})
+        save_config(config)
+        return config
+
+    def _cmd_ai_get_config(self):
+        from pyiron_ai.workflow_assistant import check_model, load_config
+
+        config = self._ai_canvas_mode(load_config())
         running = self._ai_thread is not None and self._ai_thread.is_alive()
         self._push_ai_state(
-            config=load_config().to_dict(),
+            config=config.to_dict(),
             running=running,
             conversations=self._ai_conversations(),
+            models=self._ai_models(),
+            model_check=check_model(config),
         )
+
+    def _ai_models(self, refresh: str = "") -> dict:
+        """The models each engine offers, for the panel's model combo box.
+
+        *refresh* names the one backend worth asking over the network; the
+        others answer from what they already know.
+        """
+        from pyiron_ai.workflow_assistant import BACKENDS, available_models
+
+        models = {}
+        for backend in BACKENDS:
+            try:
+                models[backend] = available_models(
+                    backend, refresh=backend == refresh
+                )
+            except Exception as e:
+                self._add_log_entry(
+                    "warning", f"[AI] cannot list {backend} models: {e}"
+                )
+                if backend == refresh:
+                    self._ai_emit(
+                        "system", f"Could not list models: {e}", status="error"
+                    )
+        return models
+
+    def _cmd_ai_list_models(self, payload: str):
+        """Fetch the models an engine offers: ``{"backend": "openai"}``.
+
+        Threaded because the answer comes from the provider's ``/models``
+        endpoint, and a kernel blocked on that would freeze the canvas along
+        with the panel that asked.
+        """
+        try:
+            backend = str(json.loads(payload or "{}").get("backend", ""))
+        except json.JSONDecodeError:
+            self._add_log_entry("warning", f"ai_list_models: unreadable {payload[:80]}")
+            return
+
+        def work():
+            from pyiron_ai.workflow_assistant import check_model, load_config
+
+            models = self._ai_models(refresh=backend)
+            if models:
+                # A list that has just become authoritative can turn the saved
+                # model from "cannot be checked" into "the endpoint has no such
+                # model", so the verdict is re-taken alongside it.
+                self._push_ai_state(
+                    models=models, model_check=check_model(load_config())
+                )
+            self._add_log_entry(
+                "info",
+                f"[AI] {len(models.get(backend, []))} models available "
+                f"for {backend or 'the assistant'}",
+            )
+
+        threading.Thread(target=work, name="aiflow-list-models", daemon=True).start()
 
     def _ai_conversations(self) -> list:
         from pyiron_ai.workflow_assistant import list_conversations
@@ -4256,7 +4391,12 @@ class PyironFlowWidget:
         return text
 
     def _cmd_ai_set_config(self, payload: str):
-        from pyiron_ai.workflow_assistant import AssistantConfig, load_config, save_config
+        from pyiron_ai.workflow_assistant import (
+            AssistantConfig,
+            check_model,
+            load_config,
+            save_config,
+        )
 
         try:
             options = json.loads(payload)
@@ -4267,7 +4407,11 @@ class PyironFlowWidget:
         stored.update(options)
         config = AssistantConfig.from_dict(stored)
         save_config(config)
-        self._push_ai_state(config=config.to_dict())
+        # The panel sends this on every control-bar edit, which makes it the
+        # right place to answer "can the engine use that model?".
+        self._push_ai_state(
+            config=config.to_dict(), model_check=check_model(config)
+        )
 
     def _cmd_ai_send(self, message: str):
         """The original chat entry point, kept for compatibility.

@@ -90,6 +90,195 @@ describe("the control bar", () => {
       .toBe("edit");
   });
 
+  it("opens on the model Python sent and offers every one that engine has", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { backend: "openai", model: "qwen3-32b" },
+          models: { openai: ["qwen3-32b", "openai-gpt-oss-120b"] },
+        }}
+      />,
+    );
+
+    const select = screen.getByTitle("Which model to ask") as HTMLSelectElement;
+    expect(select.value).toBe("qwen3-32b");
+    // Regression: an <input list> datalist filtered these against the value in
+    // the field, leaving the dropdown showing only the model already chosen.
+    expect(Array.from(select.options).map((o) => o.value)).toEqual([
+      "qwen3-32b",
+      "openai-gpt-oss-120b",
+      "__custom__",
+    ]);
+  });
+
+  it("offers every Claude model even though one is already chosen", () => {
+    render(<AIChat aiData={[]} aiState={{ config: { model: "sonnet" } }} />);
+
+    const select = screen.getByTitle("Which model to ask") as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(
+      expect.arrayContaining(["sonnet", "opus", "haiku", "fable"]),
+    );
+  });
+
+  it("sends a model the list never offered", () => {
+    const onSendMessage = jest.fn();
+    render(<AIChat aiData={[]} onSendMessage={onSendMessage} />);
+
+    fireEvent.change(screen.getByTitle("Which model to ask"), {
+      target: { value: "__custom__" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("model id"), {
+      target: { value: "claude-haiku-4-5-20251001" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/Type your prompt/), {
+      target: { value: "add a Bulk node" },
+    });
+    fireEvent.click(screen.getByText("Send"));
+
+    expect(onSendMessage.mock.calls[0][1]).toMatchObject({
+      model: "claude-haiku-4-5-20251001",
+    });
+  });
+
+  it("shows a typed-in model in the free-text field, not as a missing option", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { model: "claude-opus-5" },
+          models: { claude_code: ["sonnet", "opus"] },
+        }}
+      />,
+    );
+
+    expect((screen.getByTitle("Which model to ask") as HTMLSelectElement).value)
+      .toBe("__custom__");
+    expect((screen.getByPlaceholderText("model id") as HTMLInputElement).value)
+      .toBe("claude-opus-5");
+  });
+
+  it("reports what the engine said about the model", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { backend: "openai", model: "qwen3-32b" },
+          models: { openai: ["qwen3-32b"] },
+          model_check: {
+            status: "ok",
+            message: "qwen3-32b is available.",
+            effective: "qwen3-32b",
+            model: "qwen3-32b",
+            backend: "openai",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByTitle("qwen3-32b is available.")).toHaveTextContent("✓");
+  });
+
+  it("says which model will really be sent when the engine substitutes one", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { backend: "claude_code", model: "gpt-4o" },
+          model_check: {
+            status: "replaced",
+            message: "claude_code cannot use 'gpt-4o'. sonnet will be used instead.",
+            effective: "sonnet",
+            model: "gpt-4o",
+            backend: "claude_code",
+          },
+        }}
+      />,
+    );
+
+    expect(screen.getByText(/sends sonnet/)).toBeInTheDocument();
+  });
+
+  it("drops a verdict that is no longer about the model on screen", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { model: "opus" },
+          // Still the answer for the model that was set before this one.
+          model_check: {
+            status: "ok",
+            message: "sonnet is available.",
+            model: "sonnet",
+            backend: "claude_code",
+          },
+        }}
+      />,
+    );
+
+    expect(document.querySelector(".ai-model-check")).toBeNull();
+  });
+
+  it("takes the model along when the engine changes under it", () => {
+    const onConfigChange = jest.fn();
+    render(
+      <AIChat
+        aiData={[]}
+        onConfigChange={onConfigChange}
+        aiState={{
+          config: { backend: "claude_code", model: "opus" },
+          models: { claude_code: ["sonnet", "opus"], openai: ["qwen3-32b"] },
+        }}
+      />,
+    );
+
+    fireEvent.change(document.querySelector(".ai-backend-select")!, {
+      target: { value: "openai" },
+    });
+
+    // "opus" would be a 404 at the OpenAI-compatible endpoint.
+    expect(onConfigChange).toHaveBeenCalledWith(
+      expect.objectContaining({ backend: "openai", model: "qwen3-32b" }),
+    );
+  });
+
+  it("keeps a model both engines understand", () => {
+    const onConfigChange = jest.fn();
+    render(
+      <AIChat
+        aiData={[]}
+        onConfigChange={onConfigChange}
+        aiState={{
+          config: { backend: "claude_code", model: "shared" },
+          models: { claude_code: ["shared"], openai: ["shared", "other"] },
+        }}
+      />,
+    );
+
+    fireEvent.change(document.querySelector(".ai-backend-select")!, {
+      target: { value: "openai" },
+    });
+
+    expect(onConfigChange).toHaveBeenCalledWith(
+      expect.objectContaining({ backend: "openai", model: "shared" }),
+    );
+  });
+
+  it("asks the current engine for its model list on request", () => {
+    const onRefreshModels = jest.fn();
+    render(
+      <AIChat
+        aiData={[]}
+        onRefreshModels={onRefreshModels}
+        aiState={{ config: { backend: "openai" } }}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle(/Fetch the list of models/));
+
+    expect(onRefreshModels).toHaveBeenCalledWith("openai");
+  });
+
   it("clamps the repair budget to something the backend will accept", () => {
     const onConfigChange = jest.fn();
     render(<AIChat aiData={[]} onConfigChange={onConfigChange} />);
@@ -101,6 +290,49 @@ describe("the control bar", () => {
     expect(onConfigChange).toHaveBeenCalledWith(
       expect.objectContaining({ max_repairs: 10 }),
     );
+  });
+});
+
+describe("the prompt field", () => {
+  const typeAndPress = (init: KeyboardEventInit) => {
+    const onSendMessage = jest.fn();
+    // Where the notebook binds "run this cell": on document, in capture.
+    const onHostKey = jest.fn();
+    document.addEventListener("keydown", onHostKey, true);
+    try {
+      render(<AIChat aiData={[]} onSendMessage={onSendMessage} />);
+      const field = screen.getByPlaceholderText(/Type your prompt/);
+      fireEvent.change(field, { target: { value: "build me a workflow" } });
+      fireEvent.keyDown(field, { key: "Enter", ...init });
+    } finally {
+      document.removeEventListener("keydown", onHostKey, true);
+    }
+    return { onSendMessage, onHostKey };
+  };
+
+  it("sends on Enter", () => {
+    const { onSendMessage } = typeAndPress({});
+
+    expect(onSendMessage).toHaveBeenCalledWith(
+      "build me a workflow",
+      expect.anything(),
+    );
+  });
+
+  it("adds a line on Shift+Enter instead of sending", () => {
+    const { onSendMessage } = typeAndPress({ shiftKey: true });
+
+    expect(onSendMessage).not.toHaveBeenCalled();
+  });
+
+  // Shift+Enter reaching the host runs the Jupyter cell, which rebuilds the
+  // whole GUI and loses the conversation — so neither form may escape.
+  it("keeps Shift+Enter away from the Jupyter cell around it", () => {
+    expect(typeAndPress({ shiftKey: true }).onHostKey).not.toHaveBeenCalled();
+  });
+
+  it("keeps a plain Enter away from it too", () => {
+    expect(typeAndPress({}).onHostKey).not.toHaveBeenCalled();
   });
 });
 

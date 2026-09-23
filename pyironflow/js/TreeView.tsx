@@ -25,6 +25,8 @@ interface TreeViewProps {
   onNodeSelect?:         (importPath: string) => void;
   /** Called whenever the hovered tree node changes. Receives null on mouse-leave. */
   onHoverNode?:          (path: string | null, isDirectory: boolean, fileType?: string) => void;
+  onSearchFocus?:        () => void;
+  onSearchBlur?:         () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -246,6 +248,8 @@ export default function TreeView({
   allFunctionsLoaded = false,
   onNodeSelect,
   onHoverNode,
+  onSearchFocus,
+  onSearchBlur,
 }: TreeViewProps) {
   const sendCommand = React.useContext(SendCommandContext);
 
@@ -610,19 +614,19 @@ export default function TreeView({
             if (node.type === "directory") {
               toggleDir(node.path);
               onDirectoryClick?.(node);
+            } else if (isWorkflowFile) {
+              onFileClick?.(node);
             } else if (isPyFile) {
               const nowExpanded = !isExpanded;
               toggleDir(node.path);
               if (nowExpanded && !hasFunctions) onFileClick?.(node);
-            } else if (isJsonFile) {
-              onFileClick?.(node);
             } else if (node.type === "function") {
               onFileClick?.(node);
             }
           }}
         >
           {/* Expand arrow */}
-          {(node.type === "directory" || isPyFile) && (
+          {(node.type === "directory" || (isPyFile && !isWorkflowFile)) && (
             <span className="tree-expand-icon">
               {isExpanded ? "▼" : "▶"}
             </span>
@@ -1181,32 +1185,28 @@ export default function TreeView({
             placeholder="Search nodes..."
             value={localSearch}
             onChange={(e) => setLocalSearch(e.target.value)}
-            disabled={isBatchLoading}
             style={{
               flex:         1,
               padding:      "6px 28px 6px 10px",
               border:       `1px solid ${localSearch ? "#6366f1" : "#d1d5db"}`,
               borderRadius: "5px",
               fontSize:     "12px",
-              background:   isBatchLoading ? "#f3f4f6" : "#ffffff",
+              background:   "#ffffff",
               outline:      "none",
               transition:   "border-color 0.15s, box-shadow 0.15s",
-              opacity:      isBatchLoading ? 0.6 : 1,
             }}
             onFocus={(e) => {
-              if (!isBatchLoading) {
-                e.target.style.borderColor = "#6366f1";
-                e.target.style.boxShadow   =
-                  "0 0 0 3px rgba(99,102,241,0.1)";
-              }
+              onSearchFocus?.();
+              e.target.style.borderColor = "#6366f1";
+              e.target.style.boxShadow   = "0 0 0 3px rgba(99,102,241,0.1)";
             }}
             onBlur={(e) => {
-              e.target.style.borderColor =
-                localSearch ? "#6366f1" : "#d1d5db";
-              e.target.style.boxShadow = "none";
+              onSearchBlur?.();
+              e.target.style.borderColor = localSearch ? "#6366f1" : "#d1d5db";
+              e.target.style.boxShadow   = "none";
             }}
           />
-          {localSearch && !isBatchLoading && (
+          {localSearch && (
             <button
               onClick={clearSearch}
               title="Clear search"
