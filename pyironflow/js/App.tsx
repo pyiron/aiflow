@@ -31,9 +31,9 @@ import {
   DownloadIcon,
   Cross1Icon,
   GroupIcon,
-  CodeIcon,
   PlusIcon,
   Cross2Icon,
+  DiscIcon,
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
@@ -888,6 +888,7 @@ function AppInner({ model, dbg }: AppProps) {
     nodes_path: "",
     database: null,
     allow_remote_source_exec: false,
+    recording_enabled: true,
   });
 
   // ── Dimensions ─────────────────────────────────────────────────────
@@ -1476,6 +1477,7 @@ function AppInner({ model, dbg }: AppProps) {
           nodes_path: d.nodes_path ?? "",
           database: d.database ?? null,
           allow_remote_source_exec: d.allow_remote_source_exec ?? false,
+          recording_enabled: d.recording_enabled ?? true,
         });
       } catch (e) {
         dbg.log("error", `onSettingsData: ${e}`);
@@ -2098,13 +2100,16 @@ function AppInner({ model, dbg }: AppProps) {
       restore: () => sendCommand(CMD.RESTORE_FLOW),
       clear: () => sendCommand(CMD.CLEAR_FLOW),
       group: () => sendCommand(CMD.GROUP_NODES),
-      convertCode: () =>
-        sendCommand(
-          "regenerate_code_with_options",
-          JSON.stringify({ groupStyle, inlineLocalNodes }),
-        ),
+      toggleRecording: () => {
+        const next = {
+          ...currentSettings,
+          recording_enabled: !currentSettings.recording_enabled,
+        };
+        sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(next));
+        setCurrentSettings(next);
+      },
     }),
-    [sendCommand, groupStyle, inlineLocalNodes],
+    [sendCommand, currentSettings],
   );
 
   // Merges the amber group-candidate ring onto exactly those nodes, the
@@ -2778,7 +2783,11 @@ function AppInner({ model, dbg }: AppProps) {
                   maskColor={COLOR.minimapMask}
                   style={{ width: 160, height: 100 }}
                 />
-                <Controls position="top-right" orientation="horizontal">
+                <Controls
+                  position="top-right"
+                  orientation="horizontal"
+                  showZoom={false}
+                >
                   <ControlButton
                     onClick={toolbar.refresh}
                     title="Refresh graph layout"
@@ -2795,10 +2804,36 @@ function AppInner({ model, dbg }: AppProps) {
                     <GroupIcon />
                   </ControlButton>
                   <ControlButton
-                    onClick={toolbar.convertCode}
-                    title="Convert to Python code"
+                    onClick={toolbar.toggleRecording}
+                    title={`Recording to database: ${
+                      currentSettings.recording_enabled ? "On" : "Off"
+                    }`}
+                    className={
+                      currentSettings.recording_enabled
+                        ? "pf-recording-toggle"
+                        : undefined
+                    }
                   >
-                    <CodeIcon />
+                    <DiscIcon
+                      style={{
+                        color: currentSettings.recording_enabled
+                          ? "red"
+                          : TEXT.secondary,
+                        flexShrink: 0,
+                      }}
+                    />
+                    {currentSettings.recording_enabled && (
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          fontWeight: 700,
+                          color: "red",
+                          letterSpacing: "0.5px",
+                        }}
+                      >
+                        REC
+                      </span>
+                    )}
                   </ControlButton>
                 </Controls>
               </ReactFlow>

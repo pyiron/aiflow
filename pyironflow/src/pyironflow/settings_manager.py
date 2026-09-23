@@ -58,7 +58,12 @@ class ControlSettings:
     """When True, dragging a catalog node onto the canvas is allowed to exec
     the remote source code it carries.  Defaults to False to prevent
     unintended remote code execution."""
-    
+    recording_enabled: bool = True
+    """When False, nodes with store=True stop writing new entries to the
+    database (and file storage). Existing stored results are still restored
+    from cache as normal — this only stops new database entries, not reads
+    of ones already there. Defaults to True (recording on)."""
+
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
         result = {
@@ -68,6 +73,7 @@ class ControlSettings:
             "workflow_path": self.workflow_path,
             "nodes_path": self.nodes_path,
             "allow_remote_source_exec": self.allow_remote_source_exec,
+            "recording_enabled": self.recording_enabled,
         }
         if self.database:
             result["database"] = self.database.to_dict()
@@ -87,6 +93,7 @@ class ControlSettings:
             nodes_path=data.get("nodes_path", ""),
             database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
+            recording_enabled=data.get("recording_enabled", True),
         )
 
 

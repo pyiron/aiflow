@@ -289,13 +289,13 @@ class GraphExecutor:
                 raise RuntimeError(f"Node {node.label} failed: {e}") from e
             
             # Store outputs if needed
-            if plan["store"]:
+            if plan["store"] and getattr(self.graph, "_recording_enabled", True):
                 pyiron_database = self._get_pyiron_database()
                 if pyiron_database is not None:
                     pyiron_database.store_node_outputs(node, verbose=verbose)
-            
+
             # Store node metadata in database if provided
-            if db is not None:
+            if db is not None and getattr(self.graph, "_recording_enabled", True):
                 pyiron_database = self._get_pyiron_database()
                 if pyiron_database is not None:
                     try:
@@ -358,7 +358,7 @@ class GraphExecutor:
                 node = plan["node"]
                 try:
                     future.result()
-                    if plan["store"]:
+                    if plan["store"] and getattr(self.graph, "_recording_enabled", True):
                         pyiron_database = self._get_pyiron_database()
                         if pyiron_database is not None:
                             pyiron_database.store_node_outputs(node, verbose=verbose)
@@ -373,7 +373,11 @@ class GraphExecutor:
                 self._propagate_outputs(plan["node"])
                 
                 # Store node metadata in database if provided (for executed nodes only)
-                if db is not None and plan["should_execute"]:
+                if (
+                    db is not None
+                    and plan["should_execute"]
+                    and getattr(self.graph, "_recording_enabled", True)
+                ):
                     pyiron_database = self._get_pyiron_database()
                     if pyiron_database is not None:
                         try:

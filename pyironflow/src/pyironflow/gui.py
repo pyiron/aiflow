@@ -79,6 +79,7 @@ class PyironFlow:
         self.force_module_reload = force_module_reload if force_module_reload is not None else self._settings.force_module_reload
         self.debug = debug if debug is not False else self._settings.debug
         self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
+        self.recording_enabled: bool = self._settings.recording_enabled
         self.active_tab_index = 0
 
         if self.nodes_path is not None:
@@ -338,6 +339,7 @@ class PyironFlow:
             nodes_path=str(self.nodes_path),
             database=None,  # TODO: Add database configuration support if needed
             allow_remote_source_exec=self.allow_remote_source_exec,
+            recording_enabled=self.recording_enabled,
         )
 
     def update_settings(self, settings: ControlSettings):
@@ -352,6 +354,7 @@ class PyironFlow:
         self.workflow_path = settings.workflow_path
         self.nodes_path = settings.nodes_path
         self.allow_remote_source_exec = settings.allow_remote_source_exec
+        self.recording_enabled = settings.recording_enabled
         # database = settings.database  # TODO: Add database configuration support if needed
         
         # Ensure workflow path exists
@@ -372,6 +375,7 @@ class PyironFlow:
             widget.workflow_path = self.workflow_path
             widget.nodes_path = self.nodes_path
             widget.graph.force_module_reload = self.force_module_reload
+            widget.graph._recording_enabled = self.recording_enabled
         
         # Save to config file
         save_settings(self.get_settings())
