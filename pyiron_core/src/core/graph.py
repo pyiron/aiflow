@@ -2896,11 +2896,24 @@ class Graph:
         ----------
         node_name:
             Label of the target node whose outputs should be computed.
+            If this node is reference-only (e.g. a GroupNode only ever
+            wired into a consumer like IterToDataFrame via a "self" edge)
+            and the caller did not already pass an explicit
+            ``force_execute``, it is force-executed anyway — pulling a
+            node explicitly means computing that node, not silently
+            no-op'ing — and a warning is emitted via ``logger`` noting
+            that only this one instance's body ran, not the full
+            iteration. A caller that already knows what it's doing (e.g.
+            :meth:`Node.pull`, which passes ``force_execute=self.label``)
+            gets no warning — see ``force_execute`` below.
         force_execute:
-            If provided, this node label is always executed even if
-            _is_node_reference_only() would normally skip it. Used when
-            a node calls pull() on itself as a standalone calculator from
-            inside another node's execution (e.g. MapCalculatorOnStructures).
+            An explicit node label to always execute even if
+            _is_node_reference_only() would normally skip it. Used when a
+            node calls pull() on itself as a standalone calculator from
+            inside another node's execution (e.g.
+            MapCalculatorOnStructures). Passing this suppresses the
+            reference-only warning for node_name, since the caller is
+            presumed to already understand the node's role.
         logger : optional
             A callback function for logging messages: logger(level, message)
             Passed to _execute_nodes for GUI integration.
@@ -2926,6 +2939,17 @@ class Graph:
         """
         if node_name not in self.nodes:
             raise ValueError(f"Node '{node_name}' not found")
+
+        target = self.nodes[node_name]
+        if force_execute is None and self._is_node_reference_only(target):
+            if logger is not None:
+                logger(
+                    "warning",
+                    f"'{node_name}' is only ever used as a template/iterator "
+                    "body (e.g. via IterToDataFrame) — running it directly "
+                    "executes just this one instance, not the full iteration.",
+                )
+            force_execute = node_name
 
         deps = self._collect_deps(node_name)
         with self._status_reporting(status_cb), self._cancellation(cancel):
