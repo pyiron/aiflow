@@ -307,6 +307,26 @@ def MinMax(values: list):
     return minimum, maximum  # ports: "minimum", "maximum"
 ```
 
+### Internal imports — nodes must be self-contained
+
+Each node function executes in an isolated namespace where only the aiflow
+decorators and `Node` are pre-seeded.  **Any third-party library the function
+body uses must be imported inside the function body itself.**  Do not rely on
+module-level imports being available at execution time.
+
+```python
+@as_function_node
+def Normalize(values: list):
+    import numpy as np          # must be here, not only at module level
+    arr = np.asarray(values, dtype=float)
+    normalized = arr / arr.max()
+    return normalized
+```
+
+This applies to numpy, pandas, matplotlib, scipy, and any other package.
+Module-level `import numpy as np` is fine for readability but is not
+sufficient on its own — duplicate the import inside the function body.
+
 ### Enum-like string inputs — `Literal` type annotation
 
 When a parameter accepts only a fixed set of string values, annotate it with
