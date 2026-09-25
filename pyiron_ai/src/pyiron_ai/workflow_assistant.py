@@ -25,6 +25,7 @@ changing what the assistant says can never move the published benchmark numbers.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -380,12 +381,14 @@ def available_models(backend: str, *, refresh: bool = False) -> list[str]:
 
     global _openai_models
     if refresh:
-        from pyiron_ai.node_store import API_KEY, _list_available_models
+        from pyiron_ai.node_store import _list_available_models
 
         # Deliberately unguarded: a failure here is the answer to a question the
         # user asked out loud, so the caller reports it rather than silently
-        # handing back the same list again.
-        _openai_models = tuple(sorted(_list_available_models(api_key=API_KEY)))
+        # handing back the same list again.  The key and endpoint are resolved
+        # inside the call, so a credential just saved in the settings panel is
+        # used by this refresh.
+        _openai_models = tuple(sorted(_list_available_models()))
     return list(_openai_models) or [MODEL]
 
 
@@ -812,10 +815,12 @@ class OpenAIBackend:
         """One chat-completions call, normalised to a plain message dict."""
         import openai
 
-        from pyiron_ai.node_store import API_KEY
+        from pyiron_ai.node_store import get_api_base, get_api_key
 
+        # Resolved per call, not per import: the settings panel can change both
+        # while this kernel is running.
         client = openai.OpenAI(
-            api_key=API_KEY, base_url="https://chat-ai.academiccloud.de/v1"
+            api_key=get_api_key(), base_url=get_api_base().rstrip("/")
         )
         kwargs: dict[str, Any] = {
             "model": _model_for(self.config),
@@ -1252,6 +1257,17 @@ def handle_ai_request(
                 "it will work through generated code only.",
                 status="warn",
             )
+
+    if config.backend == "claude_code":
+        # A key stored in the keyring (from the settings panel) is invisible to
+        # the CLI subprocess unless it is handed over explicitly.  An
+        # ANTHROPIC_API_KEY already in os.environ needs no help — run_claude_code
+        # merges `env` over os.environ — so this only ever *adds* a key.
+        from pyiron_ai.node_store import get_anthropic_api_key
+
+        anthropic_key = get_anthropic_api_key()
+        if anthropic_key and not os.environ.get("ANTHROPIC_API_KEY"):
+            env = {**(env or {}), "ANTHROPIC_API_KEY": anthropic_key}
 
     try:
         backend = make_backend(

@@ -148,7 +148,87 @@ _PROMPTS = {
 # from node_store import get_nodes_for_task, _ollama_generate
 
 MODEL = "openai-gpt-oss-120b" # "gpt-oss:120b" for Ollama
-API_KEY = keyring.get_password("openai", "api_key")
+
+#: Endpoint used when neither the config file nor the environment names one.
+DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
+
+
+def get_api_key() -> Optional[str]:
+    """The OpenAI-compatible API key: keyring, then ``OPENAI_API_KEY``.
+
+    Resolved on *every* call rather than once at import, so a key stored from
+    the GUI settings panel takes effect without a kernel restart.
+    """
+    try:
+        value = keyring.get_password("openai", "api_key")
+    except Exception as exc:  # no usable credential store on this machine
+        warnings.warn(f"Could not read the API key from the keyring: {exc}")
+        value = None
+    if value and value.strip():
+        return value
+
+    import os
+
+    value = os.environ.get("OPENAI_API_KEY")
+    return value if value and value.strip() else None
+
+
+def get_api_base() -> str:
+    """The OpenAI-compatible endpoint URL.
+
+    Order: the ``AI_CREDENTIALS.openai_base_url`` entry of
+    ``~/.pyiron_aiflow_config.json`` (what the GUI settings panel writes), then
+    ``OPENAI_API_BASE``, then :data:`DEFAULT_API_BASE`.  Read fresh each call
+    for the same reason as :func:`get_api_key`.
+    """
+    try:
+        if _CONFIG_PATH.is_file():
+            with open(_CONFIG_PATH) as f:
+                section = json.load(f).get("AI_CREDENTIALS") or {}
+            url = section.get("openai_base_url")
+            if isinstance(url, str) and url.strip():
+                return url.strip()
+    except Exception as exc:
+        warnings.warn(f"Failed to read AI_CREDENTIALS from the config: {exc}")
+
+    import os
+
+    url = os.environ.get("OPENAI_API_BASE")
+    if url and url.strip():
+        return url.strip()
+    return DEFAULT_API_BASE
+
+
+def get_anthropic_api_key() -> Optional[str]:
+    """The Anthropic key for the ``claude`` CLI: keyring, then the environment.
+
+    The CLI reads ``ANTHROPIC_API_KEY`` from its environment, so a key stored in
+    the keyring only reaches it if a caller puts it there — see the ``env`` dict
+    assembled in :mod:`pyiron_ai.workflow_assistant`.
+    """
+    try:
+        value = keyring.get_password("anthropic", "api_key")
+    except Exception as exc:
+        warnings.warn(f"Could not read the Anthropic key from the keyring: {exc}")
+        value = None
+    if value and value.strip():
+        return value
+
+    import os
+
+    value = os.environ.get("ANTHROPIC_API_KEY")
+    return value if value and value.strip() else None
+
+
+def __getattr__(name: str):
+    """Keep ``from pyiron_ai.node_store import API_KEY`` working.
+
+    ``API_KEY`` used to be a module constant.  It is now resolved per access so
+    that importers see a key stored after this module was first imported.
+    """
+    if name == "API_KEY":
+        return get_api_key()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ------------------------------------------------------------------
@@ -780,18 +860,28 @@ def get_node_catalog_collection(
 def _list_available_models(
     *,
     api_key: str | None = None,
-    api_base: str | None = "https://chat-ai.academiccloud.de/v1",
+    api_base: str | None = None,
 ) -> list[str]:
     """
     Return a list of model identifiers that the provider exposes.
 
     The function uses the ``/models`` endpoint (the same call the official
     OpenAI Python client uses).  It works for any OpenAI‑compatible service.
+
+    ``api_key`` / ``api_base`` default to whatever :func:`get_api_key` and
+    :func:`get_api_base` resolve *at call time* — the defaults must not be
+    frozen at import, or a credential entered in the GUI would need a kernel
+    restart to be picked up.
     """
     try:
         import openai
     except ImportError as exc:  # pragma: no cover
         raise ImportError("install `openai>=1.0`") from exc
+
+    if api_key is None:
+        api_key = get_api_key()
+    if api_base is None:
+        api_base = get_api_base()
 
     client_kwargs = {}
     if api_key is not None:
@@ -817,8 +907,8 @@ def _openai_generate(
     *,
     stream: bool = False,
     temperature: float = 0.0,
-    api_key: Optional[str] = API_KEY,
-    api_base: Optional[str] = "https://chat-ai.academiccloud.de/v1",
+    api_key: Optional[str] = None,
+    api_base: Optional[str] = None,
     debug: bool = False,
 ) -> tuple[str, Optional[str]]:
     """
@@ -833,8 +923,11 @@ def _openai_generate(
     Parameters
     ----------
     model, prompt, max_tokens, stream, temperature – same as before.
-    api_key   – optional API key (falls back to ``OPENAI_API_KEY``).
-    api_base  – base URL of the provider (default is your academic‑cloud URL).
+    api_key   – optional API key; ``None`` resolves via :func:`get_api_key`
+                (keyring, then ``OPENAI_API_KEY``).
+    api_base  – base URL of the provider; ``None`` resolves via
+                :func:`get_api_base` (config, then ``OPENAI_API_BASE``, then
+                :data:`DEFAULT_API_BASE`).
     debug     – if ``True`` prints the raw JSON payload for each request/stream.
 
     Returns
@@ -857,6 +950,11 @@ def _openai_generate(
     # ------------------------------------------------------------------
     # 2️⃣  Build the client (thread‑safe, no global mutation)
     # ------------------------------------------------------------------
+    if api_key is None:
+        api_key = get_api_key()
+    if api_base is None:
+        api_base = get_api_base()
+
     client_kwargs: dict[str, Any] = {}
     if api_key is not None:
         client_kwargs["api_key"] = api_key
