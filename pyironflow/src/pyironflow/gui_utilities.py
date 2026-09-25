@@ -1333,6 +1333,15 @@ def _get_ngl_js() -> str | None:
         with open(candidate, encoding="utf-8") as fh:
             _NGL_JS_SOURCE = fh.read()
         return _NGL_JS_SOURCE
+
+    # Fallback: try to import nglview and read the bundled ngl.js from its package data.
+    candidate = os.path.normpath(
+        os.path.join(os.path.dirname(__file__), "static", "ngl.js")
+    )
+    if os.path.isfile(candidate):
+        with open(candidate, encoding="utf-8") as fh:
+            _NGL_JS_SOURCE = fh.read()
+        return _NGL_JS_SOURCE
     return None
 
 
