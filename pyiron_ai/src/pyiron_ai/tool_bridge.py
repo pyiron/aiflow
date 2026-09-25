@@ -18,6 +18,7 @@ loopback TCP socket.  Either way every request carries a random token from a
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import secrets
@@ -70,13 +71,22 @@ class ToolBridge:
                 pass
 
 
-def _handler_for(ctx: GraphToolContext):
+def _handler_for(ctx: GraphToolContext, kernel_context: list):
     class Handler(socketserver.StreamRequestHandler):
         # A tool that waits for the user to confirm can legitimately take
         # minutes, so the read timeout has to outlast the confirmation dialog.
         timeout = 600
 
         def handle(self) -> None:
+            # ThreadingMixIn gives every request a fresh thread, and a fresh
+            # thread starts with an empty context.  The graph tools below redraw
+            # the canvas, and on ipykernel 7 a widget update from a context
+            # without the cell's ``shell_parent`` raises LookupError — so put
+            # the kernel's context back first.  See
+            # ``pyironflow.gui_utilities.capture_kernel_context``.
+            for var, value in kernel_context:
+                var.set(value)
+
             for raw in self.rfile:
                 if len(raw) > MAX_REQUEST_BYTES:
                     self._reply({"ok": False, "error": "request too large"})
@@ -123,7 +133,7 @@ def start_tool_bridge(ctx: GraphToolContext, session_dir: str | Path) -> ToolBri
     session_dir = Path(session_dir)
     session_dir.mkdir(parents=True, exist_ok=True)
     token = secrets.token_urlsafe(32)
-    handler = _handler_for(ctx)
+    handler = _handler_for(ctx, list(contextvars.copy_context().items()))
 
     path, tempdir = _socket_path(session_dir)
     if path is not None:

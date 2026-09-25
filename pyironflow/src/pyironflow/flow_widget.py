@@ -48,6 +48,7 @@ from .gui_utilities import (
     _capture_rich_output,
     _try_widget_repr,
     _run_on_main_thread,
+    kernel_thread,
 )
 
 
@@ -3496,9 +3497,7 @@ class PyironFlowWidget:
 
                 _run_on_main_thread(finish)
 
-            self._run_thread = threading.Thread(
-                target=work, name="aiflow-run", daemon=True
-            )
+            self._run_thread = kernel_thread(work, name="aiflow-run")
             self._run_thread.start()
 
         elif command in ("expand", "collapse"):
@@ -4165,9 +4164,7 @@ class PyironFlowWidget:
                 self._push_ai_state(running=False, config=after.to_dict())
                 self._ai_ctx = None
 
-        self._ai_thread = threading.Thread(
-            target=work, name="aiflow-assistant", daemon=True
-        )
+        self._ai_thread = kernel_thread(work, name="aiflow-assistant")
         self._ai_thread.start()
 
     def _cmd_ai_stop(self):
@@ -4335,7 +4332,7 @@ class PyironFlowWidget:
                 f"for {backend or 'the assistant'}",
             )
 
-        threading.Thread(target=work, name="aiflow-list-models", daemon=True).start()
+        kernel_thread(work, name="aiflow-list-models").start()
 
     def _ai_conversations(self) -> list:
         from pyiron_ai.workflow_assistant import list_conversations
@@ -4572,9 +4569,10 @@ class PyironFlowWidget:
 
     def update_graph_view(self, sleep_time=0.2):
         if not hasattr(self, "_thread") or not self._thread.is_alive():
-            self._thread = threading.Thread(
-                target=self.update_gui,
+            self._thread = kernel_thread(
+                self.update_gui,
                 kwargs={"export_data": True, "sleep_time": sleep_time},
+                daemon=False,
             )
             self._thread.start()
 

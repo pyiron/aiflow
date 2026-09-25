@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import contextvars
 import re
+import threading
 import typing
 from dataclasses import dataclass, field, asdict
 from typing import Any, Union, List, Optional, get_origin, get_args
@@ -1847,7 +1849,6 @@ class GuiGraph:
         time.sleep(self._sleep)
 
     def _repr_html_(self):
-        import threading
         from pyironflow.reactflow import ReactFlowWidget
         from IPython.display import display
 
@@ -1855,7 +1856,9 @@ class GuiGraph:
             layout={"width": f"{self._width}px", "height": f"{self._height}px"}
         )
         if not hasattr(self, "_thread") or not self._thread.is_alive():
-            self._thread = threading.Thread(target=self._update_graph_view, args=(w,))
+            self._thread = kernel_thread(
+                self._update_graph_view, args=(w,), daemon=False
+            )
             self._thread.start()
         return display(w)
 
@@ -1863,6 +1866,50 @@ class GuiGraph:
 # ---------------------------------------------------------------------------
 # Main-thread dispatch
 # ---------------------------------------------------------------------------
+
+
+def capture_kernel_context():
+    """Snapshot the calling thread's contextvars so a worker can restore them.
+
+    ipykernel 7 keeps the parent message header of the cell being executed in
+    ContextVars (``shell_parent``, ``shell_parent_ident``); ipykernel 6 kept it
+    in a plain dict.  A ``threading.Thread`` starts with an *empty* context, so
+    on ipykernel 7.0.x the first comm message a worker sends — that is, every
+    widget traitlet assignment — dies with
+    ``LookupError: <ContextVar name='shell_parent' ...>``, which is what a
+    Binder image pinned to 7.0 shows when a node is run.  7.1 added a fallback
+    to a snapshot of the shell context, and 6.x was never affected; restoring
+    the snapshot here is a no-op on both, and additionally routes anything the
+    worker prints back to the cell that started it.
+
+    The returned callable must be invoked *inside* the worker.  Restoring the
+    values one by one rather than handing out a :class:`contextvars.Context` is
+    deliberate: a Context cannot be entered twice concurrently, and the AI tool
+    bridge serves requests on several threads at once.
+    """
+    snapshot = list(contextvars.copy_context().items())
+
+    def restore() -> None:
+        for var, value in snapshot:
+            var.set(value)
+
+    return restore
+
+
+def kernel_thread(target, *, name=None, daemon=True, args=(), kwargs=None):
+    """A ``threading.Thread`` that keeps the kernel's parent-header context.
+
+    Same shape as :func:`asyncio.to_thread`, which copies the context for
+    exactly this reason.  Must be constructed on the thread whose context is
+    wanted — normally the kernel thread handling the frontend command.
+    """
+    restore = capture_kernel_context()
+
+    def run():
+        restore()
+        target(*args, **(kwargs or {}))
+
+    return threading.Thread(target=run, name=name, daemon=daemon)
 
 
 def _run_on_main_thread(fn) -> None:
