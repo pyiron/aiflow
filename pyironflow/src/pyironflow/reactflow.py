@@ -57,6 +57,16 @@ class ReactFlowWidget(anywidget.AnyWidget):
     settings_data   = traitlets.Unicode("{}").tag(sync=True)
     db_data         = traitlets.Unicode("{}").tag(sync=True)
 
+    # One directory listing, for the settings panel's path pickers:
+    # {field, path, parent, dirs: [{name, path}], error}
+    browse_data     = traitlets.Unicode("{}").tag(sync=True)
+
+    # Answers to settings actions that are not a whole settings push —
+    # "Test connection" verdicts, credential save/clear confirmations and path
+    # validation warnings: {kind, status, message, ...}.  Carries the *presence*
+    # and origin of a secret, never its value.
+    settings_status = traitlets.Unicode("{}").tag(sync=True)
+
     # ReactFlow mirrors
     nodes           = traitlets.Unicode("[]").tag(sync=True)
     edges           = traitlets.Unicode("[]").tag(sync=True)

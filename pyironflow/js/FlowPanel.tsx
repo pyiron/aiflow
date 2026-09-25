@@ -23,11 +23,19 @@ import type * as Monaco from "monaco-editor";
 
 loader.config({ monaco });
 
+import { marked } from "marked";
+
 import { SendCommandContext } from "./contexts";
 import { COLOR, TEXT, BORDER, SURFACE } from "./theme";
 import DataFrameView from "./DataFrameView";
 import LogPanel from "./LogPanel";
-import SettingsPanelInline, { ControlSettings } from "./SettingsPanelInline";
+import SettingsPanelInline, {
+  ControlSettings,
+  DatabaseConfig,
+  SecretStatus,
+  SettingsStatus,
+} from "./SettingsPanelInline";
+import type { BrowseResult } from "./DirectoryPicker";
 import type { LogEntry } from "./types";
 
 // ---------------------------------------------------------------------------
@@ -61,9 +69,10 @@ export interface FlowPanelProps {
   onLogFilterChange: (v: "all" | "info" | "warning" | "error") => void;
   currentSettings: ControlSettings;
   onSaveSettings: (settings: ControlSettings) => void;
-  isEditingSettings: boolean;
-  onEditSettings: () => void;
-  onCancelSettings: () => void;
+  dbPasswordStatus: SecretStatus | null;
+  dbDefaults: Partial<DatabaseConfig> | null;
+  browseResult: BrowseResult | null;
+  settingsStatus: SettingsStatus | null;
   selectedSubTab: FlowSubTab;
   onSelectSubTab: (tab: FlowSubTab) => void;
 }
@@ -180,6 +189,22 @@ const nodeInputStyle: React.CSSProperties = {
 };
 
 // ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+function unescapeLiteralNewlines(text: string): string {
+  return text.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
+}
+
+function looksLikeMarkdown(text: string): boolean {
+  if (/^#{1,6} /m.test(text)) return true;
+  if (/^```/m.test(text)) return true;
+  if (/^---+\s*$/m.test(text)) return true;
+  if (/\*\*[^*]+\*\*/.test(text)) return true;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // MimeView
 // ---------------------------------------------------------------------------
 
@@ -225,7 +250,26 @@ const MimeView: React.FC<{
         if (part.mime_type === "image/svg+xml") {
           return <DataFrameView key={i} html={part.data} />;
         }
+        if (part.mime_type === "text/markdown") {
+          const html = marked(unescapeLiteralNewlines(part.data)) as string;
+          return (
+            <div key={i}
+              style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          );
+        }
         const isError = part.metadata?.error === true;
+        const text = unescapeLiteralNewlines(part.data);
+        if (!isError && looksLikeMarkdown(text)) {
+          const html = marked(text) as string;
+          return (
+            <div key={i}
+              style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
+              dangerouslySetInnerHTML={{ __html: html }}
+            />
+          );
+        }
         return (
           <pre key={i} style={{
             margin: 0, padding: "10px", fontSize: "12px",
@@ -234,7 +278,7 @@ const MimeView: React.FC<{
             color: isError ? COLOR.error : TEXT.primary,
             background: isError ? "rgba(239,68,68,0.08)" : "transparent",
           }}>
-            {part.data}
+            {text}
           </pre>
         );
       })}
@@ -336,7 +380,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   groupStyle, setGroupStyle, inlineLocalNodes, setInlineLocalNodes,
   onOpenWorkflowFile,
   logData, onClearLog, logFilterLevel, onLogFilterChange,
-  currentSettings, onSaveSettings, isEditingSettings, onEditSettings, onCancelSettings,
+  currentSettings, onSaveSettings, dbPasswordStatus, dbDefaults, browseResult, settingsStatus,
   selectedSubTab, onSelectSubTab,
 }) => {
   const sendCommand = useContext(SendCommandContext);
@@ -1112,43 +1156,23 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
           </div>
         )}
 
-        {/* SETTINGS sub-tab */}
+        {/* SETTINGS sub-tab.  The code-generation controls used to sit in a
+            separate strip above the panel; they are inside the form's General
+            section now, so the sub-tab reads as one thing. */}
         {selectedSubTab === "settings" && (
-          <div style={{ flex: 1, overflow: "auto", minHeight: 0 }}>
-            <div style={{
-              display: "flex", alignItems: "center", gap: "8px",
-              padding: "6px 12px", borderBottom: `1px solid ${BORDER.light}`,
-              flexShrink: 0,
-            }}>
-              <span style={{ fontSize: "11px", color: TEXT.secondary, fontWeight: 600, flexShrink: 0 }}>
-                Code generation:
-              </span>
-              <select value={groupStyle} onChange={(e) => setGroupStyle(e.target.value as "list" | "decorator")}
-                style={{
-                  fontSize: "11px", padding: "1px 4px",
-                  border: `1px solid ${BORDER.darkMedium}`, borderRadius: "4px",
-                  background: "transparent", color: TEXT.secondary,
-                  cursor: "pointer",
-                }}>
-                <option value="decorator">@decorator</option>
-                <option value="list">list</option>
-              </select>
-              <label style={{
-                display: "flex", alignItems: "center", gap: "3px",
-                fontSize: "11px", color: TEXT.secondary, cursor: "pointer",
-                flexShrink: 0, whiteSpace: "nowrap",
-              }}>
-                <input type="checkbox" checked={inlineLocalNodes}
-                  onChange={(e) => setInlineLocalNodes(e.target.checked)} style={{ margin: 0 }} />
-                nodes
-              </label>
-            </div>
+          <div style={{ flex: 1, overflow: "hidden", minHeight: 0, display: "flex" }}>
             <SettingsPanelInline
               currentSettings={currentSettings}
               onSave={onSaveSettings}
-              isEditing={isEditingSettings}
-              onEdit={onEditSettings}
-              onCancel={onCancelSettings}
+              dbPasswordStatus={dbPasswordStatus}
+              dbDefaults={dbDefaults}
+              browseResult={browseResult}
+              settingsStatus={settingsStatus}
+              groupStyle={groupStyle}
+              setGroupStyle={setGroupStyle}
+              inlineLocalNodes={inlineLocalNodes}
+              setInlineLocalNodes={setInlineLocalNodes}
+              onRegenerateCode={onRegenerateCode}
             />
           </div>
         )}

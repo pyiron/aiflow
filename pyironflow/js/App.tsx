@@ -62,7 +62,13 @@ import BoundaryPortNode from "./BoundaryPortNode";
 import TreeView from "./TreeView";
 import FlowPanel, { FlowSubTab } from "./FlowPanel";
 import AIChat from "./AIChat";
-import { ControlSettings } from "./SettingsPanelInline";
+import {
+  ControlSettings,
+  DatabaseConfig,
+  SecretStatus,
+  SettingsStatus,
+} from "./SettingsPanelInline";
+import type { BrowseResult } from "./DirectoryPicker";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
 
@@ -242,6 +248,12 @@ const CMD = {
   AI_SAVE_CONVERSATION: "ai_save_conversation",
   AI_LOAD_CONVERSATION: "ai_load_conversation",
   UPDATE_SETTINGS: "updateSettings",
+  BROWSE_DIR: "browse_dir",
+  DB_TEST_CONNECTION: "db_test_connection",
+  GET_CREDENTIALS: "get_credentials",
+  SET_CREDENTIAL: "set_credential",
+  CLEAR_CREDENTIAL: "clear_credential",
+  SET_AI_ENDPOINT: "set_ai_endpoint",
   DROP_NODE: "dropNode",
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
@@ -254,6 +266,17 @@ const CMD = {
   STOP_NODE: "stop",
   MIGRATE: "migrate",
 } as const;
+
+/**
+ * Commands whose payload carries a secret.  The Log panel echoes every command
+ * it sends, and that log is rendered in the notebook and saved with it — so for
+ * these the payload is replaced by a mask before it is logged.  The value still
+ * travels to Python; it just never appears in the transcript.
+ */
+const SECRET_CMDS: ReadonlySet<string> = new Set<string>([
+  CMD.SET_CREDENTIAL,
+  CMD.DB_TEST_CONNECTION,
+]);
 
 // ---------------------------------------------------------------------------
 // Normalisation
@@ -879,17 +902,35 @@ function AppInner({ model, dbg }: AppProps) {
   const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
 
   // ── Settings ───────────────────────────────────────────────────────
-  const [isEditingSettings, setIsEditingSettings] = useState(false);
   const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
     debug: false,
     force_module_reload: false,
     hash_nodes: false,
     workflow_path: "",
     nodes_path: "",
+    extra_workflow_paths: [],
     database: null,
     allow_remote_source_exec: false,
     recording_enabled: true,
   });
+  // Pushed alongside the settings, but deliberately not part of them: whether
+  // the configured connection has a password stored, and where it came from.
+  // Presence and origin only — the value never leaves Python.
+  const [dbPasswordStatus, setDbPasswordStatus] = useState<SecretStatus | null>(
+    null,
+  );
+  // Starting values for an empty database form, from Python (the OS account
+  // name, which the browser cannot see).
+  const [dbDefaults, setDbDefaults] = useState<Partial<DatabaseConfig> | null>(
+    null,
+  );
+  // One directory listing, for the settings panel's path pickers.
+  const [browseResult, setBrowseResult] = useState<BrowseResult | null>(null);
+  // The latest answer to a settings action (test connection, credential
+  // save/clear, save verdict).  The panel routes it by `kind`.
+  const [settingsStatus, setSettingsStatus] = useState<SettingsStatus | null>(
+    null,
+  );
 
   // ── Dimensions ─────────────────────────────────────────────────────
   const [containerHeight, setContainerHeight] = useState(600);
@@ -1078,7 +1119,12 @@ function AppInner({ model, dbg }: AppProps) {
         return;
       }
       const msg = `${command}: ${payload} - ${Date.now()}`;
-      dbg.log("info", `→ ${command} | ${payload.slice(0, 80)}`);
+      dbg.log(
+        "info",
+        `→ ${command} | ${
+          SECRET_CMDS.has(command) ? "***" : payload.slice(0, 80)
+        }`,
+      );
       model.set("commands", msg);
       model.save_changes();
     },
@@ -1475,12 +1521,35 @@ function AppInner({ model, dbg }: AppProps) {
           hash_nodes: d.hash_nodes ?? false,
           workflow_path: d.workflow_path ?? "",
           nodes_path: d.nodes_path ?? "",
+          extra_workflow_paths: d.extra_workflow_paths ?? [],
           database: d.database ?? null,
           allow_remote_source_exec: d.allow_remote_source_exec ?? false,
           recording_enabled: d.recording_enabled ?? true,
         });
+        // Ride along with the settings but are not settings themselves — kept
+        // out of `currentSettings` so they can never be sent back on Save.
+        setDbPasswordStatus(d.database_password ?? null);
+        if (d.db_defaults) setDbDefaults(d.db_defaults);
       } catch (e) {
         dbg.log("error", `onSettingsData: ${e}`);
+      }
+    };
+    const onBrowseData = () => {
+      try {
+        const raw = model.get("browse_data");
+        if (!raw || raw === "{}" || raw === "") return;
+        setBrowseResult(JSON.parse(raw) as BrowseResult);
+      } catch (e) {
+        dbg.log("error", `onBrowseData: ${e}`);
+      }
+    };
+    const onSettingsStatus = () => {
+      try {
+        const raw = model.get("settings_status");
+        if (!raw || raw === "{}" || raw === "") return;
+        setSettingsStatus(JSON.parse(raw) as SettingsStatus);
+      } catch (e) {
+        dbg.log("error", `onSettingsStatus: ${e}`);
       }
     };
     const onDbData = () => {
@@ -1536,6 +1605,8 @@ function AppInner({ model, dbg }: AppProps) {
     model.on("change:run_state", onRunState);
     model.on("change:app_state", onAppState);
     model.on("change:settings_data", onSettingsData);
+    model.on("change:browse_data", onBrowseData);
+    model.on("change:settings_status", onSettingsStatus);
     model.on("change:db_data", onDbData);
 
     onMyData();
@@ -1562,6 +1633,8 @@ function AppInner({ model, dbg }: AppProps) {
       model.off("change:run_state", onRunState);
       model.off("change:app_state", onAppState);
       model.off("change:settings_data", onSettingsData);
+      model.off("change:browse_data", onBrowseData);
+      model.off("change:settings_status", onSettingsStatus);
       model.off("change:db_data", onDbData);
     };
   }, [model, applyGraphData, dbg]);
@@ -1806,10 +1879,41 @@ function AppInner({ model, dbg }: AppProps) {
       const isPaste = key === "v";
       if (!isUndo && !isRedo && !isCopy && !isCut && !isPaste) return;
 
-      // Outside this widget entirely (another cell, another app) — leave
-      // it alone so the host's own undo/redo still works there.
       const root = containerRef.current;
       const target = e.target as HTMLElement | null;
+
+      // ── Copy of a plain text selection (Output / Log / Description) ──
+      // This has to run before the `root.contains(target)` check below:
+      // dragging a selection across a non-focusable <div> never moves focus
+      // there, so e.target is <body> or the canvas wrapper, not the panel.
+      // The clipboard is written explicitly rather than left to the native
+      // copy, because the host (JupyterLab / VS Code) may already have called
+      // preventDefault on this keystroke by the time we see it.
+      if ((isCopy || isCut) && root) {
+        const textSel = window.getSelection();
+        const anchor = textSel?.anchorNode ?? null;
+        const anchorEl =
+          anchor && (anchor.nodeType === 3 ? anchor.parentElement : (anchor as HTMLElement));
+        if (
+          textSel && !textSel.isCollapsed && anchorEl && root.contains(anchorEl) &&
+          anchorEl.closest(".pf-sidebar") &&
+          // Monaco and real form fields handle their own copy.
+          !anchorEl.closest(".monaco-editor") &&
+          !anchorEl.closest("input, textarea")
+        ) {
+          const text = textSel.toString();
+          if (text) {
+            e.preventDefault();
+            e.stopPropagation();
+            e.stopImmediatePropagation();
+            navigator.clipboard.writeText(text).catch(() => {});
+            return;
+          }
+        }
+      }
+
+      // Outside this widget entirely (another cell, another app) — leave
+      // it alone so the host's own undo/redo still works there.
       if (!root || !target || !root.contains(target)) return;
 
       if (isUndo || isRedo) {
@@ -2067,8 +2171,9 @@ function AppInner({ model, dbg }: AppProps) {
   const handleSaveSettings = useCallback(
     (settings: ControlSettings) => {
       sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+      // Optimistic, so the form stops reading as dirty immediately; Python
+      // re-pushes the settings it actually adopted right after.
       setCurrentSettings(settings);
-      setIsEditingSettings(false);
     },
     [sendCommand],
   );
@@ -2594,9 +2699,10 @@ function AppInner({ model, dbg }: AppProps) {
                         onLogFilterChange={setLogFilterLevel}
                         currentSettings={currentSettings}
                         onSaveSettings={handleSaveSettings}
-                        isEditingSettings={isEditingSettings}
-                        onEditSettings={() => setIsEditingSettings(true)}
-                        onCancelSettings={() => setIsEditingSettings(false)}
+                        dbPasswordStatus={dbPasswordStatus}
+                        dbDefaults={dbDefaults}
+                        browseResult={browseResult}
+                        settingsStatus={settingsStatus}
                         selectedSubTab={selectedFlowTab}
                         onSelectSubTab={setSelectedFlowTab}
                       />

@@ -465,6 +465,12 @@ export interface WidgetModel {
   get(key: "app_state"): string;
   /** Serialised ControlSettings */
   get(key: "settings_data"): string;
+  /** Serialised MIME output bundle */
+  get(key: "output_mime"): string;
+  /** Serialised BrowseResult — one directory listing for a path picker */
+  get(key: "browse_data"): string;
+  /** Serialised SettingsStatus — presence/origin of a secret, never its value */
+  get(key: "settings_status"): string;
   /** Serialised NodeLibraryItem[] */
   get(key: "available_nodes"): string;
   /** Serialised DbData */

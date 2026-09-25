@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import pathlib
@@ -71,10 +70,20 @@ class PyironFlow:
 
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
-        self.extra_workflow_paths = list(extra_workflow_paths or [])
+        # Explicit argument wins; otherwise the saved settings supply the extra
+        # roots (same precedence as workflow_path / nodes_path above).
+        if extra_workflow_paths is None:
+            self.extra_workflow_paths = list(self._settings.extra_workflow_paths)
+        else:
+            self.extra_workflow_paths = list(extra_workflow_paths)
         self.node_store_path = node_store_path
         self.hash_nodes = hash_nodes if hash_nodes is not False else self._settings.hash_nodes
-        self.db = db
+        # A db passed in code wins.  Otherwise the saved database settings are
+        # honoured, so a user who configured a connection in the settings panel
+        # gets it back on the next PyironFlow() without a setup cell.
+        self.database_config = self._settings.database
+        self.db = db if db is not None else self._connect_configured_db()
+        db = self.db
         self.gui_layout = gui_layout
         self.force_module_reload = force_module_reload if force_module_reload is not None else self._settings.force_module_reload
         self.debug = debug if debug is not False else self._settings.debug
@@ -142,10 +151,12 @@ class PyironFlow:
         # Initialise active tab
         self.wf_widgets[self.active_tab_index].initialize()
         
-        # Push initial settings to frontend
-        settings = self.get_settings()
-        self._shared_flow_widget.settings_data = json.dumps(settings.to_dict())
-        
+        # Push initial settings to frontend.  Routed through the widget so the
+        # payload carries the same extras the panel gets on every later push
+        # (notably whether a database password is stored).
+        self.wf_widgets[self.active_tab_index]._cmd_get_settings()
+
+
         self.wf_widgets[self.active_tab_index].update_gui(
             export_data=True, sleep_time=0
         )
@@ -179,20 +190,13 @@ class PyironFlow:
             if command == "switchTab":
                 self._switch_tab_by_id(payload)
                 return
-            if command == "getSettings":
-                # Send current settings to frontend
-                settings = self.get_settings()
-                self._active_widget.flow_widget.settings_data = json.dumps(settings.to_dict())
-                return
-            if command == "updateSettings":
-                # Update settings from frontend
-                try:
-                    settings_dict = json.loads(payload)
-                    settings = ControlSettings.from_dict(settings_dict)
-                    self.update_settings(settings)
-                except Exception as e:
-                    self._active_widget._add_log_entry("error", f"updateSettings: {e}")
-                return
+            # getSettings / updateSettings are deliberately *not* intercepted
+            # here.  They fall through to the active widget's dispatch_command,
+            # whose _cmd_update_settings calls self.update_settings() and then
+            # refreshes the sidebar tree, the canvas and settings_data — which
+            # is what makes a changed nodes_path or workflow_path visible
+            # without a kernel restart.  Answering them here would skip all of
+            # that (and did, until this comment replaced those branches).
 
             # ------------------------------------------------------------------
             # "run" is always dispatched on the tornado IOLoop (main thread).
@@ -337,50 +341,125 @@ class PyironFlow:
             hash_nodes=self.hash_nodes,
             workflow_path=str(self.workflow_path),
             nodes_path=str(self.nodes_path),
-            database=None,  # TODO: Add database configuration support if needed
+            extra_workflow_paths=[str(p) for p in self.extra_workflow_paths],
+            database=self.database_config,
             allow_remote_source_exec=self.allow_remote_source_exec,
             recording_enabled=self.recording_enabled,
         )
 
-    def update_settings(self, settings: ControlSettings):
+    # -- database -----------------------------------------------------------
+
+    def _connect_configured_db(self):
+        """The database the saved settings ask for, or ``None``.
+
+        Called from ``__init__``, where there is no widget to log into yet and
+        no user waiting on an answer — a connection that cannot be made must
+        not stop the GUI from opening, so it degrades to "no database" with a
+        warning.
+        """
+        cfg = self.database_config
+        if cfg is None or not cfg.enabled:
+            return None
+        try:
+            from .credentials import get_db_password
+            from .database_connect import connect
+
+            password, _ = get_db_password(cfg.secret_key())
+            return connect(cfg, password)
+        except Exception as e:
+            logging.warning(f"Configured database unavailable: {e}")
+            return None
+
+    def _apply_database_config(self, cfg) -> tuple[bool, str]:
+        """Attach the database *cfg* describes to every tab.
+
+        Returns ``(ok, message)``.  On failure the previous database is kept —
+        a typo in the host field should not silently detach a working
+        connection and lose the recording target mid-session.
+        """
+        from .credentials import get_db_password
+        from .database_connect import DatabaseConnectError, connect, describe
+
+        if cfg is None or not cfg.enabled:
+            self.database_config = cfg
+            self._attach_db(None)
+            return True, "Database disconnected."
+
+        try:
+            password, _ = get_db_password(cfg.secret_key())
+            db = connect(cfg, password)
+        except DatabaseConnectError as e:
+            return False, str(e)
+        except Exception as e:  # pragma: no cover - driver-specific
+            return False, f"Could not connect: {e}"
+
+        self.database_config = cfg
+        self._attach_db(db)
+        return True, f"Connected to {describe(cfg)}."
+
+    def _attach_db(self, db) -> None:
+        """Point this GUI and every open tab at *db* (which may be ``None``)."""
+        self.db = db
+        for widget in self.wf_widgets:
+            widget.db = db
+            widget.graph._db = db
+
+    def update_settings(self, settings: ControlSettings) -> tuple[bool, str]:
         """Update control parameters from a ControlSettings object.
-        
+
         This updates all instance variables and propagates changes to all
         workflow tabs. Settings are also saved to the configuration file.
+
+        Returns ``(ok, message)`` describing the database part of the update —
+        everything else either applies or is reported as a validation warning.
+        A failed database connect leaves the rest of the settings applied and
+        the previous database in place.
         """
         self.debug = settings.debug
         self.force_module_reload = settings.force_module_reload
         self.hash_nodes = settings.hash_nodes
         self.workflow_path = settings.workflow_path
         self.nodes_path = settings.nodes_path
+        self.extra_workflow_paths = list(settings.extra_workflow_paths)
         self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
-        # database = settings.database  # TODO: Add database configuration support if needed
-        
+
         # Ensure workflow path exists
         if self.workflow_path and not os.path.exists(self.workflow_path):
             try:
                 os.makedirs(self.workflow_path)
             except Exception as e:
                 logging.warning(f"Failed to create workflow_path {self.workflow_path}: {e}")
-        
+
         # Update nodes_path in sys.path if needed
         if self.nodes_path:
             abs_parent = str(pathlib.Path(os.path.abspath(str(self.nodes_path))).parent)
             if abs_parent not in sys.path:
                 sys.path = [abs_parent] + sys.path
-        
+
         # Propagate to all workflow tabs
         for widget in self.wf_widgets:
             widget.workflow_path = self.workflow_path
             widget.nodes_path = self.nodes_path
+            # PyironFlowWidget keeps these as Path objects, not strings.
+            widget.extra_workflow_paths = [
+                pathlib.Path(p) for p in self.extra_workflow_paths
+            ]
             widget.graph.force_module_reload = self.force_module_reload
             widget.graph._recording_enabled = self.recording_enabled
-        
+
+        # Reconnect only when the connection actually changed; the database
+        # class is a singleton per connection string, but init() still touches
+        # the server and the storage directory on every call.
+        db_ok, db_message = True, ""
+        if settings.database != self.database_config:
+            db_ok, db_message = self._apply_database_config(settings.database)
+
         # Save to config file
         save_settings(self.get_settings())
-        
+
         logging.info(f"Settings updated: debug={self.debug}, force_module_reload={self.force_module_reload}")
+        return db_ok, db_message
 
     # -----------------------------------------------------------------------
     # Display

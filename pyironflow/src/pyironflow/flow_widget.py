@@ -11,6 +11,7 @@ import io
 import json
 import pathlib
 import re
+import shutil
 import sys
 import threading
 import time
@@ -54,6 +55,32 @@ from .gui_utilities import (
 
 #: Variable names ``workflow_code_to_graph`` looks for when extracting a graph.
 _WORKFLOW_VARIABLE_NAMES = frozenset({"wf", "graph", "workflow", "g"})
+
+#: Human-readable names for the credential slots, for status messages.
+_SLOT_LABELS = {
+    "openai_api_key": "OpenAI-compatible API key",
+    "anthropic_api_key": "Anthropic API key",
+    "db_password": "Database password",
+}
+
+#: The database password is addressed like a credential slot by the panel, but
+#: it is not one of ``credentials.SLOTS``: its keyring username is the
+#: connection identity, so the request has to carry the config it belongs to.
+_DB_PASSWORD_SLOT = "db_password"
+
+
+def _slot_label(slot: str) -> str:
+    return _SLOT_LABELS.get(slot, slot)
+
+
+def _default_openai_base_url() -> str:
+    """The endpoint pyiron_ai falls back to when nothing is configured."""
+    try:
+        from pyiron_ai.node_store import DEFAULT_API_BASE
+
+        return DEFAULT_API_BASE
+    except Exception:
+        return ""
 
 
 def _looks_like_workflow_source(source: str) -> bool:
@@ -1886,6 +1913,24 @@ class PyironFlowWidget:
             elif command == "updateSettings":
                 self._cmd_update_settings(payload)
 
+            elif command == "browse_dir":
+                self._cmd_browse_dir(payload)
+
+            elif command == "db_test_connection":
+                self._cmd_db_test_connection(payload)
+
+            elif command == "get_credentials":
+                self._push_credential_status()
+
+            elif command == "set_credential":
+                self._cmd_set_credential(payload)
+
+            elif command == "clear_credential":
+                self._cmd_clear_credential(payload)
+
+            elif command == "set_ai_endpoint":
+                self._cmd_set_ai_endpoint(payload)
+
             elif command == "db_refresh":
                 self._push_db_data()
 
@@ -2124,24 +2169,406 @@ class PyironFlowWidget:
             return
         try:
             settings = self.main_widget.get_settings()
-            self.flow_widget.settings_data = json.dumps(settings.to_dict())
+            payload = settings.to_dict()
+            # The panel needs to know whether a password is stored for the
+            # configured connection, but never the password itself.
+            payload["database_password"] = self._db_password_status(settings.database)
+            payload["db_defaults"] = self._db_defaults()
+            self.flow_widget.settings_data = json.dumps(payload)
         except Exception as e:
             self._add_log_entry("error", f"Failed to get settings: {e}")
+
+    @staticmethod
+    def _db_defaults() -> dict:
+        """Starting values for an empty database form.
+
+        A local PostgreSQL install made by the usual macOS/Homebrew route has a
+        role and a database named after the operating-system account, which is
+        what the notebooks assume too (``user = <os user>``, ``database =
+        user``).  Offering that instead of two blank fields saves the user from
+        typing their own name — and from mistyping it, which surfaces as the
+        unhelpful ``role "..." does not exist``.
+        """
+        try:
+            import getpass
+
+            user = getpass.getuser()
+        except Exception:
+            user = ""
+        return {
+            "host": "localhost",
+            "port": 5432,
+            "user": user,
+            "database": user,
+            "table_name": "nodes",
+        }
+
+    @staticmethod
+    def _db_password_status(db_cfg) -> dict:
+        """Presence/origin of the stored password for *db_cfg* (never its value)."""
+        if db_cfg is None or not db_cfg.enabled:
+            return {"present": False, "source": "none"}
+        try:
+            from .credentials import db_password_status
+
+            return db_password_status(db_cfg.secret_key())
+        except Exception:
+            return {"present": False, "source": "none"}
+
+    def _push_settings_status(self, kind: str, status: str, message: str, **extra):
+        """Answer one settings action on the ``settings_status`` traitlet.
+
+        ``kind`` identifies which control asked (``db_test``, ``credential``,
+        ``save``), so the form can put the answer next to the right button
+        instead of showing every verdict in one place.  A nonce is included
+        because two identical verdicts in a row must still register as a
+        traitlet change.
+        """
+        self.flow_widget.settings_status = json.dumps(
+            {
+                "kind": kind,
+                "status": status,
+                "message": message,
+                "nonce": time.time(),
+                **extra,
+            }
+        )
 
     def _cmd_update_settings(self, payload: str):
         if self.main_widget is None:
             return
         try:
-            from .settings_manager import ControlSettings
+            from .settings_manager import ControlSettings, validate_settings
 
             settings = ControlSettings.from_dict(json.loads(payload))
-            self.main_widget.update_settings(settings)
+            db_ok, db_message = self.main_widget.update_settings(settings)
             self._cmd_get_settings()
             self._refresh_tree_data()
             self.update_gui()
             self.main_widget._broadcast_app_state()
+
+            _, warnings_list = validate_settings(settings)
+            for warning in warnings_list:
+                self._add_log_entry("warning", f"Settings: {warning}")
+
+            if not db_ok:
+                self._add_log_entry("error", f"Settings: {db_message}")
+                self._push_settings_status("save", "error", db_message,
+                                           warnings=warnings_list)
+            else:
+                self._push_settings_status(
+                    "save",
+                    "warning" if warnings_list else "ok",
+                    db_message or "Settings saved.",
+                    warnings=warnings_list,
+                )
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
+            self._push_settings_status("save", "error", f"Failed to save: {e}")
+
+    # -----------------------------------------------------------------------
+    # Directory browser (settings path pickers)
+    # -----------------------------------------------------------------------
+
+    def _cmd_browse_dir(self, payload: str):
+        """List the subdirectories of one directory for a path picker.
+
+        Reuses ``backend_api.get_file_tree`` with files switched off and depth
+        capped at one level, so this is a listing rather than a walk of a tree
+        that could be enormous.
+        """
+        field = ""
+        try:
+            request = json.loads(payload) if payload.strip().startswith("{") else {}
+            field = str(request.get("field", ""))
+            raw = str(request.get("path", "") or "")
+
+            target = pathlib.Path(raw).expanduser() if raw else pathlib.Path.home()
+            error = ""
+            if not target.exists():
+                error = f"{target} does not exist"
+                target = pathlib.Path.home()
+            elif not target.is_dir():
+                # Handed a file (e.g. a path field pointing at a .py module) —
+                # browsing its directory is what the user meant.
+                target = target.parent
+
+            target = target.resolve()
+            entries = backend_api.get_file_tree(
+                str(target),
+                include_files=False,
+                max_depth=1,
+            )
+            dirs = sorted(
+                (
+                    {"name": e["name"], "path": e["path"]}
+                    for e in entries
+                    if e.get("type") == "directory"
+                ),
+                key=lambda d: d["name"].lower(),
+            )
+            parent = str(target.parent) if target.parent != target else ""
+            self.flow_widget.browse_data = json.dumps(
+                {
+                    "field": field,
+                    "path": str(target),
+                    "parent": parent,
+                    "dirs": dirs,
+                    "error": error,
+                    "nonce": time.time(),
+                }
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"browse_dir failed: {e}")
+            self.flow_widget.browse_data = json.dumps(
+                {"field": field, "path": "", "parent": "", "dirs": [],
+                 "error": str(e), "nonce": time.time()}
+            )
+
+    # -----------------------------------------------------------------------
+    # Database connection test
+    # -----------------------------------------------------------------------
+
+    def _cmd_db_test_connection(self, payload: str):
+        """Try the draft connection and report back, without changing anything.
+
+        The password may come with the request (the user just typed it and has
+        not saved it yet) or from the keyring.  Either way it is dropped as
+        soon as the attempt is over, and the command channel is cleared so the
+        typed value does not linger in the widget's synced state.
+        """
+        try:
+            from .credentials import get_db_password
+            from .database_connect import DatabaseConnectError, test_connection
+            from .settings_manager import DatabaseConfig
+
+            request = json.loads(payload)
+            cfg = DatabaseConfig.from_dict(request.get("database"))
+            password = request.get("password") or None
+        except Exception as e:
+            self._clear_command_channel()
+            self._push_settings_status("db_test", "error", f"Unreadable request: {e}")
+            return
+
+        self._clear_command_channel()
+
+        if cfg is None or not cfg.enabled:
+            self._push_settings_status(
+                "db_test", "error", "Select a database type first."
+            )
+            return
+        try:
+            if password is None:
+                password, _ = get_db_password(cfg.secret_key())
+            message = test_connection(cfg, password)
+            self._push_settings_status("db_test", "ok", message)
+        except DatabaseConnectError as e:
+            self._push_settings_status("db_test", "error", str(e))
+        except Exception as e:  # pragma: no cover - driver-specific
+            self._push_settings_status("db_test", "error", f"Test failed: {e}")
+
+    # -----------------------------------------------------------------------
+    # Credentials
+    # -----------------------------------------------------------------------
+
+    def _clear_command_channel(self) -> None:
+        """Blank the ``commands`` traitlet after it carried a secret.
+
+        ``commands`` is synced and can be persisted with the notebook's widget
+        state; a typed API key must not survive there.  The observer ignores an
+        empty value, so writing one is inert.
+        """
+        try:
+            self.flow_widget.commands = ""
+        except Exception:
+            pass
+
+    def _push_credential_status(self):
+        """Push presence/origin of every credential — never a value."""
+        try:
+            from . import credentials
+            from .settings_manager import load_section
+
+            endpoint = load_section("AI_CREDENTIALS")
+            self.flow_widget.settings_status = json.dumps(
+                {
+                    "kind": "credentials",
+                    "status": "ok",
+                    "message": "",
+                    "nonce": time.time(),
+                    "slots": {
+                        name: credentials.slot_status(name)
+                        for name in credentials.SLOTS
+                    },
+                    "openai_base_url": endpoint.get("openai_base_url", "")
+                    or _default_openai_base_url(),
+                    "claude_cli": shutil.which("claude") or "",
+                    "keyring_writable": credentials.keyring_available(),
+                }
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"Failed to read credentials: {e}")
+
+    def _cmd_set_credential(self, payload: str):
+        try:
+            from . import credentials
+
+            request = json.loads(payload)
+            slot = str(request.get("slot", ""))
+            value = str(request.get("value", "") or "").strip()
+        except Exception as e:
+            self._clear_command_channel()
+            self._push_settings_status("credential", "error", f"Unreadable request: {e}")
+            return
+
+        self._clear_command_channel()
+
+        if slot == _DB_PASSWORD_SLOT:
+            self._set_db_password(request.get("database"), value)
+            return
+
+        if slot not in credentials.SLOTS:
+            self._push_settings_status("credential", "error", f"Unknown slot {slot!r}")
+            return
+        if not value:
+            self._push_settings_status("credential", "error", "No value given.")
+            return
+        if credentials.set_slot(slot, value):
+            self._add_log_entry("info", f"Stored {slot} in the system keyring.")
+            self._push_settings_status(
+                "credential", "ok", f"{_slot_label(slot)} stored in the system keyring.",
+                slot=slot,
+            )
+        else:
+            self._push_settings_status(
+                "credential",
+                "error",
+                "No usable keyring backend on this machine — set the matching "
+                "environment variable instead.",
+                slot=slot,
+            )
+        self._push_credential_status()
+
+    def _set_db_password(self, db_data, value: str) -> None:
+        """Store the password for the connection *db_data* describes.
+
+        Keyed by the connection identity rather than by a fixed slot name, so
+        two databases do not overwrite each other's password — which is why
+        this cannot go through ``credentials.SLOTS`` like the API keys do.
+        """
+        from .credentials import clear_db_password, set_db_password
+        from .settings_manager import DatabaseConfig
+
+        cfg = DatabaseConfig.from_dict(db_data)
+        if cfg is None or not cfg.enabled:
+            self._push_settings_status(
+                "credential", "error", "Configure the database before saving a password.",
+                slot=_DB_PASSWORD_SLOT,
+            )
+            return
+
+        if not value:
+            clear_db_password(cfg.secret_key())
+            self._push_settings_status(
+                "credential", "ok", "Database password cleared.",
+                slot=_DB_PASSWORD_SLOT,
+            )
+            # Re-push settings so the panel's "stored / not set" line follows.
+            self._cmd_get_settings()
+            return
+
+        if set_db_password(cfg.secret_key(), value):
+            self._add_log_entry("info", "Stored the database password in the keyring.")
+            self._push_settings_status(
+                "credential", "ok", "Database password stored in the system keyring.",
+                slot=_DB_PASSWORD_SLOT,
+            )
+            self._cmd_get_settings()
+            self._reconnect_if_only_the_password_changed(cfg)
+        else:
+            self._push_settings_status(
+                "credential",
+                "error",
+                "No usable keyring backend on this machine — set PGPASSWORD in "
+                "the environment instead.",
+                slot=_DB_PASSWORD_SLOT,
+            )
+
+    def _reconnect_if_only_the_password_changed(self, cfg) -> None:
+        """Re-open the connection when a new password is all that is new.
+
+        ``PyironFlow.update_settings`` reconnects only when the *config*
+        differs, and the password is not part of it — so a user who fixes a
+        wrong password without touching host/database/user would otherwise save
+        it, see "stored in the keyring", and keep the failing connection. When
+        the config did change too, the ``updateSettings`` that follows this
+        command handles the reconnect, and doing it here as well would attempt
+        the old config with the new password first.
+        """
+        main = self.main_widget
+        if main is None or cfg != getattr(main, "database_config", None):
+            return
+        try:
+            ok, message = main._apply_database_config(cfg)
+        except Exception as e:  # pragma: no cover - driver-specific
+            ok, message = False, str(e)
+        if not ok:
+            self._add_log_entry("error", f"Database: {message}")
+            self._push_settings_status(
+                "credential", "error", message, slot=_DB_PASSWORD_SLOT
+            )
+
+    def _cmd_clear_credential(self, payload: str):
+        try:
+            from . import credentials
+
+            request = json.loads(payload)
+            slot = str(request.get("slot", ""))
+        except Exception as e:
+            self._push_settings_status("credential", "error", f"Unreadable request: {e}")
+            return
+
+        if slot == _DB_PASSWORD_SLOT:
+            self._set_db_password(request.get("database"), "")
+            return
+
+        if slot not in credentials.SLOTS:
+            self._push_settings_status("credential", "error", f"Unknown slot {slot!r}")
+            return
+        credentials.clear_slot(slot)
+        status = credentials.slot_status(slot)
+        if status["present"]:
+            # Still resolvable, which can only mean the environment supplies it.
+            self._push_settings_status(
+                "credential",
+                "warning",
+                f"Removed from the keyring, but {status['source'].removeprefix('env:')} "
+                "is still set in this process's environment.",
+                slot=slot,
+            )
+        else:
+            self._push_settings_status(
+                "credential", "ok", f"{_slot_label(slot)} cleared.", slot=slot
+            )
+        self._push_credential_status()
+
+    def _cmd_set_ai_endpoint(self, payload: str):
+        """Store the OpenAI-compatible base URL (not a secret)."""
+        try:
+            from .settings_manager import load_section, save_section
+
+            url = str(json.loads(payload).get("openai_base_url", "") or "").strip()
+            section = load_section("AI_CREDENTIALS")
+            section["openai_base_url"] = url
+            save_section("AI_CREDENTIALS", section)
+            self._push_settings_status(
+                "credential",
+                "ok",
+                f"Endpoint set to {url}" if url else "Endpoint reset to the default.",
+            )
+            self._push_credential_status()
+        except Exception as e:
+            self._push_settings_status("credential", "error", f"Failed to save: {e}")
 
     # -----------------------------------------------------------------------
     # Code editor command implementations

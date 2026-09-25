@@ -18,27 +18,100 @@ if TYPE_CHECKING:
     from core.config import paths
 
 
+def _as_path_list(value) -> list[str]:
+    """Coerce a stored value into a clean list of path strings.
+
+    Settings files are edited by hand and outlive the code that wrote them, so
+    a string where a list belongs, a ``None`` entry or a stray number must not
+    take the whole config down with it.
+    """
+    if value is None:
+        return []
+    if isinstance(value, (str, pathlib.Path)):
+        value = [value]
+    if not isinstance(value, (list, tuple, set)):
+        return []
+    out: list[str] = []
+    for item in value:
+        if isinstance(item, pathlib.Path):
+            item = str(item)
+        if not isinstance(item, str):
+            continue
+        item = item.strip()
+        if item and item not in out:
+            out.append(item)
+    return out
+
+
+#: Database backends the settings panel can configure.  ``"none"`` (and the
+#: legacy empty string) mean "no database" — nodes then keep their results in
+#: memory only.
+DATABASE_TYPES = ("none", "postgresql")
+
+
 @dataclass
 class DatabaseConfig:
-    """Database configuration settings."""
-    type: str = ""
+    """Connection parameters for the instance database.
+
+    The password is deliberately absent: it lives in the system keyring (see
+    :mod:`pyironflow.credentials`), so this object — and the config file it is
+    written to — never carries a secret.
+    """
+    type: str = "none"
     host: Optional[str] = None
-    port: Optional[int] = None
-    
+    port: Optional[int] = 5432
+    database: Optional[str] = None
+    user: Optional[str] = None
+    table_name: str = "nodes"
+    storage_path: Optional[str] = None
+
+    @property
+    def enabled(self) -> bool:
+        """Whether this config asks for a database at all."""
+        return self.type not in ("", "none")
+
     def to_dict(self) -> dict:
         """Convert to dictionary, omitting None values."""
         return {k: v for k, v in asdict(self).items() if v is not None}
-    
+
     @classmethod
     def from_dict(cls, data: dict | None) -> Optional["DatabaseConfig"]:
-        """Create from dictionary, return None if empty or invalid."""
+        """Create from dictionary, return None if empty or invalid.
+
+        Tolerant of the older ``{type, host, port}`` shape this dataclass used
+        to have, and of a config file written by a newer version: unknown keys
+        are dropped rather than raising.
+        """
         if not data:
             return None
+
+        def _int_or_none(value) -> Optional[int]:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return None
+
+        db_type = str(data.get("type") or "none")
+        if db_type not in DATABASE_TYPES:
+            db_type = "none"
+        port = _int_or_none(data.get("port"))
         return cls(
-            type=data.get("type", ""),
+            type=db_type,
             host=data.get("host"),
-            port=data.get("port")
+            port=5432 if port is None else port,
+            database=data.get("database"),
+            user=data.get("user"),
+            table_name=str(data.get("table_name") or "nodes"),
+            storage_path=data.get("storage_path"),
         )
+
+    def secret_key(self) -> str:
+        """Keyring username under which this connection's password is stored.
+
+        Keyed by the whole connection identity, so switching between two
+        databases does not silently reuse the other one's password.
+        """
+        return f"{self.user or ''}@{self.host or ''}:{self.port or ''}/{self.database or ''}"
 
 
 @dataclass
@@ -53,6 +126,10 @@ class ControlSettings:
     hash_nodes: bool = False
     workflow_path: str = ""
     nodes_path: str = ""
+    extra_workflow_paths: list[str] = field(default_factory=list)
+    """Additional directories shown as their own roots in the sidebar tree and
+    searched when a workflow file is opened.  Equivalent to the
+    ``extra_workflow_paths`` argument of :class:`~pyironflow.gui.PyironFlow`."""
     database: Optional[DatabaseConfig] = None
     allow_remote_source_exec: bool = False
     """When True, dragging a catalog node onto the canvas is allowed to exec
@@ -72,6 +149,7 @@ class ControlSettings:
             "hash_nodes": self.hash_nodes,
             "workflow_path": self.workflow_path,
             "nodes_path": self.nodes_path,
+            "extra_workflow_paths": list(self.extra_workflow_paths),
             "allow_remote_source_exec": self.allow_remote_source_exec,
             "recording_enabled": self.recording_enabled,
         }
@@ -91,6 +169,7 @@ class ControlSettings:
             hash_nodes=data.get("hash_nodes", False),
             workflow_path=data.get("workflow_path", ""),
             nodes_path=data.get("nodes_path", ""),
+            extra_workflow_paths=_as_path_list(data.get("extra_workflow_paths")),
             database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
@@ -161,7 +240,31 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
             warnings_list.append(
                 f"nodes_path is not a directory: {settings.nodes_path}"
             )
-    
+
+    # Each extra workflow root gets its own warning — a list of five paths with
+    # one typo should say which one is wrong.
+    for extra in settings.extra_workflow_paths:
+        ep = pathlib.Path(extra).expanduser()
+        if not ep.exists():
+            warnings_list.append(f"extra workflow path does not exist: {extra}")
+        elif not ep.is_dir():
+            warnings_list.append(f"extra workflow path is not a directory: {extra}")
+
+    # Database: only shape is checked here; whether the server answers is what
+    # the panel's "Test connection" button is for.
+    db = settings.database
+    if db is not None and db.enabled:
+        missing = [
+            name
+            for name in ("host", "database", "user")
+            if not getattr(db, name, None)
+        ]
+        if missing:
+            warnings_list.append(
+                f"database config incomplete — missing: {', '.join(missing)}"
+            )
+
+
     # Settings are considered valid even with warnings
     # (users may want to set paths that don't exist yet)
     return True, warnings_list

@@ -197,6 +197,45 @@ export const FIELD = Object.freeze({
   nonPrimitiveColor:   "gray",
 });
 
+// ─── Form controls on a light panel ───────────────────────────────────────
+// For forms rendered on SURFACE.panelContent (= COLOR.white), i.e. the
+// Settings sub-tab of the Flow panel.  It used to reach for TEXT.dark* /
+// BORDER.dark* / COLOR.accentText, which are meant for the dark node canvas:
+// on white that gives white-on-white inputs, indigo-on-indigo buttons and
+// invisible dividers.  Every value below clears WCAG AA for body text
+// (≥ 4.5:1) against the surface it sits on:
+//   gray900 on white  ≈ 16:1      gray700 on white ≈ 10:1
+//   gray500 on white  ≈  4.8:1    white on accent  ≈  4.6:1
+export const FORM = Object.freeze({
+  inputBg:          COLOR.white,
+  inputBorder:      COLOR.gray300,
+  inputText:        COLOR.gray900,
+  inputPlaceholder: COLOR.gray400,
+  inputBgDisabled:  COLOR.gray100,
+  inputBorderFocus: COLOR.accent,
+
+  sectionBorder:    COLOR.gray200,
+  sectionBg:        COLOR.gray50,
+  label:            COLOR.gray700,
+  heading:          COLOR.gray900,
+  hint:             COLOR.gray500,
+
+  primaryBg:        COLOR.accent,
+  primaryText:      COLOR.white,
+  secondaryBg:      COLOR.white,
+  secondaryText:    COLOR.gray700,
+  secondaryBorder:  COLOR.gray300,
+  disabledBg:       COLOR.gray100,
+  disabledText:     COLOR.gray400,
+
+  code:             COLOR.gray900,
+  codeBg:           COLOR.gray100,
+
+  error:            COLOR.error,
+  warning:          "#92400e",   // amber-800 — COLOR.warning is 3.3:1 on white
+  success:          "#15803d",   // green-700 — COLOR.success is 3.9:1 on white
+});
+
 // ─── Edge styling ─────────────────────────────────────────────────────────
 export const EDGE = Object.freeze({
   stroke:      COLOR.accent,
