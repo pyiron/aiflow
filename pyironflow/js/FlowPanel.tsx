@@ -23,11 +23,14 @@ import type * as Monaco from "monaco-editor";
 
 loader.config({ monaco });
 
-import { marked } from "marked";
-
 import { SendCommandContext } from "./contexts";
 import { COLOR, TEXT, BORDER, SURFACE } from "./theme";
-import DataFrameView from "./DataFrameView";
+import MimeView, {
+  MimePart,
+  groupPartsByPort,
+  htmlToPlainText,
+  partsToText,
+} from "./MimeView";
 import LogPanel from "./LogPanel";
 import SettingsPanelInline, {
   ControlSettings,
@@ -81,13 +84,6 @@ export interface FlowPanelProps {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function htmlToPlainText(html: string): string {
-  if (typeof document === "undefined") return html;
-  const div = document.createElement("div");
-  div.innerHTML = html;
-  return div.textContent ?? div.innerText ?? html;
-}
-
 function extractCodeFromMime(mime: string): string {
   try {
     const parts = JSON.parse(mime) as Array<{ mime_type: string; data: string }>;
@@ -97,6 +93,32 @@ function extractCodeFromMime(mime: string): string {
     if (html) return htmlToPlainText(html.data);
   } catch { /* ignore */ }
   return "";
+}
+
+/**
+ * Text of the Output tab as the user currently sees it.
+ *
+ * With per-port tabs, Copy has to follow the selected tab: taking the first
+ * `text/plain` part would silently hand over another port's value.
+ */
+export function extractOutputText(mime: string, activePort: string | null): string {
+  let parts: MimePart[] = [];
+  try { parts = JSON.parse(mime); } catch { return ""; }
+  if (!Array.isArray(parts)) return "";
+
+  const { ports, footer } = groupPartsByPort(parts);
+  if (ports.length <= 1) return partsToText(parts);
+
+  const group = activePort === null
+    ? null
+    : ports.find((g) => g.port === activePort);
+  if (group) return partsToText(group.parts);
+
+  // "All" — label each port so the copied text stays attributable.
+  return [
+    ...ports.map((g) => `${g.port}:\n${partsToText(g.parts)}`),
+    partsToText(footer),
+  ].filter((t) => t.trim()).join("\n\n");
 }
 
 function readMimeMeta(mime: string): Record<string, unknown> {
@@ -186,104 +208,6 @@ const nodeInputStyle: React.CSSProperties = {
   boxSizing: "border-box" as const,
   minWidth: 0,
   flex: 1,
-};
-
-// ---------------------------------------------------------------------------
-// Text helpers
-// ---------------------------------------------------------------------------
-
-function unescapeLiteralNewlines(text: string): string {
-  return text.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
-}
-
-function looksLikeMarkdown(text: string): boolean {
-  if (/^#{1,6} /m.test(text)) return true;
-  if (/^```/m.test(text)) return true;
-  if (/^---+\s*$/m.test(text)) return true;
-  if (/\*\*[^*]+\*\*/.test(text)) return true;
-  return false;
-}
-
-// ---------------------------------------------------------------------------
-// MimeView
-// ---------------------------------------------------------------------------
-
-const MimeView: React.FC<{
-  outputMime: string;
-  outputData: string;
-  onOpenWorkflowFile?: (path: string) => void;
-}> = ({ outputMime, outputData, onOpenWorkflowFile }) => {
-  let parts: Array<{ mime_type: string; data: string; metadata?: Record<string, unknown> }> = [];
-  try { parts = JSON.parse(outputMime); } catch { /* ignore */ }
-
-  if (!parts.length && !outputData) {
-    return (
-      <div style={{ padding: "14px", color: TEXT.muted, fontSize: "11px", fontStyle: "italic" }}>
-        No output yet. Run a node or convert to code.
-      </div>
-    );
-  }
-
-  const hasWidget = parts.some((p) => p.mime_type === "application/x-widget-html");
-  return (
-    <div style={{
-      flex: 1, minHeight: 0, display: "flex", flexDirection: "column",
-      overflowY: hasWidget ? "hidden" : "auto",
-    }}>
-      {parts.map((part, i) => {
-        if (part.mime_type === "application/x-widget-html") {
-          return (
-            <iframe key={i} srcDoc={part.data}
-              style={{ width: "100%", flex: 1, border: "none", display: "block", minHeight: 0 }}
-              sandbox="allow-scripts allow-same-origin" />
-          );
-        }
-        if (part.mime_type === "text/html") {
-          return <DataFrameView key={i} html={part.data} onOpenPath={onOpenWorkflowFile} />;
-        }
-        if (part.mime_type === "image/png" || part.mime_type === "image/jpeg") {
-          return (
-            <img key={i} src={`data:${part.mime_type};base64,${part.data}`}
-              alt="output" style={{ maxWidth: "100%", display: "block", margin: "8px 0" }} />
-          );
-        }
-        if (part.mime_type === "image/svg+xml") {
-          return <DataFrameView key={i} html={part.data} />;
-        }
-        if (part.mime_type === "text/markdown") {
-          const html = marked(unescapeLiteralNewlines(part.data)) as string;
-          return (
-            <div key={i}
-              style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          );
-        }
-        const isError = part.metadata?.error === true;
-        const text = unescapeLiteralNewlines(part.data);
-        if (!isError && looksLikeMarkdown(text)) {
-          const html = marked(text) as string;
-          return (
-            <div key={i}
-              style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          );
-        }
-        return (
-          <pre key={i} style={{
-            margin: 0, padding: "10px", fontSize: "12px",
-            fontFamily: "'JetBrains Mono','Fira Code',monospace",
-            whiteSpace: "pre-wrap", wordBreak: "break-word",
-            color: isError ? COLOR.error : TEXT.primary,
-            background: isError ? "rgba(239,68,68,0.08)" : "transparent",
-          }}>
-            {text}
-          </pre>
-        );
-      })}
-    </div>
-  );
 };
 
 // ---------------------------------------------------------------------------
@@ -407,6 +331,10 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   const [runOutputMime, setRunOutputMime] = useState("");
   const [hasRunOutput, setHasRunOutput] = useState(false);
   const [descriptionMime, setDescriptionMime] = useState("");
+
+  // Selected output-port tab; null is the "All" tab.  Lives here rather than
+  // in MimeView so Copy can pick up whichever port the user is looking at.
+  const [activePort, setActivePort] = useState<string | null>(null);
 
   // ── Node editor state ────────────────────────────────────────────────
   const [nodeFilePath, setNodeFilePath] = useState("");
@@ -614,6 +542,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
       } else {
         setRunOutputMime(outputMime);
         setHasRunOutput(true);
+        setActivePort(null);   // a fresh result may carry different ports
         setIsRunning(false);
         if (runTimerRef.current) { clearTimeout(runTimerRef.current); runTimerRef.current = null; }
         if (runFromEditRef.current) {
@@ -756,13 +685,13 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
         .map((e) => `[${e.timestamp}] ${e.level.toUpperCase()}: ${e.message}`)
         .join("\n");
     } else {
-      text = extractCodeFromMime(runOutputMime) || outputData;
+      text = extractOutputText(runOutputMime, activePort) || outputData;
     }
     navigator.clipboard.writeText(text).then(() => {
       setCopiedRecently(true);
       setTimeout(() => setCopiedRecently(false), 2000);
     }).catch(() => {});
-  }, [selectedSubTab, mode, editedCode, descriptionText, logData, logFilterLevel, sourceMime, runOutputMime, outputData]);
+  }, [selectedSubTab, mode, editedCode, descriptionText, logData, logFilterLevel, sourceMime, runOutputMime, outputData, activePort]);
 
   const handleRegenerate = useCallback(() => {
     onRegenerateCode(groupStyle, inlineLocalNodes);
@@ -771,6 +700,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   const handleClearOutput = useCallback(() => {
     onClear();
     setHasRunOutput(false);
+    setActivePort(null);
     setRunOutputMime("");
     setSourceMime("");
     setRunOutputReady(false);
@@ -1036,6 +966,8 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
             outputMime={hasRunOutput ? runOutputMime : mimeIsDescription(outputMime) ? "[]" : outputMime}
             outputData={outputData}
             onOpenWorkflowFile={onOpenWorkflowFile}
+            activePort={activePort}
+            onSelectPort={setActivePort}
           />
         )}
 

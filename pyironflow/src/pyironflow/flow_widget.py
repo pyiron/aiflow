@@ -134,6 +134,42 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
             pass
 
 
+def _mime_parts_for_port(label: str, value) -> list:
+    """Render one output port's *value* as MIME parts tagged with its port.
+
+    Every part carries ``metadata["port"] = label`` so the Output panel can
+    group a multi-output node's result into one tab per port.  The port is
+    guaranteed at least one part — a port that rendered to nothing would
+    otherwise lose its tab and with it the fact that the port exists.
+
+    A value that is a live ipywidget renders as a static repr: only one
+    widget can own the single ``ipy_output`` panel, so routing one port there
+    would silently drop the others.
+    """
+    try:
+        parts, result = _capture_rich_output(lambda: value)
+    except Exception:
+        parts, result = [], value
+
+    if not parts:
+        parts = _try_widget_repr(result)
+    if not parts:
+        try:
+            text = repr(value)
+        except Exception as e:  # a broken __repr__ must not lose the tab
+            text = f"<unrepresentable {type(value).__name__}: {e}>"
+        parts = [{"mime_type": "text/plain", "data": text, "metadata": {}}]
+
+    tagged = []
+    for part in parts:
+        part = dict(part)
+        meta = dict(part.get("metadata") or {})
+        meta["port"] = label
+        part["metadata"] = meta
+        tagged.append(part)
+    return tagged
+
+
 #: Guards the lazy creation of a widget's command lock (see ``_cmd_lock``).
 _CMD_LOCK_INIT = threading.Lock()
 
@@ -3945,103 +3981,10 @@ class PyironFlowWidget:
     def _finish_node_run(self, node, out_dict: dict, execution_time: float):
         """Render the result of a completed node run into the Output panel."""
         try:
-            out = (
-                tuple(p for p in out_dict.values())
-                if len(out_dict) > 1
-                else list(out_dict.values())[0]
-            )
-
-            self._add_log_entry(
-                "info",
-                f"'{node.label}' returned: {type(out).__name__}",
-            )
-
-            if isinstance(out, Graph):
-                if self.main_widget:
-                    main_gui = self.main_widget
-                    target_workflow = getattr(out, "_target_workflow", None)
-
-                    if target_workflow is not None:
-                        # Find an existing tab whose graph label matches the
-                        # requested workflow name and merge nodes into it.
-                        target_idx = next(
-                            (
-                                i
-                                for i, w in enumerate(main_gui.wf_widgets)
-                                if w.graph.label == target_workflow
-                            ),
-                            None,
-                        )
-                        if target_idx is not None:
-                            target_widget = main_gui.wf_widgets[target_idx]
-                            _merge_graph_into_target(out, target_widget.graph)
-                            self.flow_widget.output_mime = "[]"
-                            self.flow_widget.output_data = ""
-                            self._hide_ipy_output()
-                            target_widget.update_gui(export_data=True, sleep_time=0)
-                            main_gui._broadcast_app_state()
-                            self._add_log_entry(
-                                "info",
-                                f"Graph merged into existing tab: {target_workflow}",
-                            )
-                        else:
-                            # No matching tab yet — create one with the given label.
-                            self._open_graph_in_new_tab(
-                                out, label=target_workflow
-                            )
-                    else:
-                        # Default: always open a fresh tab.
-                        self._open_graph_in_new_tab(out)
-                else:
-                    self.graph = out.copy()
-                    self.update_gui()
-            elif _is_nglview_widget(out):
-                self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
-                html, err = _nglview_to_html(out)
-                if html:
-                    self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
-                    self._set_mime_output(
-                        [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
-                    )
-                    self._hide_ipy_output()
-                else:
-                    self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
-                    self.flow_widget.output_mime = "[]"
-                    self.flow_widget.output_data = ""
-                    self._show_widget_in_ipy_output(out)
-            elif _is_ipywidget(out):
-                self.flow_widget.output_mime = "[]"
-                self.flow_widget.output_data = ""
-                self._show_widget_in_ipy_output(out)
+            if len(out_dict) > 1:
+                self._render_multi_output(node, out_dict, execution_time)
             else:
-                self._capture_and_display(lambda: out)
-
-            try:
-                current_output = (
-                    json.loads(self.flow_widget.output_mime)
-                    if self.flow_widget.output_mime
-                    and self.flow_widget.output_mime != "[]"
-                    else []
-                )
-                exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-                if (
-                    current_output
-                    and current_output[-1].get("mime_type") == "text/plain"
-                ):
-                    current_output[-1]["data"] += exec_time_str
-                else:
-                    current_output.append(
-                        {
-                            "mime_type": "text/plain",
-                            "data": exec_time_str,
-                            "metadata": {},
-                        }
-                    )
-                self._set_mime_output(current_output)
-            except Exception:
-                self._add_log_entry(
-                    "info", f"⏱️ Execution time: {execution_time:.2f}s"
-                )
+                self._render_single_output(node, out_dict, execution_time)
 
             self._add_log_entry(
                 "info", f"'{node.label}' completed in {execution_time:.2f}s"
@@ -4050,6 +3993,133 @@ class PyironFlowWidget:
             # Rendering the result failed — report it the same way a failed run
             # is reported, rather than losing it on the worker's callback.
             self._report_run_failed(node, e, traceback.format_exc())
+
+    def _render_multi_output(self, node, out_dict: dict, execution_time: float):
+        """Render one MIME group per output port, for the panel's port tabs.
+
+        Each port goes through the same rich-output machinery a single-output
+        node uses, so a DataFrame port still comes back as a table and a
+        structure port as a viewer — which is what collapsing the ports into
+        one tuple used to throw away.
+
+        The execution time is a part of its own with no ``port``, so the panel
+        can show it under the tabs rather than inside the last port's.
+        """
+        parts: list = []
+        for label, value in out_dict.items():
+            parts.extend(_mime_parts_for_port(label, value))
+
+        self._add_log_entry(
+            "info",
+            f"'{node.label}' returned {len(out_dict)} ports: "
+            + ", ".join(f"{k}={type(v).__name__}" for k, v in out_dict.items()),
+        )
+
+        parts.append(
+            {
+                "mime_type": "text/plain",
+                "data": f"⏱️ Execution time: {execution_time:.2f}s",
+                "metadata": {"exec_time": True},
+            }
+        )
+        self._set_mime_output(parts)
+        self._hide_ipy_output()
+
+    def _render_single_output(self, node, out_dict: dict, execution_time: float):
+        """Render a single-port (or zero-port) run — the long-standing path."""
+        out = next(iter(out_dict.values()), None)
+
+        self._add_log_entry(
+            "info",
+            f"'{node.label}' returned: {type(out).__name__}",
+        )
+
+        if isinstance(out, Graph):
+            if self.main_widget:
+                main_gui = self.main_widget
+                target_workflow = getattr(out, "_target_workflow", None)
+
+                if target_workflow is not None:
+                    # Find an existing tab whose graph label matches the
+                    # requested workflow name and merge nodes into it.
+                    target_idx = next(
+                        (
+                            i
+                            for i, w in enumerate(main_gui.wf_widgets)
+                            if w.graph.label == target_workflow
+                        ),
+                        None,
+                    )
+                    if target_idx is not None:
+                        target_widget = main_gui.wf_widgets[target_idx]
+                        _merge_graph_into_target(out, target_widget.graph)
+                        self.flow_widget.output_mime = "[]"
+                        self.flow_widget.output_data = ""
+                        self._hide_ipy_output()
+                        target_widget.update_gui(export_data=True, sleep_time=0)
+                        main_gui._broadcast_app_state()
+                        self._add_log_entry(
+                            "info",
+                            f"Graph merged into existing tab: {target_workflow}",
+                        )
+                    else:
+                        # No matching tab yet — create one with the given label.
+                        self._open_graph_in_new_tab(
+                            out, label=target_workflow
+                        )
+                else:
+                    # Default: always open a fresh tab.
+                    self._open_graph_in_new_tab(out)
+            else:
+                self.graph = out.copy()
+                self.update_gui()
+        elif _is_nglview_widget(out):
+            self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
+            html, err = _nglview_to_html(out)
+            if html:
+                self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
+                self._set_mime_output(
+                    [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                )
+                self._hide_ipy_output()
+            else:
+                self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                self.flow_widget.output_mime = "[]"
+                self.flow_widget.output_data = ""
+                self._show_widget_in_ipy_output(out)
+        elif _is_ipywidget(out):
+            self.flow_widget.output_mime = "[]"
+            self.flow_widget.output_data = ""
+            self._show_widget_in_ipy_output(out)
+        else:
+            self._capture_and_display(lambda: out)
+
+        try:
+            current_output = (
+                json.loads(self.flow_widget.output_mime)
+                if self.flow_widget.output_mime
+                and self.flow_widget.output_mime != "[]"
+                else []
+            )
+            exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
+            if (
+                current_output
+                and current_output[-1].get("mime_type") == "text/plain"
+            ):
+                current_output[-1]["data"] += exec_time_str
+            else:
+                current_output.append(
+                    {
+                        "mime_type": "text/plain",
+                        "data": exec_time_str,
+                        "metadata": {},
+                    }
+                )
+            self._set_mime_output(current_output)
+        except Exception:
+            self._add_log_entry(
+                "info", f"⏱️ Execution time: {execution_time:.2f}s"
+            )
 
     def _report_run_failed(self, node, exc: Exception, tb: str):
         """Put a failed run's traceback in the log and the Output panel."""
