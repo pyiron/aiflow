@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
-import { TreeNode } from "./types";
+import { TreeNode, TreeSection } from "./types";
 import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
 import { SendCommandContext } from "./contexts";
 
@@ -434,9 +434,13 @@ export default function TreeView({
 
   // ── Tree action handlers ─────────────────────────────────────────
   const handleCreateDirectory = useCallback(
-    (parentPath: string, name: string) => {
+    (parentPath: string, name: string, section?: TreeSection) => {
       if (!sendCommand) return;
-      sendCommand("createNodeDirectory",
+      // Two commands, because the backends differ: createNodeDirectory
+      // scaffolds an __init__.py and refuses anything outside nodes_path,
+      // which is exactly wrong for a workflow folder.
+      sendCommand(
+        section === "workflow" ? "createWorkflowDirectory" : "createNodeDirectory",
         JSON.stringify({ parent_path: parentPath, name }));
       setInlineCreate(null);
       setExpandedDirs((prev) => new Set([...prev, parentPath]));
@@ -505,12 +509,12 @@ export default function TreeView({
     setAutoExpandPaths(new Set());
   };
 
-  // ── Determine if node belongs to editable Nodes section ──────────
-  const isInNodesSection = (node: TreeNode): boolean =>
-    node.path.endsWith(".py") ||
-    (node.type === "directory" &&
-      !node.name.endsWith(".json") &&
-      node.name !== "Workflows");
+  // ── Which section a row belongs to ───────────────────────────────
+  // Read off the section root Python marks (see `_refresh_tree_data`) and
+  // inherited by every descendant, rather than guessed from the name: an
+  // extra workflow root is named after its own directory, so a name test
+  // could never tell it apart from a node package.  No section — the remote
+  // catalog results — means no file actions at all.
 
   // ── Drag ghost helper — declared once, used in renderNode ─────────
   const makeDragGhost = useCallback((label: string): HTMLElement => {
@@ -533,7 +537,12 @@ export default function TreeView({
   }, []);
 
   // ── Render a single tree row ─────────────────────────────────────
-  const renderNode = (node: TreeNode, depth = 0): React.ReactNode => {
+  const renderNode = (
+    node: TreeNode,
+    depth = 0,
+    inherited?: TreeSection,
+  ): React.ReactNode => {
+    const section = node.section ?? inherited;
     // Use ONLY local expandedDirs state — never node.expanded from the
     // backend (it is a one-way flag that never gets cleared and would
     // prevent collapsing a previously-expanded module).
@@ -543,7 +552,11 @@ export default function TreeView({
     const isWorkflowFile  = node.type === "file" && (node.fileType === "workflow" || node.path.endsWith(".json"));
     const hasFunctions = !!(node.functions && node.functions.length > 0);
     const isHovered    = hoveredPath === node.path;
-    const showActions  = isInNodesSection(node);
+    const showActions  = section !== undefined;
+    // A node directory is a Python package, so it can hold modules; a
+    // workflow directory is a plain folder and 🐍 there would scaffold an
+    // __init__.py that has no business in it.
+    const isNodeDir    = section === "nodes" && node.type === "directory";
 
     const icon =
       node.hasError               ? "⚠️"
@@ -708,18 +721,20 @@ export default function TreeView({
                   >
                     📁
                   </button>
-                  <button
-                    style={actionBtn()}
-                    title="Add Python module (.py)"
-                    onClick={() =>
-                      setInlineCreate({
-                        parentPath: node.path,
-                        type:       "module",
-                      })
-                    }
-                  >
-                    🐍
-                  </button>
+                  {isNodeDir && (
+                    <button
+                      style={actionBtn()}
+                      title="Add Python module (.py)"
+                      onClick={() =>
+                        setInlineCreate({
+                          parentPath: node.path,
+                          type:       "module",
+                        })
+                      }
+                    >
+                      🐍
+                    </button>
+                  )}
                 </>
               )}
 
@@ -789,7 +804,7 @@ export default function TreeView({
                 placeholder="new_directory"
                 depth={depth + 1}
                 onConfirm={(name) =>
-                  handleCreateDirectory(node.path, name)
+                  handleCreateDirectory(node.path, name, section)
                 }
                 onCancel={() => setInlineCreate(null)}
               />
@@ -821,7 +836,7 @@ export default function TreeView({
                     sensitivity: "base",
                   });
                 })
-            ).map((child) => renderNode(child, depth + 1))}
+            ).map((child) => renderNode(child, depth + 1, section))}
           </div>
         )}
 

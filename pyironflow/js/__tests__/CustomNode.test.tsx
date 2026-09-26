@@ -48,6 +48,7 @@ jest.mock("../Checkbox", () => ({
 }));
 
 // ✅ Import after mocks
+import { Position } from "@xyflow/react";
 import NodeComponent, { unwrapOptionalType, convertInput } from "../CustomNode";
 import { UpdateDataContext, SendCommandContext } from "../contexts";
 
@@ -65,8 +66,9 @@ function renderNode(extraData?: Partial<any>) {
     target_values: ["val1", true],
     target_connected: [false, false],
     forceToolbarVisible: true,
-    toolbarPosition: "top",
+    toolbarPosition: Position.Top,
     expanded: false,
+    is_group: false,
     ...extraData
   };
   return render(

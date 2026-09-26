@@ -8,7 +8,11 @@ module.exports = {
     '\\.(css|less|scss|sass)$': 'identity-obj-proxy',
   },
   transform: {
-    '^.+\\.tsx?$': 'ts-jest',
+    // The repo has no tsconfig.json — esbuild needs none, so adding one just
+    // to build the tests would start feeding the bundler settings too.  ts-jest
+    // defaults to jsx:"none" without it, which fails every .tsx suite on
+    // "Cannot use JSX unless the '--jsx' flag is provided", so say it here.
+    '^.+\\.tsx?$': ['ts-jest', { tsconfig: { jsx: 'react-jsx', esModuleInterop: true } }],
   },
   setupFilesAfterEnv: ['<rootDir>/js/__tests__/setup.ts'],
   collectCoverageFrom: [

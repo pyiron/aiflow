@@ -15,11 +15,13 @@
  *     sends presence and origin ({present, source}), never a value, so there is
  *     nothing to pre-fill it with, and an empty box next to "stored in keyring"
  *     is the honest rendering.
- *   • A typed secret leaves through `set_credential` / `db_test_connection`
- *     only.  It is never put into the settings object that `onSave` sends, so
- *     it cannot reach `~/.pyiron_aiflow_config.json`.
- *   • Those two commands are in App.tsx's SECRET_CMDS, so the Log panel shows
- *     the command name and a mask instead of the payload.
+ *   • A typed secret leaves through `set_credential`, `db_test_connection`, or
+ *     alongside `updateSettings` as a field the settings object itself never
+ *     carries — so it cannot reach the CONTROL_SETTINGS the config file holds.
+ *     (Where Python puts it instead depends on the machine; see
+ *     `pyironflow/credentials.py`.)
+ *   • Those commands are in App.tsx's SECRET_CMDS, or are logged redacted, so
+ *     the Log panel shows the command name and a mask instead of the payload.
  */
 
 import React, {
@@ -62,12 +64,15 @@ export interface ControlSettings {
   database: DatabaseConfig | null;
   allow_remote_source_exec: boolean;
   recording_enabled: boolean;
+  /** Base URL of the Simulation Atlas node catalog, version prefix included.
+   *  Python exports it as SIM_ATLAS_API_URL on Save. */
+  node_catalog_url: string;
 }
 
 /** Presence and origin of one secret — deliberately never its value. */
 export interface SecretStatus {
   present: boolean;
-  /** "keyring" | "env:NAME" | "none" */
+  /** "keyring" | "config" | "session" | "env:NAME" | "none" */
   source: string;
   writable?: boolean;
 }
@@ -88,7 +93,10 @@ export interface SettingsStatus {
 
 interface SettingsPanelInlineProps {
   currentSettings: ControlSettings;
-  onSave: (settings: ControlSettings) => void;
+  /** Applies the draft.  The second argument is the database password the user
+   * typed, which rides with the save rather than going out as its own command
+   * — see the Save button for why.  Python strips it before writing. */
+  onSave: (settings: ControlSettings, dbPassword?: string) => void;
   /** Presence/origin of the configured connection's password. */
   dbPasswordStatus?: SecretStatus | null;
   /** Starting values for an empty database form, supplied by Python. */
@@ -309,6 +317,14 @@ function PathRow({
 function sourceText(status?: SecretStatus | null): string {
   if (!status || !status.present) return "not set";
   if (status.source === "keyring") return "stored in the system keyring";
+  // Where a secret lives changes what protects it, so never just say "saved".
+  // No keyring here, so it is in the config file in plaintext.
+  if (status.source === "config")
+    return "in ~/.pyiron_aiflow_config.json as plain text (owner-only, mode 0600) — no keyring on this machine";
+  // Not even the config file could be written: it looks saved and is gone
+  // after a kernel restart.
+  if (status.source === "session")
+    return "kept for this session only — the config file could not be written";
   if (status.source.startsWith("env:"))
     return `from ${status.source.slice(4)} (this process's environment)`;
   return "set";
@@ -604,6 +620,29 @@ export default function SettingsPanelInline({
           </button>
         </Section>
 
+        {/* ── Node catalog ────────────────────────────────────────────── */}
+        <Section
+          title="Node catalog"
+          subtitle="remote node search in the sidebar"
+        >
+          <label style={labelStyle}>Catalog API URL</label>
+          <input
+            type="text"
+            value={draft.node_catalog_url ?? ""}
+            onChange={(e) => set("node_catalog_url", e.target.value)}
+            placeholder="https://host.example.org/api/v1"
+            style={monoInput}
+            {...focusProps}
+          />
+          <div style={hintStyle}>
+            Include the version prefix — every endpoint is formed relative to
+            this, so <code>/api/v1</code> has to be part of it. Saved here
+            instead of exporting <code>SIM_ATLAS_API_URL</code> before
+            importing pyironflow; it takes effect on the next search, with no
+            kernel restart. Leave empty to search local nodes only.
+          </div>
+        </Section>
+
         {/* ── Database ────────────────────────────────────────────────── */}
         <Section title="Database" subtitle="instance store for node results">
           <label style={labelStyle}>Type</label>
@@ -708,7 +747,11 @@ export default function SettingsPanelInline({
                 />
                 <StatusLine
                   status={dbPasswordStatus}
-                  extra="saved to the system keyring, never to the config file"
+                  extra={
+                    keyringWritable
+                      ? "saved to the system keyring, never to the config file"
+                      : "no keyring here — saved to ~/.pyiron_aiflow_config.json as plain text, readable only by you (mode 0600)"
+                  }
                 />
               </div>
 
@@ -780,9 +823,11 @@ export default function SettingsPanelInline({
         <Section title="AI credentials" subtitle="keys go to the system keyring">
           {!keyringWritable && (
             <div style={{ ...hintStyle, color: FORM.warning, marginBottom: "8px" }}>
-              No usable keyring backend on this machine — keys cannot be saved
-              here. Set OPENAI_API_KEY / ANTHROPIC_API_KEY in the environment
-              that starts Jupyter instead.
+              No usable keyring backend on this machine — a key saved here goes
+              into ~/.pyiron_aiflow_config.json as plain text, protected only by
+              its owner-only permissions (mode 0600). Set OPENAI_API_KEY /
+              ANTHROPIC_API_KEY in the environment that starts Jupyter to avoid
+              that.
             </div>
           )}
 
@@ -947,20 +992,17 @@ export default function SettingsPanelInline({
         <button
           type="button"
           onClick={() => {
-            // The password goes out on its own command — never inside the
-            // settings object, which is written to the config file as JSON.
-            if (dbPassword && draft.database) {
-              sendCommand?.(
-                "set_credential",
-                JSON.stringify({
-                  slot: "db_password",
-                  value: dbPassword,
-                  database: draft.database,
-                }),
-              );
-              setDbPassword("");
-            }
-            onSave(draft);
+            // The password travels *with* the save, not as a second command.
+            // ipywidgets allows one widget sync message in flight and merges
+            // the rest into a buffer keyed by attribute name, so two writes to
+            // `commands` in one tick collapse into the last one whenever
+            // anything is still in flight — as it is right after "Test
+            // connection".  Sending them separately silently dropped the
+            // password and saved the connection without it.  Python keeps it
+            // out of the settings object it writes to the config file.
+            const password = dbPassword && draft.database ? dbPassword : "";
+            if (password) setDbPassword("");
+            onSave(draft, password);
           }}
           disabled={!dirty && !dbPassword}
           style={{

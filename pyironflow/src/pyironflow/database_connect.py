@@ -90,9 +90,13 @@ def connect(cfg: "DatabaseConfig", password: Optional[str]) -> object:
             # is the same convention the notebooks use.
             storage_path=cfg.storage_path or None,
         )
-        db.init()
     except Exception as exc:
         raise DatabaseConnectError(_readable(exc)) from exc
+
+    try:
+        db.init()
+    except Exception as exc:
+        raise DatabaseConnectError(_migration_refused(db, cfg, exc)) from exc
 
     logger.info("Connected instance database: %s", describe(cfg))
     return db
@@ -119,6 +123,59 @@ def test_connection(cfg: "DatabaseConfig", password: Optional[str]) -> str:
             f"Connected to {cfg.host}, but reading table "
             f"{cfg.table_name!r} failed: {_readable(exc)}"
         ) from exc
+
+
+def _migration_refused(db: object, cfg: "DatabaseConfig", exc: Exception) -> str:
+    """Explain a schema migration the server would not let us perform.
+
+    ``init()`` only issues DDL when the table is genuinely missing a column, so
+    reaching here means a real migration was refused.  The usual reason is a
+    shared table owned by somebody else, which the bare driver message
+    ("must be owner of table ...") does not make actionable — name the owner and
+    hand over the SQL they need to run.
+    """
+    detail = _readable(exc)
+    lowered = detail.lower()
+    if "must be owner" not in lowered and "insufficientprivilege" not in lowered:
+        return detail
+
+    table = cfg.table_name or "nodes"
+    owner = _table_owner(db, table)
+    whose = f"owned by {owner!r}" if owner else "owned by another role"
+    message = (
+        f"Table {table!r} needs a schema update, but it is {whose} "
+        f"and you are {cfg.user!r}."
+    )
+
+    statements = _pending_migration_sql(db)
+    if statements:
+        return f"{message} Ask the owner to run: " + " ".join(statements)
+    return message
+
+
+def _table_owner(db: object, table: str) -> str:
+    """The role owning *table*, or ``""`` if that cannot be determined."""
+    try:
+        from sqlalchemy import text
+
+        with db.engine.connect() as conn:
+            return (
+                conn.execute(
+                    text("SELECT tableowner FROM pg_tables WHERE tablename = :t"),
+                    {"t": table},
+                ).scalar()
+                or ""
+            )
+    except Exception:
+        return ""
+
+
+def _pending_migration_sql(db: object) -> list:
+    """The ``ALTER TABLE`` statements the owner would have to run."""
+    try:
+        return [f"{s};" for s in db.migration_statements()]
+    except Exception:
+        return []
 
 
 def _readable(exc: Exception) -> str:

@@ -22,6 +22,7 @@ No credentials are sent; the catalog is treated as a public read-only API.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import urllib.error
 import urllib.parse
@@ -32,11 +33,17 @@ from typing import Any
 __all__ = [
     "CatalogError",
     "RemoteFunctionArtifact",
+    "ENV_VAR",
     "search",
     "get_filter_options",
     "get_artifact",
     "get_base_url",
 ]
+
+#: The environment variable this module reads.  Public so that the settings
+#: panel can export the configured URL under the same name instead of
+#: repeating the string; see ``PyironFlow._apply_node_catalog_url``.
+ENV_VAR = "SIM_ATLAS_API_URL"
 
 # ---------------------------------------------------------------------------
 # Exception
@@ -68,7 +75,7 @@ class RemoteFunctionArtifact:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_ENV_VAR = "SIM_ATLAS_API_URL"
+_ENV_VAR = ENV_VAR
 
 
 def _resolve_base_url(explicit: str | None) -> str | None:
@@ -194,7 +201,11 @@ def search(
 
     endpoint = f"{url}/search"
     payload = {"query": query, "filter": {"artifact_type": ["function"]}}
-    print("Searching catalog at", endpoint, "with payload", payload)
+    # Debug, not print: the sidebar fires this on every debounced keystroke,
+    # and a print lands in the notebook's output area under the widget.
+    logging.getLogger(__name__).debug(
+        "Searching catalog at %s with payload %s", endpoint, payload
+    )
     raw_response = _http_post(endpoint, payload, timeout)
 
     # Parse ScoredSearchResponse: {"results": {"data": [{"score": ..., "node": {...}}]}}

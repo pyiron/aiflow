@@ -18,10 +18,15 @@ Covers:
 - _cmd_save_flow falls back to workflow_path when _loaded_from_path is None
 - _cmd_save_flow respects the current graph.label for the filename
 - _cmd_clear_flow resets _loaded_from_path to None
+
+The tab bar also carries a Save-directory dropdown (_save_root).  A root picked
+there is a deliberate act, where _loaded_from_path is only a side effect of
+opening a file, so it outranks it — the second half of this file pins that.
 """
 
 from __future__ import annotations
 
+import json
 import pathlib
 import unittest
 from unittest.mock import MagicMock, patch, call
@@ -46,7 +51,12 @@ def _make_widget(
     w = PyironFlowWidget.__new__(PyironFlowWidget)
     w.workflow_path = workflow_path
     w._loaded_from_path = pathlib.Path(loaded_from) if loaded_from else None
+    # Session-only Save target picked from the tab bar's root dropdown; None
+    # means "nothing picked", which is the state every existing test assumes.
+    w._save_root = None
+    w.extra_workflow_paths = []
     w.db = None
+    w._push_app_state = MagicMock()
 
     # Minimal graph mock
     graph = MagicMock()
@@ -226,3 +236,154 @@ class TestCmdClearFlow(unittest.TestCase):
 
         expected = pathlib.Path("/base/wf") / "SomeFlow.py"
         w.graph.save_as_code.assert_called_once_with(expected)
+
+
+# =========================================================================== #
+#  _save_root — the Save-directory dropdown                                     #
+# =========================================================================== #
+
+
+class TestSaveRootPrecedence(unittest.TestCase):
+    """A picked root outranks both the load directory and workflow_path."""
+
+    def test_save_root_wins_over_workflow_path(self):
+        w = _make_widget(workflow_path="/base/wf", graph_label="MyFlow")
+        w._save_root = pathlib.Path("/base/wf/sub")
+
+        w._cmd_save_flow()
+
+        w.graph.save_as_code.assert_called_once_with(
+            pathlib.Path("/base/wf/sub") / "MyFlow.py"
+        )
+
+    def test_save_root_wins_over_loaded_from_path(self):
+        # Opening a file is incidental; picking a root is deliberate, so the
+        # pick must not be silently ignored on the next Save.
+        w = _make_widget(
+            workflow_path="/base/wf",
+            loaded_from="/extra/wfs/MyFlow.py",
+            graph_label="MyFlow",
+        )
+        w._save_root = pathlib.Path("/base/wf/sub")
+
+        w._cmd_save_flow()
+
+        w.graph.save_as_code.assert_called_once_with(
+            pathlib.Path("/base/wf/sub") / "MyFlow.py"
+        )
+
+    def test_save_directory_falls_back_in_order(self):
+        w = _make_widget(workflow_path="/base/wf")
+        self.assertEqual(w._save_directory(), pathlib.Path("/base/wf"))
+
+        w._loaded_from_path = pathlib.Path("/extra/wfs/MyFlow.py")
+        self.assertEqual(w._save_directory(), pathlib.Path("/extra/wfs"))
+
+        w._save_root = pathlib.Path("/picked")
+        self.assertEqual(w._save_directory(), pathlib.Path("/picked"))
+
+
+class TestCmdSetSaveRoot(unittest.TestCase):
+
+    def test_accepts_a_directory_inside_the_workflow_root(self, tmp_path=None):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base:
+            sub = pathlib.Path(base) / "project_a"
+            sub.mkdir()
+            w = _make_widget(workflow_path=base)
+
+            w._cmd_set_save_root(json.dumps({"path": str(sub)}))
+
+            self.assertEqual(w._save_root, sub.resolve())
+            w._push_app_state.assert_called_once()
+
+    def test_accepts_a_bare_path_payload(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base:
+            w = _make_widget(workflow_path=base)
+            w._cmd_set_save_root(base)
+            self.assertEqual(w._save_root, pathlib.Path(base).resolve())
+
+    def test_accepts_a_directory_inside_an_extra_root(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as extra:
+            sub = pathlib.Path(extra) / "shared"
+            sub.mkdir()
+            w = _make_widget(workflow_path=base)
+            w.extra_workflow_paths = [pathlib.Path(extra)]
+
+            w._cmd_set_save_root(json.dumps({"path": str(sub)}))
+
+            self.assertEqual(w._save_root, sub.resolve())
+
+    def test_refuses_a_directory_outside_every_root(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as other:
+            w = _make_widget(workflow_path=base)
+
+            w._cmd_set_save_root(json.dumps({"path": other}))
+
+            self.assertIsNone(w._save_root)
+            logged = " ".join(str(c) for c in w._add_log_entry.call_args_list)
+            self.assertIn("error", logged)
+            self.assertIn("outside the workflow roots", logged)
+
+    def test_refuses_a_path_that_is_not_a_directory(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base:
+            f = pathlib.Path(base) / "MyFlow.py"
+            f.write_text("")
+            w = _make_widget(workflow_path=base)
+
+            w._cmd_set_save_root(json.dumps({"path": str(f)}))
+
+            self.assertIsNone(w._save_root)
+
+    def test_clears_loaded_from_path(self):
+        # Otherwise _save_directory would still prefer nothing — but Load
+        # would keep searching the old directory first, which contradicts the
+        # root the user just pointed at.
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base:
+            w = _make_widget(
+                workflow_path=base, loaded_from="/extra/wfs/MyFlow.py"
+            )
+
+            w._cmd_set_save_root(json.dumps({"path": base}))
+
+            self.assertIsNone(w._loaded_from_path)
+
+
+class TestRestoreFlowSearchOrder(unittest.TestCase):
+
+    def test_save_root_is_searched_first(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as base:
+            root = pathlib.Path(base)
+            picked = root / "picked"
+            picked.mkdir()
+            # Same label present in both directories: only the search order
+            # decides which one is restored.
+            (root / "MyFlow.py").write_text("")
+            (picked / "MyFlow.py").write_text("")
+
+            w = _make_widget(workflow_path=str(root), graph_label="MyFlow")
+            w._save_root = picked
+            w.main_widget = MagicMock(recording_enabled=True)
+
+            loaded = MagicMock()
+            with patch(
+                "pyironflow.flow_widget.backend_api.load_workflow",
+                return_value=loaded,
+            ) as load:
+                w._show_workflow_description = MagicMock()
+                w._cmd_restore_flow()
+
+            self.assertEqual(load.call_args[0][0], picked / "MyFlow.py")

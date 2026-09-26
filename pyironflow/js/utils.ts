@@ -257,3 +257,58 @@ export function computeGroupCandidateUpdate(
 
   return { reselectIds, candidateIds };
 }
+
+// ---------------------------------------------------------------------------
+// Storage indicator
+// ---------------------------------------------------------------------------
+
+/** What the toolbar's storage button shows. */
+export interface StorageIndicator {
+  /** A database is attached, so the button is a toggle rather than a shortcut
+   *  into Settings → Database. */
+  connected: boolean;
+  /** "—", "ON" or "OFF". */
+  text: "—" | "ON" | "OFF";
+  tooltip: string;
+}
+
+/**
+ * Derive the storage indicator from the app state pushed by Python.
+ *
+ * Two independent facts, not one: `storage.connected` says whether there is a
+ * database at all, and the active tab's `recording` says whether *this* graph
+ * writes to it.  The button this replaced showed a red "REC" disc from a single
+ * global setting, so it claimed results were being recorded with no database
+ * attached, and it could not disagree between two tabs even though
+ * `Graph._recording_enabled` — what core/executor consults — is per graph.
+ */
+export function storageIndicator(state: {
+  storage?: { connected: boolean; label: string };
+  tabs?: { label: string; recording?: boolean }[];
+  activeTabIndex?: number;
+}): StorageIndicator {
+  const target = state.storage?.label || "the configured database";
+  const tab = (state.tabs ?? [])[state.activeTabIndex ?? 0];
+  const name = tab?.label ?? "this workflow";
+
+  if (!state.storage?.connected) {
+    return {
+      connected: false,
+      text: "—",
+      tooltip:
+        "No database connected — results are not stored. " +
+        "Click to configure one in Settings → Database.",
+    };
+  }
+
+  // Absent means on: a freshly created graph records by default, and Python
+  // only omits the flag for a tab it has not described yet.
+  const recording = tab?.recording ?? true;
+  return {
+    connected: true,
+    text: recording ? "ON" : "OFF",
+    tooltip: recording
+      ? `Storage ON for "${name}" — results go to ${target}. Click to switch off.`
+      : `Storage OFF for "${name}" — click to store results in ${target}.`,
+  };
+}

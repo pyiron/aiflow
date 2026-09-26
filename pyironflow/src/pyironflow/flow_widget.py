@@ -73,6 +73,42 @@ def _slot_label(slot: str) -> str:
     return _SLOT_LABELS.get(slot, slot)
 
 
+def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
+    """Turn ``credentials.set_secret``'s answer into ``(status, message)``.
+
+    *what* names the secret ("the database password"), *env_hint* the variable
+    that avoids the fallback entirely.  Where a secret ended up decides what
+    protects it, so the panel says which of the three it was rather than a flat
+    "saved": the keyring is encrypted, the config file is plain text behind file
+    permissions, and the session is gone at the next kernel restart.
+    """
+    # Not str.capitalize(): it would lowercase the rest, turning
+    # "OpenAI-compatible API key" into "Openai-compatible api key".
+    titled = what[:1].upper() + what[1:]
+    if where == "keyring":
+        return "ok", f"{titled} stored in the system keyring."
+    if where == "config":
+        return (
+            "warning",
+            f"No keyring on this machine — {what} was written to "
+            f"~/.pyiron_aiflow_config.json as plain text, readable only by you "
+            f"(mode 0600). Set {env_hint} in the environment to avoid storing "
+            f"it in a file.",
+        )
+    if where == "session":
+        return (
+            "warning",
+            f"Neither a keyring nor the config file could be written — {what} "
+            f"is kept for this session only and will be gone after a kernel "
+            f"restart. Set {env_hint} in the environment to make it permanent.",
+        )
+    return (
+        "error",
+        f"{titled} could not be stored — set {env_hint} in the "
+        f"environment instead.",
+    )
+
+
 def _default_openai_base_url() -> str:
     """The endpoint pyiron_ai falls back to when nothing is configured."""
     try:
@@ -358,8 +394,15 @@ class PyironFlowWidget:
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
         self.extra_workflow_paths = [pathlib.Path(p) for p in (extra_workflow_paths or [])]
+        #: Kept for callers that pass it; it no longer enables anything.  The
+        #: remote catalog is switched on by ``Settings → Node catalog`` — see
+        #: ``_cmd_search_catalog``.
         self.node_store_path = node_store_path
         self._loaded_from_path: Optional[pathlib.Path] = None
+        #: Directory the next Save writes to, chosen from the root dropdown.
+        #: Session-only on purpose: ``Settings → workflow_path`` stays the
+        #: durable default, so picking a root here never edits the config file.
+        self._save_root: Optional[pathlib.Path] = None
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
@@ -400,9 +443,7 @@ class PyironFlowWidget:
         # even when the caller passes db= here.  Always inject it explicitly.
         if hasattr(self, "graph"):
             self.graph._db = db
-            self.graph._recording_enabled = getattr(
-                main_widget, "recording_enabled", True
-            )
+            self._seed_recording(self.graph, main_widget)
 
         # ----------------------------------------------------------------
         # ipywidgets.Output fallback panel
@@ -876,20 +917,103 @@ class PyironFlowWidget:
     # App state
     # -----------------------------------------------------------------------
 
+    # -- workflow roots ------------------------------------------------------
+
+    def _workflow_roots(self) -> list[dict]:
+        """The directories a workflow may be saved to or loaded from.
+
+        Same set and same order as the top-level sections of the sidebar tree
+        (see ``_refresh_tree_data``), so the Save dropdown and the tree agree
+        on what "Workflows" and each extra root mean.
+        """
+        roots = [{"name": "Workflows", "path": str(self.workflow_path)}]
+        roots += [
+            {"name": p.name, "path": str(p)} for p in self.extra_workflow_paths
+        ]
+        return roots
+
+    def _allowed_workflow_roots(self) -> list[pathlib.Path]:
+        """Resolved roots that workflow file operations may touch.
+
+        Every create/rename/delete/save-target command checks against this, so
+        a path arriving from the frontend can only ever land inside a directory
+        the user configured.
+        """
+        roots = [pathlib.Path(self.workflow_path).resolve()]
+        for p in self.extra_workflow_paths:
+            try:
+                roots.append(pathlib.Path(p).resolve())
+            except OSError:
+                continue
+        return roots
+
+    @staticmethod
+    def _tab_entry(widget) -> dict:
+        """One tab as the frontend needs it, including its storage state.
+
+        ``recording`` is read off the graph rather than off the main widget's
+        setting because the graph is what ``core.executor`` actually consults,
+        and it is per-graph: two tabs can differ.
+        """
+        return {
+            "id": widget.tab_id,
+            "label": widget.graph.label,
+            "recording": bool(getattr(widget.graph, "_recording_enabled", True)),
+        }
+
+    def _seed_recording(self, graph, main_widget=None) -> None:
+        """Apply the configured default unless *graph* brought its own switch.
+
+        A saved workflow records its storage switch (``wf.storage_enabled`` in
+        the generated source, ``recording_enabled`` in legacy JSON), and a graph
+        that carries one has to keep it — otherwise reopening a workflow saved
+        with storage off silently turns it back on.  Nothing in ``core`` ever
+        sets ``_recording_enabled``, so the attribute being present is exactly
+        the "a preference was stored" test.
+
+        *main_widget* is only passed during ``__init__``, where ``self`` does
+        not have the attribute yet.
+        """
+        if not hasattr(graph, "_recording_enabled"):
+            graph._recording_enabled = getattr(
+                main_widget if main_widget is not None else self.main_widget,
+                "recording_enabled",
+                True,
+            )
+
+    def _storage_state(self) -> dict:
+        """Whether results are being stored anywhere, and where.
+
+        The toolbar indicator needs both halves: a graph with recording on but
+        no database attached stores nothing, and showing it as "on" is exactly
+        the confusion the old red REC dot caused.
+        """
+        cfg = getattr(self.main_widget, "database_config", None)
+        label = ""
+        if cfg is not None:
+            host = f"{cfg.user}@{cfg.host}:{cfg.port}" if cfg.host else ""
+            where = "/".join(p for p in (host, cfg.database) if p)
+            label = f"{cfg.type} {where}".strip()
+            if cfg.table_name:
+                label = f"{label} ({cfg.table_name})"
+        return {"connected": self.db is not None, "label": label}
+
     def _push_app_state(self):
         if self.main_widget is None:
             state = {
-                "tabs": [{"id": self.tab_id, "label": self.graph.label}],
+                "tabs": [self._tab_entry(self)],
                 "activeTabIndex": 0,
             }
         else:
             state = {
                 "tabs": [
-                    {"id": w.tab_id, "label": w.graph.label}
-                    for w in self.main_widget.wf_widgets
+                    self._tab_entry(w) for w in self.main_widget.wf_widgets
                 ],
                 "activeTabIndex": self.main_widget.active_tab_index,
             }
+        state["storage"] = self._storage_state()
+        state["roots"] = self._workflow_roots()
+        state["saveRoot"] = str(self._save_root or self.workflow_path)
         self.flow_widget.app_state = json.dumps(state)
 
     # -----------------------------------------------------------------------
@@ -947,11 +1071,18 @@ class PyironFlowWidget:
                 f"[tree] nodes_path missing: {np_.resolve()}",
             )
 
+        # ``section`` tells the sidebar which kind of directory it is looking
+        # at, and is inherited by everything below the section root.  The
+        # frontend used to guess from the name — which made every extra
+        # workflow root look like a node package and offered it "Add Python
+        # module", while the one section actually called "Workflows" got no
+        # folder actions at all.
         combined = [
             {
                 "name": "Workflows",
                 "path": str(wp.resolve()),
                 "type": "directory",
+                "section": "workflow",
                 "children": workflow_tree,
             },
         ]
@@ -976,6 +1107,7 @@ class PyironFlowWidget:
                         "name": ep.name,
                         "path": str(ep.resolve()),
                         "type": "directory",
+                        "section": "workflow",
                         "children": extra_tree,
                     }
                 )
@@ -998,6 +1130,7 @@ class PyironFlowWidget:
                 "name": "Nodes",
                 "path": str(np_.resolve()),
                 "type": "directory",
+                "section": "nodes",
                 "children": node_tree,
             }
         )
@@ -1172,6 +1305,34 @@ class PyironFlowWidget:
                     }
                 )
         return items
+
+    # -----------------------------------------------------------------------
+    # Batched payloads
+    # -----------------------------------------------------------------------
+
+    @staticmethod
+    def _payload_batch(payload: str) -> list[str]:
+        """One command's payload as the list of items it addresses.
+
+        Deleting three selected nodes cannot be three ``delete_node``
+        commands: ipywidgets allows one widget sync message in flight and
+        merges the rest into a buffer keyed by attribute name, so a burst of
+        writes to ``commands`` in one tick collapses — the first goes out, the
+        last overwrites the buffer, and everything between is lost.  The
+        frontend therefore sends the whole selection as one JSON array and
+        this unpacks it.
+
+        A bare string is still a batch of one, so a hand-written command (or a
+        bundle older than this change) keeps working.
+        """
+        text = payload.strip()
+        if text.startswith("["):
+            try:
+                items = json.loads(text)
+            except json.JSONDecodeError:
+                return [payload]
+            return [str(item) for item in items]
+        return [payload]
 
     # -----------------------------------------------------------------------
     # Edge parsing
@@ -1512,9 +1673,7 @@ class PyironFlowWidget:
                 path, force_module_reload=self._force_reload()
             )
             graph._db = self.db
-            graph._recording_enabled = getattr(
-                self.main_widget, "recording_enabled", True
-            )
+            self._seed_recording(graph)
             if not graph.label:
                 graph.label = path.parent.name
             self._open_graph_in_new_tab(graph)
@@ -1560,6 +1719,11 @@ class PyironFlowWidget:
             node for node in existing_tree
             if node.get("path") != "remote::results"
         ]
+        # Last, not first.  A search only ever runs with a query typed, and the
+        # sidebar's filterBySearch has by then pruned the local tree down to the
+        # matching entries — so a trailing section is not buried.  Injecting at
+        # the top instead displaces "Workflows" and "Nodes" on every keystroke,
+        # which moves the user's own tree out from under the cursor.
         existing_tree.append(remote_section)
         self.flow_widget.tree_data = json.dumps(existing_tree)
 
@@ -1567,10 +1731,15 @@ class PyironFlowWidget:
         """
         Handle the ``search_catalog`` command sent from the React sidebar.
 
-        Only active when ``node_store_path`` was supplied to PyironFlow.
+        Active whenever a catalog URL is configured — via ``Settings → Node
+        catalog`` (which exports ``SIM_ATLAS_API_URL``) or via that environment
+        variable directly.  ``node_catalog_client.get_base_url()`` is the same
+        resolution ``search()`` itself performs, so asking it here means the
+        sidebar can never be enabled while the client would return nothing.
+
+        No catalog configured is the default state, not an error, so it stays
+        silent rather than injecting a warning section into everybody's tree.
         """
-        if not self.node_store_path:
-            return
         try:
             from pyironflow import node_catalog_client
         except ImportError:
@@ -1582,7 +1751,9 @@ class PyironFlowWidget:
             )
             return
 
-        catalog_url = node_catalog_client.get_base_url() or "unknown source"
+        catalog_url = node_catalog_client.get_base_url()
+        if not catalog_url:
+            return
 
         try:
             artifacts = node_catalog_client.search(query)
@@ -1796,27 +1967,38 @@ class PyironFlowWidget:
                     self._add_log_entry("error", f"add_edge: {e}")
 
             elif command == "delete_node":
-                try:
-                    if "::" in payload:
-                        self._add_log_entry(
-                            "info",
-                            f"delete_node: ignoring proxy id '{payload}'",
-                        )
-                    else:
-                        self._invalidate_node_status(payload)
-                        self.graph.remove_node(payload)
-                        self.update_gui()
-                except Exception as e:
-                    self._add_log_entry("error", f"delete_node: {e}")
+                # One failure must not abandon the rest of the selection, so
+                # each label is removed in its own try and the GUI is
+                # refreshed once at the end rather than per node.
+                removed = False
+                for label in self._payload_batch(payload):
+                    try:
+                        if "::" in label:
+                            self._add_log_entry(
+                                "info",
+                                f"delete_node: ignoring proxy id '{label}'",
+                            )
+                        else:
+                            self._invalidate_node_status(label)
+                            self.graph.remove_node(label)
+                            removed = True
+                    except Exception as e:
+                        self._add_log_entry("error", f"delete_node: {e}")
+                if removed:
+                    self.update_gui()
 
             elif command == "delete_edge":
-                try:
-                    edge = self._parse_edge_string(payload)
-                    self._invalidate_node_status(edge.target)
-                    self.graph.remove_edge(edge)
+                removed = False
+                for edge_string in self._payload_batch(payload):
+                    try:
+                        edge = self._parse_edge_string(edge_string)
+                        self._invalidate_node_status(edge.target)
+                        self.graph.remove_edge(edge)
+                        removed = True
+                    except Exception as e:
+                        self._add_log_entry("error", f"delete_edge: {e}")
+                if removed:
                     self.update_gui()
-                except Exception as e:
-                    self._add_log_entry("error", f"delete_edge: {e}")
 
             elif command == "pasteNodes":
                 self._cmd_paste_nodes(payload)
@@ -2002,6 +2184,15 @@ class PyironFlowWidget:
             elif command == "search_catalog":
                 self._cmd_search_catalog(payload)
 
+            elif command == "toggleRecording":
+                self._cmd_toggle_recording(payload)
+
+            elif command == "setSaveRoot":
+                self._cmd_set_save_root(payload)
+
+            elif command == "createWorkflowDirectory":
+                self._cmd_create_workflow_directory(payload)
+
             elif command == "loadAllNodeFunctions":
                 self._load_all_node_functions()
 
@@ -2084,9 +2275,17 @@ class PyironFlowWidget:
                 d = json.loads(payload)
                 return {"node": d["label"], "port": d.get("handle")}
             if command in ("delete_node", "toggle_isolate"):
-                return {"node": payload} if payload and "::" not in payload else None
+                # A batch deleting several nodes has no one node to pan to.
+                batch = self._payload_batch(payload)
+                if len(batch) != 1:
+                    return None
+                label = batch[0]
+                return {"node": label} if label and "::" not in label else None
             if command in ("add_edge", "delete_edge"):
-                edge = self._parse_edge_string(payload)
+                batch = self._payload_batch(payload)
+                if len(batch) != 1:
+                    return None
+                edge = self._parse_edge_string(batch[0])
                 return {"node": edge.target, "port": edge.targetHandle}
             if command == "renameNode":
                 d = json.loads(payload)
@@ -2153,9 +2352,7 @@ class PyironFlowWidget:
         new_graph = workflow_code_to_graph(code, force_module_reload=self._force_reload())
         new_graph.label = self.graph.label
         new_graph._db = self.db
-        new_graph._recording_enabled = getattr(
-            self.main_widget, "recording_enabled", True
-        )
+        self._seed_recording(new_graph)
         self.graph = new_graph
         if self.main_widget is not None:
             self.main_widget.graph = new_graph
@@ -2271,12 +2468,52 @@ class PyironFlowWidget:
         )
 
     def _cmd_update_settings(self, payload: str):
+        """Apply the settings the panel sent, and any password riding with them.
+
+        The payload is either a bare settings dict or the envelope
+        ``{"settings": {...}, "db_password": "..."}``.  The Save button uses the
+        envelope because the password *cannot* travel as a second command:
+        ipywidgets throttles widget sync messages to one in flight and merges
+        everything after that into a buffer keyed by attribute name, so two
+        writes to ``commands`` in one tick collapse into the last one whenever
+        anything is still in flight — which it is right after "Test
+        connection".  The password was the one that got dropped, which saved
+        the connection settings with no password and left the database
+        unattached.
+        """
         if self.main_widget is None:
             return
         try:
             from .settings_manager import ControlSettings, validate_settings
 
-            settings = ControlSettings.from_dict(json.loads(payload))
+            raw = json.loads(payload)
+            db_password = ""
+            if isinstance(raw, dict) and "settings" in raw:
+                db_password = str(raw.get("db_password") or "")
+                raw = raw.get("settings") or {}
+            if db_password:
+                # `commands` is synced and can be saved with the notebook, so
+                # the secret leaves it as soon as it has been read.
+                self._clear_command_channel()
+
+            settings = ControlSettings.from_dict(raw)
+
+            # Before update_settings, so the connect below uses the new
+            # password rather than whatever was stored previously.
+            cred_status, cred_message = "", ""
+            db_cfg = settings.database
+            if db_password and db_cfg is not None and db_cfg.enabled:
+                from .credentials import set_db_password
+
+                cred_status, cred_message = _stored_verdict(
+                    set_db_password(db_cfg.secret_key(), db_password),
+                    "the database password",
+                    "PGPASSWORD",
+                )
+                self._add_log_entry(
+                    "info" if cred_status == "ok" else cred_status, cred_message
+                )
+
             db_ok, db_message = self.main_widget.update_settings(settings)
             self._cmd_get_settings()
             self._refresh_tree_data()
@@ -2292,11 +2529,15 @@ class PyironFlowWidget:
                 self._push_settings_status("save", "error", db_message,
                                            warnings=warnings_list)
             else:
+                # A password that could only be kept somewhere exposed or
+                # temporary is worth saying even when everything connected.
+                message = db_message or "Settings saved."
+                status = "warning" if warnings_list else "ok"
+                if cred_status in ("warning", "error"):
+                    message = f"{message} {cred_message}"
+                    status = cred_status
                 self._push_settings_status(
-                    "save",
-                    "warning" if warnings_list else "ok",
-                    db_message or "Settings saved.",
-                    warnings=warnings_list,
+                    "save", status, message, warnings=warnings_list,
                 )
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
@@ -2469,20 +2710,13 @@ class PyironFlowWidget:
         if not value:
             self._push_settings_status("credential", "error", "No value given.")
             return
-        if credentials.set_slot(slot, value):
-            self._add_log_entry("info", f"Stored {slot} in the system keyring.")
-            self._push_settings_status(
-                "credential", "ok", f"{_slot_label(slot)} stored in the system keyring.",
-                slot=slot,
-            )
-        else:
-            self._push_settings_status(
-                "credential",
-                "error",
-                "No usable keyring backend on this machine — set the matching "
-                "environment variable instead.",
-                slot=slot,
-            )
+        stored = credentials.set_slot(slot, value)
+        env_vars = credentials.SLOTS[slot][2]
+        status, message = _stored_verdict(
+            stored, _slot_label(slot), env_vars[0] if env_vars else "the matching variable"
+        )
+        self._add_log_entry("info" if status == "ok" else status, message)
+        self._push_settings_status("credential", status, message, slot=slot)
         self._push_credential_status()
 
     def _set_db_password(self, db_data, value: str) -> None:
@@ -2513,22 +2747,18 @@ class PyironFlowWidget:
             self._cmd_get_settings()
             return
 
-        if set_db_password(cfg.secret_key(), value):
-            self._add_log_entry("info", "Stored the database password in the keyring.")
-            self._push_settings_status(
-                "credential", "ok", "Database password stored in the system keyring.",
-                slot=_DB_PASSWORD_SLOT,
-            )
-            self._cmd_get_settings()
-            self._reconnect_if_only_the_password_changed(cfg)
-        else:
-            self._push_settings_status(
-                "credential",
-                "error",
-                "No usable keyring backend on this machine — set PGPASSWORD in "
-                "the environment instead.",
-                slot=_DB_PASSWORD_SLOT,
-            )
+        stored = set_db_password(cfg.secret_key(), value)
+        status, message = _stored_verdict(
+            stored, "the database password", "PGPASSWORD"
+        )
+        self._add_log_entry("info" if status == "ok" else status, message)
+        self._push_settings_status(
+            "credential", status, message, slot=_DB_PASSWORD_SLOT
+        )
+        if status == "error":
+            return
+        self._cmd_get_settings()
+        self._reconnect_if_only_the_password_changed(cfg)
 
     def _reconnect_if_only_the_password_changed(self, cfg) -> None:
         """Re-open the connection when a new password is all that is new.
@@ -2621,9 +2851,7 @@ class PyironFlowWidget:
             new_graph.label = self.graph.label
             self.graph = new_graph
             self.graph._db = self.db
-            self.graph._recording_enabled = getattr(
-                self.main_widget, "recording_enabled", True
-            )
+            self._seed_recording(self.graph)
             if self.main_widget is not None:
                 self.main_widget.graph = new_graph
                 self.main_widget._broadcast_app_state()
@@ -3661,10 +3889,7 @@ class PyironFlowWidget:
             opts = json.loads(payload)
             path = pathlib.Path(opts["path"])
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            wp = pathlib.Path(self.workflow_path).resolve()
-            allowed = [nodes_root, wp] + [
-                pathlib.Path(p).resolve() for p in self.extra_workflow_paths
-            ]
+            allowed = [nodes_root] + self._allowed_workflow_roots()
             if not any(path.resolve().is_relative_to(a) for a in allowed):
                 self._add_log_entry(
                     "error",
@@ -3687,10 +3912,7 @@ class PyironFlowWidget:
             old_path = pathlib.Path(opts["old_path"])
             new_name = opts["new_name"].strip()
             nodes_root = pathlib.Path(self.nodes_path).resolve()
-            wp = pathlib.Path(self.workflow_path).resolve()
-            allowed = [nodes_root, wp] + [
-                pathlib.Path(p).resolve() for p in self.extra_workflow_paths
-            ]
+            allowed = [nodes_root] + self._allowed_workflow_roots()
             if not any(old_path.resolve().is_relative_to(a) for a in allowed):
                 self._add_log_entry(
                     "error",
@@ -4159,12 +4381,111 @@ class PyironFlowWidget:
     # Standard command implementations
     # -----------------------------------------------------------------------
 
+    def _cmd_toggle_recording(self, payload: str = ""):
+        """Switch database storage on or off for *this* graph only.
+
+        Deliberately not a settings write.  ``Settings → recording_enabled`` is
+        the default new tabs start from; this is a per-graph switch, so turning
+        storage off while exploring one workflow must not disturb the others or
+        rewrite the config file.
+        """
+        enabled = not bool(getattr(self.graph, "_recording_enabled", True))
+        self.graph._recording_enabled = enabled
+        where = self._storage_state()["label"] or "the configured database"
+        if enabled:
+            self._add_log_entry(
+                "info", f"Storage ON for '{self.graph.label}' → {where}"
+            )
+        else:
+            self._add_log_entry(
+                "info",
+                f"Storage OFF for '{self.graph.label}' — results are not stored",
+            )
+        if self.main_widget is not None:
+            self.main_widget._broadcast_app_state()
+        else:
+            self._push_app_state()
+
+    def _cmd_create_workflow_directory(self, payload: str):
+        """Create a subdirectory inside one of the workflow roots.
+
+        Separate from ``_cmd_create_node_directory`` because that one is
+        confined to ``nodes_path`` and scaffolds an ``__init__.py`` — a
+        workflow folder is a plain directory, not a Python package.
+        """
+        try:
+            opts = json.loads(payload)
+            parent = pathlib.Path(opts["parent_path"])
+            name = opts["name"].strip()
+            if not name:
+                self._add_log_entry(
+                    "warning", "createWorkflowDirectory: empty name"
+                )
+                return
+            if not any(
+                parent.resolve().is_relative_to(a)
+                for a in self._allowed_workflow_roots()
+            ):
+                self._add_log_entry(
+                    "error",
+                    f"createWorkflowDirectory: '{parent}' is outside the "
+                    f"workflow roots",
+                )
+                return
+            new_dir = parent / name
+            new_dir.mkdir(parents=True, exist_ok=True)
+            self._add_log_entry("info", f"Created directory: {new_dir}")
+            self._refresh_tree_data()
+        except Exception as e:
+            self._add_log_entry("error", f"createWorkflowDirectory: {e}")
+
+    def _save_directory(self) -> pathlib.Path:
+        """Where the next Save writes.
+
+        An explicitly picked root wins over the directory a workflow happened
+        to be loaded from: choosing one from the dropdown is a deliberate act,
+        whereas ``_loaded_from_path`` is only a side effect of opening a file.
+        """
+        if self._save_root is not None:
+            return self._save_root
+        if self._loaded_from_path is not None:
+            return self._loaded_from_path.parent
+        return pathlib.Path(self.workflow_path)
+
+    def _cmd_set_save_root(self, payload: str):
+        """Point Save/Load at one of the configured workflow roots."""
+        try:
+            opts = json.loads(payload) if payload.strip().startswith("{") else {
+                "path": payload
+            }
+            target = pathlib.Path(str(opts.get("path", "")).strip()).expanduser()
+            if not target.is_dir():
+                self._add_log_entry(
+                    "error", f"setSaveRoot: '{target}' is not a directory"
+                )
+                return
+            resolved = target.resolve()
+            if not any(
+                resolved.is_relative_to(a) for a in self._allowed_workflow_roots()
+            ):
+                self._add_log_entry(
+                    "error",
+                    f"setSaveRoot: '{target}' is outside the workflow roots — "
+                    f"add it under Settings → Paths → extra workflow paths first",
+                )
+                return
+            self._save_root = resolved
+            # A root chosen by hand replaces the sticky load directory;
+            # otherwise the next Save would quietly ignore the choice.
+            self._loaded_from_path = None
+            self._add_log_entry("info", f"Save directory: {resolved}")
+            self._push_app_state()
+        except Exception as e:
+            self._add_log_entry("error", f"setSaveRoot: {e}")
+
     def _cmd_save_flow(self):
         # Default format: .py (human-readable workflow source code)
-        if self._loaded_from_path is not None:
-            p = self._loaded_from_path.parent / f"{self.graph.label}.py"
-        else:
-            p = pathlib.Path(self.workflow_path) / f"{self.graph.label}.py"
+        p = self._save_directory() / f"{self.graph.label}.py"
         try:
             self.graph.save_as_code(p)
             self._add_log_entry("info", f"Saved → {p}")
@@ -4174,9 +4495,13 @@ class PyironFlowWidget:
 
     def _cmd_restore_flow(self):
         # Look for .py first (default), fall back to legacy .json.
-        # Search order: _loaded_from_path → workflow_path → extra_workflow_paths.
+        # Search order: _save_root → _loaded_from_path → workflow_path →
+        # extra_workflow_paths.  A picked root leads for the same reason it
+        # does on Save: it is the directory the user pointed at.
         label = self.graph.label
         candidate_dirs: list[pathlib.Path] = []
+        if self._save_root is not None:
+            candidate_dirs.append(self._save_root)
         if self._loaded_from_path is not None:
             candidate_dirs.append(self._loaded_from_path.parent)
         candidate_dirs.append(pathlib.Path(self.workflow_path))
@@ -4196,9 +4521,7 @@ class PyironFlowWidget:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
-                self.graph._recording_enabled = getattr(
-                    self.main_widget, "recording_enabled", True
-                )
+                self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
                 self._show_workflow_description()
@@ -4228,9 +4551,7 @@ class PyironFlowWidget:
             try:
                 self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
-                self.graph._recording_enabled = getattr(
-                    self.main_widget, "recording_enabled", True
-                )
+                self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
                 self._show_workflow_description()

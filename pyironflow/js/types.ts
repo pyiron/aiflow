@@ -204,7 +204,16 @@ export interface TreeNode {
   fileType?: string;
   /** Optional source code for the node, used for source-first drag-and-drop */
   source?: string;
+  /** Which top-level section this is the root of, set by `_refresh_tree_data`.
+   *  Only the section roots carry it; the sidebar inherits it downwards.  It
+   *  decides which folder actions a directory gets — a workflow folder is a
+   *  plain directory, a node folder is a Python package. */
+  section?: TreeSection;
 }
+
+/** Sections of the sidebar tree.  A node with no section (the remote catalog
+ *  results) is read-only: it has no directory on disk to act on. */
+export type TreeSection = "workflow" | "nodes";
 
 export interface FunctionNode {
   name: string;
@@ -403,6 +412,23 @@ export interface WorkflowTab {
   id: string;
   /** The Graph.label value, e.g. "Workflow" or "Workflow_1" */
   label: string;
+  /** Whether this graph's results are written to the database.  Per graph,
+   *  not global: Graph._recording_enabled is what core/executor consults. */
+  recording?: boolean;
+}
+
+/** Whether results are being stored at all, and where — see _storage_state. */
+export interface StorageState {
+  /** A database is attached.  Recording on with nothing attached stores nothing. */
+  connected: boolean;
+  /** Human-readable target, e.g. "postgresql me@host:5433/pyiron (nodes)". */
+  label: string;
+}
+
+/** One directory a workflow can be saved to or loaded from. */
+export interface WorkflowRoot {
+  name: string;
+  path: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -428,6 +454,15 @@ export interface AppState {
 
   /** Whether the sidebar is currently shown */
   sidebarVisible: boolean;
+
+  /** Database storage target, pushed by Python */
+  storage?: StorageState;
+
+  /** Directories Save/Load can target — the tree's top-level sections */
+  roots?: WorkflowRoot[];
+
+  /** The directory the next Save writes to (session-only, never persisted) */
+  saveRoot?: string;
 }
 
 // ---------------------------------------------------------------------------

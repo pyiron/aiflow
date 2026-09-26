@@ -32,6 +32,7 @@ const BASE: ControlSettings = {
   database: null,
   allow_remote_source_exec: false,
   recording_enabled: true,
+  node_catalog_url: "",
 };
 
 function renderPanel(overrides: Partial<React.ComponentProps<typeof SettingsPanelInline>> = {}) {
@@ -95,6 +96,7 @@ describe("SettingsPanelInline — footer", () => {
     fireEvent.click(saveButton());
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ nodes_path: "/tmp/other" }),
+      "", // no password typed, so nothing rides along
     );
   });
 });
@@ -120,6 +122,34 @@ describe("SettingsPanelInline — contrast", () => {
   });
 });
 
+describe("SettingsPanelInline — node catalog", () => {
+  const urlField = () =>
+    screen.getByPlaceholderText("https://host.example.org/api/v1");
+
+  it("shows the configured catalog URL", () => {
+    renderPanel({
+      currentSettings: { ...BASE, node_catalog_url: "https://c/api/v1" },
+    });
+    expect(urlField()).toHaveValue("https://c/api/v1");
+  });
+
+  it("sends an edited catalog URL on Save", () => {
+    // This is what replaces setting SIM_ATLAS_API_URL in a notebook cell
+    // before importing pyironflow.
+    const { onSave } = renderPanel();
+    fireEvent.change(urlField(), {
+      target: { value: "https://pyiron-susmat.example.org/api/v1" },
+    });
+    fireEvent.click(saveButton());
+    expect(onSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        node_catalog_url: "https://pyiron-susmat.example.org/api/v1",
+      }),
+      "",
+    );
+  });
+});
+
 describe("SettingsPanelInline — extra workflow paths", () => {
   it("adds and removes rows", () => {
     renderPanel({ currentSettings: { ...BASE, extra_workflow_paths: ["/tmp/a"] } });
@@ -139,6 +169,7 @@ describe("SettingsPanelInline — extra workflow paths", () => {
     fireEvent.click(saveButton());
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({ extra_workflow_paths: ["/tmp/demos"] }),
+      "",
     );
   });
 });
@@ -234,15 +265,32 @@ describe("SettingsPanelInline — secrets", () => {
   });
 
   it("keeps a typed database password out of the saved settings", () => {
-    const { onSave, sendCommand } = renderPanel({ currentSettings: withDb });
+    const { onSave } = renderPanel({ currentSettings: withDb });
     fireEvent.change(screen.getByPlaceholderText("not set"), {
       target: { value: "hunter2" },
     });
     fireEvent.click(saveButton());
 
     expect(JSON.stringify(onSave.mock.calls[0][0])).not.toContain("hunter2");
-    // It left on its own command instead.
-    expect(sendCommand).toHaveBeenCalledWith(
+    // It travels beside the settings, not inside them.
+    expect(onSave.mock.calls[0][1]).toBe("hunter2");
+  });
+
+  it("sends the password with the save rather than on its own command", () => {
+    // It used to go as a second `set_credential`.  ipywidgets allows one sync
+    // message in flight and merges the rest into a buffer keyed by attribute
+    // name, so two writes to `commands` in one tick collapse into the last
+    // one — as they do right after "Test connection" has left a message
+    // pending.  The password was the one dropped, and the connection saved
+    // without it.
+    const { onSave, sendCommand } = renderPanel({ currentSettings: withDb });
+    fireEvent.change(screen.getByPlaceholderText("not set"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(saveButton());
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(sendCommand).not.toHaveBeenCalledWith(
       "set_credential",
       expect.stringContaining("hunter2"),
     );
@@ -275,7 +323,7 @@ describe("SettingsPanelInline — secrets", () => {
     expect(sendCommand).toHaveBeenCalledWith("get_credentials", "");
   });
 
-  it("reports a machine with no usable keyring instead of pretending to save", () => {
+  it("warns that a machine with no usable keyring stores keys in plain text", () => {
     renderPanel({
       settingsStatus: {
         kind: "credentials",
@@ -287,6 +335,7 @@ describe("SettingsPanelInline — secrets", () => {
       },
     });
     expect(screen.getByText(/No usable keyring backend/)).toBeInTheDocument();
+    expect(screen.getByText(/plain text/)).toBeInTheDocument();
   });
 });
 
@@ -341,6 +390,7 @@ describe("SettingsPanelInline — database", () => {
       expect.objectContaining({
         database: expect.objectContaining({ user: "jrn", database: "jrn" }),
       }),
+      "",
     );
   });
 

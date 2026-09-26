@@ -352,6 +352,18 @@ export const GLOBAL_CSS = `
   }
   .pf-sidebar ::-webkit-scrollbar-thumb:hover { background: ${COLOR.gray400}; }
 
+  /* The tab strip scrolls horizontally inside a 44px bar, so the scrollbar has
+     to be thin enough not to eat the tabs' own height — and tinted for the dark
+     tab bar rather than the light sidebar. */
+  .pf-tab-strip::-webkit-scrollbar       { height: 4px; }
+  .pf-tab-strip::-webkit-scrollbar-track { background: transparent; }
+  .pf-tab-strip::-webkit-scrollbar-thumb {
+    background: rgba(255,255,255,0.18); border-radius: 2px;
+  }
+  .pf-tab-strip::-webkit-scrollbar-thumb:hover {
+    background: rgba(255,255,255,0.32);
+  }
+
   .react-flow__controls {
     background:      rgba(255,255,255,0.96) !important;
     backdrop-filter: blur(8px) !important;
@@ -378,10 +390,10 @@ export const GLOBAL_CSS = `
     border-color: rgba(99,102,241,0.40) !important;
   }
   /* Wider variant for a control button that shows a text label (e.g. the
-     "REC" recording indicator) alongside its icon — the base rule above
+     ON/OFF storage indicator) alongside its icon — the base rule above
      pins width to 26px !important, which an inline style can never beat,
      so this needs its own (more specific) !important rule instead. */
-  .react-flow__controls-button.pf-recording-toggle {
+  .react-flow__controls-button.pf-labeled-control {
     width:   auto !important;
     padding: 0 8px !important;
     gap:     4px !important;

@@ -24,6 +24,7 @@ from pyironflow.gui_config import GUILayout
 from .gui_utilities import _run_on_main_thread
 from .flow_widget import PyironFlowWidget
 from .settings_manager import load_settings, save_settings, ControlSettings
+from .node_catalog_client import ENV_VAR as _CATALOG_ENV_VAR
 
 
 class PyironFlow:
@@ -45,6 +46,9 @@ class PyironFlow:
         force_module_reload: bool | None = None,
         debug: bool = False,
         extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
+        # Accepted for backwards compatibility only.  Remote catalog search is
+        # switched on by the ``node_catalog_url`` setting (Settings → Node
+        # catalog), not by this argument.
         node_store_path: Optional[str] = None,
     ):
         # Load settings from config file
@@ -89,6 +93,11 @@ class PyironFlow:
         self.debug = debug if debug is not False else self._settings.debug
         self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.recording_enabled: bool = self._settings.recording_enabled
+        self.node_catalog_url: str = self._settings.node_catalog_url
+        #: The value we last exported, so clearing the setting only removes
+        #: our own export and never someone's pre-existing shell variable.
+        self._catalog_env_written: str = ""
+        self._apply_node_catalog_url()
         self.active_tab_index = 0
 
         if self.nodes_path is not None:
@@ -345,7 +354,33 @@ class PyironFlow:
             database=self.database_config,
             allow_remote_source_exec=self.allow_remote_source_exec,
             recording_enabled=self.recording_enabled,
+            node_catalog_url=self.node_catalog_url,
         )
+
+    # -- node catalog -------------------------------------------------------
+
+    def _apply_node_catalog_url(self) -> None:
+        """Export the configured catalog URL as ``SIM_ATLAS_API_URL``.
+
+        :mod:`pyironflow.node_catalog_client` reads that variable on every
+        call, so this is all it takes for the sidebar's catalog search to
+        start working — the equivalent of the ``os.environ[...] = ...`` line
+        a notebook would otherwise need before importing.
+
+        A variable that was already set in the environment wins over an empty
+        setting: someone who exports it in their shell or their JupyterHub
+        profile should not have it erased by a settings panel they never
+        filled in.  A non-empty setting does override it, because that is the
+        user typing a URL and pressing Save.
+        """
+        url = (self.node_catalog_url or "").strip()
+        if url:
+            os.environ[_CATALOG_ENV_VAR] = url
+        else:
+            # Only clear what we ourselves put there.
+            if os.environ.get(_CATALOG_ENV_VAR) == self._catalog_env_written:
+                os.environ.pop(_CATALOG_ENV_VAR, None)
+        self._catalog_env_written = url
 
     # -- database -----------------------------------------------------------
 
@@ -373,9 +408,13 @@ class PyironFlow:
     def _apply_database_config(self, cfg) -> tuple[bool, str]:
         """Attach the database *cfg* describes to every tab.
 
-        Returns ``(ok, message)``.  On failure the previous database is kept —
-        a typo in the host field should not silently detach a working
-        connection and lose the recording target mid-session.
+        Returns ``(ok, message)``.  On failure the previous *connection* is
+        kept — a typo in the host field should not silently detach a working
+        database and lose the recording target mid-session — but ``cfg`` is
+        still recorded as the configuration, so what the user typed is what
+        gets saved and shown back to them.  Those are different things: a
+        connection that could not be opened is no reason to throw away the
+        form, which would otherwise come back empty after a restart.
         """
         from .credentials import get_db_password
         from .database_connect import DatabaseConnectError, connect, describe
@@ -389,8 +428,10 @@ class PyironFlow:
             password, _ = get_db_password(cfg.secret_key())
             db = connect(cfg, password)
         except DatabaseConnectError as e:
+            self.database_config = cfg
             return False, str(e)
         except Exception as e:  # pragma: no cover - driver-specific
+            self.database_config = cfg
             return False, f"Could not connect: {e}"
 
         self.database_config = cfg
@@ -423,6 +464,10 @@ class PyironFlow:
         self.extra_workflow_paths = list(settings.extra_workflow_paths)
         self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
+        self.node_catalog_url = settings.node_catalog_url
+        # node_catalog_client reads the environment on every call, so the new
+        # URL is live for the next catalog search — no kernel restart.
+        self._apply_node_catalog_url()
 
         # Ensure workflow path exists
         if self.workflow_path and not os.path.exists(self.workflow_path):
@@ -446,17 +491,42 @@ class PyironFlow:
                 pathlib.Path(p) for p in self.extra_workflow_paths
             ]
             widget.graph.force_module_reload = self.force_module_reload
-            widget.graph._recording_enabled = self.recording_enabled
+            # `_recording_enabled` is deliberately *not* pushed here.  Storage
+            # is a per-graph switch owned by the toolbar toggle, and saving an
+            # unrelated setting must not silently re-arm recording on a tab the
+            # user switched off.  `self.recording_enabled` stays the default
+            # that newly created or freshly loaded graphs start from.
+
+            # A Save directory picked from the tab bar can be orphaned by a
+            # path change here.  Dropping it falls back to the new
+            # workflow_path, where leaving it would keep writing into a
+            # directory the user has just removed from the configuration.
+            save_root = getattr(widget, "_save_root", None)
+            if save_root is not None and not any(
+                save_root.is_relative_to(root)
+                for root in widget._allowed_workflow_roots()
+            ):
+                widget._save_root = None
 
         # Reconnect only when the connection actually changed; the database
         # class is a singleton per connection string, but init() still touches
-        # the server and the storage directory on every call.
+        # the server and the storage directory on every call.  The exception is
+        # a config that is configured but not attached — a previous attempt
+        # failed, or the password only arrived afterwards — where pressing Save
+        # again has to mean "try that once more" rather than "nothing to do".
+        db = settings.database
+        needs_retry = db is not None and db.enabled and self.db is None
         db_ok, db_message = True, ""
-        if settings.database != self.database_config:
-            db_ok, db_message = self._apply_database_config(settings.database)
+        if db != self.database_config or needs_retry:
+            db_ok, db_message = self._apply_database_config(db)
 
         # Save to config file
         save_settings(self.get_settings())
+
+        # The workflow roots and the database may both have changed, and the
+        # toolbar's storage indicator and the Save-directory dropdown read both
+        # off app_state.
+        self._broadcast_app_state()
 
         logging.info(f"Settings updated: debug={self.debug}, force_module_reload={self.force_module_reload}")
         return db_ok, db_message

@@ -32,14 +32,15 @@ import {
   Cross1Icon,
   GroupIcon,
   PlusIcon,
-  Cross2Icon,
-  DiscIcon,
+  LayersIcon,
+  ChevronDownIcon,
 } from "@radix-ui/react-icons";
 
 import { getLayoutedNodes } from "./useElkLayout";
 import {
   shouldDeferToNativeUndo,
   computeGroupCandidateUpdate,
+  storageIndicator,
   SelectionDelta,
 } from "./utils";
 import { PersistentDebugLog } from "./widget";
@@ -52,9 +53,11 @@ import {
   ChatMessage,
   DbData,
   LogEntry,
+  StorageState,
   TreeNode,
   UpdateDataFn,
   WidgetModel,
+  WorkflowRoot,
   WorkflowTab,
 } from "./types";
 import CustomNodeImport from "./CustomNode";
@@ -68,7 +71,9 @@ import {
   SecretStatus,
   SettingsStatus,
 } from "./SettingsPanelInline";
+import DirectoryPicker, { smallButton } from "./DirectoryPicker";
 import type { BrowseResult } from "./DirectoryPicker";
+import TabStrip, { TabMenuList } from "./TabStrip";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
 
@@ -226,6 +231,8 @@ const CMD = {
   REFRESH_GRAPH_VIEW: "refreshGraphView",
   SAVE_FLOW: "saveFlow",
   RESTORE_FLOW: "restoreFlow",
+  SET_SAVE_ROOT: "setSaveRoot",
+  TOGGLE_RECORDING: "toggleRecording",
   CLEAR_FLOW: "clearFlow",
   GROUP_NODES: "groupSelectedNodes",
   SAVE_WORKFLOW_NAME: "saveWorkflowName",
@@ -912,6 +919,7 @@ function AppInner({ model, dbg }: AppProps) {
     database: null,
     allow_remote_source_exec: false,
     recording_enabled: true,
+    node_catalog_url: "",
   });
   // Pushed alongside the settings, but deliberately not part of them: whether
   // the configured connection has a password stored, and where it came from.
@@ -924,8 +932,23 @@ function AppInner({ model, dbg }: AppProps) {
   const [dbDefaults, setDbDefaults] = useState<Partial<DatabaseConfig> | null>(
     null,
   );
-  // One directory listing, for the settings panel's path pickers.
+  // One directory listing, shared by the settings panel's path pickers and the
+  // tab bar's save-directory menu — each picker filters on its own `field`.
   const [browseResult, setBrowseResult] = useState<BrowseResult | null>(null);
+  // The save-directory menu: open state and the x-offset it is anchored at.
+  // Anchored absolutely against the outer container rather than rendered in
+  // flow, because the tab bar is a fixed-height `overflow: hidden` strip that
+  // would clip it, and because a `position: fixed` popover comes adrift inside
+  // a Jupyter output area (the same reason DirectoryPicker expands inline).
+  const [rootMenuOpen, setRootMenuOpen] = useState(false);
+  const [rootMenuLeft, setRootMenuLeft] = useState(0);
+  const rootButtonRef = useRef<HTMLButtonElement | null>(null);
+  // The tab-list menu, anchored the same way for the same reasons.  It is the
+  // guaranteed way to reach a tab: the strip below scrolls, but a list needs no
+  // scrolling and no guessing about which tabs are currently clipped.
+  const [tabMenuOpen, setTabMenuOpen] = useState(false);
+  const [tabMenuLeft, setTabMenuLeft] = useState(0);
+  const tabMenuButtonRef = useRef<HTMLButtonElement | null>(null);
   // The latest answer to a settings action (test connection, credential
   // save/clear, save verdict).  The panel routes it by `kind`.
   const [settingsStatus, setSettingsStatus] = useState<SettingsStatus | null>(
@@ -1102,7 +1125,9 @@ function AppInner({ model, dbg }: AppProps) {
 
   // ── sendCommand ────────────────────────────────────────────────────
   const sendCommand = useCallback(
-    (command: string, payload = "__global__") => {
+    // `logAs` replaces the payload in the Log panel — for a command that is not
+    // wholly secret but carries one field that is, so the rest stays readable.
+    (command: string, payload = "__global__", logAs?: string) => {
       // Route debug-only messages straight to the local log
       // without sending to the Python backend.
       if (command === "debugLog") {
@@ -1122,7 +1147,7 @@ function AppInner({ model, dbg }: AppProps) {
       dbg.log(
         "info",
         `→ ${command} | ${
-          SECRET_CMDS.has(command) ? "***" : payload.slice(0, 80)
+          SECRET_CMDS.has(command) ? "***" : (logAs ?? payload).slice(0, 80)
         }`,
       );
       model.set("commands", msg);
@@ -1488,6 +1513,9 @@ function AppInner({ model, dbg }: AppProps) {
         const incoming = JSON.parse(raw) as {
           tabs?: WorkflowTab[];
           activeTabIndex?: number;
+          storage?: StorageState;
+          roots?: WorkflowRoot[];
+          saveRoot?: string;
         };
         setAppState((prev) => {
           const next = {
@@ -1495,6 +1523,11 @@ function AppInner({ model, dbg }: AppProps) {
             ...(Array.isArray(incoming.tabs) ? { tabs: incoming.tabs } : {}),
             ...(typeof incoming.activeTabIndex === "number"
               ? { activeTabIndex: incoming.activeTabIndex }
+              : {}),
+            ...(incoming.storage ? { storage: incoming.storage } : {}),
+            ...(Array.isArray(incoming.roots) ? { roots: incoming.roots } : {}),
+            ...(typeof incoming.saveRoot === "string"
+              ? { saveRoot: incoming.saveRoot }
               : {}),
           };
           const prevLabel = prev.tabs[prev.activeTabIndex]?.label ?? "(none)";
@@ -1525,6 +1558,7 @@ function AppInner({ model, dbg }: AppProps) {
           database: d.database ?? null,
           allow_remote_source_exec: d.allow_remote_source_exec ?? false,
           recording_enabled: d.recording_enabled ?? true,
+          node_catalog_url: d.node_catalog_url ?? "",
         });
         // Ride along with the settings but are not settings themselves — kept
         // out of `currentSettings` so they can never be sent back on Save.
@@ -1744,10 +1778,21 @@ function AppInner({ model, dbg }: AppProps) {
 
   const onEdgesDelete = useCallback(
     (deleted: Edge[]) => {
-      deleted.forEach((e) =>
-        sendCommand(
-          CMD.DELETE_EDGE,
-          `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`,
+      // One command for the whole batch, not one per edge.  ipywidgets allows
+      // a single widget sync message in flight and merges the rest into a
+      // buffer keyed by attribute name, so a burst of writes to `commands` in
+      // one tick collapses: the first goes out, the last overwrites the
+      // buffer, and every edge in between is silently never deleted.
+      // Deleting one node hits this immediately — React Flow reports all of
+      // that node's edges here at once.
+      if (!deleted.length) return;
+      sendCommand(
+        CMD.DELETE_EDGE,
+        JSON.stringify(
+          deleted.map(
+            (e) =>
+              `${e.source}/${e.sourceHandle} > ${e.target}/${e.targetHandle}`,
+          ),
         ),
       );
     },
@@ -1834,7 +1879,9 @@ function AppInner({ model, dbg }: AppProps) {
       const sel = selectedNodesRef.current;
       if (!sel.length) return;
       e.preventDefault();
-      sel.forEach((n) => sendCommand(CMD.DELETE_NODE, n.id));
+      // One command for the whole selection — see onEdgesDelete for why a
+      // loop here loses every node but the first and the last.
+      sendCommand(CMD.DELETE_NODE, JSON.stringify(sel.map((n) => n.id)));
       setNodes((nds) => nds.filter((n) => !sel.some((s) => s.id === n.id)));
       setEdges((eds) =>
         eds.filter(
@@ -2169,8 +2216,20 @@ function AppInner({ model, dbg }: AppProps) {
     [sendCommand],
   );
   const handleSaveSettings = useCallback(
-    (settings: ControlSettings) => {
-      sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(settings));
+    (settings: ControlSettings, dbPassword?: string) => {
+      // One command, even when a password comes along: two writes to
+      // `commands` in the same tick are merged by the ipywidgets sync throttle
+      // and the first is lost whenever a message is already in flight.  Python
+      // takes the password out of the envelope and never writes it into the
+      // settings section of the config file.
+      const payload = dbPassword
+        ? JSON.stringify({ settings, db_password: dbPassword })
+        : JSON.stringify(settings);
+      sendCommand(
+        CMD.UPDATE_SETTINGS,
+        payload,
+        dbPassword ? JSON.stringify(settings) : undefined,
+      );
       // Optimistic, so the form stops reading as dirty immediately; Python
       // re-pushes the settings it actually adopted right after.
       setCurrentSettings(settings);
@@ -2205,17 +2264,88 @@ function AppInner({ model, dbg }: AppProps) {
       restore: () => sendCommand(CMD.RESTORE_FLOW),
       clear: () => sendCommand(CMD.CLEAR_FLOW),
       group: () => sendCommand(CMD.GROUP_NODES),
-      toggleRecording: () => {
-        const next = {
-          ...currentSettings,
-          recording_enabled: !currentSettings.recording_enabled,
-        };
-        sendCommand(CMD.UPDATE_SETTINGS, JSON.stringify(next));
-        setCurrentSettings(next);
-      },
+      // Per graph, so Python owns the state and answers on app_state.  Writing
+      // the whole settings object back (as this used to) both saved the config
+      // file on every click and forced every other tab to match.
+      toggleRecording: () => sendCommand(CMD.TOGGLE_RECORDING),
+      setSaveRoot: (path: string) =>
+        sendCommand(CMD.SET_SAVE_ROOT, JSON.stringify({ path })),
     }),
-    [sendCommand, currentSettings],
+    [sendCommand],
   );
+
+  const saveRootLabel = useMemo(() => {
+    const current = appState.saveRoot ?? "";
+    const match = (appState.roots ?? []).find((r) => r.path === current);
+    if (match) return match.name;
+    // A subdirectory reached through Browse… is not one of the roots, so show
+    // its own folder name rather than the root it merely happens to sit under.
+    return current.split("/").filter(Boolean).pop() ?? "Workflows";
+  }, [appState.roots, appState.saveRoot]);
+
+  // Where a tab-bar menu should be anchored: the button's x-offset inside the
+  // outer container.  Both rects come from the same layout pass, so their
+  // difference is valid however Jupyter has re-parented the widget.
+  const menuAnchorLeft = useCallback(
+    (btnRef: React.RefObject<HTMLButtonElement | null>) => {
+      const btn = btnRef.current?.getBoundingClientRect();
+      const box = containerRef.current?.getBoundingClientRect();
+      return btn && box ? btn.left - box.left : 0;
+    },
+    [],
+  );
+
+  const toggleRootMenu = useCallback(() => {
+    if (rootMenuOpen) {
+      setRootMenuOpen(false);
+      return;
+    }
+    setRootMenuLeft(menuAnchorLeft(rootButtonRef));
+    setTabMenuOpen(false);
+    setRootMenuOpen(true);
+  }, [rootMenuOpen, menuAnchorLeft]);
+
+  const toggleTabMenu = useCallback(() => {
+    if (tabMenuOpen) {
+      setTabMenuOpen(false);
+      return;
+    }
+    setTabMenuLeft(menuAnchorLeft(tabMenuButtonRef));
+    setRootMenuOpen(false);
+    setTabMenuOpen(true);
+  }, [tabMenuOpen, menuAnchorLeft]);
+
+  const handlePickTab = useCallback(
+    (tab: WorkflowTab) => {
+      handleSwitchTab(tab);
+      setTabMenuOpen(false);
+    },
+    [handleSwitchTab],
+  );
+
+  const handlePickSaveRoot = useCallback(
+    (path: string) => {
+      toolbar.setSaveRoot(path);
+      setRootMenuOpen(false);
+    },
+    [toolbar],
+  );
+
+  // With no database attached there is nothing to toggle, so the button does
+  // the one useful thing instead: take the user to where a database is set up.
+  const openDatabaseSettings = useCallback(() => {
+    setAppState((prev) => ({ ...prev, selectedPanel: "flow" }));
+    setSelectedFlowTab("settings");
+  }, []);
+
+  // Three states — see storageIndicator() in utils.ts for why "recording on"
+  // and "results are actually stored" are two facts and not one.
+  const storage = useMemo(
+    () => storageIndicator(appState),
+    [appState.storage, appState.tabs, appState.activeTabIndex],
+  );
+  const storageColor =
+    storage.text === "ON" ? COLOR.success : TEXT.secondary;
 
   // Merges the amber group-candidate ring onto exactly those nodes, the
   // same inline-style mechanism nodeStatusStyle() uses for the run-status
@@ -2321,6 +2451,44 @@ function AppInner({ model, dbg }: AppProps) {
     b.style.color = TEXT.darkSecond;
   };
 
+  // ── Tab-bar dropdown helpers ───────────────────────────────────────
+  // Shared by the save-directory menu and the tab list.  Both hang below the
+  // tab bar, anchored at their button's offset inside the outer container —
+  // the bar itself is `overflow: hidden`, so a menu rendered in flow would be
+  // clipped by it.
+  const menuBox = (left: number): React.CSSProperties => ({
+    position: "absolute",
+    top: `${CHROME.tabBarHeight}px`,
+    left: `${left}px`,
+    zIndex: 30,
+    minWidth: "280px",
+    maxWidth: "440px",
+    background: SURFACE.panelContent,
+    border: `1px solid ${BORDER.light}`,
+    borderRadius: "6px",
+    boxShadow: "0 6px 20px rgba(0,0,0,0.18)",
+    padding: "6px",
+    boxSizing: "border-box",
+  });
+  const menuCaption: React.CSSProperties = {
+    padding: "2px 6px 6px",
+    fontSize: `${FONT.smallUI}px`,
+    color: TEXT.muted,
+  };
+  const menuRow = (active: boolean): React.CSSProperties => ({
+    display: "block",
+    width: "100%",
+    textAlign: "left",
+    padding: "5px 8px",
+    border: "none",
+    borderRadius: "4px",
+    background: active ? COLOR.accentGlow : "transparent",
+    color: active ? COLOR.accentText : TEXT.primary,
+    cursor: "pointer",
+    fontSize: `${FONT.baseUI}px`,
+    fontWeight: active ? 600 : 400,
+  });
+
   // ── Render ─────────────────────────────────────────────────────────
   return (
     <UpdateDataContext.Provider value={updateData}>
@@ -2334,6 +2502,9 @@ function AppInner({ model, dbg }: AppProps) {
             minHeight: "400px",
             display: "flex",
             flexDirection: "column",
+            // Anchor for the save-directory menu, which hangs below the tab
+            // bar and would otherwise be clipped by its `overflow: hidden`.
+            position: "relative",
             fontFamily: FONT.family,
             overflow: "hidden",
             boxSizing: "border-box",
@@ -2383,6 +2554,41 @@ function AppInner({ model, dbg }: AppProps) {
               dbg={dbg}
             />
 
+            {/* Which directory Save writes to and Load looks in first.  Kept
+                next to the buttons it governs, because the alternative — a
+                path buried in Settings — is what made it unclear where a
+                workflow had just landed. */}
+            <button
+              ref={rootButtonRef}
+              onClick={toggleRootMenu}
+              title={`Save/Load directory: ${
+                appState.saveRoot ?? ""
+              }\nApplies to this session only — Settings → workflow path stays the default.`}
+              style={{
+                ...tbBase,
+                maxWidth: "190px",
+                background: rootMenuOpen ? "rgba(99,102,241,0.22)" : "transparent",
+              }}
+              onMouseEnter={onBtnEnter}
+              onMouseLeave={(e) => {
+                onBtnLeave(e);
+                if (rootMenuOpen)
+                  e.currentTarget.style.background = "rgba(99,102,241,0.22)";
+              }}
+            >
+              <span style={{ flexShrink: 0 }}>📁</span>
+              <span
+                style={{
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {saveRootLabel}
+              </span>
+              <ChevronDownIcon style={{ flexShrink: 0 }} />
+            </button>
+
             {[
               { label: "Save", icon: <UploadIcon />, onClick: toolbar.save },
               {
@@ -2420,56 +2626,41 @@ function AppInner({ model, dbg }: AppProps) {
                 No tabs — click + to add one
               </span>
             ) : (
-              appState.tabs.map((tab, index) => {
-                const active = index === appState.activeTabIndex;
-                return (
-                  <button
-                    key={tab.id}
-                    onClick={() => handleSwitchTab(tab)}
-                    style={{
-                      padding: "3px 10px 3px 12px",
-                      border: `1px solid ${active ? COLOR.accent : BORDER.dark}`,
-                      borderRadius: "6px",
-                      background: active
-                        ? "rgba(99,102,241,0.22)"
-                        : "transparent",
-                      color: active ? COLOR.accentLight : TEXT.darkSecond,
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      fontSize: `${FONT.baseUI}px`,
-                      fontWeight: active ? 500 : 400,
-                      flexShrink: 0,
-                      transition: "all 0.15s",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {tab.label}
-                    <span
-                      onClick={(e) => handleRemoveTab(e, tab)}
-                      title="Close tab"
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        opacity: 0.45,
-                        transition: "opacity 0.15s",
-                        cursor: "pointer",
-                        marginLeft: "2px",
-                      }}
-                      onMouseEnter={(e) =>
-                        ((e.currentTarget as HTMLElement).style.opacity = "1")
-                      }
-                      onMouseLeave={(e) =>
-                        ((e.currentTarget as HTMLElement).style.opacity =
-                          "0.45")
-                      }
-                    >
-                      <Cross2Icon />
-                    </span>
-                  </button>
-                );
-              })
+              /* The tabs get their own scrollable strip rather than sitting
+                 directly in the bar, where the bar's `overflow: hidden` cut
+                 off everything past the right edge.  See TabStrip.tsx. */
+              <TabStrip
+                tabs={appState.tabs}
+                activeTabIndex={appState.activeTabIndex}
+                onSwitch={handleSwitchTab}
+                onClose={handleRemoveTab}
+              />
+            )}
+
+            {/* With more than one tab, the list is the guaranteed route to any
+                of them — it needs no scrolling and shows the ones the strip is
+                currently clipping. */}
+            {appState.tabs.length > 1 && (
+              <button
+                ref={tabMenuButtonRef}
+                onClick={toggleTabMenu}
+                title="All workflow tabs"
+                style={{
+                  ...tbBase,
+                  background: tabMenuOpen
+                    ? "rgba(99,102,241,0.22)"
+                    : "transparent",
+                }}
+                onMouseEnter={onBtnEnter}
+                onMouseLeave={(e) => {
+                  onBtnLeave(e);
+                  if (tabMenuOpen)
+                    e.currentTarget.style.background = "rgba(99,102,241,0.22)";
+                }}
+              >
+                <ChevronDownIcon />
+                <span>{appState.tabs.length}</span>
+              </button>
             )}
 
             <button
@@ -2488,6 +2679,86 @@ function AppInner({ model, dbg }: AppProps) {
               <PlusIcon />
             </button>
           </div>
+
+          {/* ── Save-directory menu ─────────────────────────────── */}
+          {rootMenuOpen && (
+            <div style={menuBox(rootMenuLeft)}>
+              <div style={menuCaption}>
+                Save/Load directory — this session only
+              </div>
+
+              {(appState.roots ?? []).map((root) => {
+                const active = root.path === appState.saveRoot;
+                return (
+                  <button
+                    key={root.path}
+                    onClick={() => handlePickSaveRoot(root.path)}
+                    style={menuRow(active)}
+                  >
+                    {root.name}
+                    <div
+                      style={{
+                        fontSize: `${FONT.smallUI}px`,
+                        fontFamily: "monospace",
+                        color: TEXT.muted,
+                        wordBreak: "break-all",
+                      }}
+                    >
+                      {root.path}
+                    </div>
+                  </button>
+                );
+              })}
+
+              <div
+                style={{
+                  borderTop: `1px solid ${BORDER.light}`,
+                  marginTop: "6px",
+                  paddingTop: "6px",
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  flexWrap: "wrap",
+                }}
+              >
+                {/* Reaches subdirectories of the roots above.  Python refuses
+                    anything outside them and says so in the log — a workflow
+                    root itself is added under Settings → Paths, not here. */}
+                <DirectoryPicker
+                  field="save_root"
+                  value={appState.saveRoot ?? ""}
+                  onPick={handlePickSaveRoot}
+                  browseResult={browseResult}
+                />
+                <button
+                  onClick={() => setRootMenuOpen(false)}
+                  style={{ ...smallButton, marginLeft: "auto" }}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ── Tab list ────────────────────────────────────────── */}
+          {tabMenuOpen && (
+            <div style={menuBox(tabMenuLeft)}>
+              <div style={menuCaption}>Workflow tabs</div>
+
+              <TabMenuList
+                tabs={appState.tabs}
+                activeTabIndex={appState.activeTabIndex}
+                rowStyle={menuRow}
+                onPick={handlePickTab}
+                onClose={handleRemoveTab}
+                onAddTab={() => {
+                  handleAddTab();
+                  setTabMenuOpen(false);
+                }}
+                onDismiss={() => setTabMenuOpen(false)}
+              />
+            </div>
+          )}
 
           {/* ── Main row ────────────────────────────────────────── */}
           <div
@@ -2910,36 +3181,33 @@ function AppInner({ model, dbg }: AppProps) {
                     <GroupIcon />
                   </ControlButton>
                   <ControlButton
-                    onClick={toolbar.toggleRecording}
-                    title={`Recording to database: ${
-                      currentSettings.recording_enabled ? "On" : "Off"
-                    }`}
-                    className={
-                      currentSettings.recording_enabled
-                        ? "pf-recording-toggle"
-                        : undefined
+                    onClick={
+                      storage.connected
+                        ? toolbar.toggleRecording
+                        : openDatabaseSettings
                     }
+                    title={storage.tooltip}
+                    // Not decoration: the base .react-flow__controls-button
+                    // rule pins width to 26px !important, so without this the
+                    // ON/OFF label is clipped.
+                    className="pf-labeled-control"
                   >
-                    <DiscIcon
+                    <LayersIcon
                       style={{
-                        color: currentSettings.recording_enabled
-                          ? "red"
-                          : TEXT.secondary,
+                        color: storageColor,
                         flexShrink: 0,
                       }}
                     />
-                    {currentSettings.recording_enabled && (
-                      <span
-                        style={{
-                          fontSize: "10px",
-                          fontWeight: 700,
-                          color: "red",
-                          letterSpacing: "0.5px",
-                        }}
-                      >
-                        REC
-                      </span>
-                    )}
+                    <span
+                      style={{
+                        fontSize: "10px",
+                        fontWeight: 700,
+                        color: storageColor,
+                        letterSpacing: "0.5px",
+                      }}
+                    >
+                      {storage.text}
+                    </span>
                   </ControlButton>
                 </Controls>
               </ReactFlow>

@@ -1145,6 +1145,15 @@ def graph_to_workflow_code(
                 lines.append("")
 
     lines.append(f'{wf_var} = Workflow("{workflow_name}")')
+
+    # Database storage travels with the workflow, so that switching it off and
+    # saving does not quietly come back on at the next load.  Emitted only when
+    # the graph carries the attribute at all: nothing in core ever sets it, so
+    # its presence means "somebody made a decision about this" — and a graph
+    # built in plain library code keeps producing byte-identical source.
+    if hasattr(graph, "_recording_enabled"):
+        lines.append(f"{wf_var}.storage_enabled = {bool(graph._recording_enabled)}")
+
     lines.append("")
 
     for node in graph.topological_sort():

@@ -71,7 +71,7 @@ export interface FlowPanelProps {
   logFilterLevel: "all" | "info" | "warning" | "error";
   onLogFilterChange: (v: "all" | "info" | "warning" | "error") => void;
   currentSettings: ControlSettings;
-  onSaveSettings: (settings: ControlSettings) => void;
+  onSaveSettings: (settings: ControlSettings, dbPassword?: string) => void;
   dbPasswordStatus: SecretStatus | null;
   dbDefaults: Partial<DatabaseConfig> | null;
   browseResult: BrowseResult | null;

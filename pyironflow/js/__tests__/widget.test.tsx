@@ -3,7 +3,10 @@ import { render, screen, fireEvent, act } from "@testing-library/react";
 
 const mockSet = jest.fn();
 const mockSaveChanges = jest.fn();
-const mockOn = jest.fn();
+// The registry of handlers `on` was given, hung off the mock so `off` can
+// find it again.  Declared on the type because TypeScript will not let an
+// ad-hoc property onto jest.Mock.
+const mockOn: jest.Mock & { callbacks?: Record<string, Function> } = jest.fn();
 const mockOff = jest.fn();
 
 beforeEach(() => {

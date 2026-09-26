@@ -4,6 +4,7 @@ behaviour.  These tests use SQLite in-memory databases via a fake connection
 string so no real PostgreSQL server is required.
 """
 
+import sys
 import threading
 import time
 
@@ -12,6 +13,11 @@ import pytest
 from pyiron_database.instance_database.PostgreSQLInstanceDatabase import (
     PostgreSQLInstanceDatabase,
 )
+
+# The package re-exports the class under the module's own name, so reach the
+# module through sys.modules rather than an import alias that would bind the
+# class instead.
+pg_module = sys.modules[PostgreSQLInstanceDatabase.__module__]
 
 
 # ---------------------------------------------------------------------------
@@ -126,3 +132,107 @@ def test_reset_timer_cancels_previous():
     first_timer.join(timeout=1.0)  # wait for cancel to take effect before asserting
     assert not first_timer.is_alive()
     db._timer.cancel()
+
+
+# ---------------------------------------------------------------------------
+# Schema management
+#
+# init() must send DDL only when the table really is missing something.
+# PostgreSQL checks ALTER TABLE ownership *before* the IF NOT EXISTS clause can
+# make the statement a no-op, so an unconditional migration locks a user with
+# full CRUD rights but no ownership out of a shared table.
+#
+# The real schema uses JSONB, which no SQLite dialect can compile, so the live
+# engine below hosts a cut-down table and the statement shapes are asserted
+# against a recording connection instead.
+# ---------------------------------------------------------------------------
+
+
+class _FakeInspector:
+    def __init__(self, columns):
+        self._columns = columns
+
+    def has_table(self, name):
+        return self._columns is not None
+
+    def get_columns(self, name):
+        return [{"name": c} for c in self._columns]
+
+
+class _RecordingConnection:
+    """Captures DDL instead of asking SQLite to parse PostgreSQL syntax."""
+
+    def __init__(self, log):
+        self.log = log
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, statement):
+        self.log.append(str(statement))
+
+    def commit(self):
+        pass
+
+
+def _record_ddl(db, monkeypatch, present_columns):
+    """Run ``db.init()`` against *present_columns* and return the DDL it sent."""
+    log = []
+    monkeypatch.setattr(
+        pg_module, "inspect", lambda engine: _FakeInspector(present_columns)
+    )
+    monkeypatch.setattr(db.engine, "connect", lambda: _RecordingConnection(log))
+    db.init()
+    return log
+
+
+def test_a_complete_table_is_left_alone(monkeypatch):
+    """The shared-table case — no ALTER, so no ownership check to fail."""
+    db = _make()
+    every_column = [c.name for c in db.table.columns]
+    assert _record_ddl(db, monkeypatch, every_column) == []
+
+
+def test_only_the_missing_column_is_added(monkeypatch):
+    db = _make()
+    present = [c.name for c in db.table.columns if c.name != "is_terminal"]
+    statements = _record_ddl(db, monkeypatch, present)
+
+    assert len(statements) == 1
+    assert statements[0].startswith('ALTER TABLE "nodes" ADD COLUMN IF NOT EXISTS')
+    assert '"is_terminal"' in statements[0]
+    # The column's scalar default travels with it; an existing row must not be
+    # left with NULL where the code expects a boolean.
+    assert "DEFAULT False" in statements[0]
+
+
+def test_an_absent_table_is_created_rather_than_altered(monkeypatch):
+    created = []
+    db = _make()
+    monkeypatch.setattr(db.metadata, "create_all", lambda engine: created.append(engine))
+    assert _record_ddl(db, monkeypatch, None) == []
+    assert created == [db.engine]
+
+
+def test_init_creates_and_is_idempotent_on_a_live_engine():
+    """End-to-end against real SQLite, with a JSONB-free schema."""
+    import sqlalchemy as sa
+
+    db = _make(table_name="plain_nodes")
+    db.metadata = sa.MetaData()
+    db.table = sa.Table(
+        "plain_nodes",
+        db.metadata,
+        sa.Column("hash", sa.String, primary_key=True),
+        sa.Column("qualname", sa.String, nullable=True),
+    )
+
+    db.init()
+    assert sa.inspect(db.engine).has_table("plain_nodes")
+    assert db.missing_columns() == []
+
+    db.init()  # a second connect must not try to migrate anything
+    assert db.migration_statements() == []

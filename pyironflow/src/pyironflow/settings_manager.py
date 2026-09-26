@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import pathlib
+import re
 import warnings
 from dataclasses import dataclass, asdict, field
 from typing import TYPE_CHECKING, Optional
@@ -54,8 +55,10 @@ class DatabaseConfig:
     """Connection parameters for the instance database.
 
     The password is deliberately absent: it lives in the system keyring (see
-    :mod:`pyironflow.credentials`), so this object — and the config file it is
-    written to — never carries a secret.
+    :mod:`pyironflow.credentials`), so this object never carries a secret.  On a
+    machine with no usable keyring the password does land in the config file,
+    but in its own ``SECRETS`` section rather than here — the connection
+    parameters stay shareable, and the file is held at ``0600``.
     """
     type: str = "none"
     host: Optional[str] = None
@@ -140,6 +143,14 @@ class ControlSettings:
     database (and file storage). Existing stored results are still restored
     from cache as normal — this only stops new database entries, not reads
     of ones already there. Defaults to True (recording on)."""
+    node_catalog_url: str = ""
+    """Base URL of the Simulation Atlas node catalog, *including* the version
+    prefix — e.g. ``https://host/api/v1``.  Applying the settings exports it as
+    ``SIM_ATLAS_API_URL``, which is what
+    :mod:`pyironflow.node_catalog_client` reads, so this replaces setting the
+    variable by hand before importing.  Empty means no catalog: searches come
+    back empty instead of failing.  A variable already in the environment is
+    left alone — see :meth:`~pyironflow.gui.PyironFlow.update_settings`."""
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
@@ -152,6 +163,7 @@ class ControlSettings:
             "extra_workflow_paths": list(self.extra_workflow_paths),
             "allow_remote_source_exec": self.allow_remote_source_exec,
             "recording_enabled": self.recording_enabled,
+            "node_catalog_url": self.node_catalog_url,
         }
         if self.database:
             result["database"] = self.database.to_dict()
@@ -173,12 +185,37 @@ class ControlSettings:
             database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
+            # Trailing slashes are stripped here rather than at every use, so
+            # a URL pasted with one still forms "<base>/search" and not
+            # "<base>//search".
+            node_catalog_url=str(data.get("node_catalog_url") or "").strip().rstrip("/"),
         )
 
 
 def _get_config_path() -> pathlib.Path:
     """Return the path to the configuration file in the current home directory."""
     return pathlib.Path.home() / ".pyiron_aiflow_config.json"
+
+
+#: Permissions the config file is held at: read/write for its owner, nothing
+#: for anybody else.  On a machine with no usable keyring the file also holds
+#: the database password (see :mod:`pyironflow.credentials`), and a home
+#: directory on a shared cluster filesystem is not private by default.
+_CONFIG_MODE = 0o600
+
+
+def _secure(config_path: pathlib.Path) -> None:
+    """Restrict *config_path* to its owner.
+
+    Applied after every write rather than only at creation, so a file that
+    predates this — or that an umask or a backup tool left group-readable —
+    is tightened the next time anything is saved.  A filesystem that cannot
+    express the mode (a Windows share) is not worth failing a save over.
+    """
+    try:
+        config_path.chmod(_CONFIG_MODE)
+    except OSError as e:  # pragma: no cover - platform dependent
+        logging.warning(f"Could not restrict permissions on {config_path}: {e}")
 
 
 def get_default_settings() -> ControlSettings:
@@ -264,6 +301,19 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
                 f"database config incomplete — missing: {', '.join(missing)}"
             )
 
+    # Node catalog: the two mistakes that produce a silent empty result rather
+    # than an error, because the client builds "<base>/search" from this.
+    url = settings.node_catalog_url
+    if url:
+        if not url.startswith(("http://", "https://")):
+            warnings_list.append(
+                f"node catalog URL should start with http:// or https://: {url}"
+            )
+        elif not re.search(r"/v\d+$", url):
+            warnings_list.append(
+                "node catalog URL usually ends with the API version, "
+                f"e.g. {url.rstrip('/')}/api/v1 — got: {url}"
+            )
 
     # Settings are considered valid even with warnings
     # (users may want to set paths that don't exist yet)
@@ -323,7 +373,8 @@ def save_settings(settings: ControlSettings) -> bool:
         # Write back to file
         with open(config_path, "w") as f:
             json.dump(data, f, indent=2)
-        
+        _secure(config_path)
+
         return True
     except Exception as e:
         warnings.warn(f"Failed to save settings to config: {e}")
@@ -361,6 +412,7 @@ def save_section(key: str, values: dict) -> bool:
         data[key] = values
         with open(config_path, "w") as f:
             json.dump(data, f, indent=2)
+        _secure(config_path)
         return True
     except Exception as e:
         warnings.warn(f"Failed to save '{key}' to config: {e}")

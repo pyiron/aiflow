@@ -32,14 +32,37 @@ if "pyironflow" not in sys.modules:
     _stub.__package__ = "pyironflow"
     sys.modules["pyironflow"] = _stub
 
+
+def _load_submodule(name: str, filename: str):
+    """Import ``pyironflow.<name>`` without executing ``pyironflow/__init__``.
+
+    When the real package is already imported — which happens as soon as any
+    other test in the run touches it — reuse that module instead of executing
+    the file a second time.  Two module objects for one file cannot both be
+    the ``pyironflow.<name>`` attribute of the package, so the loser keeps a
+    private copy of every function: ``mock.patch("pyironflow.<name>.f")``
+    would then replace ``f`` on one copy while the code under test calls the
+    other, and the patch silently does nothing.
+    """
+    dotted = f"pyironflow.{name}"
+    existing = getattr(sys.modules["pyironflow"], name, None)
+    if existing is not None and getattr(existing, "__file__", None) == str(
+        _PYIRONFLOW_SRC / "pyironflow" / filename
+    ):
+        sys.modules[dotted] = existing
+        return existing
+    spec = importlib.util.spec_from_file_location(
+        dotted, _PYIRONFLOW_SRC / "pyironflow" / filename
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[dotted] = mod
+    spec.loader.exec_module(mod)
+    setattr(sys.modules["pyironflow"], name, mod)
+    return mod
+
+
 # Now import the module under test directly
-_ncc_spec = importlib.util.spec_from_file_location(
-    "pyironflow.node_catalog_client",
-    _PYIRONFLOW_SRC / "pyironflow" / "node_catalog_client.py",
-)
-_ncc_mod = importlib.util.module_from_spec(_ncc_spec)
-sys.modules["pyironflow.node_catalog_client"] = _ncc_mod
-_ncc_spec.loader.exec_module(_ncc_mod)
+_ncc_mod = _load_submodule("node_catalog_client", "node_catalog_client.py")
 
 CatalogError = _ncc_mod.CatalogError
 RemoteFunctionArtifact = _ncc_mod.RemoteFunctionArtifact
@@ -208,14 +231,7 @@ class TestSearch(unittest.TestCase):
 
 def _import_treeview_module():
     """Import treeview.py directly, bypassing pyironflow/__init__."""
-    _tv_spec = importlib.util.spec_from_file_location(
-        "pyironflow.treeview",
-        _PYIRONFLOW_SRC / "pyironflow" / "treeview.py",
-    )
-    _tv_mod = importlib.util.module_from_spec(_tv_spec)
-    sys.modules["pyironflow.treeview"] = _tv_mod
-    _tv_spec.loader.exec_module(_tv_mod)
-    return _tv_mod
+    return _load_submodule("treeview", "treeview.py")
 
 
 class TestRemoteArtifactToNode(unittest.TestCase):

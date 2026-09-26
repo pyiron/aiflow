@@ -14,6 +14,8 @@ try:
         Table,
         Text,
         create_engine,
+        inspect,
+        text,
     )
     from sqlalchemy.dialects.postgresql import JSONB, insert
 
@@ -168,22 +170,56 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
     # ------------------------------------------------------------------
 
     def init(self) -> None:
+        """Create the table, or add whatever columns an older one is missing.
+
+        No DDL is sent when the table is already complete.  That matters for a
+        shared table: PostgreSQL checks ``ALTER TABLE`` ownership *before* the
+        ``IF NOT EXISTS`` clause can make the statement a no-op, so a user with
+        full CRUD rights but no ownership would otherwise be refused with
+        "must be owner of table ..." on every connect.
+        """
         self._reset_timer()
-        self.metadata.create_all(self.engine)
-        with self.engine.connect() as conn:
-            conn.execute(
-                __import__("sqlalchemy").text(
-                    f'ALTER TABLE "{self.table.name}" '
-                    f"ADD COLUMN IF NOT EXISTS definition TEXT"
-                )
+
+        if not inspect(self.engine).has_table(self.table.name):
+            # A freshly created table carries every column in the definition,
+            # so there is nothing left to migrate.
+            self.metadata.create_all(self.engine)
+            return
+
+        for statement in self.migration_statements():
+            with self.engine.connect() as conn:
+                conn.execute(text(statement))
+                conn.commit()
+
+    def missing_columns(self) -> list:
+        """The columns of the table definition absent from the live table.
+
+        Derived from :attr:`table` rather than a hard-coded list, so a column
+        added to the definition is migrated without a second edit here.
+        """
+        inspector = inspect(self.engine)
+        if not inspector.has_table(self.table.name):
+            return list(self.table.columns)
+        present = {c["name"] for c in inspector.get_columns(self.table.name)}
+        return [c for c in self.table.columns if c.name not in present]
+
+    def migration_statements(self) -> list:
+        """The ``ALTER TABLE`` statements that would bring the table up to date.
+
+        Empty when the table already has every column — which is the whole
+        point, see :meth:`init`.  Exposed separately so a caller refused the
+        migration can show the user exactly what the table's owner must run.
+        """
+        statements = []
+        for column in self.missing_columns():
+            clause = (
+                f'ADD COLUMN IF NOT EXISTS "{column.name}" '
+                f"{column.type.compile(self.engine.dialect)}"
             )
-            conn.execute(
-                __import__("sqlalchemy").text(
-                    f'ALTER TABLE "{self.table.name}" '
-                    f"ADD COLUMN IF NOT EXISTS is_terminal BOOLEAN DEFAULT FALSE"
-                )
-            )
-            conn.commit()
+            if column.default is not None and column.default.is_scalar:
+                clause += f" DEFAULT {column.default.arg!r}"
+            statements.append(f'ALTER TABLE "{self.table.name}" {clause}')
+        return statements
 
     def cleanup_storage(self) -> None:
         """Remove all HDF5 files in the storage directory."""

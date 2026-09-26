@@ -593,13 +593,20 @@ exists.
 What the library already gives you, so you never hand-roll it:
 - interatomic-potential engines in `pyiron_nodes.atomistic.engine` — `EMT`,
   `GRACE` (a universal machine-learning potential, no download needed), and the
-  LAMMPS nodes in `...engine.lammps` (`ListPotentials`, `CreateLammpsStructure`,
-  `CreateLammpsMDInput`, `RunLammpsCalculation`, `ParseLammpsOutput`);
+  LAMMPS nodes in `...engine.lammps` (`GetPotential`, `ListPotentials`,
+  `CreateLammpsStructure`, `CreateLammpsMDInput`, `RunLammpsCalculation`,
+  `ParseLammpsOutput`);
 - structure building and manipulation in `pyiron_nodes.atomistic.structure`;
 - calculators (static, minimise, MD) in `pyiron_nodes.atomistic.calculator`.
-EAM/MEAM potential files ship with the environment under
-`$CONDA_PREFIX/share/iprpy`; `ListPotentials` finds the ones matching a
-structure for you.
+EAM/MEAM potential files ship with the environment.  Use
+`GetPotential(structure, type_filter="eam", name_filter="<element hint>")` — it
+returns `potentials, potential_name` where `potential_name` is ready to pass
+directly to `CreateLammpsStructure`, no intermediate selection node needed.  Use
+`ListPotentials` only to browse the full catalogue.  If you ever need the raw
+file path, potentials live under
+`$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (not directly under
+`share/iprpy/`); the CSV catalogue is
+`$CONDA_PREFIX/share/iprpy/potentials_lammps.csv`.
 
 OUTPUT
 ------
@@ -728,8 +735,10 @@ Hard requirements:
    You must NOT import `core`, `pyiron_nodes` or any aiflow module; doing so
    fails validation. Their sources are not available to you.
 4. No `input()`, no network access, no file downloads. LAMMPS potential files are
-   on disk under `$CONDA_PREFIX/share/iprpy`; a cached universal machine-learning
-   potential is reachable through `tensorpotential.calculator.grace_fm`.
+   on disk under `$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (the CSV
+   catalogue is `$CONDA_PREFIX/share/iprpy/potentials_lammps.csv`); a cached
+   universal machine-learning potential is reachable through
+   `tensorpotential.calculator.grace_fm`.
 5. It must run headless in under {timeout} seconds, and calling `main()` twice in
    two separate processes must give the same answer — seed anything random.
 6. Library sources are readable under `{site_packages}` if you need to check an
@@ -871,6 +880,7 @@ def run_claude_code(
     on_event: Optional[Any] = None,
     should_stop: Optional[Any] = None,
     effort: Optional[str] = None,
+    chat_log_path: Optional[str | Path] = None,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -921,6 +931,28 @@ def run_claude_code(
     claude = shutil.which("claude")
     if claude is None:
         return ClaudeRun(is_error=True, error="`claude` CLI not found on PATH")
+
+    # When a chat log is requested we need streaming events; combine with any
+    # caller-supplied on_event so neither callback is lost.
+    _log_fh = None
+    if chat_log_path is not None:
+        _log_fh = open(chat_log_path, "w", encoding="utf-8")
+
+        def _log_event(event: dict) -> None:
+            import json as _json
+            _log_fh.write(_json.dumps(event) + "\n")
+            _log_fh.flush()
+
+        if on_event is not None:
+            _orig_on_event = on_event
+
+            def _combined_on_event(event: dict) -> None:
+                _log_event(event)
+                _orig_on_event(event)
+
+            on_event = _combined_on_event
+        else:
+            on_event = _log_event
 
     cmd = [
         claude,
@@ -1005,6 +1037,8 @@ def run_claude_code(
             if _written.is_file():
                 shutil.copy2(_written, workdir / _artifact)
             shutil.rmtree(scratch_cwd, ignore_errors=True)
+        if _log_fh is not None:
+            _log_fh.close()
 
     if timed_out:
         return ClaudeRun(
@@ -2712,6 +2746,8 @@ def _main(argv: list[str]) -> int:
     parser.add_argument("--workdir", default="bench_runs")
     parser.add_argument("--no-variant", action="store_true",
                         help="skip the follow-up-edit turn on solved tasks")
+    parser.add_argument("--no-chat", action="store_true",
+                        help="skip saving per-turn chat logs (chat_gen.jsonl etc.)")
     parser.add_argument("--allow-reference-workflows", action="store_true",
                         help="do NOT hide pyiron_nodes/Workflows/ from the agent")
     parser.add_argument("--effort", default=None,
@@ -2822,6 +2858,7 @@ def _main(argv: list[str]) -> int:
                         run_optimize=getattr(args, "optimize", False),
                         verbose=True,
                         effort=args.effort or "",
+                        save_chat=not getattr(args, "no_chat", False),
                     )
                     agent.run()
                     result = agent.outputs.result.value

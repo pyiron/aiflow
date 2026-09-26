@@ -3096,7 +3096,7 @@ class Graph:
         if not hasattr(self, "_db"):
             self._db = None
 
-        return {
+        state = {
             "label": self.label,
             "description": self.description,
             "force_module_reload": self.force_module_reload,
@@ -3104,11 +3104,21 @@ class Graph:
             "nodes": nodes_state,
             "edges": unique_edges,
         }
+        # Only when a decision was actually made about it — see __setstate__.
+        if hasattr(self, "_recording_enabled"):
+            state["recording_enabled"] = bool(self._recording_enabled)
+        return state
 
     def __setstate__(self, state: dict):
         self.label = state.get("label", "")
         self.description = state.get("description", "")
         self.force_module_reload = state.get("force_module_reload")
+        # Restored only when the file recorded one.  Leaving the attribute
+        # absent otherwise is the signal callers use to mean "this workflow
+        # expresses no preference, apply the configured default"; setting it
+        # unconditionally here would erase that distinction.
+        if "recording_enabled" in state:
+            self._recording_enabled = bool(state["recording_enabled"])
         # _db is not persisted; must be set explicitly after unpickling
         self._db = None
         self.nodes = NodesDict()

@@ -128,9 +128,12 @@ describe('OptionalLiteralSelect - Full Coverage', () => {
     expect((screen.getByRole('combobox') as HTMLSelectElement).value).toBe('B');
   });
 
-  it('shows placeholder="default" when inactive', async () => {
+  it('shows "None" as the placeholder when inactive', async () => {
+    // The component's own default when no `placeholder` prop is given; this
+    // used to assert "default", which stopped being true without anyone
+    // noticing because the .tsx suites did not compile.
     setup({ mode: 'input', value: null, showCheckbox: true, options: [] });
-    expect(await screen.findByPlaceholderText('default')).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText('None')).toBeInTheDocument();
   });
 
   it('applies highlight background', () => {

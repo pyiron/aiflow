@@ -86,6 +86,7 @@ class Workflow:
             "remove_node",
             "db",
             "storage_path",
+            "storage_enabled",
         ]
     )
 
@@ -104,6 +105,21 @@ class Workflow:
     @description.setter
     def description(self, value: str) -> None:
         self._graph.description = value
+
+    @property
+    def storage_enabled(self) -> bool:
+        """Whether run results of this workflow are written to the database.
+
+        The switch itself lives on the graph as ``_recording_enabled``, which is
+        what the executor consults.  Exposing it here is what lets a generated
+        workflow file carry it: ``wf.storage_enabled = False`` in the source is
+        an ordinary attribute assignment, and the loader simply execs the file.
+        """
+        return bool(getattr(self._graph, "_recording_enabled", True))
+
+    @storage_enabled.setter
+    def storage_enabled(self, value: bool) -> None:
+        self._graph._recording_enabled = bool(value)
 
     # ================================================================== #
     #  Attribute assignment dispatch                                       #
