@@ -11,6 +11,11 @@ __pycache__/
 *.dat
 *.data
 *.lammps
+*.out
+*.err
+*.txt
+cache/
+slurm/
 input_file.yaml
 metadata.yaml
 report.yaml
