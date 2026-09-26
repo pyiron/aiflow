@@ -334,18 +334,41 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
     because they are represented by BoundaryPortNode proxy nodes inside
     the group.  Only the run-status 'self' source port is retained so the
     toolbar still works correctly.
+
+    Reserved ports (executor, store, debug) are NOT boundary ports and have
+    no proxy representation inside the group, so they are kept as direct
+    handles on the expanded group node.  Without them ELK receives an edge
+    referencing a port that no node declares and throws JsonImportException.
     """
     status = getattr(node, "last_run_status", "NotRun")
+    try:
+        from core.node import RESERVED_PORTS
+        reserved_active = [
+            (name, node.inputs.ports[name])
+            for name in RESERVED_PORTS
+            if name in node.inputs.ports
+            and name not in getattr(node, "_input_boundaries", {})
+        ]
+    except ImportError:
+        reserved_active = []
+    target_values = [
+        NotData if p.connected else _to_jsonifyable(p.value)
+        for _, p in reserved_active
+    ]
+    target_types = [
+        "NonPrimitive" if not _is_primitive_type(type_to_str(p.type)) else type_to_str(p.type)
+        for _, p in reserved_active
+    ]
     return GuiData(
         label=key,
         source_labels=["self"],
-        target_labels=[],
-        target_values=[],
-        target_types=[],
+        target_labels=[name for name, _ in reserved_active],
+        target_values=target_values,
+        target_types=target_types,
         source_values=[status],
         source_types=["Node"],
         expanded=True,
-        target_connected=[],
+        target_connected=[p.connected for _, p in reserved_active],
         is_group=True,
         status=status,
     )
