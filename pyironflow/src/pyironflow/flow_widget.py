@@ -1136,6 +1136,50 @@ class PyironFlowWidget:
         )
         self.flow_widget.tree_data = json.dumps(combined)
 
+        index = self._node_index()
+        if index is not None and not index.built_once:
+            index.build_in_background()
+
+    # -----------------------------------------------------------------------
+    # Node library index (sim-atlas)
+    # -----------------------------------------------------------------------
+
+    def _node_index(self):
+        """The shared sim-atlas index of ``nodes_path``; ``None`` without one.
+
+        The Nodes section lists, and the sidebar search finds, what this index
+        holds — see :mod:`pyironflow.sim_atlas_index`.
+        """
+        np_ = pathlib.Path(self.nodes_path) if self.nodes_path else None
+        if np_ is None or not np_.is_dir():
+            return None
+        try:
+            from pyironflow import sim_atlas_index
+        except ImportError as e:
+            if not getattr(self, "_node_index_import_logged", False):
+                self._node_index_import_logged = True
+                self._add_log_entry(
+                    "error", f"[tree] sim-atlas is not available, nodes cannot be listed: {e}"
+                )
+            return None
+        return sim_atlas_index.get_index(np_)
+
+    def _list_node_functions(self, file_path: str, force: bool = False) -> list:
+        """Function entries of one node module, from the sim-atlas index."""
+        index = self._node_index()
+        if index is None:
+            return []
+        return index.functions_for_file(file_path, force=force)
+
+    def _rebuild_node_index(self) -> None:
+        """Re-index the node library in the background (Refresh button).
+
+        Modules changed on disk since they were indexed are re-imported.
+        """
+        index = self._node_index()
+        if index is not None:
+            index.build_in_background()
+
     def _reload_file_functions_in_tree(self, file_path: str):
         """
         After saving a node source file, immediately reload its function
@@ -1152,7 +1196,9 @@ class PyironFlowWidget:
             except ValueError:
                 fqn = pathlib.Path(file_path).stem
 
-            functions = backend_api.list_module_functions(file_path, self.nodes_path)
+            # Forced: both callers have just rewritten the file, and an mtime
+            # in the same clock tick as the previous write would hide that.
+            functions = self._list_node_functions(file_path, force=True)
 
             function_nodes = []
             for f in functions:
@@ -1218,7 +1264,22 @@ class PyironFlowWidget:
             )
 
     def _load_all_node_functions(self):
-        """Load function lists for all .py files in the nodes section in one pass."""
+        """Load function lists for all .py files in the nodes section in one pass.
+
+        Answered from the sim-atlas index.  While its first build is still
+        running the answer is deferred until the build has finished, instead of
+        importing every module on the kernel thread.
+        """
+        index = self._node_index()
+        if index is not None and not index.built_once:
+            self._add_log_entry("info", "Indexing the node library for search…")
+
+            def _when_built():
+                with self._cmd_lock:
+                    self._load_all_node_functions()
+
+            index.build_in_background(on_done=_when_built)
+            return
         try:
             np_ = pathlib.Path(self.nodes_path)
             if not np_.exists():
@@ -1238,7 +1299,7 @@ class PyironFlowWidget:
                         except ValueError:
                             fqn = pathlib.Path(file_path).stem
                         try:
-                            functions = backend_api.list_module_functions(file_path, self.nodes_path)
+                            functions = self._list_node_functions(file_path)
                             fn_nodes = []
                             for f in functions:
                                 raw_import = f.get("import_path", "")
@@ -1727,19 +1788,60 @@ class PyironFlowWidget:
         existing_tree.append(remote_section)
         self.flow_widget.tree_data = json.dumps(existing_tree)
 
+    def _remove_remote_section(self) -> None:
+        """Drop the search results section from ``tree_data``, if there is one."""
+        try:
+            tree = json.loads(self.flow_widget.tree_data or "[]")
+        except (json.JSONDecodeError, AttributeError):
+            return
+        kept = [n for n in tree if n.get("path") != "remote::results"]
+        if len(kept) != len(tree):
+            self.flow_widget.tree_data = json.dumps(kept)
+
+    def _local_search_items(self, query: str) -> list:
+        """Tree items for the sim-atlas index's keyword matches of *query*."""
+        index = self._node_index()
+        if index is None:
+            return []
+        from pyironflow.sim_atlas_index import node_kind
+
+        items = []
+        for node in index.search(query):
+            if not node.python_import:
+                continue
+            items.append(
+                {
+                    "name": node.python_import.rsplit(".", 1)[-1],
+                    "path": f"remote::{node.id}",
+                    "type": "function",
+                    "nodeType": "remote",
+                    "importPath": node.python_import,
+                    "decorator": node_kind(node.keywords)[1],
+                }
+            )
+        return items
+
     def _cmd_search_catalog(self, query: str) -> None:
         """
         Handle the ``search_catalog`` command sent from the React sidebar.
 
-        Active whenever a catalog URL is configured — via ``Settings → Node
+        The local sim-atlas index of ``nodes_path`` is always searched.  When a
+        remote catalog URL is configured as well — via ``Settings → Node
         catalog`` (which exports ``SIM_ATLAS_API_URL``) or via that environment
-        variable directly.  ``node_catalog_client.get_base_url()`` is the same
-        resolution ``search()`` itself performs, so asking it here means the
-        sidebar can never be enabled while the client would return nothing.
+        variable directly — its results are appended below the local ones.
+        ``node_catalog_client.get_base_url()`` is the same resolution
+        ``search()`` itself performs, so asking it here means the remote half
+        can never be enabled while the client would return nothing.
 
-        No catalog configured is the default state, not an error, so it stays
-        silent rather than injecting a warning section into everybody's tree.
+        Without a remote catalog, finding nothing locally is not worth a
+        section of its own: any previous results are just cleared.
         """
+        try:
+            local_items = self._local_search_items(query)
+        except Exception as exc:
+            self._add_log_entry("error", f"search_catalog: local search failed: {exc}")
+            local_items = []
+
         try:
             from pyironflow import node_catalog_client
         except ImportError:
@@ -1747,12 +1849,16 @@ class PyironFlowWidget:
                 "error", "search_catalog: node_catalog_client not available."
             )
             self._inject_remote_section(
-                "⚠ Remote Results — catalog client unavailable", []
+                "⚠ Sim-Atlas Results — catalog client unavailable", local_items
             )
             return
 
         catalog_url = node_catalog_client.get_base_url()
         if not catalog_url:
+            if local_items:
+                self._inject_remote_section("🔍 Sim-Atlas Results", local_items)
+            else:
+                self._remove_remote_section()
             return
 
         try:
@@ -1760,14 +1866,15 @@ class PyironFlowWidget:
         except node_catalog_client.CatalogError as exc:
             self._add_log_entry("error", f"search_catalog: catalog error: {exc}")
             self._inject_remote_section(
-                f"⚠ Remote Results — search failed: {exc}", []
+                f"⚠ Sim-Atlas Results — remote search failed: {exc}", local_items
             )
             return
 
         # Map artifacts to the tree-data dict format understood by the JS TreeView
+        seen = {item["importPath"] for item in local_items}
         remote_items = []
         for art in artifacts:
-            if not art.python_import:
+            if not art.python_import or art.python_import in seen:
                 continue
             name = art.name or art.python_import.rsplit(".", 1)[-1]
             item: dict = {
@@ -1782,22 +1889,24 @@ class PyironFlowWidget:
                 item["source"] = art.source
             remote_items.append(item)
 
-        if not remote_items:
+        items = local_items + remote_items
+        if not items:
             self._add_log_entry(
                 "info", f"search_catalog: no results for '{query}'"
             )
             self._inject_remote_section(
-                f"🔍 Remote Results — no matches for '{query}' ({catalog_url})",
+                f"🔍 Sim-Atlas Results — no matches for '{query}' ({catalog_url})",
                 [],
             )
             return
 
         self._inject_remote_section(
-            f"🔍 Remote Results ({catalog_url})", remote_items
+            f"🔍 Sim-Atlas Results (local + {catalog_url})", items
         )
         self._add_log_entry(
             "info",
-            f"search_catalog: {len(remote_items)} remote result(s) for '{query}'",
+            f"search_catalog: {len(local_items)} local and {len(remote_items)} "
+            f"remote result(s) for '{query}'",
         )
 
     # -----------------------------------------------------------------------
@@ -1881,6 +1990,7 @@ class PyironFlowWidget:
 
             elif command == "refreshTree":
                 self._refresh_tree_data()
+                self._rebuild_node_index()
 
             elif command == "saveFlow":
                 self._cmd_save_flow()
@@ -5274,7 +5384,7 @@ class PyironFlowWidget:
 
     def _cmd_get_module_functions(self, module_path: str):
         try:
-            functions = backend_api.list_module_functions(module_path, self.nodes_path)
+            functions = self._list_node_functions(module_path)
             has_error = any(f.get("error") for f in functions)
 
             function_nodes = []

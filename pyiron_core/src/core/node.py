@@ -2601,6 +2601,9 @@ def as_function_node(output_label=None, *, isolate: bool = False):
 
         FunctionNodeClass.__name__ = func.__name__
         FunctionNodeClass.__qualname__ = func.__qualname__
+        # Without this the class claims to live in ``core.node``, so module
+        # scanners (e.g. the sim-atlas collector) skip it as an import.
+        FunctionNodeClass.__module__ = func.__module__
         FunctionNodeClass.__doc__ = func.__doc__
         FunctionNodeClass.node_type = "function_node"
         FunctionNodeClass._original_func = func
@@ -2753,6 +2756,7 @@ def as_inp_dataclass_node(cls):
             )
 
     DataclassInputNode.__name__ = cls.__name__
+    DataclassInputNode.__module__ = cls.__module__  # see as_function_node
     DataclassInputNode.__doc__ = cls.__doc__
     DataclassInputNode.node_type = "inp_dataclass_node"
     DataclassInputNode._is_inp_dataclass_node = True
@@ -2793,6 +2797,12 @@ def as_out_dataclass_node(cls):
     # Storing the raw class under a mangled name keeps it reachable for
     # pickle.loads on the other side of a ForkExecutor boundary.
     import sys as _sys
+    # inspect.getsource locates a class by its __qualname__, so read the
+    # source before the rename below makes the definition unfindable.
+    try:
+        _captured_source = inspect.getsource(cls)
+    except Exception:
+        _captured_source = None
     _dc_pickle_name = cls.__qualname__ + "__dataclass__"
     cls.__qualname__ = _dc_pickle_name
     if (_mod := _sys.modules.get(cls.__module__)) is not None:
@@ -2808,10 +2818,7 @@ def as_out_dataclass_node(cls):
             for field in fields(cls):
                 port_type = field.type if field.type is not MISSING else None
                 self.add_output(field.name, port_type=port_type)
-            try:
-                self._source = inspect.getsource(cls)
-            except Exception:
-                self._source = None
+            self._source = _captured_source
             self._module_path = (
                 f"{cls.__module__}.{cls.__name__}"
                 if hasattr(cls, "__module__")
@@ -2867,6 +2874,7 @@ def as_out_dataclass_node(cls):
             return cls_._original_dataclass(**kwargs)
 
     DataclassOutputNode.__name__ = cls.__name__
+    DataclassOutputNode.__module__ = cls.__module__  # see as_function_node
     DataclassOutputNode.__doc__ = cls.__doc__
     DataclassOutputNode.node_type = "out_dataclass_node"
     return DataclassOutputNode
