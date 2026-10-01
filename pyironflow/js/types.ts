@@ -267,9 +267,32 @@ export interface DbRow {
   /** Execution time in seconds */
   cpu_time: number;
   has_output: boolean;
+  /** Size of the stored HDF5 output file in bytes, null when there is no output file. */
+  file_size: number | null;
   is_terminal: boolean;
   /** Hash of the upstream executor node (e.g. SlurmExecutor), empty string if none. */
   executor: string;
+  /**
+   * Lifecycle of the row: "Submitted" for a node handed to a queue and not yet
+   * collected, "" for a finished one.  Always "" on a database whose table has
+   * no status column, so the queue fields below stay empty there too.
+   */
+  status: string;
+  /** Scheduler job id of a submitted node, null when it is not known. */
+  queue_id: number | null;
+  /** Live scheduler state of that job ("running", "pending", …); "" if unknown. */
+  queue_status: string;
+  /**
+   * How the job ended, from the accounting record, for a job the live queue no
+   * longer lists and that wrote no result ("OUT_OF_MEMORY", "TIMEOUT", …).
+   * Empty whenever the job is still running, its result is ready, or the
+   * scheduler remembers nothing about it — "gone" on its own cannot tell a job
+   * that finished this morning from one that was killed, and that difference
+   * is the only thing worth reading in this column.
+   */
+  final_state: string;
+  /** True once the compute job has written its result, before anyone collects it. */
+  result_ready: boolean;
 }
 
 /** Shape of the db_data traitlet payload. */

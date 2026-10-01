@@ -317,6 +317,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db = MagicMock()
         mock_db_result = MagicMock()
         mock_db_result.output_path = None  # metadata-only
+        mock_db_result.status = None  # a finished run, not a check-point
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
@@ -327,6 +328,58 @@ class TestTerminalNodeStorage(unittest.TestCase):
             result,
             "_can_restore_node must return True for a metadata-only DB entry",
         )
+
+    def test_can_restore_node_is_false_for_a_metadata_only_entry_with_consumers(self):
+        """_can_restore_node must agree with _handle_node_storage.
+
+        If it said "restorable" here, _trim_to_needed would prune this node's
+        ancestors — and then _handle_node_storage would run the node anyway,
+        with inputs nothing computed.
+        """
+        g = Graph("meta_consumer_test")
+        a = Add(store=True)
+        g.add_node(a)
+        b = Add()
+        g.add_node(b)
+        g.add_edge(Edge(a.label, "result", b.label, "x"))
+
+        mock_db = MagicMock()
+        # Without this the file-based branch above matches: MagicMock / "x" is
+        # a MagicMock and its .exists() is truthy.  We want the DB branch.
+        del mock_db.storage_path
+        mock_db_result = MagicMock()
+        mock_db_result.output_path = None
+        mock_db_result.status = None
+        mock_db.read.return_value = mock_db_result
+        g._db = mock_db
+
+        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+            result = g._can_restore_node(a)
+
+        self.assertFalse(result)
+
+    def test_can_restore_node_is_false_for_a_check_point_row(self):
+        """A row written before the node finished carries no outputs."""
+        import pyiron_database
+
+        g = Graph("checkpoint_test")
+        n = Add(store=True)
+        g.add_node(n)
+
+        mock_db = MagicMock()
+        # Without this the file-based branch above matches: MagicMock / "x" is
+        # a MagicMock and its .exists() is truthy.  We want the DB branch.
+        del mock_db.storage_path
+        mock_db_result = MagicMock()
+        mock_db_result.output_path = None
+        mock_db_result.status = pyiron_database.STATUS_SUBMITTED
+        mock_db.read.return_value = mock_db_result
+        g._db = mock_db
+
+        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+            result = g._can_restore_node(n)
+
+        self.assertFalse(result)
 
     # ── _handle_node_storage skips execution for metadata-only entries ────────
 
@@ -339,16 +392,47 @@ class TestTerminalNodeStorage(unittest.TestCase):
 
         mock_db_result = MagicMock()
         mock_db_result.output_path = None  # metadata-only
+        mock_db_result.status = None  # a finished run, not a check-point
 
         mock_db = MagicMock()
         mock_db.read.return_value = mock_db_result
 
         with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
-            restored = g._handle_node_storage(n, db=mock_db, before_execution=True)
+            restored = g._handle_node_storage(
+                n, db=mock_db, before_execution=True, is_terminal=True
+            )
 
         self.assertTrue(
             restored,
             "_handle_node_storage must return True for a metadata-only DB entry",
+        )
+
+    def test_handle_node_storage_runs_a_metadata_only_node_that_feeds_others(self):
+        """The same row on a node with consumers must NOT skip execution.
+
+        A skipped node produces no outputs, so its consumer receives None and
+        fails far from the cause — the "Expected SimSetupBundle, got NoneType"
+        report.  Only a terminal node may stand in for its own execution.
+        """
+        g = Graph("handle_meta_consumer_test")
+        n = Add(store=True)
+        g.add_node(n)
+
+        mock_db_result = MagicMock()
+        mock_db_result.output_path = None
+        mock_db_result.status = None
+
+        mock_db = MagicMock()
+        mock_db.read.return_value = mock_db_result
+
+        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+            restored = g._handle_node_storage(
+                n, db=mock_db, before_execution=True, is_terminal=False
+            )
+
+        self.assertFalse(
+            restored,
+            "a metadata-only entry must not skip a node that feeds others",
         )
 
     # ── Upstream nodes are pruned when terminal node has metadata-only entry ──

@@ -7,6 +7,12 @@ from .instance_database.node import (
     store_node_outputs,
 )
 
+from .instance_database.InstanceDatabase import (
+    STATUS_INCOMPLETE,
+    STATUS_PENDING,
+    STATUS_SUBMITTED,
+)
+
 from .instance_database.PostgreSQLInstanceDatabase import (
     PostgreSQLInstanceDatabase,
 )
@@ -19,6 +25,9 @@ __all__ = [
     "restore_node_outputs",
     "store_node_in_database",
     "store_node_outputs",
+    "STATUS_INCOMPLETE",
+    "STATUS_PENDING",
+    "STATUS_SUBMITTED",
     "PostgreSQLInstanceDatabase",
     "load_pyiron_db",
     "read_db_table",

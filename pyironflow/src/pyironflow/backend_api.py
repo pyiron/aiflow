@@ -543,7 +543,12 @@ def get_node_source_code(node: Node) -> str:
         Source code string
     """
     if hasattr(node, "subgraph"):
-        return "# Group node - source code not available"
+        module_path = getattr(node, "_module_path", None)
+        header = f"# {module_path}\n" if module_path else ""
+        factory_src = getattr(node, "_factory_source", None)
+        if factory_src:
+            return header + factory_src
+        return header + "# Group node - source code not available"
 
     code = ""
     if hasattr(node, "_module_path"):

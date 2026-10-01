@@ -267,6 +267,19 @@ const CMD = {
   DB_TO_DATAFRAME: "db_to_dataframe",
   DB_OPEN_WORKFLOW: "db_open_workflow",
   DB_ADD_AS_GROUP: "db_add_as_group",
+  // Reopens a queued node's workflow as it was submitted and collects its
+  // result if the job has written one.
+  DB_RECOVER: "db_recover",
+  // The post-mortem of one queue job — scheduler state, resources, working
+  // directory — into the Output panel, and the tail of one file from it.
+  DB_JOB_INFO: "db_job_info",
+  DB_JOB_FILE: "db_job_file",
+  // Archives a dead job's files and frees its cache key.  Submits nothing:
+  // re-running is a decision, and it is taken on the canvas.
+  DB_RETRY: "db_retry",
+  // Writes down every finished job's result at once, without opening a canvas
+  // tab per row.
+  DB_COLLECT_READY: "db_collect_ready",
   OPEN_WORKFLOW_FILE: "open_workflow_file",
   // Cancels the run in flight.  Answered before the command lock is taken, so
   // it never waits on the run it is ending.
@@ -3018,6 +3031,14 @@ function AppInner({ model, dbg }: AppProps) {
                         onAddAsGroup={(id) =>
                           sendCommand(CMD.DB_ADD_AS_GROUP, String(id))
                         }
+                        onRecover={(id) =>
+                          sendCommand(CMD.DB_RECOVER, String(id))
+                        }
+                        onJobInfo={(id) =>
+                          sendCommand(CMD.DB_JOB_INFO, String(id))
+                        }
+                        onRetry={(id) => sendCommand(CMD.DB_RETRY, String(id))}
+                        onCollectReady={() => sendCommand(CMD.DB_COLLECT_READY)}
                         maxHeight={`${panelHeight}px`}
                       />
                     </div>

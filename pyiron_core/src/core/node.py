@@ -347,6 +347,34 @@ _RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
     "debug":    (bool,   False),
 }
 
+
+def set_reserved_port(node: "Node", name: str, value: Any) -> None:
+    """Set a reserved port on *node*, creating it if it is not there yet.
+
+    A reserved port only exists when it was passed to the constructor, which is
+    fine while you are writing the node down — but a node rebuilt from the
+    instance database has no reserved ports at all: they are excluded from the
+    hash, and therefore from what is stored.  ``node.inputs.executor = ex``
+    then raises, and a recovered workflow silently runs locally, recomputing
+    the very job it was supposed to collect.  This is how a caller puts one
+    back.
+    """
+    if name not in RESERVED_PORTS:
+        raise ValueError(
+            f"{name!r} is not a reserved port; use node.inputs[{name!r}].value"
+        )
+    if name in node.inputs:
+        node.inputs[name].value = value
+        return
+    port_type, default = _RESERVED_PORT_DEFAULTS[name]
+    node.inputs.add(
+        name,
+        port_type=port_type,
+        default=default,
+        value=value,
+        has_explicit_default=True,
+    )
+
 # ---------------------------------------------------------------------------
 # Port default comparison
 # ---------------------------------------------------------------------------
@@ -394,6 +422,11 @@ class NodeStatus:
     NOT_RUN = "NotRun"
     QUEUED = "Queued"
     RUNNING = "Running"
+    #: Handed to a cluster executor and check-pointed in the database.  Unlike
+    #: RUNNING this outlives the session: a canvas reopened after the kernel
+    #: died shows it on any node whose job is still out there, so the work in
+    #: the queue is visible without running anything.
+    SUBMITTED = "Submitted"
     SUCCESS = "Success"
     CACHED = "LoadedFromCache"
     FAILED = "Failed"
@@ -498,8 +531,16 @@ class Node:
         # Status is also driven by Graph._execute_nodes() when this node runs
         # as part of a graph; setting it here covers standalone node.run().
         self._start_time = datetime.now()
+        from .remote_cache import NodeSubmitted
+
         try:
             self.execute()
+        except NodeSubmitted:
+            # The work is in the queue and this run is not waiting for it.
+            # Nothing failed — marking it Failed here would both lie on the
+            # canvas and overwrite the check-point row the submission wrote.
+            self.last_run_status = NodeStatus.SUBMITTED
+            raise
         except Exception:
             self.last_run_status = NodeStatus.FAILED
             raise
@@ -579,6 +620,89 @@ class Node:
         if len(result) == 1:
             return list(result.values())[0]
         return tuple(result.values())
+
+    # ------------------------------------------------------------------ #
+    #  Looking at the queue job behind this node                          #
+    # ------------------------------------------------------------------ #
+
+    def _queue_cache_directory(self) -> str:
+        """Where the queue would have written this node's result, or ``""``.
+
+        First from the executor wired to this node, which is authoritative and
+        needs nothing else; failing that from the database, which remembers the
+        executor of a node submitted in an earlier session (see
+        :func:`core.remote_cache.cache_directory_for`).
+        """
+        from .remote_cache import cache_directory_for, executor_cache_directory
+
+        port = self.inputs.ports.get("executor")
+        executor = getattr(port, "_value", None)
+        if executor is not None:
+            directory = executor_cache_directory(executor)
+            if directory:
+                return directory
+
+        db = getattr(getattr(self, "_graph", None), "_db", None)
+        if db is None:
+            return ""
+        from .remote_cache import recovery_hash
+
+        node_hash = recovery_hash(self)
+        if node_hash is None:
+            return ""
+        try:
+            return cache_directory_for(db, db.read(node_hash))
+        except Exception:
+            return ""
+
+    def job_report(self, quiet: bool = False) -> dict:
+        """What became of the queue job for this node.
+
+        The notebook half of the GUI's job button, and the answer to the
+        question a ``Submitted`` node always raises: is it still running, did it
+        finish and only need collecting, or did it die?  Prints the report —
+        scheduler state, exit code, requested versus used memory, the working
+        directory's files and the tail of what the job wrote — and returns it as a
+        dict, so it is as useful in an ``if`` as it is on screen.
+
+        ``{}`` when this node has no cluster history: no executor, no cache
+        directory, or no hash to look one up with.
+        """
+        from .remote_cache import format_job_report, job_report, recovery_hash
+
+        node_hash = recovery_hash(self)
+        cache_directory = self._queue_cache_directory()
+        if not node_hash or not cache_directory:
+            if not quiet:
+                print(
+                    f"'{self.label}' has no queue history: it was not run on a "
+                    f"cluster executor with a cache directory."
+                )
+            return {}
+
+        report = job_report(cache_directory, node_hash, label=self.label)
+        if not quiet:
+            print(format_job_report(report))
+        return report
+
+    def job_file(self, name: str, lines: int = 200, quiet: bool = False) -> str:
+        """Print the tail of one file from this node's job working directory.
+
+        Bounded on purpose — see :func:`core.remote_cache.read_working_file`;
+        ``job_report()`` lists what is there to read, including the sizes that
+        explain why only the tail is offered.
+        """
+        from .remote_cache import read_working_file, recovery_hash
+
+        chunk = read_working_file(
+            self._queue_cache_directory(),
+            recovery_hash(self) or "",
+            name,
+            tail_lines=lines,
+        )
+        if not quiet:
+            print(chunk["error"] or chunk["text"])
+        return chunk["text"]
 
     # ------------------------------------------------------------------ #
     #  Value resolution (used by FunctionNode and executor)               #
@@ -1330,10 +1454,20 @@ class GroupNode(Node):
                     for _nl, _n in _graph.nodes.items()
                 }
 
-            # Submit the entire subgraph as one remote job.
-            _result_snapshot = external_executor.submit(
-                _subgraph_runner, _graph_state, _dynamic_inputs
-            ).result()
+            # Submit the entire subgraph as one remote job.  Arguments go as
+            # keywords so the submission can be routed through run_on_executor,
+            # which is what makes Stop able to scancel this, what carries the
+            # recovery cache key, and what implements the non-modal option —
+            # see core.remote_cache.
+            from .remote_cache import run_on_executor
+
+            _result_snapshot = run_on_executor(
+                self,
+                external_executor,
+                _subgraph_runner,
+                {"g_state": _graph_state, "d_inputs": _dynamic_inputs},
+                label=self.label,
+            )
 
             # Apply remote output values back to the local subgraph so that
             # _collect_subgraph_outputs() can pull them onto GroupNode ports.
@@ -2163,8 +2297,31 @@ class FunctionNode(Node):
             # Reserved ports not declared in the function signature are handled
             # externally (executor dispatching, storage, debug) — skip them.
             if name in RESERVED_PORTS and name not in func_params:
-                if name == "executor" and port._value is not None:
-                    external_executor = port._value
+                if name == "executor":
+                    _executor = port._value
+                    if isinstance(_executor, Port):
+                        # An unresolved connection: the upstream executor node
+                        # has not produced its object yet.
+                        _executor = None
+                    if _executor is not None:
+                        external_executor = _executor
+                    elif port.connected:
+                        # Wired to an executor node that yielded nothing.  This
+                        # happens to graphs rebuilt from the database, where the
+                        # edge is restored but the executor node may not have
+                        # run.  Falling through would run the node right here —
+                        # silently recomputing locally the very work that was
+                        # sent to the queue, which is the failure mode this
+                        # whole recovery path exists to prevent.  Say so loudly.
+                        raise ValueError(
+                            f"Node '{self.label}' is wired to an executor, but "
+                            f"that executor port resolved to None — the "
+                            f"upstream executor node has not run. Run it first "
+                            f"(``graph.nodes[<executor label>].run()``) or drop "
+                            f"the connection to run in-process. Refusing to run "
+                            f"locally, which would recompute work that may "
+                            f"already be queued or finished."
+                        )
                 continue
 
             # PortList children are aggregated into their parent's dict rather
@@ -2201,21 +2358,64 @@ class FunctionNode(Node):
             for key, val in executor_kwargs.items():
                 if key in func_params:
                     inputs[key] = val
-            result = effective_executor.submit(self.func, **inputs).result()
+
+            # Give executorlib a cache key it can find again after a crash, put
+            # the node on record before blocking, and — if this run is not
+            # waiting — hand back a NodeSubmitted instead of a result.  See
+            # core.remote_cache.
+            from .remote_cache import run_on_executor
+
+            result = run_on_executor(
+                self,
+                effective_executor,
+                self.func,
+                inputs,
+                label=self.label,
+            )
         else:
+            # No executor here — but this node may have been sent to a queue by
+            # a session that died, and that job may still be running.  Running
+            # it again in-process would quietly duplicate hours of work and
+            # leave two jobs writing the same cache entry.
+            from .remote_cache import live_submission
+
+            _live = live_submission(self)
+            if _live is not None:
+                raise ValueError(
+                    f"Node '{self.label}' was submitted to a queue and never "
+                    f"collected (cache key {_live['hash'][:16]}, job "
+                    f"{_live['queue_id']}, queue status "
+                    f"'{_live['queue_status'] or 'unknown'}'"
+                    f"{', result already written' if _live['result_ready'] else ''}"
+                    f"). Refusing to recompute it locally. Recover it from the "
+                    f"database panel, or wire its executor back up and re-run "
+                    f"to re-attach. To discard the submission and start over, "
+                    f"delete its row."
+                )
             result = self.func(**inputs)
 
-        output_ports = list(self.outputs.ports.values())
-        if len(output_ports) == 1:
-            output_ports[0].set_value(result)
-        else:
-            if not isinstance(result, tuple) or len(result) != len(output_ports):
-                raise ValueError(
-                    f"Function '{self.label}' returned {type(result)}, "
-                    f"expected tuple of length {len(output_ports)}"
-                )
-            for port, value in zip(output_ports, result):
-                port.set_value(value)
+        set_node_outputs(self, result)
+
+
+def set_node_outputs(node: "Node", result) -> None:
+    """Spread *result* over *node*'s output ports.
+
+    A single port takes the value whole; several ports require a tuple of
+    matching length.  Shared by in-process execution and by recovery, which
+    reads the same value back out of a compute job's cache file — the two must
+    unpack it identically or a recovered node differs from a run one.
+    """
+    output_ports = list(node.outputs.ports.values())
+    if len(output_ports) == 1:
+        output_ports[0].set_value(result)
+    else:
+        if not isinstance(result, tuple) or len(result) != len(output_ports):
+            raise ValueError(
+                f"Function '{node.label}' returned {type(result)}, "
+                f"expected tuple of length {len(output_ports)}"
+            )
+        for port, value in zip(output_ports, result):
+            port.set_value(value)
 
 
 # ---------------------------------------------------------------------------

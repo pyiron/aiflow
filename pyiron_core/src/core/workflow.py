@@ -421,6 +421,8 @@ class Workflow:
         store_path: Optional[Union[str, Path]] = None,
         global_store: Optional[bool] = None,
         verbose: bool = False,
+        wait: bool = True,
+        retry: bool = False,
     ):
         """
         Execute the workflow.
@@ -439,6 +441,24 @@ class Workflow:
             Enable global storage mode.
         verbose : bool
             Print detailed execution information.
+        wait : bool
+            ``False`` submits cluster work and returns instead of blocking
+            until the queue is done: the submitted node is left ``Submitted``,
+            the nodes needing its result are skipped, and the jobs are listed
+            in ``wf.last_submissions``.  Collect them later by running the
+            workflow again, or from the Database panel.  This is what makes a
+            parametric study a ``for`` loop rather than a serial queue of one.
+            Individual executors can ask for the same with
+            ``SlurmExecutor(non_modal=True)``.
+        retry : bool
+            ``True`` submits a node again whose last queue job died.  Without
+            it such a node raises (or, in a non-modal run, is reported as)
+            :class:`~core.remote_cache.QueueJobFailed` and nothing is
+            submitted: an out-of-memory job re-run unchanged only wastes the
+            same hours again.  Read ``wf.<node>.job_report()`` first; if the
+            cause was a resource limit, raise it on the executor node — those
+            inputs are not part of the node hash, so the retry still lands on
+            the same cache key.
 
         Backends
         --------
@@ -479,23 +499,44 @@ class Workflow:
         )
         if needs_enhanced:
             from .executor import GraphExecutor
+            from .remote_cache import publish_non_modal, publish_retry
 
             exclude = [executor_node] if executor_node else []
             gx = GraphExecutor(self._graph, exclude_nodes=exclude)
-            return gx.run(
-                db=db,
-                executor=executor,
-                store_path=store_path,
-                global_store=global_store,
-                verbose=verbose,
-            )
+            with publish_non_modal(wait), publish_retry(retry):
+                return gx.run(
+                    db=db,
+                    executor=executor,
+                    store_path=store_path,
+                    global_store=global_store,
+                    verbose=verbose,
+                )
 
         if executor_node is not None:
             tmp = self._graph.copy()
             tmp.nodes.pop(executor_node.label, None)
-            return tmp.run()
+            result = tmp.run(wait=wait, retry=retry)
+            # The copy ran, so the copy is what knows what went to the queue.
+            self._graph._last_submissions = tmp.last_submissions
+            self._graph._last_job_failures = tmp.last_job_failures
+            return result
 
-        return self._graph.run()
+        return self._graph.run(wait=wait, retry=retry)
+
+    @property
+    def last_submissions(self) -> list:
+        """The queue jobs the last run walked away from — see ``run(wait=False)``."""
+        return self._graph.last_submissions
+
+    @property
+    def last_job_failures(self) -> list:
+        """The queue jobs the last run found dead — see ``run(retry=...)``.
+
+        Empty after an ordinary run.  Each entry is a
+        :class:`~core.remote_cache.QueueJobFailed`; ``failure.details()`` prints
+        the full post-mortem, including the tail of what the job wrote.
+        """
+        return self._graph.last_job_failures
 
     # ================================================================== #
     #  Utility                                                             #

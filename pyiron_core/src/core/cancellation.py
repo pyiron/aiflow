@@ -700,7 +700,37 @@ def stopper_for(executor):
         return None
 
 
-def submit_and_wait(executor, fn, kwargs, *, label: str, poll: float = 0.1):
+def _submit(executor, fn, kwargs, submit_kwargs=None):
+    """``executor.submit(fn, **kwargs)``, with our own plumbing merged in.
+
+    *submit_kwargs* are aiflow's, not the caller's — this is how
+    :func:`core.remote_cache.executorlib_submit_kwargs` gets its
+    ``resource_dict`` to an executorlib executor.  A key that collides with one
+    of the function's own parameters is dropped rather than shadowing it; the
+    node is the caller's, the plumbing is ours.
+    """
+    if submit_kwargs:
+        submit_kwargs = {k: v for k, v in submit_kwargs.items() if k not in kwargs}
+    return executor.submit(fn, **kwargs, **(submit_kwargs or {}))
+
+
+def submit_detached(executor, fn, kwargs, *, label: str, submit_kwargs=None):
+    """Hand ``fn(**kwargs)`` to *executor* and return without waiting for it.
+
+    The non-modal counterpart of :func:`submit_and_wait`, for work that outlives
+    this run: a cluster job writes its own result into the executor's cache
+    directory, so the future is of no use to anybody here and is deliberately
+    dropped.  Only meaningful for such an executor —
+    :func:`core.remote_cache.run_on_executor` is what decides that, and waits
+    instead when the result would only live in memory.
+    """
+    logger.debug("Submitting '%s' to %s without waiting", label, type(executor).__name__)
+    return _submit(executor, fn, kwargs, submit_kwargs)
+
+
+def submit_and_wait(
+    executor, fn, kwargs, *, label: str, poll: float = 0.1, submit_kwargs=None
+):
     """Run ``fn(**kwargs)`` on *executor* and return its result, honouring Stop.
 
     The single place a node waits on an executor, so that every executor gets
@@ -720,9 +750,12 @@ def submit_and_wait(executor, fn, kwargs, *, label: str, poll: float = 0.1):
 
     With no cancel event published there is nobody to press Stop, so this is
     exactly ``executor.submit(fn, **kwargs).result()`` and behaves as before.
+
+    *submit_kwargs* are passed to ``executor.submit`` alongside the function's
+    own arguments — see :func:`_submit`.
     """
     cancel = current_cancel()
-    future = executor.submit(fn, **kwargs)
+    future = _submit(executor, fn, kwargs, submit_kwargs)
     if cancel is None:
         return future.result()
 

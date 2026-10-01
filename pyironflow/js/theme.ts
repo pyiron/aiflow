@@ -62,6 +62,7 @@ export const NODE_STATE_COLOR: Record<string, string> = {
   NotRun:          COLOR.gray300,
   Queued:          COLOR.gray400,
   Running:         COLOR.accent,
+  Submitted:       COLOR.accent,
   Success:         COLOR.successLight,
   LoadedFromCache: COLOR.successLight,
   Failed:          COLOR.error,
@@ -77,6 +78,7 @@ export const NODE_STATE_RING_WIDTH: Record<string, number> = {
   NotRun:          0,
   Queued:          0,
   Running:         3,
+  Submitted:       3,
   Success:         3,
   LoadedFromCache: 3,
   Failed:          3,
@@ -90,6 +92,9 @@ export const NODE_STATE_RING_WIDTH: Record<string, number> = {
  */
 const NODE_STATE_RING_STYLE: Record<string, string> = {
   LoadedFromCache: "dashed",
+  // Same accent as Running, but dashed and unanimated: the job is out there,
+  // this session is not the one waiting on it.
+  Submitted:       "dashed",
   // Dotted, and grey rather than red: the run was stopped, nothing failed.
   // Distinct from the cached dashes so the two reused-vs-skipped cases do not
   // read the same at a glance.

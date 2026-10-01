@@ -34,6 +34,13 @@ import numpy as np
 # can raise it without importing the graph machinery.  Everything already
 # imports it from here.
 from .cancellation import GraphCancelled, publish_cancel
+from .remote_cache import (
+    NodeSubmitted,
+    QueueJobFailed,
+    collect_executors,
+    publish_non_modal,
+    publish_retry,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -2225,6 +2232,13 @@ class Graph:
         logger : optional
             A callback function for logging messages: logger(level, message)
             If None, uses print() for logging (backward compatible).
+        is_terminal : bool
+            Whether *node* has no consumer among the nodes being executed.
+            Recorded on the row when storing; when restoring it decides whether
+            a row with no stored output may stand in for running the node —
+            only a terminal node may, since a node with consumers must actually
+            produce values for them.  The default ``False`` is the safe one: a
+            caller that does not know re-runs rather than skips.
 
         Returns
         -------
@@ -2293,7 +2307,25 @@ class Graph:
                     log("info", f"Node hash({node.label}): {node_hash[:16]}...")
 
                     # Check if node exists in database
+                    from .remote_cache import is_checkpoint_row
+
                     db_result = db.read(node_hash)
+                    if is_checkpoint_row(db_result):
+                        # A check-point row left by a run that blocked on an
+                        # executor and never came back — either the submitted
+                        # node itself or one of the upstream nodes stored with
+                        # it.  Neither has outputs by design; treating them like
+                        # the metadata-only case below would skip the node and
+                        # hand NotData downstream.  Fall through to execution —
+                        # which, with the same hash as the executorlib cache
+                        # key, re-attaches to the queued job or reads the result
+                        # the compute job already wrote.
+                        log(
+                            "info",
+                            f"↻ Re-running node with an outstanding submission: {node.label}",
+                        )
+                        db_result = None
+
                     if db_result is not None:
                         log("info", f"DB restore returned: True")
                         if db_result.output_path is not None:
@@ -2311,13 +2343,23 @@ class Graph:
                                     f"✓ ✓ Restored from DATABASE (via file): {node.label}",
                                 )
                                 return True
-                        else:
+                        elif is_terminal:
                             # Metadata-only entry: node was already run with
                             # these inputs but output couldn't be stored (e.g.
                             # a plot node returning an unpicklable Figure).
                             # Skip execution — there are no outputs to restore.
                             log("info", f"✓ Skipping terminal node (metadata-only DB entry): {node.label}")
                             return True
+                        else:
+                            # The same row, but on a node that feeds others.
+                            # Skipping here would hand them nothing: a node that
+                            # does not run produces no outputs, and the consumer
+                            # fails on None far from the cause.  Re-run instead.
+                            log(
+                                "info",
+                                f"↻ DB entry for '{node.label}' has no stored "
+                                f"output and this node feeds others — re-running",
+                            )
                     else:
                         log("info", f"DB restore returned: False (node not found)")
                 except Exception as e:
@@ -2442,13 +2484,27 @@ class Graph:
             if sp is not None and (sp / f"{node_hash}.hdf5").exists():
                 return True
 
-            # DB-only check — a metadata-only entry (output_path=None) also
-            # counts as "done": the node was already run with these exact inputs
-            # and its execution can be skipped on subsequent runs.
+            # DB-only check.  This must agree with the restore branch of
+            # _handle_node_storage, or _trim_to_needed prunes the ancestors of
+            # a node that then turns out to need running after all — and it
+            # runs with stale inputs.
             if self._db is not None:
                 result = self._db.read(node_hash)
                 if result is not None:
-                    return True
+                    from .remote_cache import is_checkpoint_row
+
+                    if is_checkpoint_row(result):
+                        # Written before the node finished: no outputs, and its
+                        # upstream is exactly what re-running will need.
+                        return False
+                    if getattr(result, "output_path", None) is not None:
+                        return True
+                    # Metadata-only entry (output_path=None) counts as "done"
+                    # only for a node nothing consumes — a plot or summary,
+                    # which is what such rows were introduced for.  For a node
+                    # with consumers it means the opposite: there is nothing to
+                    # hand them, so it has to run.
+                    return not any(e.source == node.label for e in self.edges)
         except Exception:
             pass  # conservative: keep the node if the check fails
         return False
@@ -2520,6 +2576,46 @@ class Graph:
             A callback function for logging messages: logger(level, message)
             Passed to _handle_node_storage for GUI integration.
         """
+        # Executors submitted to without waiting are released when the work
+        # list is done — around the whole run, not per node, because several
+        # nodes may share one.  See core.remote_cache.collect_executors for why
+        # letting go is required rather than merely tidy.
+        self._last_submissions = []
+        self._last_job_failures = []
+        with collect_executors():
+            return self._run_work_list(node_subset, force_execute, logger)
+
+    @property
+    def last_job_failures(self) -> list:
+        """The queue jobs the last run found dead, in the order they were met.
+
+        Empty unless a node's previous job left the queue without writing a
+        result.  Each entry is a :class:`~core.remote_cache.QueueJobFailed`
+        carrying the post-mortem — what the scheduler said, where the job ran,
+        and the tail of its output.  Only a non-modal run collects them;
+        a modal run raises the first one, as it does any node failure.
+        """
+        return getattr(self, "_last_job_failures", [])
+
+    @property
+    def last_submissions(self) -> list:
+        """The queue jobs the last run walked away from, in submission order.
+
+        Empty after an ordinary run.  Each entry is a
+        :class:`~core.remote_cache.NodeSubmitted` carrying the node's label,
+        its cache key, the job id and the labels that were skipped because they
+        needed its output — enough for a caller to report what is now out in
+        the queue and for the GUI to say so instead of rendering empty outputs.
+        """
+        return getattr(self, "_last_submissions", [])
+
+    def _run_work_list(
+        self,
+        node_subset: set[str] | None = None,
+        force_execute: str | None = None,
+        logger=None,
+    ) -> Any:
+        """Execute the nodes themselves — see :meth:`_execute_nodes`."""
         ordered = self.topological_sort()
         if node_subset is not None:
             ordered = [n for n in ordered if n.label in node_subset]
@@ -2541,7 +2637,15 @@ class Graph:
             if e.source in _executed_labels and e.target in _executed_labels
         }
 
+        # Labels waiting on a node that went to the queue without this run
+        # waiting for it.  They are not failures and not cancellations: their
+        # input simply is not here yet, so they stay NotRun and the run carries
+        # on with whatever does not depend on them.
+        _blocked: set[str] = set()
+
         for i, node in enumerate(ordered):
+            if node.label in _blocked:
+                continue
             # Stop requested?  Checked at the *top* of the loop, before any
             # work: a stop that arrives during the very first node still
             # cancels the rest, and no node is ever left showing Running with
@@ -2576,20 +2680,35 @@ class Graph:
             # during execution.  Without pinning, the post-execution hash (used
             # for storage) differs from the pre-execution hash (used for lookup on
             # the next run), causing a perpetual cache miss.
+            # A node with an executor wired needs the same pinning for a second
+            # reason: the pre-execution hash is the executorlib cache key and the
+            # key of the check-point row written before the node blocks, so the
+            # completion write has to land on that same row.
             _pre_exec_hash = None
-            if "store" in node.inputs and getattr(
-                node.inputs.ports.get("store"), "value", False
-            ):
+            if (
+                "store" in node.inputs
+                and getattr(node.inputs.ports.get("store"), "value", False)
+            ) or getattr(node.inputs.ports.get("executor"), "connected", False):
                 try:
                     import pyiron_database as _pyd
                     _pre_exec_hash = _pyd.get_hash(node)
                 except Exception:
                     pass
+            # Published on the node so the submit site can reuse it instead of
+            # re-deriving a hash that execution may since have invalidated.
+            node._pre_exec_hash = _pre_exec_hash
 
             # ==================== ATTEMPT RESTORE FROM STORAGE ====================
             self._set_status(node, NodeStatus.RUNNING)
             restored_from_storage = self._handle_node_storage(
-                node, db=self._db, before_execution=True, logger=logger
+                node,
+                db=self._db,
+                before_execution=True,
+                logger=logger,
+                # Live graph structure, not the stored ``is_terminal`` column:
+                # the same node may be a sink in one graph and feed others in
+                # the next, and only the current run knows which.
+                is_terminal=node.label not in _has_outgoing,
             )
 
             if restored_from_storage:
@@ -2716,6 +2835,64 @@ class Graph:
                 for remaining in ordered[i + 1 :]:
                     self._set_status(remaining, NodeStatus.CANCELLED)
                 raise
+            except NodeSubmitted as submission:
+                # The node is in the queue and this run is not waiting for it.
+                # Skip what needs its output, keep the independent branches
+                # going, and return normally — a for loop submitting one
+                # workflow per parameter must never have to catch anything.
+                self._set_status(node, NodeStatus.SUBMITTED)
+                blocked = self._collect_dependents(node.label) - {node.label}
+                blocked &= _executed_labels
+                _blocked |= blocked
+                for label in blocked:
+                    self._set_status(self.nodes[label], NodeStatus.NOT_RUN)
+                submission.blocked = sorted(blocked)
+                self._last_submissions.append(submission)
+
+                message = submission.describe()
+                if blocked:
+                    message += "; waiting for it: " + ", ".join(
+                        f"'{label}'" for label in submission.blocked
+                    )
+                logging.info(message)
+                if logger is not None:
+                    logger("info", message)
+                # Deliberately no storage and no auto-record below: both would
+                # overwrite the check-point row the submission just wrote, and
+                # a row without the Submitted marker is one the next run reads
+                # as "already ran, nothing to restore".
+                continue
+            except QueueJobFailed as failure:
+                # The node's previous job died, so it was not submitted again.
+                # A modal run treats that like any other failed node; a
+                # non-modal run reports it the way it reports submissions —
+                # the loop that submitted twenty parameters must be able to
+                # hear that one of them came back dead without losing the
+                # other nineteen.
+                if not failure.non_modal:
+                    self._set_status(node, NodeStatus.FAILED)
+                    raise
+                self._set_status(node, NodeStatus.FAILED)
+                blocked = self._collect_dependents(node.label) - {node.label}
+                blocked &= _executed_labels
+                _blocked |= blocked
+                for label in blocked:
+                    self._set_status(self.nodes[label], NodeStatus.NOT_RUN)
+                failure.blocked = sorted(blocked)
+                self._last_job_failures.append(failure)
+
+                message = failure.describe()
+                if blocked:
+                    message += "; also not run: " + ", ".join(
+                        f"'{label}'" for label in failure.blocked
+                    )
+                logging.warning(message)
+                if logger is not None:
+                    logger("warning", message)
+                # No storage here either, and for the same reason: the
+                # check-point row must keep its Submitted marker until the node
+                # is either collected or retried.
+                continue
             except Exception:
                 self._set_status(node, NodeStatus.FAILED)
                 raise
@@ -2755,6 +2932,7 @@ class Graph:
                         node,
                         store_outputs=False,
                         store_input_nodes_recursively=False,
+                        node_hash=_pre_exec_hash,
                         is_terminal=_is_terminal,
                     )
                 except Exception:
@@ -2850,9 +3028,31 @@ class Graph:
         finally:
             self._cancel = previous
 
-    def run(self, status_cb=None, cancel=None) -> Any:
-        """Execute all nodes in topological order."""
-        with self._status_reporting(status_cb), self._cancellation(cancel):
+    def run(
+        self,
+        status_cb=None,
+        cancel=None,
+        wait: bool | None = None,
+        retry: bool = False,
+    ) -> Any:
+        """Execute all nodes in topological order.
+
+        ``wait=False`` makes this run non-modal: a node handed to a cluster
+        executor is submitted and left in the queue, the nodes downstream of it
+        are skipped, and the run returns — see :attr:`last_submissions`.
+        ``None`` (the default) inherits the enclosing run's setting, so a
+        GroupNode driving its subgraph does not quietly turn a non-modal run
+        back into a blocking one.
+
+        ``retry=True`` allows this run to submit again over a queue job that
+        died — see :class:`~core.remote_cache.QueueJobFailed`, which is raised
+        instead whenever it is False.  The dead job's working directory is kept
+        beside the cache entry, so retrying never destroys the evidence of the
+        attempt it replaces.
+        """
+        with self._status_reporting(status_cb), self._cancellation(cancel), (
+            publish_non_modal(wait)
+        ), publish_retry(retry):
             return self._execute_nodes(node_subset=None)
 
     def pull(self, status_cb=None, cancel=None) -> Any:
@@ -2870,6 +3070,8 @@ class Graph:
         logger=None,
         status_cb=None,
         cancel=None,
+        wait: bool | None = None,
+        retry: bool = False,
     ) -> dict:
         """
         Execute only the nodes required to compute node_name.
@@ -2908,6 +3110,13 @@ class Graph:
             boundary — the node currently executing finishes, everything still
             queued is marked ``Cancelled``, and :class:`GraphCancelled` is
             raised.  Installed for the duration of this call only.
+        wait : optional
+            ``False`` submits cluster work without waiting for it — see
+            :meth:`run`.  The target's outputs are then empty and the
+            submission is listed in :attr:`last_submissions`.
+        retry : optional
+            ``True`` submits again over a queue job that died — see
+            :meth:`run`.
 
         Returns
         -------
@@ -2934,7 +3143,9 @@ class Graph:
             force_execute = node_name
 
         deps = self._collect_deps(node_name)
-        with self._status_reporting(status_cb), self._cancellation(cancel):
+        with self._status_reporting(status_cb), self._cancellation(cancel), (
+            publish_non_modal(wait)
+        ), publish_retry(retry):
             self._execute_nodes(
                 node_subset=deps, force_execute=force_execute, logger=logger
             )

@@ -8,6 +8,8 @@ interface FilterArgs {
   user: string;
   has_output: boolean;
   is_terminal: boolean;
+  /** Only nodes handed to a queue and never collected. */
+  outstanding: boolean;
 }
 
 interface DatabasePanelProps {
@@ -18,7 +20,23 @@ interface DatabasePanelProps {
   onToDataFrame: (filters: FilterArgs) => void;
   onOpenWorkflow: (id: number) => void;
   onAddAsGroup: (id: number) => void;
+  onRecover: (id: number) => void;
+  /** What happened to a row's queue job — the post-mortem in the Output panel. */
+  onJobInfo: (id: number) => void;
+  /** Archive a dead job's files and free the cache key for a new submission. */
+  onRetry: (id: number) => void;
+  /** Complete every outstanding row whose result is already on disk. */
+  onCollectReady: () => void;
   maxHeight?: string;
+}
+
+/** Whether this row's job ended without ever writing a result.
+ *
+ * The backend fills ``final_state`` only for a job the live queue has lost and
+ * that left nothing behind, so its presence *is* the "this one died" flag —
+ * and the one case where Retry, rather than Recover, is what the user wants. */
+function jobDied(row: DbRow): boolean {
+  return !!row.status && !row.result_ready && !!row.final_state;
 }
 
 const CELL: React.CSSProperties = {
@@ -54,12 +72,44 @@ const COLUMNS: Array<{ label: string; key: keyof DbRow | null; sortable: boolean
   { label: "start_time", key: "start_time",   sortable: true  },
   { label: "cpu (s)",    key: "cpu_time",     sortable: true  },
   { label: "output",     key: "has_output",   sortable: true  },
+  { label: "size",       key: "file_size",    sortable: true  },
   { label: "terminal",   key: "is_terminal",  sortable: true  },
   { label: "executor",   key: "executor",     sortable: true  },
+  { label: "status",     key: "status",       sortable: true  },
   { label: "",           key: null,           sortable: false },
 ];
 
-const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 42, 90, 52];
+// The last column carries the row's buttons; an outstanding row now shows up
+// to five of them (open, group, collect, job report, retry).
+const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 54, 42, 90, 150, 140];
+
+function formatFileSize(bytes: number | null): string {
+  if (bytes == null) return "—";
+  if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+  if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(1)} MB`;
+  if (bytes >= 1e3) return `${(bytes / 1e3).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+/** What a row's queue state should read as in the status column.
+ *
+ * A finished row says nothing — most rows are finished, and a column of
+ * "done" carries no information.  A submitted one says as much as is known:
+ * the scheduler state and job id while the job runs, "ready to collect" once
+ * the result is on disk, and — for a job that is no longer in the queue — how
+ * it ended rather than the scheduler's own uninformative "gone", which covers
+ * both a job that finished this morning and one that was killed. */
+function statusText(row: DbRow): string {
+  if (!row.status) return "";
+  const job = row.queue_id != null ? ` ${row.queue_id}` : "";
+  if (row.result_ready) return `${row.status} · ready to collect${job}`;
+  if (jobDied(row)) return `${row.status} · ${row.final_state}${job}`;
+  // No result, no job in the queue and nothing in the accounting record: say
+  // that in words, because "gone" reads like "collected" and is neither.
+  if (row.queue_status === "gone") return `${row.status} · no result${job}`;
+  const state = row.queue_status ? ` · ${row.queue_status}${job}` : job ? ` ·${job}` : "";
+  return `${row.status}${state}`;
+}
 
 // ---------------------------------------------------------------------------
 // DfTable — sortable, resizable dynamic table for the "→ DF" export view
@@ -280,6 +330,10 @@ export default function DatabasePanel({
   onToDataFrame,
   onOpenWorkflow,
   onAddAsGroup,
+  onRecover,
+  onJobInfo,
+  onRetry,
+  onCollectReady,
   maxHeight = "400px",
 }: DatabasePanelProps) {
   const [qualname, setQualname] = useState("");
@@ -287,6 +341,7 @@ export default function DatabasePanel({
   const [user, setUser] = useState("");
   const [hasOutput, setHasOutput] = useState(false);
   const [isTerminal, setIsTerminal] = useState(false);
+  const [outstanding, setOutstanding] = useState(false);
 
   const [sortCol, setSortCol] = useState<keyof DbRow | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
@@ -294,10 +349,16 @@ export default function DatabasePanel({
   const [colWidths, setColWidths] = useState(DEFAULT_WIDTHS);
 
   // Refs keep current values for the isVisible effect without causing stale closures.
-  const filtersRef = useRef({ qualname, module, user, has_output: hasOutput, is_terminal: isTerminal });
+  const filtersRef = useRef({
+    qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
+    outstanding,
+  });
   useEffect(() => {
-    filtersRef.current = { qualname, module, user, has_output: hasOutput, is_terminal: isTerminal };
-  }, [qualname, module, user, hasOutput, isTerminal]);
+    filtersRef.current = {
+      qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
+      outstanding,
+    };
+  }, [qualname, module, user, hasOutput, isTerminal, outstanding]);
 
   const dfActiveRef = useRef(!!dbData.df_table);
   useEffect(() => { dfActiveRef.current = !!dbData.df_table; }, [dbData.df_table]);
@@ -315,7 +376,8 @@ export default function DatabasePanel({
       onToDataFrame(filtersRef.current);
     } else {
       const f = filtersRef.current;
-      const hasFilter = f.qualname || f.module || f.user || f.has_output || f.is_terminal;
+      const hasFilter =
+        f.qualname || f.module || f.user || f.has_output || f.is_terminal || f.outstanding;
       if (hasFilter) onFilter(f);
       else onRefresh();
     }
@@ -323,6 +385,7 @@ export default function DatabasePanel({
 
   const currentFilters = () => ({
     qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
+    outstanding,
   });
 
   const handleFilter = () => {
@@ -339,8 +402,20 @@ export default function DatabasePanel({
     setUser("");
     setHasOutput(false);
     setIsTerminal(false);
-    onFilter({ qualname: "", module: "", user: "", has_output: false, is_terminal: false });
+    setOutstanding(false);
+    onFilter({
+      qualname: "", module: "", user: "", has_output: false, is_terminal: false,
+      outstanding: false,
+    });
   };
+
+  // Re-asking the same filter re-reads the queue: the row data the backend
+  // sends carries the scheduler state, so "refresh queue" is one more fetch
+  // rather than a separate command.
+  const handleRefreshQueue = () => {
+    onFilter(currentFilters());
+  };
+
 
   const handleSort = (key: keyof DbRow) => {
     if (sortCol === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -388,6 +463,14 @@ export default function DatabasePanel({
   });
 
   const rows: DbRow[] = dbData.rows ?? [];
+
+  // Jobs that have finished and are only waiting to be written down.  The
+  // count is the whole reason the header button exists: one press instead of
+  // one Recover — and one canvas tab — per row.
+  const readyCount = useMemo(
+    () => rows.filter((row) => row.status && row.result_ready).length,
+    [rows],
+  );
 
   const sortedRows = useMemo(() => {
     if (!sortCol) return rows;
@@ -441,9 +524,24 @@ export default function DatabasePanel({
             </span>
           )}
         </span>
-        <button style={btnStyle()} onClick={onRefresh}>
-          ↻ Refresh
-        </button>
+        <span style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+          {readyCount > 0 && (
+            <button
+              style={btnStyle(true)}
+              onClick={onCollectReady}
+              title={
+                `Write the results of the ${readyCount} finished job(s) into the ` +
+                `database. No canvas tabs, no runs — the jobs are done, this only ` +
+                `collects them.`
+              }
+            >
+              ⇩ Collect ready ({readyCount})
+            </button>
+          )}
+          <button style={btnStyle()} onClick={onRefresh}>
+            ↻ Refresh
+          </button>
+        </span>
       </div>
 
       {/* Filter bar */}
@@ -516,6 +614,25 @@ export default function DatabasePanel({
           />
           terminal
         </label>
+        <label
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "4px",
+            fontSize: `${FONT.smallUI}px`,
+            color: TEXT.secondary,
+            cursor: "pointer",
+            flexShrink: 0,
+          }}
+          title="Only nodes sent to a queue whose result has not been collected"
+        >
+          <input
+            type="checkbox"
+            checked={outstanding}
+            onChange={(e) => setOutstanding(e.target.checked)}
+          />
+          outstanding
+        </label>
         {dbData.df_table ? (
           <button style={btnStyle()} onClick={handleFilter} title="Return to table view">
             ← Table
@@ -524,6 +641,13 @@ export default function DatabasePanel({
           <>
             <button style={btnStyle(true)} onClick={handleFilter}>
               Filter
+            </button>
+            <button
+              style={btnStyle()}
+              onClick={handleRefreshQueue}
+              title="Ask the scheduler again for the state of the submitted jobs"
+            >
+              ↻ Queue
             </button>
             <button style={btnStyle()} onClick={handleToDataFrame} title="Export filtered rows as a pandas DataFrame shown here">
               → DF
@@ -668,6 +792,9 @@ export default function DatabasePanel({
                       <span style={{ color: TEXT.muted }}>—</span>
                     )}
                   </td>
+                  <td style={{ ...CELL, color: TEXT.secondary, textAlign: "right" }}>
+                    {formatFileSize(row.file_size)}
+                  </td>
                   <td style={{ ...CELL, textAlign: "center" }}>
                     {row.is_terminal ? (
                       <span style={{ color: COLOR.accentText }}>✓</span>
@@ -680,6 +807,21 @@ export default function DatabasePanel({
                     title={row.executor || undefined}
                   >
                     {row.executor ? row.executor.slice(0, 8) + "..." : "—"}
+                  </td>
+                  <td
+                    style={{
+                      ...CELL,
+                      fontSize: `${FONT.smallUI}px`,
+                      color: row.result_ready
+                        ? COLOR.success
+                        : row.status
+                          ? COLOR.accentText
+                          : TEXT.muted,
+                      fontWeight: row.status ? 600 : 400,
+                    }}
+                    title={statusText(row) || "collected"}
+                  >
+                    {statusText(row) || "—"}
                   </td>
                   <td style={{ ...CELL, padding: "2px 4px" }}>
                     <button
@@ -715,6 +857,71 @@ export default function DatabasePanel({
                     >
                       ⊕
                     </button>
+                    {row.status ? (
+                      <button
+                        title={
+                          row.result_ready
+                            ? "Collect the finished job's result into a new canvas tab"
+                            : "Reopen the workflow as submitted; collects the result once the job has written one"
+                        }
+                        onClick={() => onRecover(row.id)}
+                        style={{
+                          marginLeft: "3px",
+                          padding: "2px 6px",
+                          border: `1px solid ${row.result_ready ? COLOR.success : COLOR.accent}`,
+                          borderRadius: "3px",
+                          background: row.result_ready ? COLOR.white : COLOR.accentGlow,
+                          color: row.result_ready ? COLOR.success : COLOR.accentText,
+                          cursor: "pointer",
+                          fontSize: `${FONT.tinyUI}px`,
+                          fontWeight: 600,
+                        }}
+                      >
+                        ⇩
+                      </button>
+                    ) : null}
+                    {row.queue_id != null ? (
+                      <button
+                        title="What happened to this queue job: scheduler state, resources, working directory and the tail of what it wrote"
+                        onClick={() => onJobInfo(row.id)}
+                        style={{
+                          marginLeft: "3px",
+                          padding: "2px 6px",
+                          border: `1px solid ${BORDER.medium}`,
+                          borderRadius: "3px",
+                          background: COLOR.white,
+                          color: TEXT.primary,
+                          cursor: "pointer",
+                          fontSize: `${FONT.tinyUI}px`,
+                          fontWeight: 600,
+                        }}
+                      >
+                        🔍
+                      </button>
+                    ) : null}
+                    {jobDied(row) ? (
+                      <button
+                        title={
+                          `Job ${row.queue_id} ended as ${row.final_state} without a ` +
+                          `result. This archives its files and frees the cache key; ` +
+                          `nothing is submitted until you press Run.`
+                        }
+                        onClick={() => onRetry(row.id)}
+                        style={{
+                          marginLeft: "3px",
+                          padding: "2px 6px",
+                          border: `1px solid ${COLOR.error}`,
+                          borderRadius: "3px",
+                          background: COLOR.white,
+                          color: COLOR.error,
+                          cursor: "pointer",
+                          fontSize: `${FONT.tinyUI}px`,
+                          fontWeight: 600,
+                        }}
+                      >
+                        ↻
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               ))}

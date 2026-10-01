@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import pathlib
 import threading
 
@@ -25,6 +26,30 @@ except ImportError as err:
 
 
 from .InstanceDatabase import InstanceDatabase
+
+logger = logging.getLogger(__name__)
+
+#: Columns the rest of the code is written to work without.  If the live table
+#: lacks one of these and the server refuses to let us add it — a shared table
+#: owned by somebody else — the database is used at the older schema level
+#: rather than not at all.  Every other column is load-bearing, so a refused
+#: migration for one of those is still raised.
+OPTIONAL_COLUMNS = frozenset({"status"})
+
+#: PostgreSQL's SQLSTATE for "permission denied" / "must be owner of table".
+_INSUFFICIENT_PRIVILEGE = "42501"
+
+
+def _is_privilege_error(exc: Exception) -> bool:
+    """Whether *exc* is the server refusing DDL for lack of ownership."""
+    orig = getattr(exc, "orig", None)
+    if getattr(orig, "sqlstate", None) == _INSUFFICIENT_PRIVILEGE:
+        return True
+    # psycopg2 spells it pgcode; older wrappers expose neither.
+    if getattr(orig, "pgcode", None) == _INSUFFICIENT_PRIVILEGE:
+        return True
+    lowered = str(exc).lower()
+    return "must be owner" in lowered or "permission denied" in lowered
 
 
 class PostgreSQLInstanceDatabase(InstanceDatabase):
@@ -86,29 +111,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         self._inactivity_timeout = inactivity_timeout
         self._timer: threading.Timer | None = None
 
-        self.metadata = MetaData()
-        self.table = Table(
-            table_name,
-            self.metadata,
-            Column("hash", String, primary_key=True),
-            Column("qualname", String, nullable=True),
-            Column("module", String, nullable=True),
-            Column("version", String, nullable=True),
-            Column("connected_inputs", JSONB, nullable=True),
-            Column("inputs", JSONB, nullable=True),
-            Column("outputs", JSONB, nullable=True),
-            Column("output_path", String, nullable=True),
-            # add metadata for job execution
-            Column("master_hash", String, nullable=True),
-            Column("start_time", DateTime, nullable=True),
-            Column("cpu_time", Float, nullable=True),  # in seconds
-            Column(
-                "executor", String, nullable=True
-            ),  # server info including number of cores
-            Column("user", String, nullable=True),
-            Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
-            Column("is_terminal", Boolean, nullable=True, default=False),
-        )
+        self._build_table(table_name)
 
         self.engine = create_engine(connection_string, echo=echo)
 
@@ -127,6 +130,58 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
         self._initialized = True
         self._reset_timer()
+
+    # ------------------------------------------------------------------
+    # Table definition
+    # ------------------------------------------------------------------
+
+    def _build_table(self, table_name: str, exclude: frozenset = frozenset()) -> None:
+        """(Re)define :attr:`table`, leaving out the columns named in *exclude*.
+
+        A ``Column`` belongs to exactly one ``Table``, and a ``MetaData`` holds
+        only one table per name, so narrowing the definition means building both
+        again.  Doing it this way keeps every query in the class derived from
+        :attr:`table`: drop a column here and no ``SELECT`` or ``INSERT``
+        mentions it, which is what lets the class talk to an older schema.
+        """
+        columns = [
+            Column("hash", String, primary_key=True),
+            Column("qualname", String, nullable=True),
+            Column("module", String, nullable=True),
+            Column("version", String, nullable=True),
+            Column("connected_inputs", JSONB, nullable=True),
+            Column("inputs", JSONB, nullable=True),
+            Column("outputs", JSONB, nullable=True),
+            Column("output_path", String, nullable=True),
+            # add metadata for job execution
+            Column("master_hash", String, nullable=True),
+            Column("start_time", DateTime, nullable=True),
+            Column("cpu_time", Float, nullable=True),  # in seconds
+            Column(
+                "executor", String, nullable=True
+            ),  # server info including number of cores
+            Column("user", String, nullable=True),
+            Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
+            Column("is_terminal", Boolean, nullable=True, default=False),
+            # NULL means "finished" — see InstanceDatabase.STATUS_SUBMITTED.
+            # init() migrates this onto an existing table automatically.
+            Column("status", String, nullable=True),
+        ]
+        self.metadata = MetaData()
+        self.table = Table(
+            table_name,
+            self.metadata,
+            *[c for c in columns if c.name not in exclude],
+        )
+
+    def has_column(self, name: str) -> bool:
+        """Whether the live table offers *name*.
+
+        ``False`` for an optional column that :meth:`init` could not add.
+        Callers of a feature that needs one — check-pointing needs ``status`` —
+        must ask before relying on it.
+        """
+        return name in self.table.c
 
     # ------------------------------------------------------------------
     # Inactivity timer
@@ -177,6 +232,12 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         ``IF NOT EXISTS`` clause can make the statement a no-op, so a user with
         full CRUD rights but no ownership would otherwise be refused with
         "must be owner of table ..." on every connect.
+
+        When DDL *is* needed and the server refuses it, an
+        :data:`OPTIONAL_COLUMNS` entry is dropped from the table definition and
+        the connection goes ahead at the older schema level.  Losing
+        check-pointing is a far smaller loss than losing the database, and a
+        user of a shared table cannot fix the ownership themselves.
         """
         self._reset_timer()
 
@@ -186,10 +247,31 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
             self.metadata.create_all(self.engine)
             return
 
-        for statement in self.migration_statements():
-            with self.engine.connect() as conn:
-                conn.execute(text(statement))
-                conn.commit()
+        refused = set()
+        for column in self.missing_columns():
+            statement = self._migration_statement(column)
+            try:
+                with self.engine.connect() as conn:
+                    conn.execute(text(statement))
+                    conn.commit()
+            except Exception as exc:
+                if column.name not in OPTIONAL_COLUMNS or not _is_privilege_error(exc):
+                    raise
+                refused.add(column.name)
+
+        if refused:
+            logger.warning(
+                "Table %r is missing %s and this role may not add %s; continuing "
+                "without %s. Node check-pointing is off, so a run interrupted "
+                "mid-submission will not be rebuildable from the database. "
+                "The table's owner can enable it with: %s",
+                self.table.name,
+                ", ".join(sorted(refused)),
+                "them" if len(refused) > 1 else "it",
+                "them" if len(refused) > 1 else "it",
+                " ".join(f"{s};" for s in self.migration_statements()),
+            )
+            self._build_table(self.table.name, exclude=frozenset(refused))
 
     def missing_columns(self) -> list:
         """The columns of the table definition absent from the live table.
@@ -210,16 +292,17 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         point, see :meth:`init`.  Exposed separately so a caller refused the
         migration can show the user exactly what the table's owner must run.
         """
-        statements = []
-        for column in self.missing_columns():
-            clause = (
-                f'ADD COLUMN IF NOT EXISTS "{column.name}" '
-                f"{column.type.compile(self.engine.dialect)}"
-            )
-            if column.default is not None and column.default.is_scalar:
-                clause += f" DEFAULT {column.default.arg!r}"
-            statements.append(f'ALTER TABLE "{self.table.name}" {clause}')
-        return statements
+        return [self._migration_statement(c) for c in self.missing_columns()]
+
+    def _migration_statement(self, column) -> str:
+        """The ``ALTER TABLE`` that adds a single *column*."""
+        clause = (
+            f'ADD COLUMN IF NOT EXISTS "{column.name}" '
+            f"{column.type.compile(self.engine.dialect)}"
+        )
+        if column.default is not None and column.default.is_scalar:
+            clause += f" DEFAULT {column.default.arg!r}"
+        return f'ALTER TABLE "{self.table.name}" {clause}'
 
     def cleanup_storage(self) -> None:
         """Remove all HDF5 files in the storage directory."""
@@ -241,28 +324,29 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         node: InstanceDatabase.NodeData,
     ) -> str:
         self._reset_timer()
+        values = {
+            "hash": node.hash,
+            "qualname": node.qualname,
+            "module": node.module,
+            "version": node.version,
+            "connected_inputs": node.connected_inputs,
+            "inputs": node.inputs,
+            "outputs": node.outputs,
+            "output_path": node.output_path,
+            "master_hash": node.master_hash,
+            "start_time": node.start_time,
+            "cpu_time": node.cpu_time,
+            "executor": node.executor,
+            "user": node.user,
+            "definition": node.definition,
+            "is_terminal": node.is_terminal,
+            "status": node.status,
+        }
+        # A column init() could not add is absent from the definition; naming it
+        # here would raise "Unconsumed column names" on every write.
+        values = {k: v for k, v in values.items() if k in self.table.c}
         with self.engine.connect() as connection:
-            stmt = (
-                insert(self.table)
-                .values(
-                    hash=node.hash,
-                    qualname=node.qualname,
-                    module=node.module,
-                    version=node.version,
-                    connected_inputs=node.connected_inputs,
-                    inputs=node.inputs,
-                    outputs=node.outputs,
-                    output_path=node.output_path,
-                    master_hash=node.master_hash,
-                    start_time=node.start_time,
-                    cpu_time=node.cpu_time,
-                    executor=node.executor,
-                    user=node.user,
-                    definition=node.definition,
-                    is_terminal=node.is_terminal,
-                )
-                .on_conflict_do_nothing()
-            )
+            stmt = insert(self.table).values(**values).on_conflict_do_nothing()
             result = connection.execute(stmt)
             connection.commit()
             pk = result.inserted_primary_key
