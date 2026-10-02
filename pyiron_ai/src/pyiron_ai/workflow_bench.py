@@ -1112,6 +1112,97 @@ def progress_listener(emit) -> Optional[Any]:
     return listen
 
 
+def render_chat_log(paths, title: str = "") -> str:
+    """Turn saved ``stream-json`` chat logs into a readable transcript.
+
+    The logs :func:`run_claude_code` writes are one raw event per line — the
+    agent's reasoning is in there, but reading it means reading JSON.  This
+    renders the same events through :func:`describe_stream_event`, i.e. exactly
+    what the GUI chat shows while a run is in flight: what the agent was
+    thinking, which tool it reached for, and which tool call came back an error.
+
+    *paths* are rendered in order under one heading each, so a task's generation
+    turn and its repair turns read as a single transcript.  Missing or
+    unreadable files become a note rather than an exception: a transcript is
+    documentation, and failing to write one must never fail the benchmark.
+    """
+    lines: list[str] = []
+    if title:
+        lines += [title, "=" * len(title), ""]
+    for path in paths:
+        path = Path(path)
+        heading = path.stem.replace("chat_", "").replace("_", " ")
+        lines += [f"── {heading} ".ljust(78, "─"), ""]
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            lines += [f"(cannot read {path.name}: {exc})", ""]
+            continue
+        names: dict[str, str] = {}
+        said = 0
+        for line in raw:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            for content, extra in describe_stream_event(event, names):
+                tool = extra.get("tool")
+                status = extra.get("status")
+                prefix = "  ⚠ " if status == "error" else ("  · " if tool else "")
+                lines.append(f"{prefix}{content}" if prefix else content)
+                if not tool:
+                    lines.append("")
+                said += 1
+        if not said:
+            lines += ["(no events recorded)", ""]
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_reasoning_digest(task_dir, title: str = "") -> str:
+    """Render every ``chat_*.jsonl`` in *task_dir* into ``reasoning.md``.
+
+    Returns the path written, or ``""`` when the task kept no chat logs (the
+    ``save_chat=False`` case) or the write failed.  The empty string is what the
+    results table stores, and what the GUI reads as "no link for this row".
+
+    Rendering once, at the end of a task, rather than on demand keeps the
+    artifact next to the snapshots and error files it talks about, so a run
+    directory stays a self-contained record of what the agent did.
+    """
+    task_dir = Path(task_dir)
+    try:
+        logs = sorted(task_dir.glob("chat_*.jsonl"), key=_chat_log_order)
+        if not logs:
+            return ""
+        target = task_dir / "reasoning.md"
+        target.write_text(render_chat_log(logs, title), encoding="utf-8")
+        return str(target)
+    except OSError:
+        return ""
+
+
+#: The order the turns of a task happened in, which is not alphabetical.
+_CHAT_LOG_STAGES = ("gen", "repair", "optimize", "variant")
+
+
+def _chat_log_order(path) -> tuple:
+    """Sort key putting ``chat_gen`` first and ``chat_repair_10`` after ``_2``."""
+    stem = Path(path).stem
+    stage = stem.split("_")[1] if "_" in stem else stem
+    try:
+        rank = _CHAT_LOG_STAGES.index(stage)
+    except ValueError:
+        rank = len(_CHAT_LOG_STAGES)
+    digits = re.findall(r"\d+", stem)
+    return (rank, int(digits[0]) if digits else 0, stem)
+
+
 def _claude_version() -> str:
     """Return the installed ``claude`` CLI version string (cached after first call)."""
     global _CLAUDE_VERSION_CACHE
@@ -2642,6 +2733,25 @@ class BenchOutcome:
     workflow_path: str = ""
     agent_error: str = ""
 
+    # ── the audit trail: where to look when a number needs explaining ───────
+    #: the task's scratch directory, holding every per-attempt snapshot, the
+    #: error text that provoked each repair, and the raw chat logs
+    task_dir: str = ""
+    #: readable transcript of every agent turn, written by
+    #: :func:`write_reasoning_digest`; empty when the run kept no chat logs
+    reasoning_path: str = ""
+    #: Claude Code session the task ran in.  Resuming it (``claude --resume``)
+    #: replays what the agent saw, which is the only way to ask it afterwards
+    #: why it did what it did.
+    session_id: str = ""
+    #: when the task started, UTC ISO-8601 — orders the rows of a parallel run
+    #: and lines a failure up against anything else happening at that hour
+    started_utc: str = ""
+    #: validation timeout actually applied.  Tasks whose physics legitimately
+    #: takes longer raise it, so a reader cannot infer it from the run's
+    #: settings alone — and "timed out" means nothing without it.
+    exec_timeout_s: int = 0
+
     #: the generation turn ran out of wall clock rather than producing something
     #: wrong.  Separate column because the two are different failures: one is a
     #: statement about the framework, the other about the ceiling.
@@ -2785,6 +2895,16 @@ def update_freeze_manifest_model_id(run_dir: Path, model_id: str) -> None:
 #  Aggregation                                                                 #
 # --------------------------------------------------------------------------- #
 
+#: Per-task token columns summed by :func:`summarize`, in billing order.  They
+#: are kept apart rather than pre-summed because the three input kinds are
+#: priced differently and a cache read is roughly a tenth of a fresh token.
+TOKEN_COLUMNS = (
+    "total_tokens_in",
+    "total_tokens_cache_created",
+    "total_tokens_cache_read",
+    "total_tokens_out",
+)
+
 
 def summarize(df, max_repairs: int = 3):
     """Aggregate a per-task results frame into benchmark statistics.
@@ -2896,9 +3016,111 @@ def summarize(df, max_repairs: int = 3):
         if "total_seconds" in sub:
             row["mean_seconds_per_task"] = round(float(sub["total_seconds"].mean()), 1)
 
+        # Token budget.  Cost alone cannot be compared across models or across
+        # months — tokens are what the harness actually consumed, and the cache
+        # split says how much of the input was paid for at full price.
+        present = [c for c in TOKEN_COLUMNS if c in sub.columns]
+        for col in present:
+            row[col] = int(sub[col].sum())
+        if present:
+            billed = sum(row[c] for c in present)
+            row["tokens_total"] = billed
+            row["mean_tokens_per_task"] = int(round(billed / n))
+            read = row.get("total_tokens_cache_read", 0)
+            fresh = row.get("total_tokens_in", 0) + row.get(
+                "total_tokens_cache_created", 0
+            )
+            row["cache_read_pct"] = (
+                round(100.0 * read / (read + fresh), 1) if read + fresh else float("nan")
+            )
+        if "num_turns" in sub:
+            row["mean_turns"] = round(float(sub["num_turns"].mean()), 1)
+
+        # What a usable answer cost, as opposed to what the attempt cost.  An
+        # arm that is cheap per task and solves nothing is not the cheap arm.
+        if "cost_usd" in sub and "final_stage" in sub:
+            solved = int((sub["final_stage"] == "complete").sum())
+            row["n_complete"] = solved
+            row["cost_per_solved_task"] = (
+                round(float(sub["cost_usd"].sum()) / solved, 3)
+                if solved
+                else float("nan")
+            )
+
         rows.append(row)
 
     return pd.DataFrame(rows)
+
+
+def find_freeze_manifest(df) -> Optional[Path]:
+    """The ``freeze_manifest.json`` covering the rows of *df*, if there is one.
+
+    A task directory is ``<run>/<arm>/<task>``, so the manifest is two levels
+    up; a repetition adds one more (``<run>/rep_003/<arm>/<task>``) and is found
+    by walking the same way.  Returns ``None`` when no manifest exists, which is
+    itself worth reporting — results nobody can reproduce are results with an
+    asterisk.
+    """
+    if df is None or "task_dir" not in getattr(df, "columns", ()):
+        return None
+    for value in df["task_dir"]:
+        text = str(value or "").strip()
+        if not text or text.lower() in ("nan", "none"):
+            continue
+        for parent in Path(text).parents:
+            candidate = parent / "freeze_manifest.json"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def format_provenance(df) -> list[str]:
+    """Report what the run was made with, or say that the record is missing.
+
+    Every number above is conditional on the agent, the library and the prompts
+    that produced it.  :func:`write_freeze_manifest` records all three; this
+    puts the short version where the numbers are, so a reader never has to take
+    the pass rate on trust.
+    """
+    manifest_path = find_freeze_manifest(df)
+    if manifest_path is None:
+        return [
+            "",
+            "Provenance:",
+            "  no freeze_manifest.json next to these results — the commits, "
+            "prompt digests",
+            "  and CLI version this run used are not recorded, so it cannot be "
+            "reproduced.",
+            "  The CLI and `RunBenchmarkSuite` write one; a hand-wired canvas "
+            "does not.",
+        ]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return ["", "Provenance:", f"  {manifest_path.name} is unreadable: {exc}"]
+
+    def _short(key: str) -> str:
+        return str(manifest.get(key) or "unknown")[:12]
+
+    lines = ["", "Provenance:"]
+    for label, value in (
+        ("run started", manifest.get("timestamp_utc")),
+        ("model requested / resolved",
+         f"{manifest.get('model_alias')} / {manifest.get('model_id_actual')}"),
+        ("effort", manifest.get("effort")),
+        ("claude code", manifest.get("claude_code_version")),
+        ("aiflow commit", _short("aiflow_commit")),
+        ("pyiron_nodes commit", _short("pyiron_nodes_commit")),
+        ("agent ran --bare", manifest.get("bare")),
+        ("budget per turn", f"${manifest.get('agent_budget_usd')}"),
+        ("agent timeout", f"{manifest.get('agent_timeout_s')} s"),
+        ("gen prompt sha256", _short("gen_prompt_sha256")),
+        ("guide sha256", _short("guide_sha256")),
+    ):
+        if value not in (None, "", "None / None"):
+            lines.append(f"  {label:<40} {value}")
+    lines.append(f"  {'full record':<40} {manifest_path}")
+    return lines
 
 
 def format_summary(stats, df=None) -> str:
@@ -2948,7 +3170,16 @@ def format_summary(stats, df=None) -> str:
         ("blamed_library", "failures caused by a library node", "{:.0f}"),
         ("mean_seconds_per_task", "mean wall-clock per task", "{:.1f} s"),
         ("total_seconds", "total wall-clock", "{:.1f} s"),
+        ("mean_turns", "mean agent turns per task", "{:.1f}"),
+        ("tokens_total", "tokens used (all turns)", "{:,.0f}"),
+        ("mean_tokens_per_task", "mean tokens per task", "{:,.0f}"),
+        ("total_tokens_in", "  of which fresh input", "{:,.0f}"),
+        ("total_tokens_cache_created", "  of which cache writes", "{:,.0f}"),
+        ("total_tokens_cache_read", "  of which cache reads", "{:,.0f}"),
+        ("total_tokens_out", "  of which output", "{:,.0f}"),
+        ("cache_read_pct", "input served from cache", "{:.1f}%"),
         ("cost_usd", "total cost", "${:.2f}"),
+        ("cost_per_solved_task", "cost per completed task", "${:.3f}"),
     ]
     lines += ["", "Aggregate:"]
     for key, label, fmt in extras:
@@ -2997,7 +3228,12 @@ def format_summary(stats, df=None) -> str:
             ("timed_out", "timed out", "{:.0f}"),
             ("blamed_library", "library's fault", "{:.0f}"),
             ("mean_seconds_per_task", "mean s/task", "{:.0f}"),
+            ("mean_turns", "mean turns", "{:.1f}"),
+            ("mean_tokens_per_task", "tokens/task", "{:,.0f}"),
+            ("tokens_total", "tokens", "{:,.0f}"),
+            ("cache_read_pct", "from cache", "{:.0f}%"),
             ("cost_usd", "cost", "${:.2f}"),
+            ("cost_per_solved_task", "$/solved", "${:.3f}"),
         ]
         names = [str(g).split("=", 1)[1] for g in arm_rows["group"]]
         lines.append("  " + " " * 16 + "".join(f"{nm:>12}" for nm in names))
@@ -3018,8 +3254,61 @@ def format_summary(stats, df=None) -> str:
         cols = [c for c in cols if c in per_tier.columns]
         lines.append(per_tier[cols].to_string(index=False))
 
+    if df is not None:
+        lines += format_provenance(df)
+
     lines.append("=" * 78)
     return "\n".join(lines)
+
+
+#: Per-task columns :func:`task_table` keeps, in reading order: what the task
+#: was, how far it got, what it cost, and where the evidence is.  Anything not
+#: in the frame is skipped, so an older ``results.csv`` still renders.
+TASK_TABLE_COLUMNS = (
+    "task",
+    "arm",
+    "tier",
+    "stage_first",
+    "final_stage",
+    "repair_cycles",
+    "blamed_on",
+    "timed_out",
+    "num_turns",
+    "tokens_total",
+    "cost_usd",
+    "total_seconds",
+    "workflow_path",
+    "reasoning_path",
+    "session_id",
+    "task_dir",
+)
+
+
+def task_table(df):
+    """One row per task, trimmed to what a critical reader clicks through.
+
+    The aggregate :func:`summarize` answers "how well did it do"; this answers
+    "show me".  It keeps the identity of the task, how far up the ladder it got,
+    what that cost in turns, tokens and dollars, and the three paths that make a
+    number checkable: the artifact the agent wrote, the rendered transcript of
+    its reasoning, and the scratch directory holding every intermediate attempt
+    with the error that provoked the next one.
+
+    ``workflow_path`` and ``reasoning_path`` are what the GUI turns into
+    clickable links (``LINK_COLUMNS`` in ``pyironflow.gui_utilities``), so the
+    column names matter: renaming them silently disables the links.
+    """
+    import pandas as pd
+
+    if df is None or len(df) == 0:
+        return pd.DataFrame(columns=list(TASK_TABLE_COLUMNS))
+
+    out = df.copy()
+    present = [c for c in TOKEN_COLUMNS if c in out.columns]
+    if present:
+        out["tokens_total"] = out[present].fillna(0).sum(axis=1).astype(int)
+    columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns]
+    return out[columns].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -3126,7 +3415,8 @@ def _main(argv: list[str]) -> int:
             "arm", "tier", "stage_first", "final_stage", "repair_cycles",
             "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
             "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
-            "measured_json", "total_seconds", "cost_usd", "model_id_actual",
+            "measured_json", "total_seconds", "num_turns", "cost_usd",
+            "model_id_actual",
         ]
 
         for rep in range(1, n_reps + 1):

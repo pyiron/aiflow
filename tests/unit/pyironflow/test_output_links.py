@@ -67,6 +67,45 @@ def test_link_column_comes_first_so_it_cannot_be_elided():
     assert "workflow_path" in headers
 
 
+def test_the_transcript_gets_its_own_link_column():
+    df = _results_frame()
+    df["reasoning_path"] = [
+        "/runs/aiflow/h_barrier/reasoning.md",
+        "/runs/scratch/h_barrier/reasoning.md",
+    ]
+
+    html = _dataframe_html_with_links(df)["data"]
+
+    headers = [h.strip() for h in pd.read_html(io.StringIO(html))[0].columns.tolist()]
+    # The artifact stays leftmost; the reasoning sits next to it.
+    assert headers[1:3] == ["workflow", "reasoning"], headers
+    assert html.count("data-pf-workflow=") == 4
+    assert 'data-pf-workflow="/runs/aiflow/h_barrier/reasoning.md"' in html
+    assert "↗ reasoning.md" in html
+
+
+def test_a_frame_with_only_a_transcript_is_still_linked():
+    df = pd.DataFrame(
+        {"arm": ["aiflow"], "reasoning_path": ["/runs/aiflow/t/reasoning.md"]}
+    )
+
+    html = _dataframe_html_with_links(df)["data"]
+
+    headers = [h.strip() for h in pd.read_html(io.StringIO(html))[0].columns.tolist()]
+    assert headers[1] == "reasoning", headers
+
+
+def test_an_empty_transcript_column_adds_no_column():
+    df = _results_frame()
+    df["reasoning_path"] = ["", None]  # save_chat was off
+
+    html = _dataframe_html_with_links(df)["data"]
+
+    headers = [h.strip() for h in pd.read_html(io.StringIO(html))[0].columns.tolist()]
+    assert "reasoning" not in headers
+    assert headers[1] == "workflow"
+
+
 def test_a_frame_without_a_path_column_keeps_the_plain_rendering():
     assert _dataframe_html_with_links(pd.DataFrame({"a": [1], "b": [2]})) is None
 
@@ -215,13 +254,98 @@ def test_clicking_a_scratch_link_shows_the_source(tmp_path):
     assert not widget.graph.nodes
 
 
+def test_clicking_a_reasoning_link_shows_the_transcript(tmp_path):
+    widget = _widget(tmp_path)
+    transcript = tmp_path / "reasoning.md"
+    transcript.write_text("Session started on sonnet.\n\nwiring two nodes\n")
+
+    widget.dispatch_command("open_workflow_file", str(transcript))
+
+    parts = json.loads(widget.flow_widget.output_mime)
+    assert parts[0]["mime_type"] == "text/markdown"
+    assert "wiring two nodes" in parts[0]["data"]
+    # A transcript is not code — the canvas is left alone.
+    assert not widget.graph.nodes
+
+
 def test_a_missing_file_is_reported_not_raised(tmp_path):
     widget = _widget(tmp_path)
 
     widget.dispatch_command("open_workflow_file", str(tmp_path / "nope.py"))
 
     assert any(
-        level == "error" and "not a .py file" in message
+        level == "error" and "not a file" in message
+        for level, message in _log(widget)
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  Getting back out of a job file                                              #
+# --------------------------------------------------------------------------- #
+
+
+def _job_cache(tmp_path):
+    """A cache directory holding one job with one file in its working dir."""
+    node_hash = "a" * 32
+    work = tmp_path / "cache" / node_hash
+    work.mkdir(parents=True)
+    (work / "lmp.in").write_text("units metal\n")
+    (tmp_path / "cache" / f"{node_hash}_i.h5").write_bytes(b"x")
+    return tmp_path / "cache", node_hash, work
+
+
+def _output(widget):
+    return json.loads(widget.flow_widget.output_mime)[0]["data"]
+
+
+def test_a_job_file_offers_a_way_back_to_the_report(tmp_path):
+    cache, node_hash, work = _job_cache(tmp_path)
+    widget = _widget(tmp_path)
+    widget._show_job_report(str(cache), node_hash, "Lammps")
+
+    widget.dispatch_command("open_workflow_file", str(work / "lmp.in"))
+
+    shown = _output(widget)
+    assert "units metal" in shown
+    # The link names the job and targets the working directory, so it needs no
+    # state of its own.
+    assert f'data-pf-open="{work}"' in shown
+    assert "← back to Lammps" in shown
+
+
+def test_the_way_back_lands_on_the_same_report(tmp_path):
+    cache, node_hash, work = _job_cache(tmp_path)
+    widget = _widget(tmp_path)
+    widget._show_job_report(str(cache), node_hash, "Lammps")
+    report = _output(widget)
+    widget.dispatch_command("open_workflow_file", str(work / "lmp.in"))
+
+    widget.dispatch_command("open_workflow_file", str(work))
+
+    assert _output(widget) == report
+
+
+def test_an_unrelated_file_gets_no_back_link(tmp_path):
+    cache, node_hash, _ = _job_cache(tmp_path)
+    elsewhere = tmp_path / "notes.txt"
+    elsewhere.write_text("nothing to do with a job\n")
+    widget = _widget(tmp_path)
+    widget._show_job_report(str(cache), node_hash, "Lammps")
+
+    widget.dispatch_command("open_workflow_file", str(elsewhere))
+
+    assert "back to" not in _output(widget)
+
+
+def test_a_directory_that_is_not_the_job_is_still_an_error(tmp_path):
+    plain = tmp_path / "somedir"
+    plain.mkdir()
+    widget = _widget(tmp_path)
+
+    widget.dispatch_command("open_workflow_file", str(plain))
+
+    assert any(
+        level == "error" and "not a file" in message
         for level, message in _log(widget)
     )
 

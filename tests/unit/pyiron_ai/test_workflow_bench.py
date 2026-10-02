@@ -943,7 +943,11 @@ def test_both_arms_run_bare_when_the_benchmark_asks(monkeypatch, tmp_path):
 
 
 def _synthetic_results(arm="aiflow"):
-    """Four tasks: solved cold, solved after 1 repair, after 2, never solved."""
+    """Four tasks: solved cold, solved after 1 repair, after 2, never solved.
+
+    Carries the token, turn and path columns a real row has, so the aggregate
+    and the per-task audit table are exercised on the same fixture.
+    """
     rows = []
     for tier, repairs, solved in [
         ("generic", 0, True),
@@ -951,9 +955,11 @@ def _synthetic_results(arm="aiflow"):
         ("pyiron_nodes", 2, True),
         ("atomistic", 3, False),
     ]:
+        turns = 1 + repairs
+        slug = f"{tier}-{repairs}"
         rows.append(
             {
-                "task": f"{tier}-{repairs}",
+                "task": slug,
                 "tier": tier,
                 "model": "sonnet",
                 "arm": arm,
@@ -973,6 +979,15 @@ def _synthetic_results(arm="aiflow"):
                 "loc": 20,
                 "total_seconds": 10.0,
                 "cost_usd": 0.5,
+                "num_turns": turns,
+                "total_tokens_in": 2000 * turns,
+                "total_tokens_cache_created": 1500 * turns,
+                "total_tokens_cache_read": 10000 * turns,
+                "total_tokens_out": 800 * turns,
+                "workflow_path": f"/runs/{arm}/{slug}/workflow.py",
+                "reasoning_path": f"/runs/{arm}/{slug}/reasoning.md",
+                "session_id": f"sess-{arm}-{repairs}",
+                "task_dir": f"/runs/{arm}/{slug}",
             }
         )
     return pd.DataFrame(rows)
@@ -1085,6 +1100,336 @@ def test_format_summary_mentions_every_tier():
 
 
 # --------------------------------------------------------------------------- #
+#  Token budget                                                                #
+# --------------------------------------------------------------------------- #
+
+
+def test_summarize_sums_the_token_budget():
+    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    overall = stats[stats["group"] == "overall"].iloc[0]
+
+    # 1 + 2 + 3 + 4 = 10 turns' worth of the per-turn fixture numbers.
+    assert overall["total_tokens_in"] == 20_000
+    assert overall["total_tokens_cache_created"] == 15_000
+    assert overall["total_tokens_cache_read"] == 100_000
+    assert overall["total_tokens_out"] == 8_000
+    assert overall["tokens_total"] == 143_000
+    assert overall["mean_tokens_per_task"] == 35_750
+    assert overall["mean_turns"] == 2.5
+
+    # The share of input that came back from the cache rather than being paid
+    # for fresh: 100k read against 20k + 15k written.
+    assert overall["cache_read_pct"] == pytest.approx(74.1, abs=0.1)
+
+
+def test_summarize_reports_cost_per_completed_task():
+    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    overall = stats[stats["group"] == "overall"].iloc[0]
+
+    # $2.00 spent over four tasks, but only three of them produced anything.
+    assert overall["n_complete"] == 3
+    assert overall["cost_usd"] == 2.0
+    assert overall["cost_per_solved_task"] == pytest.approx(0.667, abs=0.001)
+
+
+def test_cost_per_solved_task_is_undefined_when_nothing_was_solved():
+    df = _synthetic_results()
+    df["final_stage"] = "executes_fail"
+
+    overall = wb.summarize(df, max_repairs=3).iloc[0]
+
+    assert overall["n_complete"] == 0
+    assert overall["cost_per_solved_task"] != overall["cost_per_solved_task"]  # NaN
+
+
+def test_summarize_still_works_without_any_token_columns():
+    df = _synthetic_results().drop(columns=list(wb.TOKEN_COLUMNS) + ["num_turns"])
+
+    overall = wb.summarize(df, max_repairs=3).iloc[0]
+
+    assert overall["n_tasks"] == 4
+    assert "tokens_total" not in overall.index
+    assert "mean_turns" not in overall.index
+
+
+def test_format_summary_shows_what_the_run_consumed():
+    df = _synthetic_results()
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    assert "tokens used (all turns)" in text
+    assert "143,000" in text
+    assert "mean tokens per task" in text
+    assert "of which cache reads" in text
+    assert "input served from cache" in text
+    assert "cost per completed task" in text
+
+
+def test_the_arm_comparison_compares_token_cost_too():
+    df = _two_arm_results()
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    assert "tokens/task" in text
+    assert "from cache" in text
+    # The number that decides which arm is actually cheaper.
+    assert "$/solved" in text
+
+
+# --------------------------------------------------------------------------- #
+#  Provenance                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_report_finds_the_manifest_from_a_task_directory(tmp_path):
+    run = tmp_path / "bench_runs"
+    (run / "aiflow" / "a_task").mkdir(parents=True)
+    wb.write_freeze_manifest(
+        run, model="sonnet", tier="generic", arms=["aiflow"],
+        max_repairs=3, exec_timeout=300,
+    )
+    df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
+
+    assert wb.find_freeze_manifest(df) == run / "freeze_manifest.json"
+
+
+def test_the_manifest_is_still_found_under_a_repetition(tmp_path):
+    rep = tmp_path / "bench_runs" / "rep_003"
+    (rep / "scratch" / "a_task").mkdir(parents=True)
+    wb.write_freeze_manifest(
+        rep, model="opus", tier="generic", arms=["scratch"],
+        max_repairs=1, exec_timeout=60,
+    )
+    df = pd.DataFrame({"task_dir": ["", str(rep / "scratch" / "a_task")]})
+
+    assert wb.find_freeze_manifest(df) == rep / "freeze_manifest.json"
+
+
+def test_the_summary_reports_what_the_run_was_made_with(tmp_path):
+    run = tmp_path / "bench_runs"
+    (run / "aiflow" / "a_task").mkdir(parents=True)
+    wb.write_freeze_manifest(
+        run, model="sonnet", tier="generic", arms=["aiflow"],
+        max_repairs=3, exec_timeout=300, effort="high",
+    )
+    df = _synthetic_results()
+    df["task_dir"] = str(run / "aiflow" / "a_task")
+
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    assert "Provenance:" in text
+    assert "aiflow commit" in text
+    assert "gen prompt sha256" in text
+    assert "high" in text
+    assert str(run / "freeze_manifest.json") in text
+
+
+def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
+    df = _synthetic_results()  # task_dir points nowhere on this machine
+
+    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+
+    assert "no freeze_manifest.json" in text
+    assert "cannot be reproduced" in text
+
+
+def test_a_frame_without_task_dirs_asks_for_no_provenance():
+    df = _synthetic_results().drop(columns=["task_dir"])
+
+    assert wb.find_freeze_manifest(df) is None
+    assert "no freeze_manifest.json" in wb.format_summary(
+        wb.summarize(df, max_repairs=3), df
+    )
+
+
+def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
+    run = tmp_path / "bench_runs"
+    (run / "aiflow" / "a_task").mkdir(parents=True)
+    (run / "freeze_manifest.json").write_text("{not json")
+    df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
+
+    lines = wb.format_provenance(df)
+
+    assert any("unreadable" in line for line in lines)
+
+
+# --------------------------------------------------------------------------- #
+#  The per-task audit table                                                    #
+# --------------------------------------------------------------------------- #
+
+
+def test_task_table_keeps_one_row_per_task_with_its_evidence():
+    df = _synthetic_results()
+
+    tasks = wb.task_table(df)
+
+    assert len(tasks) == len(df)
+    # The two columns the GUI turns into links; renaming either breaks them.
+    assert "workflow_path" in tasks.columns
+    assert "reasoning_path" in tasks.columns
+    assert "task_dir" in tasks.columns
+    assert "session_id" in tasks.columns
+    # Tokens arrive as four priced columns and are read as one number.
+    assert list(tasks["tokens_total"]) == [14_300, 28_600, 42_900, 57_200]
+    # Reading order: what it was, how it went, what it cost, where to look.
+    assert list(tasks.columns)[:3] == ["task", "arm", "tier"]
+    assert list(tasks.columns)[-4:] == [
+        "workflow_path", "reasoning_path", "session_id", "task_dir"
+    ]
+
+
+def test_task_table_drops_the_columns_a_reader_does_not_click():
+    tasks = wb.task_table(_synthetic_results())
+
+    for noisy in ("syntax_ok_first", "n_reused_nodes", "loc", "model"):
+        assert noisy not in tasks.columns
+
+
+def test_task_table_renders_an_older_results_csv():
+    # A frame saved before the audit columns existed must still produce a table.
+    df = _synthetic_results().drop(
+        columns=["reasoning_path", "session_id", "task_dir", "num_turns"]
+        + list(wb.TOKEN_COLUMNS)
+    )
+
+    tasks = wb.task_table(df)
+
+    assert len(tasks) == 4
+    assert "workflow_path" in tasks.columns
+    assert "tokens_total" not in tasks.columns
+
+
+def test_task_table_of_nothing_is_an_empty_table_not_an_error():
+    tasks = wb.task_table(pd.DataFrame())
+
+    assert len(tasks) == 0
+    assert "workflow_path" in tasks.columns
+    assert wb.task_table(None) is not None
+
+
+# --------------------------------------------------------------------------- #
+#  The transcript behind the "reasoning" link                                  #
+# --------------------------------------------------------------------------- #
+
+
+def _chat_log(path, events):
+    path.write_text("".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    return path
+
+
+_GEN_EVENTS = [
+    {"type": "system", "subtype": "init", "model": "claude-sonnet-4-5"},
+    {
+        "type": "assistant",
+        "message": {
+            "content": [
+                {"type": "thinking", "thinking": "the barrier needs a NEB run"},
+                {"type": "text", "text": "Reading the node index first."},
+                {
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Read",
+                    "input": {"file_path": "NODE_INDEX.md"},
+                },
+            ]
+        },
+    },
+    {
+        "type": "user",
+        "message": {
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "t1",
+                    "is_error": True,
+                    "content": "no such file",
+                }
+            ]
+        },
+    },
+    {"type": "result", "subtype": "success", "total_cost_usd": 0.27},
+]
+
+
+def test_render_chat_log_turns_the_event_stream_into_prose(tmp_path):
+    log = _chat_log(tmp_path / "chat_gen.jsonl", _GEN_EVENTS)
+
+    text = wb.render_chat_log([log], title="aiflow: compute a barrier")
+
+    assert "aiflow: compute a barrier" in text
+    assert "Session started on claude-sonnet-4-5." in text
+    # Both what it said and what it was thinking — the point of the link.
+    assert "the barrier needs a NEB run" in text
+    assert "Reading the node index first." in text
+    # Tool calls are named with their most telling argument, failures marked.
+    assert "Read(NODE_INDEX.md)" in text
+    assert "⚠ Read failed: no such file" in text
+    # No raw JSON survives into the transcript.
+    assert '"type":' not in text
+
+
+def test_render_chat_log_notes_a_log_it_cannot_read(tmp_path):
+    text = wb.render_chat_log([tmp_path / "gone.jsonl"])
+
+    assert "cannot read gone.jsonl" in text
+
+
+def test_render_chat_log_notes_an_empty_log(tmp_path):
+    text = wb.render_chat_log([_chat_log(tmp_path / "chat_gen.jsonl", [])])
+
+    assert "no events recorded" in text
+
+
+def test_a_truncated_log_line_does_not_sink_the_transcript(tmp_path):
+    log = tmp_path / "chat_gen.jsonl"
+    log.write_text(json.dumps(_GEN_EVENTS[1]) + "\n{\"type\": \"assist", encoding="utf-8")
+
+    text = wb.render_chat_log([log])
+
+    # A run killed mid-write leaves half a line; the rest is still readable.
+    assert "Reading the node index first." in text
+
+
+def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
+    def _said(name, what):
+        return _chat_log(
+            tmp_path / name,
+            [{"type": "assistant", "message": {"content": [
+                {"type": "text", "text": what}]}}],
+        )
+
+    _said("chat_gen.jsonl", "first draft")
+    _said("chat_repair_2.jsonl", "second repair")
+    _said("chat_repair_10.jsonl", "tenth repair")
+    _said("chat_variant.jsonl", "the follow-up edit")
+
+    written = wb.write_reasoning_digest(tmp_path, "aiflow: a task")
+
+    assert written == str(tmp_path / "reasoning.md")
+    text = pathlib.Path(written).read_text()
+    order = [text.index(s) for s in (
+        "first draft", "second repair", "tenth repair", "the follow-up edit"
+    )]
+    assert order == sorted(order), "repair 10 must not sort before repair 2"
+    assert "aiflow: a task" in text
+
+
+def test_a_run_that_kept_no_chat_logs_gets_no_transcript(tmp_path):
+    # save_chat=False is a legitimate, cheaper configuration — not an error.
+    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert not (tmp_path / "reasoning.md").exists()
+
+
+def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch):
+    _chat_log(tmp_path / "chat_gen.jsonl", _GEN_EVENTS)
+
+    def no_write(self, *a, **k):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(pathlib.Path, "write_text", no_write)
+
+    assert wb.write_reasoning_digest(tmp_path) == ""
+
+
+# --------------------------------------------------------------------------- #
 #  The agent loop, driven through the aiflow nodes                             #
 # --------------------------------------------------------------------------- #
 
@@ -1133,6 +1478,94 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tm
     assert out.executes_ok and out.roundtrip_ok
     assert (out.n_reused_nodes, out.n_new_nodes) == (1, 1)
     assert out.cost_usd == pytest.approx(0.1)
+
+
+def test_the_outcome_says_where_to_look_for_the_evidence(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """Every row carries its scratch dir, its session and its transcript."""
+    good = (FIXTURES / "good.py").read_text()
+
+    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
+        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(good)
+        # The real CLI writes one stream-json event per line here; the node asks
+        # for it whenever save_chat is on.
+        chat = kwargs.get("chat_log_path")
+        assert chat, "save_chat=True must request a chat log"
+        pathlib.Path(chat).write_text(
+            json.dumps(
+                {"type": "assistant", "message": {"content": [
+                    {"type": "text", "text": "wiring the two nodes together"}]}}
+            )
+            + "\n"
+        )
+        return wb.ClaudeRun(text="ok", session_id="sess-xyz", cost_usd=0.1, num_turns=2)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3, workdir=str(tmp_path),
+        exec_timeout_s=120, save_chat=True, run_variant=False, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.task_dir == str(tmp_path / "aiflow" / "anything")
+    assert out.session_id == "sess-xyz"
+    assert out.exec_timeout_s == 120
+    assert out.started_utc.endswith("+00:00")
+    # The transcript is rendered from the raw log, next to the snapshots.
+    assert out.reasoning_path == str(pathlib.Path(out.task_dir) / "reasoning.md")
+    assert "wiring the two nodes together" in pathlib.Path(out.reasoning_path).read_text()
+
+
+def test_a_task_that_produced_no_file_still_has_a_transcript(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """The no-artifact case is the one where the reasoning is the only evidence."""
+
+    def fake_claude(prompt, workdir, model="sonnet", resume=None, **kwargs):
+        pathlib.Path(kwargs["chat_log_path"]).write_text(
+            json.dumps(
+                {"type": "assistant", "message": {"content": [
+                    {"type": "text", "text": "I could not find a node for this"}]}}
+            )
+            + "\n"
+        )
+        return wb.ClaudeRun(text="gave up", session_id="sess-1")
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=1, workdir=str(tmp_path),
+        exec_timeout_s=120, save_chat=True, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "no_file"
+    assert out.total_seconds >= 0.0
+    assert "I could not find a node for this" in pathlib.Path(
+        out.reasoning_path
+    ).read_text()
+
+
+def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
+    bench_nodes, monkeypatch, tmp_path
+):
+    _scripted_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path)
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything", model="sonnet", max_repairs=3, workdir=str(tmp_path),
+        exec_timeout_s=120, save_chat=False, run_variant=False, verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.reasoning_path == ""
+    assert out.task_dir, "the scratch directory is recorded either way"
 
 
 def test_workflow_agent_counts_the_repair_that_fixed_it(bench_nodes, monkeypatch, tmp_path):
@@ -1977,6 +2410,11 @@ def test_report_and_plot_nodes_consume_the_results_frame(bench_nodes):
     report.run()
     assert "benchmark summary" in report.outputs.summary.value
     assert len(report.outputs.stats.value) == 4
+
+    # Third port: the per-task table a reader clicks through.
+    tasks = report.outputs.tasks.value
+    assert len(tasks) == len(df)
+    assert {"workflow_path", "reasoning_path", "tokens_total"} <= set(tasks.columns)
 
     plot = bench_nodes.PlotBenchmark(df=df, max_repairs=3)
     plot.run()
