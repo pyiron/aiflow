@@ -65,6 +65,8 @@ Command line
 from __future__ import annotations
 
 import ast
+import glob
+import inspect
 import json
 import os
 import re
@@ -832,6 +834,212 @@ class ClaudeRun:
 #: Cached output of ``claude --version``, populated once on first use.
 _CLAUDE_VERSION_CACHE: Optional[str] = None
 
+#: Environment variable holding an explicit path to the ``claude`` binary.
+CLAUDE_BIN_ENV = "AIFLOW_CLAUDE_BIN"
+
+#: Globs for the usual install locations, searched when ``claude`` is not on
+#: ``PATH``.  The IDE extensions ship a version-stamped binary and keep several
+#: versions side by side, so those patterns are globbed and the newest wins.
+CLAUDE_BIN_GLOBS = (
+    "~/.claude/local/claude",
+    "~/.local/bin/claude",
+    "~/.npm-global/bin/claude",
+    "~/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.vscode-server-insiders/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.cursor-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.windsurf-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+)
+
+
+def _version_sort_key(path: str) -> tuple:
+    """Sort key ordering version-stamped paths numerically, so 2.1.9 < 2.1.10."""
+    return tuple(int(part) for part in re.findall(r"\d+", path))
+
+
+def discover_claude_bin() -> Optional[str]:
+    """Return the newest executable ``claude`` in :data:`CLAUDE_BIN_GLOBS`, if any."""
+    found = [
+        match
+        for pattern in CLAUDE_BIN_GLOBS
+        for match in glob.glob(os.path.expanduser(pattern))
+        if os.access(match, os.X_OK)
+    ]
+    if not found:
+        return None
+    return max(found, key=_version_sort_key)
+
+
+def claude_bin() -> Optional[str]:
+    """Locate the ``claude`` CLI: ``$AIFLOW_CLAUDE_BIN``, then ``PATH``, then disk.
+
+    A Jupyter kernel inherits the environment of whatever launched Jupyter, not
+    of the shell the user works in, so ``claude`` is routinely absent from a
+    kernel's ``PATH`` while being perfectly available in a terminal — and a
+    benchmark that cannot start the agent reports every task as a failure of the
+    agent.  Hence the fallback to :func:`discover_claude_bin`, which finds the
+    binary the IDE extension ships even when nothing is on ``PATH``.  Setting
+    ``AIFLOW_CLAUDE_BIN`` overrides both and pins a specific build.
+
+    Returns ``None`` when nothing executable can be found, which the callers
+    turn into an explicit harness error.
+    """
+    override = os.environ.get(CLAUDE_BIN_ENV, "").strip()
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    return shutil.which("claude") or discover_claude_bin()
+
+
+def agent_env() -> Optional[dict[str, str]]:
+    """Extra environment the ``claude`` subprocess needs, or ``None``.
+
+    A key stored in the keyring by the settings panel is invisible to a child
+    process unless a caller hands it over.  A key already in ``os.environ`` is
+    inherited anyway and needs no help, and when the CLI has its own
+    subscription credentials there is nothing to pass at all — hence ``None``
+    in both of those cases rather than an empty dict.
+
+    Every caller that starts an agent should merge this in, so the GUI
+    assistant and the benchmark authenticate by the same rule.
+    """
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    try:
+        from pyiron_ai.node_store import get_anthropic_api_key
+    except Exception:  # pragma: no cover - node_store is an optional import here
+        return None
+    key = get_anthropic_api_key()
+    return {"ANTHROPIC_API_KEY": key} if key else None
+
+
+#: Input fields worth showing next to a tool name, most telling first.  A
+#: `Read` is about its path, a `Bash` about its command; showing the whole
+#: input object instead would bury that in JSON.
+_TOOL_ARG_KEYS = (
+    "file_path", "path", "notebook_path", "command", "pattern", "query",
+    "label", "name", "node_path", "url", "description",
+)
+
+
+def _tool_line(name: str, args: Any) -> str:
+    """One line describing a tool call, e.g. ``Read(NODE_INDEX.md)``."""
+    name = str(name or "tool").replace("mcp__aiflow__", "")
+    if not isinstance(args, dict) or not args:
+        return f"{name}()"
+    detail = ""
+    for key in _TOOL_ARG_KEYS:
+        if args.get(key):
+            detail = str(args[key])
+            break
+    else:
+        detail = str(next(iter(args.values())))
+    detail = " ".join(detail.split())
+    if len(detail) > 70:
+        detail = detail[:69] + "…"
+    return f"{name}({detail})"
+
+
+def _clip(text: str, limit: int = 800) -> str:
+    """*text* trimmed to something a progress line can carry.
+
+    Every one of these is re-sent with the whole transcript on the next update,
+    so an agent that thinks in essays would otherwise make the chat slower the
+    longer it worked.
+    """
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def describe_stream_event(
+    event: dict, tool_names: Optional[dict[str, str]] = None
+) -> list[tuple[str, dict]]:
+    """``stream-json`` event → the chat lines it is worth showing, if any.
+
+    Claude Code emits one JSON object per step of its own reasoning.  Most of
+    them say nothing a waiting user can use — the interesting ones are what the
+    agent is thinking, which tool it just reached for, and which tool call came
+    back an error.  Everything else is dropped here rather than in the UI, so
+    the transcript that gets saved is already the readable version.
+    """
+    tool_names = {} if tool_names is None else tool_names
+    kind = event.get("type")
+    lines: list[tuple[str, dict]] = []
+
+    if kind == "system" and event.get("subtype") == "init":
+        model = event.get("model") or ""
+        return [(f"Session started{f' on {model}' if model else ''}.", {})]
+
+    if kind == "assistant":
+        for block in (event.get("message") or {}).get("content") or []:
+            btype = block.get("type")
+            if btype == "text" and block.get("text", "").strip():
+                lines.append((_clip(block["text"]), {}))
+            elif btype == "thinking" and block.get("thinking", "").strip():
+                lines.append((_clip(block["thinking"]), {}))
+            elif btype == "tool_use":
+                name = block.get("name", "tool")
+                tool_names[block.get("id", "")] = name
+                lines.append(
+                    (_tool_line(name, block.get("input")),
+                     {"tool": name, "status": "running"})
+                )
+        return lines
+
+    if kind == "user":
+        # Only failures: a successful tool result repeats what the tool line
+        # already said, at twenty times the length.
+        for block in (event.get("message") or {}).get("content") or []:
+            if block.get("type") == "tool_result" and block.get("is_error"):
+                name = tool_names.get(block.get("tool_use_id", ""), "tool")
+                body = block.get("content")
+                if isinstance(body, list):
+                    body = " ".join(
+                        p.get("text", "") for p in body if isinstance(p, dict)
+                    )
+                body = " ".join(str(body or "").split())[:200]
+                lines.append(
+                    (f"{name} failed: {body}", {"tool": name, "status": "error"})
+                )
+        return lines
+
+    return lines
+
+
+def progress_listener(emit) -> Optional[Any]:
+    """An ``on_event`` callback that narrates the run through *emit*.
+
+    Returns ``None`` when *emit* is falsy, which is load-bearing: a ``None``
+    ``on_event`` keeps :func:`run_claude_code` on its plain single-blob path.
+    Callers can therefore write ``on_event=progress_listener(say if verbose
+    else None)`` and get the quiet behaviour for free.
+
+    *emit* is called as ``emit(line)`` for a plain reporter such as ``print``,
+    or as ``emit(line, **extra)`` when it accepts the tool/status keywords the
+    GUI chat uses.
+    """
+    if not emit:
+        return None
+    names: dict[str, str] = {}
+
+    # Decided once, by signature: catching TypeError around the call instead
+    # would also swallow a TypeError raised *inside* emit and then call it a
+    # second time.
+    try:
+        params = list(inspect.signature(emit).parameters.values())
+        takes_extra = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+        ) or {"tool", "status"} <= {p.name for p in params}
+    except (TypeError, ValueError):  # builtins such as print have no signature
+        takes_extra = False
+
+    def listen(event: dict) -> None:
+        for content, extra in describe_stream_event(event, names):
+            if takes_extra:
+                emit(content, **extra)
+            else:
+                emit(content)
+
+    return listen
+
 
 def _claude_version() -> str:
     """Return the installed ``claude`` CLI version string (cached after first call)."""
@@ -839,9 +1047,9 @@ def _claude_version() -> str:
     if _CLAUDE_VERSION_CACHE is not None:
         return _CLAUDE_VERSION_CACHE
     try:
-        claude = shutil.which("claude")
+        claude = claude_bin()
         if claude is None:
-            _CLAUDE_VERSION_CACHE = "unknown (claude not on PATH)"
+            _CLAUDE_VERSION_CACHE = "unknown (claude not found)"
         else:
             _CLAUDE_VERSION_CACHE = subprocess.check_output(
                 [claude, "--version"], stderr=subprocess.DEVNULL, text=True
@@ -928,9 +1136,18 @@ def run_claude_code(
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
 
-    claude = shutil.which("claude")
+    claude = claude_bin()
     if claude is None:
-        return ClaudeRun(is_error=True, error="`claude` CLI not found on PATH")
+        return ClaudeRun(
+            is_error=True,
+            error=(
+                "`claude` CLI not found — it is not on this process's PATH, "
+                f"${CLAUDE_BIN_ENV} is unset or does not point at an "
+                "executable, and none of the usual install locations "
+                f"({', '.join(CLAUDE_BIN_GLOBS)}) hold one. Install the CLI, or "
+                f"set os.environ['{CLAUDE_BIN_ENV}'] to the binary before running."
+            ),
+        )
 
     # When a chat log is requested we need streaming events; combine with any
     # caller-supplied on_event so neither callback is lost.

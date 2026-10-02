@@ -619,11 +619,85 @@ def test_run_claude_code_withholds_bash_and_passes_the_prompt_on_stdin(monkeypat
 
 
 def test_run_claude_code_reports_a_missing_cli(monkeypatch, tmp_path):
+    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
     monkeypatch.setattr(wb.shutil, "which", lambda _: None)
+    monkeypatch.setattr(wb, "discover_claude_bin", lambda: None)
 
     run = wb.run_claude_code("x", workdir=tmp_path)
 
     assert run.is_error and "not found" in run.error
+    # The message has to name the way out: this failure mode costs a whole run.
+    assert wb.CLAUDE_BIN_ENV in run.error
+
+
+def test_claude_bin_discovers_an_ide_binary_that_is_not_on_the_path(
+    monkeypatch, tmp_path
+):
+    """The IDE extension's binary is the only `claude` on some machines."""
+    installed = tmp_path / "extensions" / "anthropic.claude-code-2.1.9" / "claude"
+    installed.parent.mkdir(parents=True)
+    installed.write_text("#!/bin/sh\n")
+    installed.chmod(0o755)
+    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
+    monkeypatch.setattr(wb.shutil, "which", lambda _: None)
+    monkeypatch.setattr(
+        wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "extensions" / "*" / "claude"),)
+    )
+
+    assert wb.claude_bin() == str(installed)
+
+
+def test_discover_claude_bin_prefers_the_newest_version(monkeypatch, tmp_path):
+    """Several extension versions coexist, and 2.1.10 is newer than 2.1.9."""
+    for version in ("2.1.9", "2.1.10"):
+        binary = tmp_path / f"anthropic.claude-code-{version}" / "claude"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "*" / "claude"),))
+
+    assert "2.1.10" in wb.discover_claude_bin()
+
+
+def test_discover_claude_bin_ignores_a_non_executable_match(monkeypatch, tmp_path):
+    dud = tmp_path / "claude"
+    dud.write_text("not executable")
+    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(dud),))
+
+    assert wb.discover_claude_bin() is None
+
+
+def test_discover_claude_bin_returns_none_when_nothing_is_installed(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "nowhere" / "*"),))
+
+    assert wb.discover_claude_bin() is None
+
+
+def test_claude_bin_prefers_an_explicit_override_over_the_path(monkeypatch):
+    """A Jupyter kernel's PATH is not the user's PATH — the override is the fix."""
+    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
+    monkeypatch.setenv(wb.CLAUDE_BIN_ENV, sys.executable)
+
+    assert wb.claude_bin() == sys.executable
+
+
+def test_claude_bin_rejects_an_override_that_is_not_executable(monkeypatch, tmp_path):
+    """Silently falling back to PATH would hide the user's typo."""
+    dud = tmp_path / "claude"
+    dud.write_text("not executable")
+    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
+    monkeypatch.setenv(wb.CLAUDE_BIN_ENV, str(dud))
+
+    assert wb.claude_bin() is None
+
+
+def test_claude_bin_falls_back_to_the_path_when_unset(monkeypatch):
+    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
+    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
+
+    assert wb.claude_bin() == "/on/the/path/claude"
 
 
 def test_run_claude_code_reports_unparsable_output(monkeypatch, tmp_path):
@@ -874,6 +948,9 @@ def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow
         )
 
     monkeypatch.setattr(module, "run_claude_code", fake_claude)
+    # A scripted agent needs no binary, but the pre-flight probe does not know
+    # that — satisfy it so these tests pass on a machine without the CLI too.
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
     return attempts
 
 
@@ -956,6 +1033,60 @@ def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_pat
     assert out.blamed_on == "harness", (
         "running out of wall clock says nothing about the framework under test"
     )
+
+
+def test_a_cli_that_never_started_is_blamed_on_the_harness(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """A missing CLI is a misconfiguration, not a verdict on the agent."""
+    monkeypatch.setattr(
+        bench_nodes, "run_claude_code",
+        lambda *a, **kw: wb.ClaudeRun(
+            is_error=True, error="`claude` CLI not found", seconds=0.0
+        ),
+    )
+
+    node = bench_nodes.WorkflowAgent(task="anything", workdir=str(tmp_path), verbose=False)
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "no_file"
+    assert not out.timed_out                      # it did not run out of time …
+    assert out.blamed_on == "harness", (          # … it never started
+        "a harness that cannot launch the agent must not score as agent failure"
+    )
+
+
+def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_nodes):
+    df = pd.DataFrame(
+        [
+            {"arm": arm, "final_stage": "no_file", "agent_error": "`claude` not found"}
+            for arm in ("aiflow", "aiflow", "scratch", "scratch")
+        ]
+    )
+
+    banner = bench_nodes.warn_if_the_harness_never_ran(df)
+
+    assert "NOT A RESULT" in banner
+    assert "`claude` not found" in banner
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # a genuine failure the agent is responsible for
+        [{"final_stage": "executes_fail", "agent_error": ""}],
+        # a real mixture — some tasks solved, one agent error
+        [
+            {"final_stage": "complete", "agent_error": ""},
+            {"final_stage": "no_file", "agent_error": "`claude` not found"},
+        ],
+        # no_file, but with nothing blaming the harness
+        [{"final_stage": "no_file", "agent_error": ""}],
+    ],
+)
+def test_the_not_a_result_banner_stays_quiet_on_real_results(bench_nodes, rows):
+    assert bench_nodes.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
 
 
 def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
@@ -1316,14 +1447,18 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     graph = wf._graph
 
     assert set(graph.nodes) == {
-        "task_suite", "mirror", "pool", "workdir", "agent_aiflow", "agent_scratch",
+        "task_suite", "mirror", "pool", "workdir", "settings",
+        "tasks_aiflow", "tasks_scratch", "agent_aiflow", "agent_scratch",
         "bench_aiflow", "bench_scratch", "results", "report", "figure",
     }
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
 
     for arm in ("aiflow", "scratch"):
         assert (f"agent_{arm}", f"bench_{arm}", "node") in wiring   # template handle
-        assert ("task_suite", f"bench_{arm}", "values") in wiring   # a node, not a list literal
+        # the task list reaches the sweep through the arm gate, not as a literal
+        assert ("task_suite", f"tasks_{arm}", "tasks") in wiring
+        assert (f"tasks_{arm}", f"bench_{arm}", "values") in wiring
+        assert ("settings", f"tasks_{arm}", "arms") in wiring
         assert ("pool", f"bench_{arm}", "executor") in wiring
         assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
         assert (f"bench_{arm}", "results", f"df_{arm}") in wiring
@@ -1331,13 +1466,174 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     assert ("results", "report", "df") in wiring
     assert ("results", "figure", "df") in wiring
 
+    # Every shared knob comes from the one settings node, so the two arms
+    # cannot be given different models, budgets or repair allowances.
+    for port in (
+        "model", "max_repairs", "exec_timeout_s", "max_budget_usd",
+        "agent_timeout_s", "effort", "run_variant", "run_optimize", "save_chat",
+    ):
+        for arm in ("aiflow", "scratch"):
+            assert ("settings", f"agent_{arm}", port) in wiring
+    assert ("settings", "report", "max_repairs") in wiring
+    assert ("settings", "figure", "max_repairs") in wiring
+
     # Both arms must see the same tasks, or it is not a controlled comparison.
     assert wf.agent_aiflow.inputs.arm.value == "aiflow"
     assert wf.agent_scratch.inputs.arm.value == "scratch"
+    assert wf.tasks_aiflow.inputs.arm.value == "aiflow"
+    assert wf.tasks_scratch.inputs.arm.value == "scratch"
 
     # WorkflowAgent is an IterToDataFrame template, so it must not expose `store`.
     assert "store" not in wf.agent_aiflow.inputs.keys()
     assert "store" not in wf.agent_scratch.inputs.keys()
+
+
+def test_bench_settings_resolves_the_model_and_the_effort_flag(bench_nodes):
+    node = bench_nodes.BenchSettings(model="sonnet", effort="default")
+    node.run()
+    assert node.outputs.model.value == "sonnet"
+    assert node.outputs.effort.value == "", "'default' must omit --effort"
+
+    override = bench_nodes.BenchSettings(
+        model="sonnet", model_other="claude-opus-4-1", effort="high"
+    )
+    override.run()
+    assert override.outputs.model.value == "claude-opus-4-1"
+    assert override.outputs.effort.value == "high"
+
+
+@pytest.mark.parametrize(
+    "arms,expected",
+    [("both", ["t1", "t2"]), ("aiflow", ["t1", "t2"]), ("scratch", [])],
+)
+def test_arm_tasks_gates_on_the_selected_arms(bench_nodes, arms, expected):
+    node = bench_nodes.ArmTasks(tasks=["t1", "t2"], arm="aiflow", arms=arms)
+    node.run()
+    assert node.outputs.tasks.value == expected
+
+
+def test_run_benchmark_suite_rejects_an_empty_task_list(bench_nodes, tmp_path):
+    node = bench_nodes.RunBenchmarkSuite(tasks=[""], workdir=str(tmp_path))
+    with pytest.raises(ValueError, match="no tasks to run"):
+        node.run()
+
+
+def test_run_benchmark_suite_refuses_to_start_without_the_cli(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """A run with no CLI is 0 % for the harness — better to stop than to report."""
+    monkeypatch.setattr(wb, "claude_bin", lambda: None)
+    node = bench_nodes.RunBenchmarkSuite(tasks=["anything"], workdir=str(tmp_path))
+
+    with pytest.raises(RuntimeError, match="refusing to start"):
+        node.run()
+
+
+def test_bench_settings_warns_when_the_cli_is_missing(
+    bench_nodes, monkeypatch, capsys
+):
+    """The canvas graph has no single place to stop, so it warns up front."""
+    monkeypatch.setattr(wb, "claude_bin", lambda: None)
+
+    bench_nodes.BenchSettings().run()
+
+    assert wb.CLAUDE_BIN_ENV in capsys.readouterr().out
+
+
+def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """One node has to produce the same rows, files and manifest as the CLI."""
+    sources = {
+        "aiflow": (FIXTURES / "good.py").read_text(),
+        "scratch": (FIXTURES / "scratch_good.py").read_text(),
+    }
+
+    def fake_claude(prompt, workdir, model="sonnet", arm="aiflow", **kwargs):
+        target = pathlib.Path(workdir) / wb.ARM_ARTIFACT[arm]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(sources[arm])
+        return wb.ClaudeRun(
+            session_id="sess-1", cost_usd=0.1, num_turns=1, seconds=1.0,
+            model_id="claude-test-1",
+        )
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+
+    node = bench_nodes.RunBenchmarkSuite(
+        tasks=["anything"],
+        arms="both",
+        model="sonnet",
+        max_repairs=0,
+        repeats=2,
+        workdir=str(tmp_path),
+        exec_timeout_s=120,
+        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        run_variant=False,
+        save_chat=False,
+        verbose=False,
+    )
+    node.run()
+
+    df = node.outputs.df.value
+    assert len(df) == 4                                     # 1 task x 2 arms x 2 reps
+    assert sorted(set(df["arm"])) == ["aiflow", "scratch"]
+    assert sorted(set(df["rep"])) == ["rep_001", "rep_002"]
+    assert set(df["final_stage"]) == {"complete"}
+    assert node.outputs.run_dir.value == str(tmp_path.resolve())
+    assert "benchmark summary" in node.outputs.summary.value
+
+    for rep in ("rep_001", "rep_002"):
+        assert (tmp_path / rep / "results.csv").is_file()
+        manifest = json.loads((tmp_path / rep / "freeze_manifest.json").read_text())
+        assert manifest["arms"] == ["aiflow", "scratch"]
+        assert manifest["model_alias"] == "sonnet"
+        assert manifest["tier"] == "custom"                 # tasks were wired, not a tier
+        assert manifest["model_id_actual"] == "claude-test-1"
+
+    # Repetitions only mean something aggregated — the node must do it.
+    assert (tmp_path / "stats_per_cell.csv").is_file()
+    assert (tmp_path / "results_aggregated.csv").is_file()
+
+
+def test_run_benchmark_suite_honours_a_single_arm_selection(
+    bench_nodes, monkeypatch, tmp_path
+):
+    _scripted_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path)
+
+    node = bench_nodes.RunBenchmarkSuite(
+        tasks=["anything"],
+        arms="aiflow",
+        max_repairs=0,
+        repeats=1,
+        workdir=str(tmp_path),
+        exec_timeout_s=120,
+        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        run_variant=False,
+        save_chat=False,
+        verbose=False,
+    )
+    node.run()
+
+    df = node.outputs.df.value
+    assert set(df["arm"]) == {"aiflow"}
+    assert "rep" not in df.columns, "a single repetition needs no rep column"
+    assert (tmp_path / "results.csv").is_file()            # written flat, not under rep_001
+    assert not (tmp_path / "rep_001").exists()
+
+
+def test_aggregate_repeats_node_rebuilds_the_statistics(bench_nodes, tmp_path):
+    for rep in ("rep_001", "rep_002"):
+        rep_dir = tmp_path / rep
+        rep_dir.mkdir()
+        _synthetic_results().to_csv(rep_dir / "results.csv", index=False)
+
+    node = bench_nodes.AggregateRepeats(run_dir=str(tmp_path))
+    node.run()
+
+    assert len(node.outputs.df.value) == 2 * len(_synthetic_results())
+    assert len(node.outputs.stats.value) > 0
+    assert (tmp_path / "stats_per_cell.csv").is_file()
 
 
 def test_task_suite_node_returns_the_curated_tasks(bench_nodes):

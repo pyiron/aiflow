@@ -41,7 +41,12 @@ from pyiron_ai.workflow_bench import (
     STAGE_HINTS,
     WORKFLOW_GUIDE,
     WORKFLOW_OPT_GUIDE,
+    agent_env,
+    # Re-exported: these used to live here, and moved down to workflow_bench so
+    # that the benchmark can narrate a run without importing the assistant.
+    describe_stream_event,
     normalise_error,
+    progress_listener,
     validate_workflow_source,
     write_node_index,
 )
@@ -446,99 +451,6 @@ def check_model(config: AssistantConfig) -> dict[str, str]:
                        "here; it will be sent as typed."}
 
 
-#: Input fields worth showing next to a tool name, most telling first.  A
-#: `Read` is about its path, a `Bash` about its command; showing the whole
-#: input object instead would bury that in JSON.
-_TOOL_ARG_KEYS = (
-    "file_path", "path", "notebook_path", "command", "pattern", "query",
-    "label", "name", "node_path", "url", "description",
-)
-
-
-def _tool_line(name: str, args: Any) -> str:
-    """One line describing a tool call, e.g. ``Read(NODE_INDEX.md)``."""
-    name = str(name or "tool").replace("mcp__aiflow__", "")
-    if not isinstance(args, dict) or not args:
-        return f"{name}()"
-    detail = ""
-    for key in _TOOL_ARG_KEYS:
-        if args.get(key):
-            detail = str(args[key])
-            break
-    else:
-        detail = str(next(iter(args.values())))
-    detail = " ".join(detail.split())
-    if len(detail) > 70:
-        detail = detail[:69] + "…"
-    return f"{name}({detail})"
-
-
-def _clip(text: str, limit: int = 800) -> str:
-    """*text* trimmed to something a progress line can carry.
-
-    Every one of these is re-sent with the whole transcript on the next update,
-    so an agent that thinks in essays would otherwise make the chat slower the
-    longer it worked.
-    """
-    text = (text or "").strip()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def describe_stream_event(
-    event: dict, tool_names: Optional[dict[str, str]] = None
-) -> list[tuple[str, dict]]:
-    """``stream-json`` event → the chat lines it is worth showing, if any.
-
-    Claude Code emits one JSON object per step of its own reasoning.  Most of
-    them say nothing a waiting user can use — the interesting ones are what the
-    agent is thinking, which tool it just reached for, and which tool call came
-    back an error.  Everything else is dropped here rather than in the UI, so
-    the transcript that gets saved is already the readable version.
-    """
-    tool_names = {} if tool_names is None else tool_names
-    kind = event.get("type")
-    lines: list[tuple[str, dict]] = []
-
-    if kind == "system" and event.get("subtype") == "init":
-        model = event.get("model") or ""
-        return [(f"Session started{f' on {model}' if model else ''}.", {})]
-
-    if kind == "assistant":
-        for block in (event.get("message") or {}).get("content") or []:
-            btype = block.get("type")
-            if btype == "text" and block.get("text", "").strip():
-                lines.append((_clip(block["text"]), {}))
-            elif btype == "thinking" and block.get("thinking", "").strip():
-                lines.append((_clip(block["thinking"]), {}))
-            elif btype == "tool_use":
-                name = block.get("name", "tool")
-                tool_names[block.get("id", "")] = name
-                lines.append(
-                    (_tool_line(name, block.get("input")),
-                     {"tool": name, "status": "running"})
-                )
-        return lines
-
-    if kind == "user":
-        # Only failures: a successful tool result repeats what the tool line
-        # already said, at twenty times the length.
-        for block in (event.get("message") or {}).get("content") or []:
-            if block.get("type") == "tool_result" and block.get("is_error"):
-                name = tool_names.get(block.get("tool_use_id", ""), "tool")
-                body = block.get("content")
-                if isinstance(body, list):
-                    body = " ".join(
-                        p.get("text", "") for p in body if isinstance(p, dict)
-                    )
-                body = " ".join(str(body or "").split())[:200]
-                lines.append(
-                    (f"{name} failed: {body}", {"tool": name, "status": "error"})
-                )
-        return lines
-
-    return lines
-
-
 class ClaudeCodeBackend:
     """Headless Claude Code, driven exactly as the benchmark drives it.
 
@@ -581,13 +493,11 @@ class ClaudeCodeBackend:
         """
         if self.emit is None:
             return None
-        names: dict[str, str] = {}
 
-        def listen(event: dict) -> None:
-            for content, extra in describe_stream_event(event, names):
-                self.emit("thinking", content, **extra)
+        def report(content: str, **extra) -> None:
+            self.emit("thinking", content, **extra)
 
-        return listen
+        return progress_listener(report)
 
     def _run(self, prompt: str, resume: Optional[str]) -> Reply:
         from pyiron_ai.workflow_bench import run_claude_code
@@ -1260,14 +1170,13 @@ def handle_ai_request(
 
     if config.backend == "claude_code":
         # A key stored in the keyring (from the settings panel) is invisible to
-        # the CLI subprocess unless it is handed over explicitly.  An
-        # ANTHROPIC_API_KEY already in os.environ needs no help — run_claude_code
-        # merges `env` over os.environ — so this only ever *adds* a key.
-        from pyiron_ai.node_store import get_anthropic_api_key
-
-        anthropic_key = get_anthropic_api_key()
-        if anthropic_key and not os.environ.get("ANTHROPIC_API_KEY"):
-            env = {**(env or {}), "ANTHROPIC_API_KEY": anthropic_key}
+        # the CLI subprocess unless it is handed over explicitly.  agent_env()
+        # decides that, and the benchmark asks it the same question, so the two
+        # authenticate by one rule.  It returns None when there is nothing to
+        # add, including when os.environ already carries the key.
+        extra = agent_env()
+        if extra:
+            env = {**(env or {}), **extra}
 
     try:
         backend = make_backend(
