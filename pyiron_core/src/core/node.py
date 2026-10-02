@@ -429,6 +429,9 @@ class NodeStatus:
     SUBMITTED = "Submitted"
     SUCCESS = "Success"
     CACHED = "LoadedFromCache"
+    #: Input just changed and the new hash is already in the cache — the next
+    #: run will restore the stored result rather than recompute it.
+    WILL_LOAD_FROM_CACHE = "WillLoadFromCache"
     FAILED = "Failed"
     #: Queued, but the run was stopped before this node started.  Distinct from
     #: FAILED: nothing went wrong, the user simply asked the run to end.
@@ -531,6 +534,11 @@ class Node:
         # Status is also driven by Graph._execute_nodes() when this node runs
         # as part of a graph; setting it here covers standalone node.run().
         self._start_time = datetime.now()
+        # Who ran it is known before it runs, and the two rows that most need
+        # saying so — a submission check-point and a failure — never reach the
+        # success path below.  ``_execution_time`` genuinely cannot be set here;
+        # this one can.
+        self._user = getpass.getuser()
         from .remote_cache import NodeSubmitted
 
         try:
@@ -547,7 +555,6 @@ class Node:
         self.last_run_status = NodeStatus.SUCCESS
         out = self._collect_outputs()
         self._execution_time = (datetime.now() - self._start_time).total_seconds()
-        self._user = getpass.getuser()
 
         # Storage is now handled entirely by Graph.run() which has access
         # to the full graph needed for upstream hash resolution.
@@ -1429,11 +1436,14 @@ class GroupNode(Node):
             # function would be pickled as "core.node._execute_subgraph_remotely"
             # and fail on a remote worker that runs the installed package
             # (which may not have this function yet).
+            _required_labels = self._output_source_labels()
+
             def _subgraph_runner(g_state, d_inputs):
                 from core.graph import Graph as _Graph
                 from core.ports import NotData as _NotData
                 _graph = _Graph()
                 _graph.__setstate__(g_state)
+                _graph._required_labels = _required_labels
                 for _nl, _pvs in d_inputs.items():
                     _n = _graph.nodes.get(_nl)
                     if _n is None:
@@ -1489,6 +1499,7 @@ class GroupNode(Node):
             # The run-status callback that lets child nodes report individually
             # on the canvas is lent to self.subgraph by the driving graph — see
             # Graph._status_reporting_subgraph_of.  Nothing to do here.
+            self.subgraph._required_labels = self._output_source_labels()
             self.subgraph.run()
 
         self._collect_subgraph_outputs()
@@ -1570,6 +1581,19 @@ class GroupNode(Node):
                     "inputs",
                     child_port_name,
                 )
+
+    def _output_source_labels(self) -> set[str]:
+        """Subgraph labels whose output ports the group publishes as its own.
+
+        A child that feeds nothing but a group output port looks like a dead
+        end to the subgraph's cache trimming: once the nodes downstream of it
+        can be restored from storage it is pruned, never runs, and the group
+        then publishes that port's default — ``None`` — instead of its value.
+        :meth:`Graph._trim_to_needed` keeps whatever is named here.
+        """
+        labels = {bp.internal_node_label for bp in self._output_boundaries.values()}
+        labels |= {label for label, _ in self._exposed_output_map.values()}
+        return {label for label in labels if label in self.subgraph.nodes}
 
     def _collect_subgraph_outputs(self) -> None:
         """Pull subgraph output values back onto GroupNode ports."""

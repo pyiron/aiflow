@@ -23,6 +23,7 @@ interface DatabasePanelProps {
   onRecover: (id: number) => void;
   /** What happened to a row's queue job — the post-mortem in the Output panel. */
   onJobInfo: (id: number) => void;
+  onDeleteNode: (id: number) => void;
   /** Archive a dead job's files and free the cache key for a new submission. */
   onRetry: (id: number) => void;
   /** Complete every outstanding row whose result is already on disk. */
@@ -65,23 +66,27 @@ const HEADER_CELL: React.CSSProperties = {
 
 const COLUMNS: Array<{ label: string; key: keyof DbRow | null; sortable: boolean }> = [
   { label: "id",         key: "id",          sortable: true  },
+  { label: "",           key: null,           sortable: false },
   { label: "qualname",   key: "qualname",     sortable: true  },
   { label: "module",     key: "module",       sortable: true  },
   { label: "version",    key: "version",      sortable: true  },
   { label: "user",       key: "user",         sortable: true  },
   { label: "start_time", key: "start_time",   sortable: true  },
   { label: "cpu (s)",    key: "cpu_time",     sortable: true  },
+  { label: "cores",      key: "cores",        sortable: true  },
+  { label: "gpu",        key: "gpus",         sortable: true  },
   { label: "output",     key: "has_output",   sortable: true  },
   { label: "size",       key: "file_size",    sortable: true  },
   { label: "terminal",   key: "is_terminal",  sortable: true  },
   { label: "executor",   key: "executor",     sortable: true  },
   { label: "status",     key: "status",       sortable: true  },
-  { label: "",           key: null,           sortable: false },
 ];
 
-// The last column carries the row's buttons; an outstanding row now shows up
-// to five of them (open, group, collect, job report, retry).
-const DEFAULT_WIDTHS = [36, 110, 110, 60, 60, 100, 54, 42, 54, 42, 90, 150, 140];
+// The second column carries the row's buttons; an outstanding row now shows up
+// to six of them (open, group, collect, job report, retry, delete).  They sit
+// next to the id rather than at the end so a narrow panel never scrolls them
+// out of reach — the descriptive columns are the ones that may be cut off.
+const DEFAULT_WIDTHS = [36, 150, 110, 110, 60, 60, 100, 54, 44, 38, 42, 54, 42, 90, 150];
 
 function formatFileSize(bytes: number | null): string {
   if (bytes == null) return "—";
@@ -240,11 +245,19 @@ function DfTable({
             {selectedIds.size} selected
           </span>
           {showOnlySelected ? (
-            <button style={btnStyle} onClick={() => setShowOnlySelected(false)}>
+            <button
+              title="Show every row again, keeping the current selection"
+              style={btnStyle}
+              onClick={() => setShowOnlySelected(false)}
+            >
               Show all
             </button>
           ) : (
-            <button style={btnStyle} onClick={() => setShowOnlySelected(true)}>
+            <button
+              title="Hide every row that is not selected"
+              style={btnStyle}
+              onClick={() => setShowOnlySelected(true)}
+            >
               Filter to selected
             </button>
           )}
@@ -332,6 +345,7 @@ export default function DatabasePanel({
   onAddAsGroup,
   onRecover,
   onJobInfo,
+  onDeleteNode,
   onRetry,
   onCollectReady,
   maxHeight = "400px",
@@ -538,7 +552,11 @@ export default function DatabasePanel({
               ⇩ Collect ready ({readyCount})
             </button>
           )}
-          <button style={btnStyle()} onClick={onRefresh}>
+          <button
+            style={btnStyle()}
+            onClick={onRefresh}
+            title="Re-read the table from the database, including the queue state of any outstanding job"
+          >
             ↻ Refresh
           </button>
         </span>
@@ -639,7 +657,11 @@ export default function DatabasePanel({
           </button>
         ) : (
           <>
-            <button style={btnStyle(true)} onClick={handleFilter}>
+            <button
+              style={btnStyle(true)}
+              onClick={handleFilter}
+              title="Apply the search text and the filters above to the table"
+            >
               Filter
             </button>
             <button
@@ -652,7 +674,11 @@ export default function DatabasePanel({
             <button style={btnStyle()} onClick={handleToDataFrame} title="Export filtered rows as a pandas DataFrame shown here">
               → DF
             </button>
-            <button style={btnStyle()} onClick={handleClear}>
+            <button
+              style={btnStyle()}
+              onClick={handleClear}
+              title="Reset the search text and all filters, and show the whole table again"
+            >
               Clear
             </button>
           </>
@@ -761,68 +787,6 @@ export default function DatabasePanel({
                   style={{ background: row.id % 2 === 0 ? COLOR.white : COLOR.gray50 }}
                 >
                   <td style={{ ...CELL, color: TEXT.secondary }}>{row.id}</td>
-                  <td
-                    style={{ ...CELL, color: COLOR.accentText, fontWeight: 500 }}
-                    title={row.qualname}
-                  >
-                    {row.qualname || "—"}
-                  </td>
-                  <td style={CELL} title={row.module}>
-                    {row.module || "—"}
-                  </td>
-                  <td style={{ ...CELL, color: TEXT.secondary }} title={row.version}>
-                    {row.version || "—"}
-                  </td>
-                  <td style={CELL} title={row.user}>
-                    {row.user || "—"}
-                  </td>
-                  <td
-                    style={{ ...CELL, color: TEXT.secondary, fontSize: `${FONT.smallUI}px` }}
-                    title={row.start_time}
-                  >
-                    {row.start_time ? row.start_time.replace("T", " ").slice(0, 19) : "—"}
-                  </td>
-                  <td style={{ ...CELL, color: TEXT.secondary }}>
-                    {row.cpu_time > 0 ? row.cpu_time.toFixed(1) : "—"}
-                  </td>
-                  <td style={{ ...CELL, textAlign: "center" }}>
-                    {row.has_output ? (
-                      <span style={{ color: COLOR.success }}>✓</span>
-                    ) : (
-                      <span style={{ color: TEXT.muted }}>—</span>
-                    )}
-                  </td>
-                  <td style={{ ...CELL, color: TEXT.secondary, textAlign: "right" }}>
-                    {formatFileSize(row.file_size)}
-                  </td>
-                  <td style={{ ...CELL, textAlign: "center" }}>
-                    {row.is_terminal ? (
-                      <span style={{ color: COLOR.accentText }}>✓</span>
-                    ) : (
-                      <span style={{ color: TEXT.muted }}>—</span>
-                    )}
-                  </td>
-                  <td
-                    style={{ ...CELL, color: TEXT.secondary, fontSize: `${FONT.smallUI}px`, fontFamily: "monospace" }}
-                    title={row.executor || undefined}
-                  >
-                    {row.executor ? row.executor.slice(0, 8) + "..." : "—"}
-                  </td>
-                  <td
-                    style={{
-                      ...CELL,
-                      fontSize: `${FONT.smallUI}px`,
-                      color: row.result_ready
-                        ? COLOR.success
-                        : row.status
-                          ? COLOR.accentText
-                          : TEXT.muted,
-                      fontWeight: row.status ? 600 : 400,
-                    }}
-                    title={statusText(row) || "collected"}
-                  >
-                    {statusText(row) || "—"}
-                  </td>
                   <td style={{ ...CELL, padding: "2px 4px" }}>
                     <button
                       title="Open upstream workflow as a new canvas tab"
@@ -922,6 +886,117 @@ export default function DatabasePanel({
                         ↻
                       </button>
                     ) : null}
+                    <button
+                      title={
+                        "Delete this node from the database, with any dependency " +
+                        "nothing else uses, its stored output, and its working " +
+                        "directory and queue cache files. Shows what would go, and " +
+                        "how much disk it frees; nothing is removed until you confirm."
+                      }
+                      onClick={() => onDeleteNode(row.id)}
+                      style={{
+                        marginLeft: "3px",
+                        padding: "2px 6px",
+                        border: `1px solid ${BORDER.medium}`,
+                        borderRadius: "3px",
+                        background: COLOR.white,
+                        color: TEXT.secondary,
+                        cursor: "pointer",
+                        fontSize: `${FONT.tinyUI}px`,
+                        fontWeight: 600,
+                      }}
+                    >
+                      🗑
+                    </button>
+                  </td>
+                  <td
+                    style={{ ...CELL, color: COLOR.accentText, fontWeight: 500 }}
+                    title={row.qualname}
+                  >
+                    {row.qualname || "—"}
+                  </td>
+                  <td style={CELL} title={row.module}>
+                    {row.module || "—"}
+                  </td>
+                  <td style={{ ...CELL, color: TEXT.secondary }} title={row.version}>
+                    {row.version || "—"}
+                  </td>
+                  <td style={CELL} title={row.user}>
+                    {row.user || "—"}
+                  </td>
+                  <td
+                    style={{ ...CELL, color: TEXT.secondary, fontSize: `${FONT.smallUI}px` }}
+                    title={row.start_time}
+                  >
+                    {row.start_time ? row.start_time.replace("T", " ").slice(0, 19) : "—"}
+                  </td>
+                  <td style={{ ...CELL, color: TEXT.secondary }}>
+                    {row.cpu_time > 0 ? row.cpu_time.toFixed(1) : "—"}
+                  </td>
+                  {/* Both come from the executor's row, so they are empty for a
+                      node that ran in this process — there is no job to size. */}
+                  <td
+                    style={{ ...CELL, color: TEXT.secondary, textAlign: "right" }}
+                    title={
+                      row.cores == null
+                        ? "No executor on this row, so no job was sized."
+                        : `${row.cores} core(s) requested — cores × ` +
+                          "threads_per_core, which is what the batch script asks for."
+                    }
+                  >
+                    {row.cores ?? "—"}
+                  </td>
+                  <td
+                    style={{ ...CELL, color: TEXT.secondary, textAlign: "right" }}
+                    title={
+                      row.gpus == null
+                        ? "No executor on this row, so no job was sized."
+                        : row.gpus === 0
+                          ? "No GPUs configured."
+                          : `${row.gpus} GPU(s) configured. Note that executorlib's ` +
+                            "file scheduler drops gpus_per_core before submitting, " +
+                            "so the queue was not actually asked for them."
+                    }
+                  >
+                    {row.gpus ?? "—"}
+                  </td>
+                  <td style={{ ...CELL, textAlign: "center" }}>
+                    {row.has_output ? (
+                      <span style={{ color: COLOR.success }}>✓</span>
+                    ) : (
+                      <span style={{ color: TEXT.muted }}>—</span>
+                    )}
+                  </td>
+                  <td style={{ ...CELL, color: TEXT.secondary, textAlign: "right" }}>
+                    {formatFileSize(row.file_size)}
+                  </td>
+                  <td style={{ ...CELL, textAlign: "center" }}>
+                    {row.is_terminal ? (
+                      <span style={{ color: COLOR.accentText }}>✓</span>
+                    ) : (
+                      <span style={{ color: TEXT.muted }}>—</span>
+                    )}
+                  </td>
+                  <td
+                    style={{ ...CELL, color: TEXT.secondary, fontSize: `${FONT.smallUI}px`, fontFamily: "monospace" }}
+                    title={row.executor || undefined}
+                  >
+                    {row.executor ? row.executor.slice(0, 8) + "..." : "—"}
+                  </td>
+                  <td
+                    style={{
+                      ...CELL,
+                      fontSize: `${FONT.smallUI}px`,
+                      color: row.result_ready
+                        ? COLOR.success
+                        : row.status
+                          ? COLOR.accentText
+                          : TEXT.muted,
+                      fontWeight: row.status ? 600 : 400,
+                    }}
+                    title={statusText(row) || "collected"}
+                  >
+                    {statusText(row) || "—"}
                   </td>
                 </tr>
               ))}

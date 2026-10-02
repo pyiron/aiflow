@@ -323,7 +323,7 @@ def test_the_job_report_says_what_happened_and_where(cache, queue):
     text = format_job_report(report)
     assert "ended without writing a result" in text
     assert "run_queue.sh" in text
-    assert "memory: requested 3G, used 929852K" in text
+    assert "requested 3G, used 929852K" in text
 
 
 def test_a_job_whose_template_writes_only_one_file_is_still_readable(cache, queue):
@@ -357,7 +357,7 @@ def test_a_job_whose_template_writes_only_one_file_is_still_readable(cache, queu
     assert report["stderr"] is None
     assert report["stdout"]["name"] == "time.out"
     text = format_job_report(report)
-    assert "--- time.out" in text
+    assert "time.out" in text
     assert "DUE TO TIME LIMIT" in text
 
 

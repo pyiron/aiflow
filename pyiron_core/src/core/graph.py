@@ -2555,8 +2555,17 @@ class Graph:
         if not restorable:
             return ordered_nodes
 
+        # Seed with the nodes whose output leaves this graph altogether: when
+        # this is a group's subgraph, a child feeding a group output port has
+        # no successor here but still has to run — see
+        # GroupNode._output_source_labels.
+        needs_processing: set[str] = {
+            label
+            for label in getattr(self, "_required_labels", ())
+            if label in subset_labels
+        }
+
         # Seed with leaf nodes (nodes with no successors inside the subset)
-        needs_processing: set[str] = set()
         for node in ordered_nodes:
             has_successor = any(
                 e.target in subset_labels

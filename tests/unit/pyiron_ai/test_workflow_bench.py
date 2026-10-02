@@ -402,6 +402,20 @@ def test_mirror_hides_the_reference_workflows_but_keeps_the_library(tmp_path):
     assert not list(mirror.rglob("__pycache__"))
 
 
+def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
+    # `benchmark.py` is the benchmark's own node library.  While it lived under
+    # `Workflows/` the directory exclusion hid it; as a top-level module it has
+    # to be excluded by name, or the agent's generated index advertises
+    # BenchSettings, WorkflowAgent and RunBenchmarkSuite as nodes to compose
+    # with — the experiment showing up in its own subject matter.
+    mirror = wb.build_node_library_mirror(dest=tmp_path)
+
+    assert not (mirror / "benchmark.py").exists()
+    index = wb.build_node_index(mirror)
+    for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
+        assert leaked not in index, f"{leaked} is harness machinery, not a library node"
+
+
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     assert wb.build_node_library_mirror(allow_reference_workflows=True) == wb.PYIRON_NODES_ROOT
 
@@ -1100,6 +1114,49 @@ def test_format_summary_mentions_every_tier():
 
 
 # --------------------------------------------------------------------------- #
+#  A repair budget that went missing                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_report_without_a_repair_budget_still_reports():
+    """A cached group run can restore with its budget port left at None."""
+    df = _synthetic_results()
+
+    stats = wb.summarize(df, max_repairs=None)
+    overall = stats[stats["group"] == "overall"].iloc[0]
+
+    assert overall["n_tasks"] == 4
+    assert "executes_le_3_repairs_pct" in overall.index
+    assert "no results" not in wb.format_summary(stats, df)
+
+
+def test_the_missing_budget_is_read_off_the_data_when_it_exceeds_the_default():
+    df = _synthetic_results()
+    df.loc[0, "repair_cycles"] = 7
+
+    assert wb.resolve_max_repairs(None, df) == 7
+    assert "executes_le_7_repairs_pct" in wb.summarize(df, max_repairs=None).columns
+
+
+def test_a_stated_budget_always_wins_over_the_data():
+    df = _synthetic_results()
+    df.loc[0, "repair_cycles"] = 7
+
+    assert wb.resolve_max_repairs(2, df) == 2
+    assert wb.resolve_max_repairs("2", df) == 2
+
+
+def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
+    assert wb.resolve_max_repairs(None, None) == wb.DEFAULT_MAX_REPAIRS
+    assert wb.resolve_max_repairs("soon", None) == wb.DEFAULT_MAX_REPAIRS
+    assert wb.resolve_max_repairs(None, pd.DataFrame()) == wb.DEFAULT_MAX_REPAIRS
+    assert (
+        wb.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
+        == wb.DEFAULT_MAX_REPAIRS
+    )
+
+
+# --------------------------------------------------------------------------- #
 #  Token budget                                                                #
 # --------------------------------------------------------------------------- #
 
@@ -1436,7 +1493,11 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
 @pytest.fixture
 def bench_nodes():
-    return pytest.importorskip("pyiron_nodes.Workflows.workflow_agent_benchmark")
+    # The module the node *bodies* live in, which is the only one where
+    # patching `run_claude_code` takes effect: the bodies resolve that name
+    # from their own globals, so stubbing it on a module that merely
+    # re-exports the nodes patches nothing and runs a real, paid agent.
+    return pytest.importorskip("pyiron_nodes.benchmark")
 
 
 def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow"):
@@ -1511,7 +1572,7 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
     node.run()
     out = node.outputs.result.value
 
-    assert out.task_dir == str(tmp_path / "aiflow" / "anything")
+    assert out.task_dir == str(tmp_path / "aiflow" / wb.task_dirname("anything"))
     assert out.session_id == "sess-xyz"
     assert out.exec_timeout_s == 120
     assert out.started_utc.endswith("+00:00")
@@ -2095,7 +2156,10 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
 
 
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
-    wf = bench_nodes.wf
+    # The assembled canvas, which lives in the workflow module rather than
+    # with the node definitions.
+    canvas = pytest.importorskip("pyiron_nodes.Workflows.workflow_agent_benchmark")
+    wf = canvas.wf
     graph = wf._graph
 
     assert set(graph.nodes) == {
@@ -2140,7 +2204,32 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     assert "store" not in wf.agent_scratch.inputs.keys()
 
 
-def test_the_compact_canvas_is_three_wired_nodes(bench_nodes):
+def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
+    # ``wf`` is the name _extract_graph picks first: it must be the
+    # RunBenchmarkSuite workflow so the GUI opens with a ``repeats`` port.
+    compact = pytest.importorskip(
+        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
+    )
+    from core.node import GroupNode
+    assert not isinstance(compact.wf.benchmark, GroupNode), (
+        "compact.wf.benchmark must be RunBenchmarkSuite (not the expandable "
+        "group), because the GUI loads the `wf` variable first"
+    )
+
+
+def test_the_compact_canvas_wf_exposes_repeats_port(bench_nodes):
+    compact = pytest.importorskip(
+        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
+    )
+    node = compact.wf.benchmark
+    assert "repeats" in node.inputs.keys(), (
+        "RunBenchmarkSuite must expose a `repeats` port so the user can set it "
+        "from the canvas without editing the file"
+    )
+    assert node.inputs.repeats.value == 1
+
+
+def test_the_compact_canvas_wf_is_three_wired_nodes(bench_nodes):
     compact = pytest.importorskip(
         "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
     )
@@ -2150,11 +2239,10 @@ def test_the_compact_canvas_is_three_wired_nodes(bench_nodes):
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
     for sink in ("report", "figure"):
         assert ("benchmark", sink, "df") in wiring
-        # Not a second copy of the number typed into the group.
         assert ("benchmark", sink, "max_repairs") in wiring
 
 
-def test_the_compact_canvas_survives_expand_and_collapse(bench_nodes):
+def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
     # Expanding inlines the group's children into the parent graph by label,
     # so a label shared with a node already on the canvas drops the child and
     # re-points its edges at the group node itself.  Collapsing then removes
@@ -2164,7 +2252,7 @@ def test_the_compact_canvas_survives_expand_and_collapse(bench_nodes):
     compact = pytest.importorskip(
         "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
     )
-    graph = compact.wf._graph
+    graph = compact.wf_group._graph
     outer = set(graph.nodes)
     inner = set(graph.nodes["benchmark"].subgraph.nodes)
     assert not (outer & inner), "a shared label is silently destructive"
@@ -2177,6 +2265,19 @@ def test_the_compact_canvas_survives_expand_and_collapse(bench_nodes):
         graph.collapse("benchmark")
         assert set(graph.nodes) == outer
         graph.topological_sort()
+
+
+def test_the_compact_canvas_group_is_three_wired_nodes(bench_nodes):
+    compact = pytest.importorskip(
+        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
+    )
+    graph = compact.wf_group._graph
+
+    assert set(graph.nodes) == {"benchmark", "report", "figure"}
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+    for sink in ("report", "figure"):
+        assert ("benchmark", sink, "df") in wiring
+        assert ("benchmark", sink, "max_repairs") in wiring
 
 
 def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_nodes):
@@ -2333,20 +2434,26 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
     assert sorted(set(df["arm"])) == ["aiflow", "scratch"]
     assert sorted(set(df["rep"])) == ["rep_001", "rep_002"]
     assert set(df["final_stage"]) == {"complete"}
-    assert node.outputs.run_dir.value == str(tmp_path.resolve())
     assert "benchmark summary" in node.outputs.summary.value
 
+    # The run lives in a directory named after its configuration, not directly
+    # in the work dir: `run_dir` is what the aggregation nodes must be pointed
+    # at, and it is one level down.
+    run_dir = pathlib.Path(node.outputs.run_dir.value)
+    assert run_dir.parent == tmp_path.resolve()
+    assert run_dir.name.startswith("sonnet_")
+
     for rep in ("rep_001", "rep_002"):
-        assert (tmp_path / rep / "results.csv").is_file()
-        manifest = json.loads((tmp_path / rep / "freeze_manifest.json").read_text())
+        assert (run_dir / rep / "results.csv").is_file()
+        manifest = json.loads((run_dir / rep / "freeze_manifest.json").read_text())
         assert manifest["arms"] == ["aiflow", "scratch"]
         assert manifest["model_alias"] == "sonnet"
         assert manifest["tier"] == "custom"                 # tasks were wired, not a tier
         assert manifest["model_id_actual"] == "claude-test-1"
 
     # Repetitions only mean something aggregated — the node must do it.
-    assert (tmp_path / "stats_per_cell.csv").is_file()
-    assert (tmp_path / "results_aggregated.csv").is_file()
+    assert (run_dir / "stats_per_cell.csv").is_file()
+    assert (run_dir / "results_aggregated.csv").is_file()
 
 
 def test_run_benchmark_suite_honours_a_single_arm_selection(
@@ -2369,10 +2476,15 @@ def test_run_benchmark_suite_honours_a_single_arm_selection(
     node.run()
 
     df = node.outputs.df.value
+    run_dir = pathlib.Path(node.outputs.run_dir.value)
     assert set(df["arm"]) == {"aiflow"}
-    assert "rep" not in df.columns, "a single repetition needs no rep column"
-    assert (tmp_path / "results.csv").is_file()            # written flat, not under rep_001
-    assert not (tmp_path / "rep_001").exists()
+    assert (run_dir / "results.csv").is_file()
+
+    # A single repetition is rep_001, not the root. Writing it flat would make
+    # the first run unextendable: a later repeats=5 would look for rep_001, find
+    # nothing, and pay for all five repetitions instead of the four that are new.
+    assert (run_dir / "rep_001" / "results.csv").is_file()
+    assert set(df["rep"]) == {"rep_001"}
 
 
 def test_aggregate_repeats_node_rebuilds_the_statistics(bench_nodes, tmp_path):
@@ -2420,6 +2532,19 @@ def test_report_and_plot_nodes_consume_the_results_frame(bench_nodes):
     plot.run()
     figure = plot.outputs.figure.value
     assert len(figure.axes) == 2
+
+
+def test_both_nodes_survive_a_repair_budget_that_never_arrived(bench_nodes):
+    """The budget port can come back None from a restored group run."""
+    df = _synthetic_results()
+
+    report = bench_nodes.BenchmarkReport(df=df, max_repairs=None)
+    report.run()
+    assert "benchmark summary" in report.outputs.summary.value
+
+    plot = bench_nodes.PlotBenchmark(df=df, max_repairs=None)
+    plot.run()
+    assert len(plot.outputs.figure.value.axes) == 2
 
 
 def test_plot_gains_the_comparison_panel_only_with_two_arms(bench_nodes):
@@ -2688,3 +2813,293 @@ class TestRepairCurve:
         scratch_curve = bs.repair_curve(df, arm="scratch")
         assert aiflow_curve[aiflow_curve["k"] == 3]["rate"].iloc[0] != \
                scratch_curve[scratch_curve["k"] == 3]["rate"].iloc[0]
+
+
+# --------------------------------------------------------------------------- #
+#  Directory identity: which runs may share a directory, and which may not     #
+# --------------------------------------------------------------------------- #
+
+
+def test_two_tasks_that_start_alike_get_different_directories():
+    """The slug truncates at 40 characters; the suite's prompts are longer."""
+    a = "Build a bcc Fe supercell, relax it with EMT, and report the lattice constant"
+    b = "Build a bcc Fe supercell, relax it with EMT, and report the cohesive energy"
+
+    assert wb.slugify(a) == wb.slugify(b), "precondition: the slugs do collide"
+    assert wb.task_dirname(a) != wb.task_dirname(b)
+    # The readable part survives — the hash disambiguates, it does not replace.
+    assert wb.task_dirname(a).startswith(wb.slugify(a))
+
+
+def test_a_task_directory_name_ignores_incidental_whitespace():
+    task = "Compute the mean of a vector"
+    assert wb.task_dirname(task) == wb.task_dirname(f"  {task}\n")
+
+
+def test_configurations_that_measure_different_things_get_different_tags():
+    base = dict(model="sonnet", max_repairs=3, exec_timeout_s=300)
+    tag = wb.run_config_tag(**base)
+
+    assert tag == wb.run_config_tag(**base), "the tag must be stable across calls"
+    assert tag.startswith("sonnet_"), "the model stays readable in the directory name"
+    for changed in (
+        dict(base, model="opus"),
+        dict(base, max_repairs=5),
+        dict(base, exec_timeout_s=600),
+        dict(base, effort="high"),
+        dict(base, run_optimize=True),
+        dict(base, allow_reference_workflows=True),
+    ):
+        assert wb.run_config_tag(**changed) != tag, f"{changed} must not reuse {tag}"
+
+
+def test_a_setting_that_only_selects_tasks_cannot_be_put_in_the_tag():
+    """`tier` and `limit` pick which tasks run; they do not change a result.
+
+    Accepting them would silently split the directory per tier, so the same
+    task run under two tiers would be paid for twice.  Rejecting an unknown key
+    also catches the opposite mistake: a new setting that *does* change the
+    measurement has to be added to RUN_CONFIG_KEYS deliberately.
+    """
+    with pytest.raises(ValueError, match="RUN_CONFIG_KEYS"):
+        wb.run_config_tag(model="sonnet", tier="generic")
+
+
+# --------------------------------------------------------------------------- #
+#  The per-task record that makes a run resumable                              #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_finished_result_survives_a_round_trip(tmp_path):
+    out = wb.BenchOutcome(
+        task="anything", arm="aiflow", run_tag="sonnet_abc123",
+        final_stage="complete", cost_usd=0.27, repair_cycles=2,
+    )
+    assert wb.save_outcome(tmp_path, out)
+
+    back = wb.load_outcome(tmp_path, task="anything", arm="aiflow",
+                           run_tag="sonnet_abc123")
+    assert back == out
+
+
+def test_a_harness_failure_is_never_recorded_as_a_result(tmp_path):
+    """A task that never reached the agent has not been measured.
+
+    Recording it would freeze one broken afternoon — a missing CLI, an expired
+    login — into every run that followed, at no cost and with nothing to notice.
+    """
+    out = wb.BenchOutcome(task="anything", arm="aiflow", final_stage="no_file",
+                          blamed_on="harness")
+
+    assert wb.save_outcome(tmp_path, out) is None
+    assert not (tmp_path / wb.OUTCOME_NAME).exists()
+    assert wb.load_outcome(tmp_path) is None
+
+
+def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
+    """A failure blamed on the agent is a measurement and must be reused.
+
+    Rerunning it would cost a turn and return a different number, which is
+    exactly the quiet drift that makes an extended run disagree with the run it
+    extended.
+    """
+    out = wb.BenchOutcome(task="anything", arm="aiflow", final_stage="executes",
+                          blamed_on="agent")
+    assert wb.save_outcome(tmp_path, out)
+    assert wb.load_outcome(tmp_path, task="anything").final_stage == "executes"
+
+
+@pytest.mark.parametrize(
+    "mismatch",
+    [
+        dict(task="a different task"),
+        dict(arm="scratch"),
+        dict(run_tag="opus_000000"),
+    ],
+)
+def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
+    wb.save_outcome(tmp_path, wb.BenchOutcome(
+        task="anything", arm="aiflow", run_tag="sonnet_abc123",
+        final_stage="complete",
+    ))
+    query = dict(task="anything", arm="aiflow", run_tag="sonnet_abc123")
+    query.update(mismatch)
+    assert wb.load_outcome(tmp_path, **query) is None
+
+
+@pytest.mark.parametrize(
+    "corrupt",
+    [
+        "not json at all",
+        json.dumps({"schema": 999, "outcome": {}}),
+        json.dumps({"outcome": {"task": "anything"}}),
+        json.dumps({"schema": 1, "outcome": "a string, not a record"}),
+        json.dumps([1, 2, 3]),
+    ],
+)
+def test_an_unreadable_record_costs_a_rerun_rather_than_an_error(tmp_path, corrupt):
+    """Every bad record returns None: the failure must be a wasted turn.
+
+    A raise here would abort a whole suite over one unreadable file, and a
+    lenient parse would put a number in the results table that no run produced.
+    """
+    (tmp_path / wb.OUTCOME_NAME).write_text(corrupt)
+    assert wb.load_outcome(tmp_path) is None
+
+
+def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
+    """Fields are matched exactly, not as a subset.
+
+    A record missing a measured field would be loaded with that field's default
+    — and a defaulted zero is indistinguishable from a measured zero once it
+    reaches the statistics.
+    """
+    wb.save_outcome(tmp_path, wb.BenchOutcome(task="anything", final_stage="complete"))
+    blob = json.loads((tmp_path / wb.OUTCOME_NAME).read_text())
+    blob["outcome"].pop("cost_usd")
+    (tmp_path / wb.OUTCOME_NAME).write_text(json.dumps(blob))
+
+    assert wb.load_outcome(tmp_path) is None
+
+
+# --------------------------------------------------------------------------- #
+#  Resume: a finished task must not be paid for twice                          #
+# --------------------------------------------------------------------------- #
+
+
+def _agent(bench_nodes, tmp_path, model="sonnet", **kwargs):
+    return bench_nodes.WorkflowAgent(
+        task="anything", model=model, max_repairs=0, workdir=str(tmp_path),
+        exec_timeout_s=120, run_variant=False, save_chat=False, verbose=False,
+        **kwargs,
+    )
+
+
+def test_a_finished_task_is_reused_instead_of_paid_for_again(
+    bench_nodes, monkeypatch, tmp_path
+):
+    good = (FIXTURES / "good.py").read_text()
+    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    first = _agent(bench_nodes, tmp_path)
+    first.run()
+    assert attempts["n"] == 1
+
+    second = _agent(bench_nodes, tmp_path)
+    second.run()
+
+    assert attempts["n"] == 1, "the second run must not call the agent at all"
+    assert second.outputs.result.value == first.outputs.result.value
+
+
+def test_resume_off_measures_the_configuration_again(
+    bench_nodes, monkeypatch, tmp_path
+):
+    good = (FIXTURES / "good.py").read_text()
+    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    _agent(bench_nodes, tmp_path).run()
+    _agent(bench_nodes, tmp_path, resume=False).run()
+
+    assert attempts["n"] == 2
+
+
+def test_a_result_from_another_model_is_not_resumed_in_the_same_directory(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """The stored tag, not the path, is what keeps a reused result honest.
+
+    Callers that do not separate configurations by directory — the expandable
+    group canvas writes every run under one `path` — would otherwise report a
+    Sonnet result as an Opus one, for free and without a trace.
+    """
+    good = (FIXTURES / "good.py").read_text()
+    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    _agent(bench_nodes, tmp_path, model="sonnet").run()
+    other = _agent(bench_nodes, tmp_path, model="opus")
+    other.run()
+
+    assert attempts["n"] == 2, "a different model has to be measured, not reused"
+    assert other.outputs.result.value.model == "opus"
+
+
+def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """The artifact of an interrupted run must not be adopted as this run's work.
+
+    A task directory holding a `workflow.py` but no outcome record is wreckage:
+    the run that wrote it was killed before it finished. Left in place, the
+    agent reads it as its own, replies that the file "already exists and is
+    correct", and the harness grades last week's attempt as today's result.
+    """
+    good = (FIXTURES / "good.py").read_text()
+    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    stale_dir = tmp_path / "aiflow" / wb.task_dirname("anything")
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "workflow.py").write_text("raise RuntimeError('wreckage')\n")
+
+    node = _agent(bench_nodes, tmp_path)
+    node.run()
+
+    assert attempts["n"] == 1, "the agent must be asked to do the work"
+    assert node.outputs.result.value.final_stage == "complete"
+    assert "wreckage" not in (stale_dir / "workflow.py").read_text()
+
+
+def test_growing_the_repeats_only_pays_for_the_new_repetitions(
+    bench_nodes, monkeypatch, tmp_path
+):
+    """The whole point: repeats=1 then repeats=3 costs two runs, not four."""
+    good = (FIXTURES / "good.py").read_text()
+    attempts = _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    def suite(repeats):
+        return bench_nodes.RunBenchmarkSuite(
+            tasks=["anything"], arms="aiflow", model="sonnet", max_repairs=0,
+            repeats=repeats, workdir=str(tmp_path), exec_timeout_s=120,
+            lib_dir=str(wb.PYIRON_NODES_ROOT), run_variant=False,
+            save_chat=False, verbose=False,
+        )
+
+    first = suite(1)
+    first.run()
+    assert attempts["n"] == 1
+
+    second = suite(3)
+    second.run()
+
+    assert attempts["n"] == 3, "repetitions 2 and 3 are new; repetition 1 is not"
+    assert sorted(set(second.outputs.df.value["rep"])) == [
+        "rep_001", "rep_002", "rep_003"
+    ]
+    # Both runs are the same configuration, so they share one directory.
+    assert first.outputs.run_dir.value == second.outputs.run_dir.value
+
+
+def test_a_different_model_cannot_land_on_an_existing_runs_directory(
+    bench_nodes, monkeypatch, tmp_path
+):
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    def suite(**kwargs):
+        node = bench_nodes.RunBenchmarkSuite(
+            tasks=["anything"], arms="aiflow", max_repairs=0, repeats=1,
+            workdir=str(tmp_path), exec_timeout_s=120,
+            lib_dir=str(wb.PYIRON_NODES_ROOT), run_variant=False,
+            save_chat=False, verbose=False, **kwargs,
+        )
+        node.run()
+        return pathlib.Path(node.outputs.run_dir.value)
+
+    sonnet = suite(model="sonnet")
+    opus = suite(model="opus")
+
+    assert sonnet != opus
+    assert sonnet.parent == opus.parent == tmp_path.resolve()
+    # Both survive: the earlier run is still readable after the later one.
+    assert (sonnet / "results.csv").is_file()
+    assert (opus / "results.csv").is_file()

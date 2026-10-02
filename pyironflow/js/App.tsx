@@ -280,6 +280,7 @@ const CMD = {
   // Writes down every finished job's result at once, without opening a canvas
   // tab per row.
   DB_COLLECT_READY: "db_collect_ready",
+  DB_DELETE_NODE: "db_delete_node",
   OPEN_WORKFLOW_FILE: "open_workflow_file",
   // Cancels the run in flight.  Answered before the command lock is taken, so
   // it never waits on the run it is ending.
@@ -2977,6 +2978,7 @@ function AppInner({ model, dbg }: AppProps) {
                         onOpenWorkflowFile={(path) =>
                           sendCommand(CMD.OPEN_WORKFLOW_FILE, path)
                         }
+                        onRunCommand={(cmd, arg) => sendCommand(cmd, arg)}
                         logData={logData}
                         onClearLog={handleClearLog}
                         logFilterLevel={logFilterLevel}
@@ -3038,6 +3040,9 @@ function AppInner({ model, dbg }: AppProps) {
                           sendCommand(CMD.DB_JOB_INFO, String(id))
                         }
                         onRetry={(id) => sendCommand(CMD.DB_RETRY, String(id))}
+                        onDeleteNode={(id: number) =>
+                          sendCommand(CMD.DB_DELETE_NODE, String(id))
+                        }
                         onCollectReady={() => sendCommand(CMD.DB_COLLECT_READY)}
                         maxHeight={`${panelHeight}px`}
                       />

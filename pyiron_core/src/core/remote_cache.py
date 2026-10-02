@@ -65,7 +65,9 @@ __all__ = [
     "executorlib_submit_kwargs",
     "record_submission",
     "cache_directory_for",
+    "resources_for",
     "queue_status_for",
+    "queue_runtime",
     "collect_from_cache",
     "live_submission",
     "job_history",
@@ -203,6 +205,33 @@ def executorlib_submit_kwargs(node, executor, node_hash: str | None = None) -> d
 # --------------------------------------------------------------------------
 
 
+def resolve_cache_directory(cache_directory: str) -> str:
+    """Anchor a relative *cache_directory* under the configured data storage.
+
+    An executor configured with the default ``./cache`` resolves that against
+    the data storage root when it is built, but the database stores the input
+    verbatim.  Reading the directory back out of a row therefore has to repeat
+    the same anchoring, or it lands on a path relative to wherever the kernel
+    happens to have been started.
+
+    An absolute path is honoured as given.
+    """
+    import pathlib
+
+    if not cache_directory:
+        return ""
+    path = pathlib.Path(cache_directory)
+    if path.is_absolute():
+        return str(path)
+    try:
+        from core.config import paths
+
+        base = pathlib.Path(paths.DATA_STORAGE)
+    except (ImportError, AttributeError):
+        return str(path)
+    return str((base / "executorlib_cache" / path).resolve())
+
+
 def cache_directory_for(db, node_data) -> str:
     """Where the queue wrote this node's result, according to the database.
 
@@ -226,7 +255,82 @@ def cache_directory_for(db, node_data) -> str:
     inputs = getattr(executor_row, "inputs", None)
     if not isinstance(inputs, dict):
         return ""
-    return inputs.get("cache_directory", "") or ""
+    return resolve_cache_directory(inputs.get("cache_directory", "") or "")
+
+
+def _referenced_inputs(db, value) -> "dict | None":
+    """The inputs of the row a ``"<hash>@<port>"`` input value points at.
+
+    A connected input is stored as that string; a plain string value can look
+    like one, hence the length check rather than a bare ``"@" in value``.
+    """
+    if not isinstance(value, str):
+        return None
+    head, separator, _ = value.rpartition("@")
+    if not separator or len(head) < 32:  # shorter than any node hash
+        return None
+    try:
+        row = db.read(head)
+    except Exception:
+        return None
+    inputs = getattr(row, "inputs", None)
+    return inputs if isinstance(inputs, dict) else None
+
+
+def _resource_int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def resources_for(db, executor_hash: str) -> dict:
+    """Cores and GPUs the executor behind a row was configured with.
+
+    *executor_hash* is a row's ``executor`` column — the same trail
+    :func:`cache_directory_for` follows — and this goes one hop further,
+    because ``SlurmExecutor`` keeps its resource settings on a connected
+    ``SlurmAdvancedSettings`` node rather than among its own inputs.
+
+    ``cores`` is ``cores × threads_per_core``, which is the figure executorlib
+    hands to pysqa (``task_scheduler/file/spawner_pysqa.py`` multiplies the two
+    and drops the thread count) and therefore what the batch script asks Slurm
+    for.  ``SlurmExecutor`` exposes ``threads_per_core`` directly, so that is
+    the primary lever for parallelism; it may also appear on a connected
+    ``SlurmAdvancedSettings`` row for older workflow graphs.
+
+    ``gpus`` is ``gpus_per_core × cores`` *as configured*, which is worth
+    showing and worth knowing the limits of: the same spawner deletes
+    ``gpus_per_core`` before submitting, so a non-zero figure here is a request
+    the queue never saw.
+
+    Both are ``None`` when the database cannot say — no executor on the row, a
+    node that never ran on a cluster, or an executor that describes its
+    parallelism some other way (a thread pool's ``max_workers`` is not a core
+    count and is deliberately not reported as one).
+    """
+    blank = {"cores": None, "gpus": None}
+    if db is None or not executor_hash:
+        return blank
+    try:
+        executor_row = db.read(executor_hash)
+    except Exception:
+        return blank
+    inputs = getattr(executor_row, "inputs", None)
+    if not isinstance(inputs, dict):
+        return blank
+
+    settings = dict(inputs)
+    advanced = _referenced_inputs(db, inputs.get("advanced"))
+    if advanced:
+        settings.update(advanced)
+
+    if "cores" not in settings and "threads_per_core" not in settings:
+        return blank
+    cores = _resource_int(settings.get("cores"), 1)
+    threads = _resource_int(settings.get("threads_per_core"), 1)
+    gpus_per_core = _resource_int(settings.get("gpus_per_core"), 0)
+    return {"cores": cores * threads, "gpus": gpus_per_core * cores}
 
 
 def queue_status_for(cache_directory: str, node_hash: str) -> dict:
@@ -292,6 +396,33 @@ def queue_status_for(cache_directory: str, node_hash: str) -> dict:
             report["queue_status"] = "unknown"
 
     return report
+
+
+def queue_runtime(cache_directory: str, node_hash: str) -> float | None:
+    """Seconds the compute job itself spent on the task, or ``None``.
+
+    The figure executorlib writes into ``<hash>_o.h5`` when the job finishes.
+    It is the only honest answer for the ``cpu_time`` of a node that ran on a
+    queue: collecting the result is a few seconds of reading HDF5, so timing
+    the collection would record minutes for a job that ran for hours.
+
+    Best-effort like the rest of this module — no executorlib, no output file
+    or an older file without the entry all mean ``None``, never an exception.
+    """
+    import os
+
+    if not cache_directory or not node_hash:
+        return None
+    output_file = os.path.join(cache_directory, f"{node_hash}_o.h5")
+    if not os.path.exists(output_file):
+        return None
+    try:
+        from executorlib.standalone.hdf import get_runtime
+
+        runtime = get_runtime(output_file)
+    except Exception:
+        return None
+    return float(runtime) if runtime else None
 
 
 def collect_from_cache(cache_directory: str, node_hash: str):
@@ -684,7 +815,7 @@ def _human_size(size: int) -> str:
 
 
 def format_job_report(report: dict) -> str:
-    """Render :func:`job_report` as the text a human reads.
+    """Render :func:`job_report` as markdown.
 
     Used unchanged by the GUI's output panel and by ``print()`` in a notebook,
     so that what the button shows and what the API prints cannot drift apart.
@@ -701,52 +832,77 @@ def format_job_report(report: dict) -> str:
     }[report["verdict"]]
 
     name = f"'{report['label']}'" if report.get("label") else "task"
-    job = f"job {report['queue_id']}" if report["queue_id"] else "no job id"
-    lines = [
-        f"{name} ({job}, cache key {report['node_hash'][:16]}): {headline}",
-    ]
+    lines = [f"## {name} · {headline}", ""]
+
+    # Key-value info table
+    rows = []
+    if report["queue_id"]:
+        rows.append(("**Job**", str(report["queue_id"])))
+    rows.append(("**Cache key**", f"`{report['node_hash'][:16]}`"))
     if report["verdict"] == "running":
-        lines.append(f"  queue status: {report['queue_status']}")
+        rows.append(("**Queue status**", str(report["queue_status"])))
     if report.get("runtime"):
-        lines.append(f"  runtime: {report['runtime']:.0f}s")
+        rows.append(("**Runtime**", f"{report['runtime']:.0f} s"))
 
     history = report.get("history") or {}
     if history:
-        lines.append(
-            "  scheduler: state={state} exit={exit_code} elapsed={elapsed}".format(
-                state=history.get("state", "?"),
-                exit_code=history.get("exit_code", "?"),
-                elapsed=history.get("elapsed", "?"),
-            )
+        sched = "state={state} · exit={exit_code} · elapsed={elapsed}".format(
+            state=history.get("state", "?"),
+            exit_code=history.get("exit_code", "?"),
+            elapsed=history.get("elapsed", "?"),
         )
+        rows.append(("**Scheduler**", sched))
         if history.get("req_mem") or history.get("max_rss"):
-            lines.append(
-                f"  memory: requested {history.get('req_mem', '?')}, "
-                f"used {history.get('max_rss', '?')}"
-            )
+            rows.append((
+                "**Memory**",
+                f"requested {history.get('req_mem', '?')}, "
+                f"used {history.get('max_rss', '?')}",
+            ))
         if history.get("reason") and history["reason"] not in ("None", ""):
-            lines.append(f"  reason: {history['reason']}")
+            rows.append(("**Reason**", history["reason"]))
     elif report["verdict"] in ("failed", "vanished"):
-        lines.append("  scheduler: no accounting record (sacct knows nothing)")
+        rows.append(("**Scheduler**", "no accounting record (sacct knows nothing)"))
+
+    if rows:
+        lines += ["| | |", "|:--|:--|"]
+        lines += [f"| {k} | {v} |" for k, v in rows]
+        lines.append("")
 
     if report.get("working_directory"):
-        lines.append(f"  working directory: {report['working_directory']}")
-        for entry in report.get("files", []):
-            when = datetime.datetime.fromtimestamp(entry["mtime"]).strftime(
-                "%Y-%m-%d %H:%M"
-            )
-            lines.append(
-                f"    {entry['name']:<24} {_human_size(entry['size']):>10}  {when}"
-            )
+        wd = report["working_directory"]
+        lines.append(f"**Working directory:** `{wd}`")
+        lines.append("")
+
+        files = report.get("files", [])
+        if files:
+            lines += ["| File | Size | Modified |", "|:-----|-----:|:---------|"]
+            for entry in files:
+                when = datetime.datetime.fromtimestamp(entry["mtime"]).strftime(
+                    "%Y-%m-%d %H:%M"
+                )
+                size = _human_size(entry["size"])
+                if entry.get("directory"):
+                    cell = f"{entry['name']}/"
+                else:
+                    abs_path = f"{wd}/{entry['name']}"
+                    esc_name = entry["name"].replace("&", "&amp;").replace("<", "&lt;")
+                    esc_path = abs_path.replace('"', "&quot;")
+                    cell = f'<a href="#" data-pf-open="{esc_path}">{esc_name}</a>'
+                lines.append(f"| {cell} | {size} | {when} |")
+            lines.append("")
 
     for key in ("stderr", "stdout"):
         chunk = report.get(key)
         if chunk and chunk.get("text"):
-            head = f"  --- {chunk['name']}"
+            label = chunk["name"]
             if chunk["truncated"]:
-                head += " (tail)"
-            lines.append(head + " ---")
-            lines += [f"    {line}" for line in chunk["text"].splitlines()]
+                label += " (tail)"
+            lines.append(f"**`{label}`**")
+            lines.append("```")
+            lines.append(chunk["text"])
+            lines.append("```")
+            lines.append("")
+
     return "\n".join(lines)
 
 

@@ -352,7 +352,10 @@ const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
   // nothing has happened yet) and LoadedFromCache (a valid result, but reused
   // rather than recomputed — it shares the Success green, so the ring outline
   // and this dot are what tell the two apart).
-  const hollow = status === "Queued" || status === "LoadedFromCache";
+  const hollow =
+    status === "Queued" ||
+    status === "LoadedFromCache" ||
+    status === "WillLoadFromCache";
 
   return (
     <span

@@ -226,7 +226,14 @@ _RUN_BLOCKED_COMMANDS = frozenset({
     "dropNode",
     "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
     "applyWorkflowCode", "runWorkflowCode",
-    "db_open_workflow", "db_add_as_group", "db_recover", "open_workflow_file",
+    # ``open_workflow_file`` is deliberately *not* here.  It is also how the
+    # file links in a job report are opened, and the whole point of those is
+    # to read ``log.lammps`` or ``error.out`` while the job is still out — a
+    # modal submission keeps the run thread alive for the entire queue wait,
+    # so blocking the command would make the links dead exactly when they
+    # matter.  Its one unsafe half, loading a ``.py`` onto the canvas, guards
+    # itself in ``_cmd_open_workflow_file``.
+    "db_open_workflow", "db_add_as_group", "db_recover",
     # Reading a job report is harmless mid-run; clearing a cache entry the
     # running graph may be about to submit to is not.
     "db_retry", "db_collect_ready", "retry",
@@ -743,6 +750,66 @@ class PyironFlowWidget:
                     continue
         except Exception as e:
             self._add_log_entry("warning", f"outstanding submissions: {e}")
+
+    def _check_node_cache_after_input_change(self, label: str) -> None:
+        """Badge a node WillLoadFromCache if its new hash is already stored.
+
+        Called right after _invalidate_node_status so the badge can signal
+        that the next run will be a cache hit rather than a fresh execution.
+        Everything is best-effort — any exception is silently swallowed so
+        the input-change path is never blocked.
+        """
+        from core.node import NodeStatus
+
+        try:
+            import pyiron_database
+        except ImportError:
+            return
+
+        try:
+            node = self.graph.nodes.get(label)
+            if node is None:
+                return
+
+            # Only nodes with store=True can have persisted results.
+            has_store_port = hasattr(node, "inputs") and "store" in node.inputs.ports
+            store_value = (
+                getattr(node.inputs.store, "value", False) if has_store_port else False
+            )
+            if not (has_store_port and store_value):
+                return
+
+            node_hash = pyiron_database.get_hash(node)
+            has_cache = False
+
+            if self.db is not None:
+                from core.remote_cache import is_checkpoint_row
+
+                db_row = self.db.read(node_hash)
+                if db_row is not None and not is_checkpoint_row(db_row):
+                    has_cache = True
+
+            if not has_cache:
+                # Mirror the three-level storage path resolution in _handle_node_storage.
+                if self.db is not None and hasattr(self.db, "storage_path"):
+                    store_path = self.db.storage_path
+                elif getattr(self.graph, "_storage_path", None) is not None:
+                    store_path = self.graph._storage_path
+                else:
+                    store_path = getattr(pyiron_database, "DATA_STORAGE", None)
+                if store_path is not None:
+                    import pathlib
+
+                    if (pathlib.Path(store_path) / f"{node_hash}.hdf5").exists():
+                        has_cache = True
+
+            if has_cache:
+                node.last_run_status = NodeStatus.WILL_LOAD_FROM_CACHE
+                self._node_status[label] = NodeStatus.WILL_LOAD_FROM_CACHE
+                self._push_node_status()
+
+        except Exception as e:
+            self._add_log_entry("warning", f"cache check after input change: {e}")
 
     # -----------------------------------------------------------------------
     # Run lifecycle
@@ -1487,12 +1554,19 @@ class PyironFlowWidget:
                 df = df[df["status"] == "Submitted"] if _has_status else df.iloc[0:0]
 
             _queue = self._queue_reports(df) if _has_status else {}
+            # Cores and GPUs live on the executor's row, not the node's, so a
+            # table of 500 nodes run by three executors asks three questions.
+            _resources: dict = {}
 
             rows = []
             for i, row in df.iterrows():
                 h = str(row.get("hash", "") or "")
                 st = row.get("start_time", None)
                 report = _queue.get(h, {})
+                executor_hash = str(row.get("executor", "") or "")
+                if executor_hash not in _resources:
+                    _resources[executor_hash] = self._resources_of(executor_hash)
+                resources = _resources[executor_hash]
                 rows.append(
                     {
                         "id": int(i),
@@ -1512,13 +1586,30 @@ class PyironFlowWidget:
                         "has_output": bool(row.get("output_path")),
                         "file_size": self._output_file_size(row.get("output_path")),
                         "is_terminal": bool(row.get("is_terminal", False)),
-                        "executor": str(row.get("executor", "") or ""),
+                        "executor": executor_hash,
+                        "cores": resources["cores"],
+                        "gpus": resources["gpus"],
                     }
                 )
             self.flow_widget.db_data = json.dumps({"status": "ok", "rows": rows})
         except Exception as e:
             self._add_log_entry("error", f"_push_db_data: {e}")
             self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+
+    def _resources_of(self, executor_hash: str) -> dict:
+        """What the row's executor asked the queue for, or empty figures.
+
+        Read out of the database rather than stored on the node's own row:
+        the executor's settings are already there, so every row ever written
+        gets the columns — and the shared server, where nobody but
+        ``pyiron_admin`` may ``ALTER``, needs no new ones.
+        """
+        try:
+            from core.remote_cache import resources_for
+
+            return resources_for(self.db, executor_hash)
+        except Exception:
+            return {"cores": None, "gpus": None}
 
     def _queue_reports(self, df) -> dict:
         """Live queue state, keyed by node hash, for the submitted rows in *df*.
@@ -1790,6 +1881,46 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_recover: {e}")
 
+    def _carry_over_provenance(self, node, node_hash: str, cache_dir: str) -> None:
+        """Give a restored node the ``start_time``/``cpu_time``/``user`` of its run.
+
+        ``store_node_in_database`` reads these off the node object
+        (``pyiron_database.instance_database.node``), and a node rebuilt from
+        the database has none of them — it never went through ``Node.run``.
+        So completing a queue row would otherwise blank the three columns that
+        the check-point row had already filled in, which is the opposite of
+        what collecting a finished job should do.
+
+        ``start_time`` and ``user`` come back from the check-point row: the run
+        started when it was submitted, not when it was collected, and it
+        belongs to whoever submitted it.  ``cpu_time`` is the only one the row
+        cannot have had, and it is the one the output file knows.
+        """
+        from core.remote_cache import queue_runtime
+
+        try:
+            previous = self.db.read(node_hash)
+        except Exception:
+            previous = None
+
+        start_time = getattr(previous, "start_time", None)
+        if start_time is not None:
+            node._start_time = start_time
+
+        user = getattr(previous, "user", None)
+        if not user:
+            import getpass
+
+            user = getpass.getuser()
+        node._user = user
+
+        # Left unset rather than guessed when the output file does not carry it:
+        # submission-to-collection would be the only other number available, and
+        # a job collected the next morning would read as fourteen hours of work.
+        runtime = queue_runtime(cache_dir, node_hash)
+        if runtime is not None:
+            node._execution_time = runtime
+
     def _collect_into(self, node, graph, node_hash: str, cache_dir: str) -> bool:
         """Put a finished queue result into *node* and complete its row.
 
@@ -1806,6 +1937,7 @@ class PyironFlowWidget:
             return False
 
         set_node_outputs(node, result)
+        self._carry_over_provenance(node, node_hash, cache_dir)
         # ``store`` is a reserved port: it is excluded from the node hash and
         # therefore not carried in the row, so a restored node comes back with
         # it off — or, if it was never written down in the source, without the
@@ -1873,12 +2005,16 @@ class PyironFlowWidget:
                 node_hash = str(row.get("hash", "") or "")
                 if not node_hash:
                     continue
-                cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
-                ready, _ = collect_from_cache(cache_dir, node_hash)
-                if not ready:
-                    waiting += 1
-                    continue
+                # Reading the cache re-raises whatever the compute job raised,
+                # so a job that died takes the whole sweep down with it unless
+                # every row is isolated — and one dead job among twenty is the
+                # normal case this button exists for.
                 try:
+                    cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
+                    ready, _ = collect_from_cache(cache_dir, node_hash)
+                    if not ready:
+                        waiting += 1
+                        continue
                     node, graph = pyiron_database.restore_node_from_database(
                         db=self.db, node_hash=node_hash
                     )
@@ -1921,6 +2057,25 @@ class PyironFlowWidget:
         cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
         return node_hash, cache_dir, str(row.get("qualname", "") or "")
 
+    def _job_report_refresh_link(self, node_hash: str) -> str:
+        """The ``↻`` of the Output panel: a link that re-reads this report.
+
+        Added here rather than inside ``format_job_report`` because that text is
+        also what ``print()`` shows in a notebook, where an HTML anchor is noise
+        and a GUI command has nothing to dispatch to.
+
+        The time is part of the label because the commonest reason to press it —
+        a job still in the queue — is also the case where nothing in the report
+        changes, and a page that answers identically has to say *when* it
+        answered or it reads as a dead button.
+        """
+        checked = datetime.datetime.now().strftime("%H:%M:%S")
+        return (
+            f'<a href="#" data-pf-cmd="db_job_refresh" data-pf-arg="{node_hash}" '
+            f'title="Ask the scheduler again and re-read the working directory">'
+            f"↻ Refresh</a> · checked {checked}"
+        )
+
     def _show_job_report(self, cache_dir: str, node_hash: str, label: str):
         """Write a job's post-mortem into the output panel, and log its verdict."""
         from core.remote_cache import format_job_report, job_report
@@ -1934,12 +2089,29 @@ class PyironFlowWidget:
             return
 
         report = job_report(cache_dir, node_hash, label=label)
+        # Remembered so that a file opened out of the listing below can offer a
+        # way back here.  The working directory doubles as the link target, so
+        # the link carries no state of its own (see _reshow_job_report_for).
+        self._last_job_report = {
+            "cache_dir": cache_dir,
+            "node_hash": node_hash,
+            "label": label,
+            "working_directory": report.get("working_directory") or "",
+        }
+        # The refresh link goes directly under the headline, not at the foot:
+        # the report of a job that has not finished is the one page a user comes
+        # back to, and below the headline there may be a file listing and two
+        # log tails before the end of it.
+        markdown = format_job_report(report)
+        headline, _, rest = markdown.partition("\n")
+        markdown = f"{headline}\n\n{self._job_report_refresh_link(node_hash)}\n{rest}"
+
         self._hide_ipy_output()
         self._set_mime_output(
             [
                 {
-                    "mime_type": "text/plain",
-                    "data": format_job_report(report),
+                    "mime_type": "text/markdown",
+                    "data": markdown,
                     "metadata": {},
                 }
             ]
@@ -1958,6 +2130,41 @@ class PyironFlowWidget:
             self._show_job_report(cache_dir, node_hash, label)
         except Exception as e:
             self._add_log_entry("error", f"db_job_info: {e}")
+
+    def _cmd_db_job_refresh(self, node_hash: str):
+        """Re-read the report on display — the ↻ link inside the job report.
+
+        The argument is the node hash and not the panel row index the 🔍 button
+        uses: a report can also be opened from a node on the canvas, where there
+        is no row at all, and a row index moves as soon as the database is
+        filtered or re-sorted.
+
+        Nothing is re-run and nothing is collected; this only asks the scheduler
+        again and re-reads the working directory.
+        """
+        node_hash = (node_hash or "").strip()
+        last = getattr(self, "_last_job_report", None)
+        if last and last.get("node_hash") == node_hash:
+            self._show_job_report(last["cache_dir"], node_hash, last["label"])
+            return
+
+        # The remembered report covers every ordinary click — the panel shows one
+        # report at a time.  A link from a report that has since been replaced
+        # still works as long as the database can say where that node's cache is.
+        if self.db is None:
+            self._add_log_entry("error", "db_job_refresh: no database connected.")
+            return
+        try:
+            from core.remote_cache import cache_directory_for
+
+            record = self.db.read(node_hash)
+            self._show_job_report(
+                cache_directory_for(self.db, record),
+                node_hash,
+                str(getattr(record, "qualname", "") or ""),
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"db_job_refresh: {e}")
 
     def _cmd_db_job_file(self, payload: str):
         """Show the tail of one file from a job's working directory.
@@ -1992,6 +2199,180 @@ class PyironFlowWidget:
             )
         except Exception as e:
             self._add_log_entry("error", f"db_job_file: {e}")
+
+    def _deletion_context(self):
+        """Everything :func:`core.db_prune.plan_deletion` needs about the table.
+
+        The whole table, because reference counting over a subset would happily
+        delete a node some workflow outside the selection still depends on.
+        """
+        rows = self._db_table_dataframe().to_dict("records")
+        storage_path = getattr(self.db, "storage_path", None)
+        try:
+            import getpass
+
+            owner = getpass.getuser()
+        except Exception:  # noqa: BLE001 - ownership check is a nicety
+            owner = None
+        return rows, storage_path, owner
+
+    def _cmd_db_delete_node(self, node_index_str: str):
+        """Show what deleting this row would remove — the 🗑 button.
+
+        Only ever shows.  Deletion is irreversible for the stored outputs, and
+        because the table is content-addressed a single row can be shared by
+        workflows that have nothing to do with the one in front of the user, so
+        the plan is something to read before agreeing to it.  Clicking the
+        confirmation in the report is the second half (:meth:`_cmd_db_delete_confirm`).
+        """
+        if self.db is None:
+            self._add_log_entry("error", "db_delete_node: no database connected.")
+            return
+        try:
+            from core.db_prune import (
+                format_deletion_plan,
+                human_bytes,
+                plan_deletion,
+            )
+
+            # The row id and the reference counting come out of one read of the
+            # table, so the plan cannot describe a different row than the one
+            # the user clicked.
+            rows, storage_path, owner = self._deletion_context()
+            index = int(node_index_str)
+            if not 0 <= index < len(rows):
+                self._add_log_entry(
+                    "error",
+                    f"db_delete_node: index {index} out of range ({len(rows)} rows).",
+                )
+                return
+            node_hash = str(rows[index].get("hash") or "")
+            plan = plan_deletion(
+                rows, node_hash, storage_path=storage_path, owner=owner
+            )
+
+            token = uuid.uuid4().hex
+            self._pending_deletion = {"token": token, "plan": plan}
+
+            markdown = format_deletion_plan(plan)
+            # The disk figure belongs on the button as well as in the body: it
+            # is the part of a deletion that cannot be undone by re-running,
+            # and the body may have scrolled out of view by the time the user
+            # reaches the link.
+            cache_bytes = plan.get("cache_bytes", 0)
+            freed = f" and free {human_bytes(cache_bytes)}" if cache_bytes else ""
+            markdown += (
+                f'\n<a href="#" data-pf-cmd="db_delete_confirm" '
+                f'data-pf-arg="{token}">Delete '
+                f'{len(plan["delete"])} row(s), their outputs and working '
+                f'directories permanently{freed}</a>\n'
+            )
+            self._hide_ipy_output()
+            self._set_mime_output(
+                [{"mime_type": "text/markdown", "data": markdown, "metadata": {}}]
+            )
+            self._add_log_entry(
+                "info",
+                f"db_delete_node: {len(plan['delete'])} row(s) would be removed, "
+                f"{len(plan['kept'])} kept — nothing deleted yet.",
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"db_delete_node: {e}")
+
+    def _cmd_db_delete_confirm(self, token: str):
+        """Carry out the deletion the user has just been shown.
+
+        The plan is recomputed against the table as it is *now* and intersected
+        with the one that was displayed, so the deletion can only ever be a
+        subset of what the user agreed to: a dependency that became needed in
+        the meantime drops out instead of being removed unseen.
+
+        The token is single-use, which is what stops a link scrolled back to in
+        an old report from deleting anything a second time.
+        """
+        if self.db is None:
+            self._add_log_entry("error", "db_delete_confirm: no database connected.")
+            return
+        pending = getattr(self, "_pending_deletion", None)
+        if not pending or pending["token"] != (token or "").strip():
+            # Said in the panel as well as the log: the usual way to get here is
+            # clicking a link in a plan that has already been acted on, and a
+            # silent refusal is indistinguishable from a broken button.
+            message = (
+                "## Nothing to delete\n\n"
+                "This plan has already been carried out, or was replaced by a "
+                "newer one. Press 🗑 again for a fresh plan.\n"
+            )
+            self._set_mime_output(
+                [{"mime_type": "text/markdown", "data": message, "metadata": {}}]
+            )
+            self._add_log_entry(
+                "warning",
+                "db_delete_confirm: this deletion has expired — press 🗑 again "
+                "to get a fresh plan.",
+            )
+            return
+        self._pending_deletion = None
+        try:
+            from core.db_prune import (
+                execute_deletion,
+                format_deletion_result,
+                plan_deletion,
+            )
+
+            approved = {entry["hash"] for entry in pending["plan"]["delete"]}
+            rows, storage_path, owner = self._deletion_context()
+            fresh = plan_deletion(
+                rows, pending["plan"]["root"], storage_path=storage_path, owner=owner
+            )
+            plan = dict(fresh)
+            plan["delete"] = [e for e in fresh["delete"] if e["hash"] in approved]
+            # Measured against what was agreed to, not against the fresh plan:
+            # the interesting number is how much of the shown deletion is no
+            # longer being carried out.
+            dropped = len(approved) - len(plan["delete"])
+
+            result = execute_deletion(self.db, plan)
+
+            # The plan is what the panel is currently showing, and a deletion
+            # leaves nothing behind to look at, so the outcome has to replace
+            # it. Reporting only into the log made a successful deletion and a
+            # dead button look exactly the same from where the user was sitting.
+            self._set_mime_output(
+                [
+                    {
+                        "mime_type": "text/markdown",
+                        "data": format_deletion_result(result, dropped=dropped),
+                        "metadata": {},
+                    }
+                ]
+            )
+
+            if result["deleted"]:
+                from core.db_prune import human_bytes
+
+                self._add_log_entry(
+                    "info",
+                    f"db_delete_confirm: deleted {len(result['deleted'])} row(s) "
+                    f"({', '.join(result['deleted'])}), "
+                    f"{len(result['files'])} output file(s) and "
+                    f"{len(result.get('cache') or [])} working-directory/queue "
+                    f"cache entr(y/ies), freeing "
+                    f"{human_bytes(result.get('freed', 0))}.",
+                )
+            if dropped:
+                self._add_log_entry(
+                    "info",
+                    f"db_delete_confirm: {dropped} row(s) were left alone because "
+                    "the plan changed since it was shown.",
+                )
+            for error in result["errors"]:
+                self._add_log_entry("warning", f"db_delete_confirm: {error}")
+            if not result["deleted"] and not result["errors"]:
+                self._add_log_entry("info", "db_delete_confirm: nothing was deleted.")
+            self._push_db_data()
+        except Exception as e:
+            self._add_log_entry("error", f"db_delete_confirm: {e}")
 
     def _cmd_db_retry(self, node_index_str: str):
         """Clear a dead job out of the way so the node can be submitted again.
@@ -2124,10 +2505,24 @@ class PyironFlowWidget:
                 path = path.resolve()
             except OSError:
                 pass
-            if not path.is_file() or path.suffix != ".py":
+            if path.is_dir():
+                # The "back to job report" link in a file view points at the
+                # job's working directory, which is the only handle it needs.
+                if self._reshow_job_report_for(path):
+                    return
+            if not path.is_file():
                 self._add_log_entry(
-                    "error", f"open_workflow_file: not a .py file: {path}"
+                    "error", f"open_workflow_file: not a file: {path}"
                 )
+                return
+            if path.suffix != ".py":
+                # Snapshot the current output before overwriting it, so the
+                # "← back to results" link can restore the tasks DataFrame
+                # the user was looking at when they clicked the reasoning link.
+                # The label describes where the link *returns to*, which is
+                # whatever Output held — never the file being opened over it.
+                self._save_output_snapshot()
+                self._show_raw_file_content(path)
                 return
 
             source = path.read_text(encoding="utf-8")
@@ -2136,6 +2531,19 @@ class PyironFlowWidget:
                     "info",
                     f"open_workflow_file: {path.name} defines no workflow, "
                     "showing its source.",
+                )
+                self._show_file_source(path)
+                return
+
+            # The one half of this command that touches the canvas, and so the
+            # only half a run has to be protected from.  Reading the file is
+            # still worth doing — the source is what the user asked to see.
+            if self._run_active:
+                self._add_log_entry(
+                    "warning",
+                    f"open_workflow_file: not loading {path.name} onto the "
+                    f"canvas while '{self._run_label}' is running — press Stop "
+                    f"first. Showing its source instead.",
                 )
                 self._show_file_source(path)
                 return
@@ -2159,6 +2567,119 @@ class PyironFlowWidget:
     def _show_file_source(self, path: pathlib.Path) -> None:
         """Show the source of *path* in the Output panel's (locked) editor."""
         self._cmd_edit_module_file(json.dumps({"file_path": str(path)}))
+
+    def _same_directory(self, a: str, b: pathlib.Path) -> bool:
+        """Whether *a* and *b* name the same directory, symlinks aside."""
+        if not a:
+            return False
+        try:
+            return pathlib.Path(a).resolve() == b.resolve()
+        except OSError:
+            return a == str(b)
+
+    def _reshow_job_report_for(self, directory: pathlib.Path) -> bool:
+        """Re-render the remembered job report if it belongs to *directory*.
+
+        Returns False when there is nothing to go back to — a link left over
+        from an earlier report then falls through to the normal "not a file"
+        handling rather than showing a stale, unrelated report.
+        """
+        last = getattr(self, "_last_job_report", None)
+        if not last or not self._same_directory(
+            last.get("working_directory", ""), directory
+        ):
+            return False
+        self._show_job_report(last["cache_dir"], last["node_hash"], last["label"])
+        return True
+
+    def _job_report_back_link(self, path: pathlib.Path) -> str:
+        """A markdown link back to the job report *path* was opened from.
+
+        Empty for any file that did not come out of the current report's
+        working directory, so an ordinary text file gets no misleading link.
+        """
+        last = getattr(self, "_last_job_report", None)
+        if not last:
+            return ""
+        wd = last.get("working_directory", "")
+        if not self._same_directory(wd, path.parent):
+            return ""
+        target = wd.replace("&", "&amp;").replace('"', "&quot;")
+        name = last.get("label") or "job report"
+        return f'<a href="#" data-pf-open="{target}">← back to {name}</a>\n\n'
+
+    def _save_output_snapshot(self, label: str = "results") -> None:
+        """Stash the current Output-panel contents so ``_back_to_output_link``
+        can offer a *← back* link after a file is opened over it.
+
+        Only the most recent snapshot is kept (one level of history).  The
+        label is embedded in the link text so the user knows what they are
+        returning to.
+        """
+        raw = getattr(self.flow_widget, "output_mime", None)
+        if not raw:
+            return
+        try:
+            parts = json.loads(raw)
+        except Exception:
+            return
+        if not parts:
+            return
+        self._output_snapshot = {"parts": parts, "label": label}
+
+    def _back_to_output_link(self) -> str:
+        """Return a ``data-pf-cmd`` anchor that restores the saved snapshot.
+
+        Returns an empty string when no snapshot exists, so callers can
+        unconditionally prepend it without producing a broken header.
+        """
+        snap = getattr(self, "_output_snapshot", None)
+        if not snap:
+            return ""
+        label = snap.get("label") or "results"
+        return f'<a href="#" data-pf-cmd="restore_output_snapshot">← back to {label}</a>\n\n'
+
+    def _cmd_restore_output_snapshot(self) -> None:
+        """Re-display the output that was showing before a file was opened."""
+        snap = getattr(self, "_output_snapshot", None)
+        if not snap:
+            self._add_log_entry("info", "restore_output_snapshot: nothing to restore.")
+            return
+        self._hide_ipy_output()
+        self._set_mime_output(snap["parts"])
+
+    def _show_raw_file_content(self, path: pathlib.Path) -> None:
+        """Display the text content of any file in the output panel."""
+        MAX_BYTES = 65_536
+        try:
+            # Only the first chunk is ever shown, so only the first chunk is
+            # read: a job's ``dump.out`` can be gigabytes, and reading one into
+            # the kernel to slice 64 kB off it stalls the whole GUI — which
+            # looks exactly like a link that does nothing.
+            size = path.stat().st_size
+            with open(path, "rb") as handle:
+                raw = handle.read(MAX_BYTES)
+        except OSError as e:
+            self._add_log_entry("error", f"open_job_file: cannot read {path.name}: {e}")
+            return
+        try:
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:
+            text = "(binary file — cannot display)"
+        truncated = size > MAX_BYTES
+        suffix = "\n\n*(truncated — showing first 64 kB)*" if truncated else ""
+        back = self._job_report_back_link(path) or self._back_to_output_link()
+        # An empty file is an answer — a job that wrote nothing to ``error.out``
+        # is good news — but an empty code block reads as a broken panel.
+        body = f"```\n{text}\n```{suffix}" if raw else "*(empty file)*"
+        md = f"{back}**`{path.name}`**\n{body}"
+        self._hide_ipy_output()
+        self._set_mime_output([{"mime_type": "text/markdown", "data": md, "metadata": {}}])
+        from core.db_prune import human_bytes
+
+        self._add_log_entry(
+            "info", f"open_job_file: showing {path.name} ({human_bytes(size)})."
+        )
 
     def _inject_remote_section(self, header_name: str, items: list) -> None:
         """
@@ -2490,6 +3011,7 @@ class PyironFlowWidget:
                         value=d["value"],
                     )
                     self._invalidate_node_status(d["label"])
+                    self._check_node_cache_after_input_change(d["label"])
                 except Exception as e:
                     self._add_log_entry("error", f"change_node_value: {e}")
 
@@ -2658,17 +3180,29 @@ class PyironFlowWidget:
             elif command == "db_job_info":
                 self._cmd_db_job_info(payload)
 
+            elif command == "db_job_refresh":
+                self._cmd_db_job_refresh(payload)
+
             elif command == "db_job_file":
                 self._cmd_db_job_file(payload)
 
             elif command == "db_retry":
                 self._cmd_db_retry(payload)
 
+            elif command == "db_delete_node":
+                self._cmd_db_delete_node(payload)
+
+            elif command == "db_delete_confirm":
+                self._cmd_db_delete_confirm(payload)
+
             elif command == "db_collect_ready":
                 self._cmd_db_collect_ready(payload)
 
             elif command == "open_workflow_file":
                 self._cmd_open_workflow_file(payload)
+
+            elif command == "restore_output_snapshot":
+                self._cmd_restore_output_snapshot()
 
             elif command == "search_catalog":
                 self._cmd_search_catalog(payload)

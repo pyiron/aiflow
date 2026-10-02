@@ -11,7 +11,7 @@
  * line) render flat, exactly as they always have.
  */
 
-import React from "react";
+import React, { useRef, useEffect } from "react";
 import { marked } from "marked";
 
 import { COLOR, TEXT, BORDER } from "./theme";
@@ -133,6 +133,50 @@ const portHeaderStyle: React.CSSProperties = {
 };
 
 // ---------------------------------------------------------------------------
+// Markdown rendering with clickable file:// links
+// ---------------------------------------------------------------------------
+
+const MarkdownView: React.FC<{
+  markdown: string;
+  onOpenPath?: (path: string) => void;
+  onRunCommand?: (cmd: string, arg: string) => void;
+}> = ({ markdown, onOpenPath, onRunCommand }) => {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const container = ref.current;
+    if (!container) return;
+    const handler = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      // data-pf-open opens a file; data-pf-cmd sends an arbitrary backend
+      // command. Both exist because a webview intercepts a real href before
+      // React ever sees the click.
+      const link = target?.closest?.("[data-pf-open]");
+      if (link) {
+        e.preventDefault();
+        const path = link.getAttribute("data-pf-open") ?? "";
+        if (path) onOpenPath?.(path);
+        return;
+      }
+      const action = target?.closest?.("[data-pf-cmd]");
+      if (!action) return;
+      e.preventDefault();
+      const cmd = action.getAttribute("data-pf-cmd") ?? "";
+      if (cmd) onRunCommand?.(cmd, action.getAttribute("data-pf-arg") ?? "");
+    };
+    container.addEventListener("click", handler);
+    return () => container.removeEventListener("click", handler);
+  }, [onOpenPath, onRunCommand]);
+  const html = marked(markdown) as string;
+  return (
+    <div
+      ref={ref}
+      style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+};
+
+// ---------------------------------------------------------------------------
 // Part rendering
 // ---------------------------------------------------------------------------
 
@@ -140,6 +184,7 @@ function renderPart(
   part: MimePart,
   key: React.Key,
   onOpenWorkflowFile?: (path: string) => void,
+  onRunCommand?: (cmd: string, arg: string) => void,
 ): React.ReactNode {
   if (part.mime_type === "application/x-widget-html") {
     return (
@@ -161,11 +206,12 @@ function renderPart(
     return <DataFrameView key={key} html={part.data} />;
   }
   if (part.mime_type === "text/markdown") {
-    const html = marked(unescapeLiteralNewlines(part.data)) as string;
     return (
-      <div key={key}
-        style={{ padding: "10px 14px", fontSize: "13px", lineHeight: 1.6, color: TEXT.primary }}
-        dangerouslySetInnerHTML={{ __html: html }}
+      <MarkdownView
+        key={key}
+        markdown={unescapeLiteralNewlines(part.data)}
+        onOpenPath={onOpenWorkflowFile}
+        onRunCommand={onRunCommand}
       />
     );
   }
@@ -201,10 +247,12 @@ const MimeView: React.FC<{
   outputMime: string;
   outputData: string;
   onOpenWorkflowFile?: (path: string) => void;
+  /** Sends a backend command on behalf of a `data-pf-cmd` link in markdown. */
+  onRunCommand?: (cmd: string, arg: string) => void;
   /** Selected output port; `null` is the "All" tab. Ignored when un-tabbed. */
   activePort?: string | null;
   onSelectPort?: (port: string | null) => void;
-}> = ({ outputMime, outputData, onOpenWorkflowFile, activePort = null, onSelectPort }) => {
+}> = ({ outputMime, outputData, onOpenWorkflowFile, onRunCommand, activePort = null, onSelectPort }) => {
   let parts: MimePart[] = [];
   try { parts = JSON.parse(outputMime); } catch { /* ignore */ }
   if (!Array.isArray(parts)) parts = [];
@@ -241,10 +289,10 @@ const MimeView: React.FC<{
     ? ports.map((group) => (
         <React.Fragment key={group.port}>
           <div style={portHeaderStyle}>{group.port}</div>
-          {group.parts.map((part, i) => renderPart(part, `${group.port}-${i}`, onOpenWorkflowFile))}
+          {group.parts.map((part, i) => renderPart(part, `${group.port}-${i}`, onOpenWorkflowFile, onRunCommand))}
         </React.Fragment>
       ))
-    : visible.map((part, i) => renderPart(part, i, onOpenWorkflowFile));
+    : visible.map((part, i) => renderPart(part, i, onOpenWorkflowFile, onRunCommand));
 
   return (
     <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
@@ -280,7 +328,7 @@ const MimeView: React.FC<{
 
       {tabbed && footer.map((part, i) => (
         <div key={`footer-${i}`} style={{ flexShrink: 0, borderTop: `1px solid ${BORDER.light}` }}>
-          {renderPart(part, i, onOpenWorkflowFile)}
+          {renderPart(part, i, onOpenWorkflowFile, onRunCommand)}
         </div>
       ))}
     </div>

@@ -273,6 +273,13 @@ export interface DbRow {
   /** Hash of the upstream executor node (e.g. SlurmExecutor), empty string if none. */
   executor: string;
   /**
+   * Cores the batch job asked for (cores × threads_per_core), read off the
+   * executor's own row; null when the database cannot say.
+   */
+  cores: number | null;
+  /** GPUs the executor was configured with; null when the database cannot say. */
+  gpus: number | null;
+  /**
    * Lifecycle of the row: "Submitted" for a node handed to a queue and not yet
    * collected, "" for a finished one.  Always "" on a database whose table has
    * no status column, so the queue fields below stay empty there too.

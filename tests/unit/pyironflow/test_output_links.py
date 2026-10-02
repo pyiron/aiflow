@@ -325,7 +325,7 @@ def test_the_way_back_lands_on_the_same_report(tmp_path):
     assert _output(widget) == report
 
 
-def test_an_unrelated_file_gets_no_back_link(tmp_path):
+def test_an_unrelated_file_is_never_sold_as_part_of_the_job(tmp_path):
     cache, node_hash, _ = _job_cache(tmp_path)
     elsewhere = tmp_path / "notes.txt"
     elsewhere.write_text("nothing to do with a job\n")
@@ -334,7 +334,13 @@ def test_an_unrelated_file_gets_no_back_link(tmp_path):
 
     widget.dispatch_command("open_workflow_file", str(elsewhere))
 
-    assert "back to" not in _output(widget)
+    shown = _output(widget)
+    # A file outside the job must not claim to lead back into it, and the link
+    # must not be named after the file being opened either — it names its
+    # destination, which is whatever Output held before.
+    assert "back to Lammps" not in shown
+    assert "back to notes" not in shown
+    assert "← back to results" in shown
 
 
 def test_a_directory_that_is_not_the_job_is_still_an_error(tmp_path):

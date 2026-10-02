@@ -59,14 +59,15 @@ export const COLOR = Object.freeze({
 
 /** Indicator colour: the self-handle dot and the header badge. */
 export const NODE_STATE_COLOR: Record<string, string> = {
-  NotRun:          COLOR.gray300,
-  Queued:          COLOR.gray400,
-  Running:         COLOR.accent,
-  Submitted:       COLOR.accent,
-  Success:         COLOR.successLight,
-  LoadedFromCache: COLOR.successLight,
-  Failed:          COLOR.error,
-  Cancelled:       COLOR.gray400,
+  NotRun:              COLOR.gray300,
+  Queued:              COLOR.gray400,
+  Running:             COLOR.accent,
+  Submitted:           COLOR.accent,
+  Success:             COLOR.successLight,
+  LoadedFromCache:     COLOR.successLight,
+  WillLoadFromCache:   COLOR.successLight,
+  Failed:              COLOR.error,
+  Cancelled:           COLOR.gray400,
 };
 
 /**
@@ -75,14 +76,15 @@ export const NODE_STATE_COLOR: Record<string, string> = {
  * get a ring.
  */
 export const NODE_STATE_RING_WIDTH: Record<string, number> = {
-  NotRun:          0,
-  Queued:          0,
-  Running:         3,
-  Submitted:       3,
-  Success:         3,
-  LoadedFromCache: 3,
-  Failed:          3,
-  Cancelled:       3,
+  NotRun:            0,
+  Queued:            0,
+  Running:           3,
+  Submitted:         3,
+  Success:           3,
+  LoadedFromCache:   3,
+  WillLoadFromCache: 3,
+  Failed:            3,
+  Cancelled:         3,
 };
 
 /**
@@ -95,6 +97,10 @@ const NODE_STATE_RING_STYLE: Record<string, string> = {
   // Same accent as Running, but dashed and unanimated: the job is out there,
   // this session is not the one waiting on it.
   Submitted:       "dashed",
+  // Dotted green: cache exists for the current inputs but hasn't been loaded
+  // yet — the next run will be a cache hit.  Dotted rather than dashed so it
+  // reads as "pending" compared to LoadedFromCache's "already done" dashes.
+  WillLoadFromCache: "dotted",
   // Dotted, and grey rather than red: the run was stopped, nothing failed.
   // Distinct from the cached dashes so the two reused-vs-skipped cases do not
   // read the same at a glance.
@@ -172,13 +178,14 @@ export function groupCandidateStyle(isCandidate: boolean): {
 
 /** Tooltip text for the header badge. */
 export const NODE_STATE_LABEL: Record<string, string> = {
-  NotRun:          "Not run",
-  Queued:          "Queued",
-  Running:         "Running…",
-  Success:         "Finished successfully",
-  LoadedFromCache: "Loaded from cache — not recomputed",
-  Failed:          "Failed — see the Log panel",
-  Cancelled:       "Stopped before it ran",
+  NotRun:            "Not run",
+  Queued:            "Queued",
+  Running:           "Running…",
+  Success:           "Finished successfully",
+  LoadedFromCache:   "Loaded from cache — not recomputed",
+  WillLoadFromCache: "Cached result available — run will load from cache",
+  Failed:            "Failed — see the Log panel",
+  Cancelled:         "Stopped before it ran",
 };
 
 // ─── Handle colors ────────────────────────────────────────────────────────

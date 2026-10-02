@@ -88,7 +88,9 @@ def widget(tmp_path, db):
     return w
 
 
-def _write_cache_entry(cache_directory, cache_key, *, output=None, queue_id=None):
+def _write_cache_entry(
+    cache_directory, cache_key, *, output=None, queue_id=None, runtime=None
+):
     """Write the cache files executorlib's compute job would have written."""
     hdf = pytest.importorskip("executorlib.standalone.hdf")
     if queue_id is not None:
@@ -97,9 +99,12 @@ def _write_cache_entry(cache_directory, cache_key, *, output=None, queue_id=None
             data_dict={"queue_id": queue_id},
         )
     if output is not None:
+        data_dict = {"output": output}
+        if runtime is not None:
+            data_dict["runtime"] = runtime
         hdf.dump(
             file_name=str(cache_directory / f"{cache_key}_o.h5"),
-            data_dict={"output": output},
+            data_dict=data_dict,
         )
 
 
@@ -287,3 +292,85 @@ def test_the_recovered_workflow_carries_the_parameters_that_were_submitted(
     node = widget.graph.nodes["Add"]
     assert node.inputs.x.value == 17
     assert node.inputs.y.value == 25
+
+
+# --------------------------------------------------------------------------
+# What the completed row says about the run
+# --------------------------------------------------------------------------
+
+
+def test_collecting_keeps_the_submission_s_start_time_and_user(widget, db, tmp_path):
+    """A node rebuilt from the database never went through ``Node.run``, so it
+    carries none of the provenance that ``store_node_in_database`` reads off the
+    object.  Without putting it back, completing the row would blank the three
+    columns the check-point had already filled in."""
+    from datetime import datetime
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    node_hash = _submitted_row(db, cache)
+    submitted_at = datetime(2026, 1, 2, 3, 4, 5)
+    db.update(node_hash, start_time=submitted_at, user="someone_else")
+    _write_cache_entry(cache, node_hash, output=99, queue_id=4242, runtime=1151.5)
+
+    widget._push_db_data()
+    row_id = next(r["id"] for r in _rows(widget) if r["qualname"] == "Add")
+    widget._cmd_db_recover(str(row_id))
+
+    row = db.read(node_hash)
+    assert row.start_time == submitted_at
+    assert row.user == "someone_else"
+
+
+def test_the_cpu_time_of_a_collected_job_is_the_job_s_own_runtime(
+    widget, db, tmp_path
+):
+    """Reading ``_o.h5`` takes milliseconds; the job took nineteen minutes.
+    Timing the collection would record the wrong one of the two."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, output=99, queue_id=4242, runtime=1151.5)
+
+    widget._push_db_data()
+    row_id = next(r["id"] for r in _rows(widget) if r["qualname"] == "Add")
+    widget._cmd_db_recover(str(row_id))
+
+    assert db.read(node_hash).cpu_time == pytest.approx(1151.5)
+
+
+def test_an_output_file_without_a_runtime_leaves_the_cpu_time_alone(
+    widget, db, tmp_path
+):
+    """The only other number available is submission-to-collection, and a job
+    collected the next morning would read as fourteen hours of work."""
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, output=99, queue_id=4242)
+
+    widget._push_db_data()
+    row_id = next(r["id"] for r in _rows(widget) if r["qualname"] == "Add")
+    widget._cmd_db_recover(str(row_id))
+
+    assert db.read(node_hash).cpu_time is None
+
+
+def test_a_checkpoint_row_with_no_user_falls_back_to_whoever_collects(
+    widget, db, tmp_path
+):
+    """Rows written before the user was recorded at submission time still end up
+    attributed to a person rather than to nobody."""
+    import getpass
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    node_hash = _submitted_row(db, cache)
+    assert db.read(node_hash).user is None
+    _write_cache_entry(cache, node_hash, output=99, queue_id=4242)
+
+    widget._push_db_data()
+    row_id = next(r["id"] for r in _rows(widget) if r["qualname"] == "Add")
+    widget._cmd_db_recover(str(row_id))
+
+    assert db.read(node_hash).user == getpass.getuser()

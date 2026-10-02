@@ -67,6 +67,7 @@ from __future__ import annotations
 import ast
 import functools
 import glob
+import hashlib
 import inspect
 import json
 import os
@@ -78,7 +79,7 @@ import sys
 import sysconfig
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
@@ -355,7 +356,17 @@ SCRATCH_PACKAGES = (
 #: phase diagram, melting temperature, H diffusion NEB, grain-boundary energy).
 #: Leaving it visible would turn the aiflow arm into a retrieval benchmark and
 #: make the comparison against the from-scratch arm meaningless.
-MIRROR_EXCLUDE = ("Workflows", "__pycache__", ".git", "tests", ".ipynb_checkpoints")
+#: ``benchmark.py`` is the harness's own node library.  It used to live under
+#: ``Workflows/`` and was hidden by that entry; as a top-level module it has to
+#: be named, or the agent's index advertises the benchmark that is grading it.
+MIRROR_EXCLUDE = (
+    "Workflows",
+    "benchmark.py",
+    "__pycache__",
+    ".git",
+    "tests",
+    ".ipynb_checkpoints",
+)
 
 
 def build_node_library_mirror(
@@ -683,6 +694,10 @@ OUTPUT
 ------
 Write exactly ONE file, `workflow.py`, in the current working directory.
 
+Use the **Write** tool (not Edit) to create or overwrite `workflow.py`.
+`workflow.py` may already exist from a previous run — Write overwrites it;
+Edit will fail with "Cannot create new file — file already exists."
+
 Hard requirements:
 1. It must end with a module-level, fully wired `wf = Workflow("...")`.
 2. It must NOT call `wf.run()`, `.pull()` or plot-showing code at import time —
@@ -699,6 +714,11 @@ Hard requirements:
    (build structure, choose engine, relax, evaluate, post-process) is its own
    node, wired through ports. A workflow that puts the whole calculation inside
    one `@as_function_node` does not satisfy the task.
+8. **Port names must come from the NODE_INDEX, not from intuition.**
+   Every `NodeName(port=...)` input and every `.outputs.portname` reference
+   must exactly match a name listed after `->` in `./{index}`.
+   Wrong guesses (e.g. `.outputs.vector` when the index says `-> linspace`)
+   are the single most common cause of a `constructs` failure.
 {result_contract}
 Reply with a one-line summary only; the file is the deliverable.
 """
@@ -726,6 +746,16 @@ with a fully wired module-level `wf`. If the error suggests a wrong port name or
 a missing node, re-check `./{index}` (the complete node catalogue) and then the
 node's source under `{nodes}`; consult `{guide}` for API questions.
 
+`./{index}` is the complete and authoritative list of what the library
+contains — and therefore of what it does not. It is generated from the library
+itself, so a node listed there exists at the import path and with the port names
+shown. Do not grep to confirm that a node is missing: a search that finds
+nothing means your pattern was wrong, not that the node is absent. **Never write
+your own version of a node the index lists.** If wiring the listed node failed,
+fix the wiring — the import path and the `-> portname` in the index are exact,
+and a hand-rolled replacement fails the task even when it computes the right
+number.
+
 If the traceback's deepest frame is inside `pyiron_nodes` rather than inside
 `workflow.py`, the library node itself is broken: switch to a different node
 that achieves the same thing rather than reimplementing its job by hand.
@@ -737,9 +767,12 @@ STAGE_HINTS = {
     "syntax": "The file is not valid Python — it failed `ast.parse`.",
     "constructs": (
         "The file could not be imported, or it did not leave a module-level "
-        "`wf` bound to a `Workflow`. Typical causes: a wrong import path, a "
-        "port name that does not exist on a node, or wiring a multi-output "
-        "node without naming the output port."
+        "`wf` bound to a `Workflow`. The most common cause is a **wrong "
+        "output-port name**: look at the `-> portname` in `./NODE_INDEX.md` "
+        "for every node you wired — the name there is exact, names like "
+        "`vector` or `result` that feel natural are often wrong. Other causes: "
+        "a wrong import path, or wiring a multi-output node without naming the "
+        "port."
     ),
     "executes": (
         "The workflow imported fine but `wf.run()` raised. Typical causes: an "
@@ -2737,6 +2770,10 @@ class BenchOutcome:
     #: the task's scratch directory, holding every per-attempt snapshot, the
     #: error text that provoked each repair, and the raw chat logs
     task_dir: str = ""
+    #: :func:`run_config_tag` of the settings that produced this row.  Stored so
+    #: a resumed run can tell its own result from one left by a different model
+    #: or repair budget in the same directory, and refuse to reuse the latter.
+    run_tag: str = ""
     #: readable transcript of every agent turn, written by
     #: :func:`write_reasoning_digest`; empty when the run kept no chat logs
     reasoning_path: str = ""
@@ -2778,10 +2815,148 @@ class BenchOutcome:
     c2_violations_after: int = -1
 
 
+#: Filename of the per-task completion record that makes a run resumable.
+OUTCOME_NAME = "outcome.json"
+#: Bumped whenever the record's meaning changes.  Records written under an
+#: older schema are recomputed rather than guessed at.
+OUTCOME_SCHEMA = 1
+
+
+def save_outcome(task_dir, outcome: BenchOutcome) -> Optional[str]:
+    """Record a finished task so a later run can reuse it instead of paying again.
+
+    Harness failures are deliberately **not** recorded.  A task that never
+    reached the agent — no CLI, a wall-clock timeout — has not been measured,
+    and writing it down would freeze one broken afternoon into every run that
+    followed, at no cost and with no way to notice.  Returns the path written,
+    or ``None`` when the outcome was not worth keeping.
+    """
+    if outcome.blamed_on == "harness":
+        return None
+    path = Path(task_dir) / OUTCOME_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"schema": OUTCOME_SCHEMA, "outcome": asdict(outcome)},
+            indent=2,
+            sort_keys=True,
+            default=str,
+        )
+    )
+    return str(path)
+
+
+def load_outcome(
+    task_dir,
+    *,
+    task: Optional[str] = None,
+    arm: Optional[str] = None,
+    run_tag: Optional[str] = None,
+) -> Optional[BenchOutcome]:
+    """Read back a recorded result, or ``None`` if there is nothing safe to reuse.
+
+    Every mismatch — missing file, unreadable JSON, older schema, a different
+    task or arm or configuration — returns ``None`` rather than raising.  The
+    cost of being wrong here is asymmetric: a needless rerun costs one agent
+    turn, while reusing a foreign record puts a number in the results table
+    that no run ever produced.
+    """
+    path = Path(task_dir) / OUTCOME_NAME
+    try:
+        blob = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(blob, dict) or blob.get("schema") != OUTCOME_SCHEMA:
+        return None
+    stored = blob.get("outcome")
+    if not isinstance(stored, dict):
+        return None
+    # An exact field match, not a subset: a record written before a measured
+    # field existed would otherwise contribute a silently defaulted column to
+    # the statistics, which is indistinguishable from having measured a zero.
+    if set(stored) != {f.name for f in fields(BenchOutcome)}:
+        return None
+    for key, want in (("task", task), ("arm", arm), ("run_tag", run_tag)):
+        if want is not None and stored.get(key) != want:
+            return None
+    try:
+        return BenchOutcome(**stored)
+    except TypeError:
+        return None
+
+
 def slugify(text: str, max_len: int = 40) -> str:
     """Filesystem-safe stub of a task prompt, for naming scratch directories."""
     slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
     return slug[:max_len] or "task"
+
+
+def task_hash(task: str, n: int = 6) -> str:
+    """Short digest of a task prompt, insensitive to surrounding whitespace."""
+    return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:n]
+
+
+def task_dirname(task: str, max_len: int = 40) -> str:
+    """Directory name for one task: a readable slug plus a disambiguating hash.
+
+    :func:`slugify` truncates at *max_len*, and the suite's prompts are long
+    enough that most of them reach that ceiling.  Two tasks opening with the
+    same forty characters would share a directory, and the second would be
+    graded on the ``workflow.py`` the first one left behind — a silent wrong
+    number rather than an error.  The hash is taken from the whole prompt.
+    """
+    return f"{slugify(task, max_len)}_{task_hash(task)}"
+
+
+#: Settings that change *what is measured*, and therefore decide which results
+#: may be reused.  Anything absent from this list — ``tier``, ``limit``,
+#: ``arms``, ``max_workers``, ``verbose`` — only selects or schedules tasks; it
+#: does not change the number a finished task reports.
+#:
+#: ``lib_dir`` is deliberately **not** here.  The default node-library mirror is
+#: a fresh ``mkdtemp`` on every call, so hashing the path would give every run a
+#: new tag and no run would ever resume.  ``allow_reference_workflows`` is the
+#: flag that actually changes what the agent can see.
+RUN_CONFIG_KEYS = (
+    "model",
+    "effort",
+    "max_repairs",
+    "exec_timeout_s",
+    "agent_timeout_s",
+    "max_budget_usd",
+    "run_variant",
+    "run_optimize",
+    "allow_reference_workflows",
+)
+
+
+def run_config_tag(**cfg) -> str:
+    """Short directory name identifying one benchmark configuration.
+
+    Results are reused by directory, so two runs may share one only if they
+    would measure the same thing: a Sonnet run and an Opus run of the same
+    task suite get different tags and cannot overwrite — or silently be
+    mistaken for — each other.
+
+    The model alias stays readable at the front because it is the knob people
+    actually scan a directory listing for; the rest is folded into the digest,
+    since a path spelling out every flag would not leave room for the task
+    directory inside it.  Keys not supplied count as ``None``, so a caller that
+    knows fewer settings still gets a stable tag.
+    """
+    unknown = sorted(set(cfg) - set(RUN_CONFIG_KEYS))
+    if unknown:
+        raise ValueError(
+            f"unknown run-config key(s) {unknown}; expected a subset of "
+            f"{list(RUN_CONFIG_KEYS)}. A setting that changes the measurement "
+            "has to be added to RUN_CONFIG_KEYS, or runs that differ by it "
+            "would share a directory and reuse each other's results."
+        )
+    payload = json.dumps(
+        {key: cfg.get(key) for key in RUN_CONFIG_KEYS}, sort_keys=True, default=str
+    )
+    digest = hashlib.sha256(payload.encode()).hexdigest()[:6]
+    return f"{slugify(str(cfg.get('model') or 'model'), 16)}_{digest}"
 
 
 # --------------------------------------------------------------------------- #
@@ -2906,6 +3081,32 @@ TOKEN_COLUMNS = (
 )
 
 
+#: The repair budget assumed when nobody says what it was.
+DEFAULT_MAX_REPAIRS = 3
+
+
+def resolve_max_repairs(max_repairs, df=None) -> int:
+    """Return a usable repair budget, filling in a missing one from the data.
+
+    The budget normally arrives from the settings node that drove the run, but
+    it can go missing — a cleared field on the canvas, or a cached group run
+    restored from a store written before the budget was persisted.  Losing the
+    label is no reason to refuse to report numbers that are all present, so
+    fall back to the deepest repair cycle the frame actually contains and only
+    then to :data:`DEFAULT_MAX_REPAIRS`.
+    """
+    if max_repairs is not None:
+        try:
+            return int(max_repairs)
+        except (TypeError, ValueError):
+            pass
+    try:
+        observed = int(df["repair_cycles"].dropna().max())
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return DEFAULT_MAX_REPAIRS
+    return max(observed, DEFAULT_MAX_REPAIRS)
+
+
 def summarize(df, max_repairs: int = 3):
     """Aggregate a per-task results frame into benchmark statistics.
 
@@ -2920,6 +3121,8 @@ def summarize(df, max_repairs: int = 3):
 
     if len(df) == 0:
         return pd.DataFrame()
+
+    max_repairs = resolve_max_repairs(max_repairs, df)
 
     tiers = sorted(df["tier"].dropna().unique()) if "tier" in df.columns else []
     arms = sorted(df["arm"].dropna().unique()) if "arm" in df.columns else []
@@ -3350,8 +3553,14 @@ def _main(argv: list[str]) -> int:
                              "(default: omitted — CLI uses its own default)")
     parser.add_argument("--repeats", type=int, default=1, metavar="N",
                         help="number of independent repetitions per cell (default: 1); "
-                             "each rep is saved to <workdir>/rep_NNN/ and results are "
-                             "aggregated across all reps at the end")
+                             "each rep is saved to <workdir>/<config>/rep_NNN/ and "
+                             "results are aggregated across all reps at the end; "
+                             "raising it later only pays for the new repetitions")
+    parser.add_argument("--no-resume", action="store_true",
+                        help="re-run every task even if its directory already holds a "
+                             "finished result; by default a completed task is reused "
+                             "and costs nothing, so growing --repeats only pays for "
+                             "the new repetitions")
     parser.add_argument("--aggregate", metavar="DIR",
                         help="post-hoc: load rep_*/results.csv under DIR and write "
                              "stats_per_cell.csv; does not run any tasks")
@@ -3398,13 +3607,25 @@ def _main(argv: list[str]) -> int:
 
         # Drive the same WorkflowAgent node the GUI workflow uses, so the
         # generate/validate/repair loop has exactly one implementation.
-        from pyiron_nodes.Workflows.workflow_agent_benchmark import WorkflowAgent
+        from pyiron_nodes.benchmark import WorkflowAgent
 
         tasks = get_tasks(args.tier, args.limit)
         arms = list(ARMS) if args.arms == "both" else [args.arms]
-        root = Path(args.workdir).resolve()
         lib_dir = str(build_node_library_mirror(args.allow_reference_workflows))
         n_reps = max(1, args.repeats)
+        # A directory per configuration under the work dir, so runs that differ
+        # in model or repair budget keep their own results instead of landing on
+        # top of each other.  ``--aggregate`` is pointed at one of these.
+        tag = run_config_tag(
+            model=args.model,
+            effort=args.effort,
+            max_repairs=args.max_repairs,
+            exec_timeout_s=args.exec_timeout,
+            run_variant=not args.no_variant,
+            run_optimize=getattr(args, "optimize", False),
+            allow_reference_workflows=args.allow_reference_workflows,
+        )
+        root = Path(args.workdir).resolve() / tag
         print(
             f"running {len(tasks)} task(s) × {len(arms)} arm(s) × {n_reps} rep(s) "
             f"with model={args.model} into {root}\n"
@@ -3420,7 +3641,11 @@ def _main(argv: list[str]) -> int:
         ]
 
         for rep in range(1, n_reps + 1):
-            rep_dir = root / f"rep_{rep:03d}" if n_reps > 1 else root
+            # Always ``rep_NNN``, even for a single repetition: a first run with
+            # --repeats 1 that wrote straight into the root could not be
+            # extended by a later --repeats 5, which would look for rep_001 and
+            # find nothing, and pay for all five.
+            rep_dir = root / f"rep_{rep:03d}"
             rep_label = f"rep {rep}/{n_reps}" if n_reps > 1 else "run"
 
             # Write freeze manifest before launching any tasks.
@@ -3454,6 +3679,8 @@ def _main(argv: list[str]) -> int:
                         verbose=True,
                         effort=args.effort or "",
                         save_chat=not getattr(args, "no_chat", False),
+                        run_tag=tag,
+                        resume=not args.no_resume,
                     )
                     agent.run()
                     result = agent.outputs.result.value

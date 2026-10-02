@@ -19,6 +19,8 @@ and ``sacct`` are faked, so none of this needs a cluster.
 
 import json
 import os
+import pathlib
+import types
 
 import pytest
 
@@ -309,6 +311,176 @@ def test_a_file_outside_the_working_directory_is_refused(widget, db, cache, queu
 
     assert any(e["level"] == "warning" for e in logs(widget))
     assert json.loads(widget.flow_widget.output_mime or "[]") == []
+
+
+# --------------------------------------------------------------------------
+# Opening a file out of the report
+# --------------------------------------------------------------------------
+
+
+def still_running(widget, label="Lammps"):
+    """Make the widget believe a run is in flight, as a modal submission does.
+
+    ``wf.run()`` on a Slurm executor blocks in ``submit_and_wait`` for the whole
+    queue wait, so the run thread stays alive for hours while the job sits in
+    the queue — which is precisely when the report's file links are wanted.
+    """
+    widget._run_thread = types.SimpleNamespace(is_alive=lambda: True)
+    widget._run_label = label
+
+
+def test_a_file_link_in_the_report_shows_the_file(widget, db, cache, queue):
+    """The links in the file table go through ``open_workflow_file``."""
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    wd = working_directory(cache, node_hash)
+
+    widget.dispatch_command("open_workflow_file", str(wd / "run_queue.sh"))
+
+    text = panel_text(widget)
+    assert "#SBATCH --mem=3G" in text
+    assert "run_queue.sh" in text
+
+
+def test_a_file_can_still_be_read_while_the_job_is_out(widget, db, cache, queue):
+    """The bug: a modal run blocked the command that opens the file links.
+
+    Reading ``error.out`` or ``log.lammps`` of a job that has not come back is
+    the one thing the report is for, and it must not need a Stop first.
+    """
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    wd = working_directory(cache, node_hash, stderr="step 1000 of 1000000\n")
+    still_running(widget)
+
+    widget.dispatch_command("open_workflow_file", str(wd / "error.out"))
+
+    assert "step 1000 of 1000000" in panel_text(widget)
+
+
+def test_a_workflow_is_still_not_loaded_onto_a_busy_canvas(widget, tmp_path):
+    """The half of the command that a run does have to be protected from."""
+    source = tmp_path / "workflow.py"
+    source.write_text('from core import Workflow\n\nwf = Workflow("loaded")\n')
+    opened = []
+    widget._open_graph_in_new_tab = lambda graph: opened.append(graph)
+    still_running(widget, "Add")
+
+    widget.dispatch_command("open_workflow_file", str(source))
+
+    assert opened == []
+    assert any(
+        e["level"] == "warning" and "press Stop first" in e["message"]
+        for e in logs(widget)
+    )
+
+
+def test_a_huge_file_is_not_read_into_the_kernel_to_show_its_head(
+    widget, db, cache, queue, monkeypatch
+):
+    """``dump.out`` runs to gigabytes; only the first 64 kB are ever shown.
+
+    Reading the whole of one to slice the head off stalls the GUI, which from
+    the outside is indistinguishable from a link that does nothing.
+    """
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    wd = working_directory(cache, node_hash)
+    (wd / "dump.out").write_text("x" * 200_000)
+
+    monkeypatch.setattr(
+        pathlib.Path,
+        "read_bytes",
+        lambda self: pytest.fail(f"{self.name} was read whole"),
+    )
+
+    widget.dispatch_command("open_workflow_file", str(wd / "dump.out"))
+
+    text = panel_text(widget)
+    assert "truncated" in text
+    assert len(text) < 100_000
+
+
+def test_an_empty_file_says_so(widget, db, cache, queue):
+    """A job that wrote nothing to ``error.out`` is good news, not a blank page."""
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    wd = working_directory(cache, node_hash, stderr="")
+
+    widget.dispatch_command("open_workflow_file", str(wd / "error.out"))
+
+    assert "empty file" in panel_text(widget)
+
+
+# --------------------------------------------------------------------------
+# Refreshing the report
+# --------------------------------------------------------------------------
+
+
+def test_the_report_carries_a_refresh_link_under_its_headline(
+    widget, db, cache, queue
+):
+    """A job still in the queue is a page the user comes back to.
+
+    Going back to the Database panel and pressing 🔍 again is the same question
+    asked the long way round, so the report offers it directly — and near the
+    top, because the foot of a report can be two log tails further down.
+    """
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    working_directory(cache, node_hash)
+
+    widget._cmd_db_job_info(row_id(widget))
+
+    text = panel_text(widget)
+    assert "still in the queue" in text
+    assert f'data-pf-cmd="db_job_refresh" data-pf-arg="{node_hash}"' in text
+    # Above the body, not at the end of it.
+    assert text.index("db_job_refresh") < text.index("working directory")
+    # A refresh that changes nothing still has to show that it happened.
+    assert "checked" in text
+
+
+def test_refreshing_shows_what_changed_since(widget, db, cache, queue):
+    """The point of the link: the verdict is re-read, not re-displayed."""
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    working_directory(cache, node_hash)
+
+    widget._cmd_db_job_info(row_id(widget))
+    assert "still in the queue" in panel_text(widget)
+
+    dead(queue)
+    widget._cmd_db_job_refresh(node_hash)
+
+    text = panel_text(widget)
+    assert "ended without writing a result" in text
+    assert "OUT_OF_MEMORY" in text
+
+
+def test_refreshing_needs_no_panel_row(widget, db, cache, queue):
+    """The hash is the handle, so a report opened from the canvas refreshes too.
+
+    ``_last_job_report`` covers the ordinary click; this is the fallback, with
+    the database asked where the node's cache is.
+    """
+    node_hash = _submitted_row(db, cache)
+    _write_cache_entry(cache, node_hash, queue_id=4242)
+    working_directory(cache, node_hash)
+
+    widget._last_job_report = None
+    widget._cmd_db_job_refresh(node_hash)
+
+    assert "still in the queue" in panel_text(widget)
+
+
+def test_refreshing_a_job_the_database_has_forgotten_is_not_a_crash(widget, db):
+    """A link in a report that has outlived its row: say so, show nothing."""
+    widget._last_job_report = None
+    widget._cmd_db_job_refresh("f" * 64)
+
+    assert json.loads(widget.flow_widget.output_mime or "[]") == []
+    assert any(e["level"] in ("warning", "error") for e in logs(widget))
 
 
 # --------------------------------------------------------------------------
