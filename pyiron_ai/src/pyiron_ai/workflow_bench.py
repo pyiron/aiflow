@@ -65,6 +65,7 @@ Command line
 from __future__ import annotations
 
 import ast
+import functools
 import glob
 import inspect
 import json
@@ -324,6 +325,31 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 #  Node-library mirror — keeping reference solutions out of the agent's reach   #
 # --------------------------------------------------------------------------- #
 
+#: Modules the from-scratch arm is not allowed to touch.  The point of that arm
+#: is to measure what the agent achieves *without* the framework.
+FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
+
+#: Installed in the same ``site-packages`` the scratch arm reads from, and the
+#: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.
+SCRATCH_HIDDEN = FRAMEWORK_MODULES + ("pyiron_database", "pyiron_workflow")
+
+#: Third-party packages whose sources the scratch arm may read.  Keep in step
+#: with the stack :data:`SCRATCH_GEN_PROMPT` names — a package the prompt
+#: offers but the allowlist omits is a promise the harness does not keep.
+SCRATCH_PACKAGES = (
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "ase",
+    "lammps",
+    "phonopy",
+    "pymatgen",
+    "sklearn",
+    "spglib",
+    "tensorpotential",
+)
+
 #: Directories omitted from the mirror.  ``Workflows`` is the important one: it
 #: holds complete, hand-written solutions to several benchmark tasks (GaN surface
 #: phase diagram, melting temperature, H diffusion NEB, grain-boundary energy).
@@ -372,6 +398,49 @@ def build_node_library_mirror(
         ignore_dangling_symlinks=True,
     )
     return target
+
+
+@functools.lru_cache(maxsize=1)
+def scratch_lib_dirs() -> tuple[str, ...]:
+    """Package sources the scratch arm may read, one ``--add-dir`` each.
+
+    The scratch arm needs to read the third-party stack it has to drive by
+    hand — the counterpart of the aiflow arm's access to the node library.
+    Granting the whole of :data:`SITE_PACKAGES` is the obvious way to do that
+    and it is wrong, because the aiflow stack is installed into that same
+    directory: one ``--add-dir`` also hands over :data:`SCRATCH_HIDDEN`, which
+    includes ``core`` (the framework this arm exists to do without) and
+    ``pyiron_ai`` (the harness — the task suite and the ``plausible``-tier
+    ranges a solution is graded against).  Neither needs an import to read, so
+    :func:`check_no_framework_imports` cannot catch it.
+
+    Hence an allowlist rather than a blocklist.  A filtered *view* of
+    site-packages would be neater, but the agent resolves a path to its
+    realpath before checking it against the allowed roots, so a directory of
+    symlinks grants nothing.
+
+    :data:`SCRATCH_PACKAGES` is the same list :data:`SCRATCH_GEN_PROMPT` names
+    to the agent, and packages absent from the environment are skipped — a
+    missing optional dependency must not add an unreadable root.
+    """
+    return tuple(
+        str(SITE_PACKAGES / pkg)
+        for pkg in SCRATCH_PACKAGES
+        if (SITE_PACKAGES / pkg).is_dir()
+    )
+
+
+def scratch_lib_roots_text() -> str:
+    """:func:`scratch_lib_dirs` as a bullet list for the scratch prompts.
+
+    The prompt has to name the real paths: with an allowlist there is no single
+    site-packages root to point at, and an agent told to grep a directory it
+    cannot read spends its wall clock finding that out.
+    """
+    dirs = scratch_lib_dirs()
+    if not dirs:
+        return "   (none — no third-party sources are readable)"
+    return "\n".join(f"   - {d}" for d in dirs)
 
 
 # --------------------------------------------------------------------------- #
@@ -743,8 +812,9 @@ Hard requirements:
    `tensorpotential.calculator.grace_fm`.
 5. It must run headless in under {timeout} seconds, and calling `main()` twice in
    two separate processes must give the same answer — seed anything random.
-6. Library sources are readable under `{site_packages}` if you need to check an
-   API; use Grep/Glob there rather than guessing.
+6. If you need to check an API, use Grep/Glob rather than guessing. These are
+   the only directories you can read:
+{lib_roots}
 {result_contract}
 Reply with a one-line summary only; the file is the deliverable.
 """
@@ -765,7 +835,8 @@ Error
 
 Fix `solution.py` in place. The same hard requirements still apply — `main()`
 must return a dict of results, nothing may run at import time, and `core` /
-`pyiron_nodes` remain off limits. Library sources are under `{site_packages}`.
+`pyiron_nodes` remain off limits. Readable library sources:
+{lib_roots}
 
 Reply with a one-line summary only; the corrected file is the deliverable.
 """
@@ -1066,9 +1137,13 @@ def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple
     node library and the workflow guide, the scratch arm may read the
     third-party library sources it has to drive instead.  Neither may read the
     other's reference material.
+
+    The scratch arm gets :func:`scratch_lib_dirs` rather than
+    :data:`SITE_PACKAGES` itself, because the aiflow stack is installed into
+    that same directory — see :data:`SCRATCH_HIDDEN`.
     """
     if arm == "scratch":
-        return (str(SITE_PACKAGES),)
+        return scratch_lib_dirs()
     return (str(lib_dir or PYIRON_NODES_ROOT), str(AIFLOW_ROOT / "docs"))
 
 
@@ -1089,6 +1164,7 @@ def run_claude_code(
     should_stop: Optional[Any] = None,
     effort: Optional[str] = None,
     chat_log_path: Optional[str | Path] = None,
+    bare: bool = False,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -1132,6 +1208,12 @@ def run_claude_code(
         ``callable() -> bool``, polled while streaming.  When it returns true
         the agent's process group is killed and the run comes back as an error.
         Only consulted together with *on_event*.
+    bare :
+        Run with ``--bare``, so the agent sees none of this machine's own
+        CLAUDE.md, auto-memory, hooks or plugins.  The benchmark sets it on
+        both arms, which is what makes a score independent of the operator's
+        setup; the GUI assistant leaves it off, because there the user's own
+        configuration is the point.  The scratch arm is always bare regardless.
     """
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -1184,10 +1266,16 @@ def run_claude_code(
         "--permission-mode", "acceptEdits",
         "--max-budget-usd", str(max_budget_usd),
     ]
-    # Prevent the scratch arm from discovering the aiflow CLAUDE.md (which
-    # describes @as_function_node, @group_node, and the whole aiflow API surface)
-    # via upward directory traversal from bench_runs/ inside the repo.
-    if arm == "scratch":
+    # Keep the agent out of this machine's own configuration: no CLAUDE.md
+    # auto-discovery, no auto-memory, no hooks or plugins.  For the scratch arm
+    # that is a correctness requirement — the aiflow CLAUDE.md, reachable by
+    # walking up from bench_runs/ inside the repo, describes @as_function_node,
+    # @group_node and the whole API surface.  For the aiflow arm it is a
+    # reproducibility requirement: without it the arm's score depends on which
+    # directory the kernel happened to start in, and on whose memory files are
+    # on the machine.  The benchmark asks for it on both arms; scratch gets it
+    # unconditionally so no caller can switch it off there.
+    if bare or arm == "scratch":
         cmd.append("--bare")
     for d in arm_dirs(arm, lib_dir):
         cmd += ["--add-dir", d]
@@ -1428,7 +1516,7 @@ def generation_prompt(
         return SCRATCH_GEN_PROMPT.format(
             task=task.strip(),
             timeout=exec_timeout_s,
-            site_packages=SITE_PACKAGES,
+            lib_roots=scratch_lib_roots_text(),
             result_contract=contract,
         )
 
@@ -1491,7 +1579,7 @@ def repair_prompt(
             stage=stage,
             stage_hint=SCRATCH_STAGE_HINTS.get(stage, ""),
             error=error,
-            site_packages=SITE_PACKAGES,
+            lib_roots=scratch_lib_roots_text(),
         )
     return REPAIR_PROMPT.format(
         stage=stage,
@@ -1648,11 +1736,6 @@ def check_syntax(source: str) -> tuple[bool, str]:
         return True, ""
     except SyntaxError as exc:
         return False, f"SyntaxError: {exc.msg} (line {exc.lineno}, offset {exc.offset})"
-
-
-#: Modules the from-scratch arm is not allowed to touch.  The point of that arm
-#: is to measure what the agent achieves *without* the framework.
-FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
 
 
 def check_no_framework_imports(source: str) -> tuple[bool, str]:
@@ -2648,6 +2731,11 @@ def write_freeze_manifest(
         "agent_budget_usd": AGENT_BUDGET_USD,
         "agent_timeout_s": AGENT_TIMEOUT_S,
         "tools": AGENT_TOOLS,
+        # Both arms run --bare, so no CLAUDE.md, auto-memory, hook or plugin on
+        # the operator's machine can reach the agent.  Recorded because a run
+        # made without it is not comparable with one made with it.
+        "bare": True,
+        "scratch_hidden": list(SCRATCH_HIDDEN),
         "effort": effort or "cli_default",
         "backend": "claude_code",
         "claude_code_version": _claude_version(),

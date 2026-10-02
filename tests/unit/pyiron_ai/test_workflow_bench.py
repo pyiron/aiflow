@@ -8,6 +8,7 @@ timeout — because that is what turns a generated file into a benchmark number.
 
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -857,9 +858,83 @@ def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
     assert str(wb.PYIRON_NODES_ROOT) not in aiflow_dirs, "the mirror replaces the real repo"
     assert any("docs" in d for d in aiflow_dirs)
 
-    assert scratch_dirs == {str(wb.SITE_PACKAGES)}, (
-        "the scratch arm may read installed packages, and nothing of aiflow"
+    assert scratch_dirs == set(wb.scratch_lib_dirs()), (
+        "the scratch arm may read the third-party stack, and nothing of aiflow"
     )
+    assert str(wb.SITE_PACKAGES) not in scratch_dirs, (
+        "granting site-packages wholesale also grants core/ and pyiron_ai/, "
+        "which live in it"
+    )
+
+
+def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
+    """``core`` is the framework this arm exists without; ``pyiron_ai`` is the key.
+
+    The import gate only inspects the file the agent writes.  Reading
+    ``pyiron_ai/workflow_bench.py`` needs no import and hands over the
+    ``plausible``-tier ranges a solution is graded against, so the grant itself
+    has to exclude it.
+    """
+    granted = wb.scratch_lib_dirs()
+    assert granted, "the scratch arm must be able to read something"
+    for root in granted:
+        top = pathlib.Path(root).name
+        assert top not in wb.SCRATCH_HIDDEN
+        assert pathlib.Path(root).parent == wb.SITE_PACKAGES
+
+    for pkg in wb.SCRATCH_HIDDEN:
+        installed = wb.SITE_PACKAGES / pkg
+        if not installed.is_dir():
+            continue
+        assert not any(
+            installed == pathlib.Path(r) or installed.is_relative_to(pathlib.Path(r))
+            for r in granted
+        ), f"{pkg} is readable by the scratch arm"
+
+
+def test_the_scratch_arm_can_still_read_the_stack_it_has_to_drive():
+    granted = {pathlib.Path(d).name for d in wb.scratch_lib_dirs()}
+    for pkg in ("numpy", "ase"):
+        if (wb.SITE_PACKAGES / pkg).is_dir():
+            assert pkg in granted
+
+
+def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
+    """A package the prompt offers but the grant omits is wasted wall clock."""
+    offered = set(re.findall(r"`([a-z_]+)`", wb.SCRATCH_GEN_PROMPT.split("3. Use ONLY")[1].split("\n4.")[0]))
+    offered -= {"main", "core", "pyiron_nodes"}
+    assert offered, "the prompt should still name the stack"
+    assert offered <= set(wb.SCRATCH_PACKAGES), (
+        f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
+    )
+
+
+def test_the_scratch_prompts_name_the_real_roots():
+    for text in (
+        wb.generation_prompt("do a thing", arm="scratch"),
+        wb.repair_prompt("syntax", "boom", arm="scratch"),
+    ):
+        for root in wb.scratch_lib_dirs():
+            assert root in text
+
+
+def test_both_arms_run_bare_when_the_benchmark_asks(monkeypatch, tmp_path):
+    """Otherwise the aiflow score depends on where the kernel was started.
+
+    Without ``--bare`` the agent auto-discovers the repo's own CLAUDE.md, which
+    states the reserved port names and the output-label rule — part of what the
+    benchmark is trying to measure.
+    """
+    calls = []
+    _fake_claude(monkeypatch, record=calls)
+
+    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow", bare=True)
+    wb.run_claude_code("p", workdir=tmp_path, arm="aiflow")
+    wb.run_claude_code("p", workdir=tmp_path, arm="scratch")
+
+    assert "--bare" in calls[0][0]
+    assert "--bare" not in calls[1][0], "the GUI assistant keeps the user's own setup"
+    assert "--bare" in calls[2][0], "scratch is bare whatever the caller asks"
 
 
 # --------------------------------------------------------------------------- #
@@ -1630,6 +1705,82 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     # WorkflowAgent is an IterToDataFrame template, so it must not expose `store`.
     assert "store" not in wf.agent_aiflow.inputs.keys()
     assert "store" not in wf.agent_scratch.inputs.keys()
+
+
+def test_the_compact_canvas_is_three_wired_nodes(bench_nodes):
+    compact = pytest.importorskip(
+        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
+    )
+    graph = compact.wf._graph
+
+    assert set(graph.nodes) == {"suite", "report", "figure"}
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+    for sink in ("report", "figure"):
+        assert ("suite", sink, "df") in wiring
+        # Not a second copy of the number typed into the group.
+        assert ("suite", sink, "max_repairs") in wiring
+
+
+def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_nodes):
+    # A @group_node serialises as self-contained factory source, so it cannot
+    # default a port to AGENT_BUDGET_USD — the regenerated code would carry a
+    # name nothing defines.  The literals are therefore copies, and this is the
+    # only thing that notices when the originals move.
+    group = bench_nodes.BenchmarkSuite()
+
+    assert group.inputs.max_budget_usd.value == wb.AGENT_BUDGET_USD
+    assert group.inputs.agent_timeout_s.value == wb.AGENT_TIMEOUT_S
+
+
+def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
+    group = bench_nodes.BenchmarkSuite()
+
+    # Folding fourteen nodes into one must not quietly drop an option: each of
+    # these is a port someone sets before spending money on a run.
+    assert set(group.inputs.keys()) >= {
+        "tier", "limit", "allow_reference_workflows", "path", "max_workers",
+        "model", "model_other", "arms", "max_repairs", "exec_timeout_s",
+        "max_budget_usd", "agent_timeout_s", "effort", "run_variant",
+        "run_optimize", "save_chat", "verbose",
+    }
+    assert set(group.outputs.keys()) == {"df", "repair_budget"}
+
+    # "still access to all nodes" is the whole point of the group: the inner
+    # graph stays on the canvas, expandable and rewirable.
+    assert set(group.subgraph.nodes) == {
+        "settings", "mirror", "suite", "dir", "pool",
+        "tasks_aiflow", "tasks_scratch", "agent_aiflow", "agent_scratch",
+        "bench_aiflow", "bench_scratch", "stack",
+    }
+    # One settings node feeds both arms here too, or the group would be a
+    # different experiment from the canvas it replaces.
+    wiring = {(e.source, e.target, e.targetHandle) for e in group.subgraph.edges}
+    for arm in ("aiflow", "scratch"):
+        assert ("settings", f"agent_{arm}", "model") in wiring
+        assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
+
+
+def test_the_group_node_sweeps_both_arms(bench_nodes, monkeypatch, tmp_path):
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
+
+    group = bench_nodes.BenchmarkSuite(
+        tier="generic", limit=1, path=str(tmp_path), max_workers=1,
+        arms="both", run_variant=False, save_chat=False,
+    )
+    # Reaching into the group to turn the sweeps' persistence off keeps this
+    # test out of the user's data directory — and exercises the inner access.
+    for label in ("bench_aiflow", "bench_scratch"):
+        group.subgraph.nodes[label].inputs.store.value = False
+    group.run()
+
+    df = group.outputs.df.value
+    assert len(df) == 2
+    assert set(df["arm"]) == {"aiflow", "scratch"}
+    assert group.outputs.repair_budget.value == 3, (
+        "the report must be drawn to the budget the run actually used"
+    )
+    assert (tmp_path / "results.csv").is_file()
 
 
 def test_bench_settings_resolves_the_model_and_the_effort_flag(bench_nodes):
