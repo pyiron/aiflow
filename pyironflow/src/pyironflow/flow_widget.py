@@ -3154,6 +3154,7 @@ class PyironFlowWidget:
         try:
             from . import credentials
             from .settings_manager import load_section
+            from pyiron_ai.workflow_bench import claude_bin
 
             endpoint = load_section("AI_CREDENTIALS")
             self.flow_widget.settings_status = json.dumps(
@@ -3168,7 +3169,9 @@ class PyironFlowWidget:
                     },
                     "openai_base_url": endpoint.get("openai_base_url", "")
                     or _default_openai_base_url(),
-                    "claude_cli": shutil.which("claude") or "",
+                    # Not shutil.which: a kernel's PATH is not the user's, and
+                    # claude_bin() is what actually starts the agent.
+                    "claude_cli": claude_bin() or "",
                     "keyring_writable": credentials.keyring_available(),
                 }
             )

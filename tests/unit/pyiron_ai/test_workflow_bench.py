@@ -675,6 +675,92 @@ def test_discover_claude_bin_returns_none_when_nothing_is_installed(
     assert wb.discover_claude_bin() is None
 
 
+# --------------------------------------------------------------------------- #
+#  One connection, shared by the GUI assistant and the benchmark               #
+# --------------------------------------------------------------------------- #
+
+
+def test_agent_env_hands_over_a_keyring_key(monkeypatch):
+    """A key the settings panel stored is invisible to a child process."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(
+        "pyiron_ai.node_store.get_anthropic_api_key", lambda: "sk-from-keyring"
+    )
+
+    assert wb.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
+
+
+def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(monkeypatch):
+    """The subprocess inherits os.environ, so passing it again is noise."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-already-here")
+
+    assert wb.agent_env() is None
+
+
+def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch):
+    """The CLI's own subscription credentials need no help from us."""
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr("pyiron_ai.node_store.get_anthropic_api_key", lambda: None)
+
+    assert wb.agent_env() is None
+
+
+def test_progress_listener_without_a_reporter_is_none():
+    """Load-bearing: a None on_event keeps run_claude_code off the stream path."""
+    assert wb.progress_listener(None) is None
+
+
+def test_progress_listener_narrates_a_tool_call():
+    seen = []
+    listen = wb.progress_listener(seen.append)
+
+    listen(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "Read",
+                        "input": {"file_path": "NODE_INDEX.md"},
+                    }
+                ]
+            },
+        }
+    )
+
+    assert seen == ["Read(NODE_INDEX.md)"]
+
+
+def test_progress_listener_passes_the_extras_to_a_reporter_that_wants_them():
+    """The GUI chat colours tool lines; a plain print() must not see kwargs."""
+    seen = []
+
+    def chat(line, **extra):
+        seen.append((line, extra))
+
+    wb.progress_listener(chat)(
+        {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "Write", "input": {}}
+                ]
+            },
+        }
+    )
+
+    assert seen == [("Write()", {"tool": "Write", "status": "running"})]
+
+
+def test_describe_stream_event_is_still_importable_from_the_assistant():
+    """It moved to workflow_bench; the assistant re-exports it for its importers."""
+    from pyiron_ai import workflow_assistant as wa
+
+    assert wa.describe_stream_event is wb.describe_stream_event
+
+
 def test_claude_bin_prefers_an_explicit_override_over_the_path(monkeypatch):
     """A Jupyter kernel's PATH is not the user's PATH — the override is the fix."""
     monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
@@ -1012,6 +1098,64 @@ def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_pa
     assert out.repair_cycles == 2
     assert out.hit_repair_cap
     assert out.constructs_ok and not out.executes_ok
+
+
+def test_a_quiet_agent_run_asks_for_no_event_stream(bench_nodes, monkeypatch, tmp_path):
+    """``verbose=False`` must keep ``run_claude_code`` off its streaming path."""
+    seen = []
+
+    def fake_claude(prompt, workdir, **kwargs):
+        seen.append(kwargs.get("on_event"))
+        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(
+            (FIXTURES / "good.py").read_text()
+        )
+        return wb.ClaudeRun(text="ok", session_id="s", cost_usd=0.1, num_turns=1)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+
+    bench_nodes.WorkflowAgent(task="anything", workdir=str(tmp_path), verbose=False).run()
+
+    assert seen and all(cb is None for cb in seen)
+
+
+def test_a_verbose_agent_run_narrates_the_tools_it_reaches_for(
+    bench_nodes, monkeypatch, tmp_path, capsys
+):
+    """The whole point of ``verbose``: a long task says what it is doing."""
+
+    def fake_claude(prompt, workdir, **kwargs):
+        on_event = kwargs.get("on_event")
+        assert on_event is not None, "verbose=True must request the event stream"
+        on_event({"type": "system", "subtype": "init", "model": "claude-test-1"})
+        on_event(
+            {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "t1", "name": "Write",
+                         "input": {"file_path": "workflow.py"}}
+                    ]
+                },
+            }
+        )
+        (pathlib.Path(workdir) / wb.ARM_ARTIFACT["aiflow"]).write_text(
+            (FIXTURES / "good.py").read_text()
+        )
+        return wb.ClaudeRun(text="ok", session_id="s", cost_usd=0.1, num_turns=1)
+
+    monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+
+    bench_nodes.WorkflowAgent(
+        task="plot a sine wave", workdir=str(tmp_path), verbose=True,
+    ).run()
+
+    out = capsys.readouterr().out
+    assert "Session started on claude-test-1." in out
+    assert "Write" in out and "workflow.py" in out
+    # Tagged by arm and task, so interleaved lines from a sweep stay readable.
+    assert "[aiflow/plot_a_sine_wave]" in out
 
 
 def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_path):
