@@ -1713,12 +1713,37 @@ def test_the_compact_canvas_is_three_wired_nodes(bench_nodes):
     )
     graph = compact.wf._graph
 
-    assert set(graph.nodes) == {"suite", "report", "figure"}
+    assert set(graph.nodes) == {"benchmark", "report", "figure"}
     wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
     for sink in ("report", "figure"):
-        assert ("suite", sink, "df") in wiring
+        assert ("benchmark", sink, "df") in wiring
         # Not a second copy of the number typed into the group.
-        assert ("suite", sink, "max_repairs") in wiring
+        assert ("benchmark", sink, "max_repairs") in wiring
+
+
+def test_the_compact_canvas_survives_expand_and_collapse(bench_nodes):
+    # Expanding inlines the group's children into the parent graph by label,
+    # so a label shared with a node already on the canvas drops the child and
+    # re-points its edges at the group node itself.  Collapsing then removes
+    # every child label — including the group's own — leaving edges with no
+    # source, which the GUI reports as "Graph contains cycles".  That is what
+    # clicking expand and then collapse used to do here.
+    compact = pytest.importorskip(
+        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
+    )
+    graph = compact.wf._graph
+    outer = set(graph.nodes)
+    inner = set(graph.nodes["benchmark"].subgraph.nodes)
+    assert not (outer & inner), "a shared label is silently destructive"
+
+    for _ in range(2):
+        graph.expand("benchmark")
+        assert set(graph.nodes) == outer | inner
+        graph.topological_sort()
+
+        graph.collapse("benchmark")
+        assert set(graph.nodes) == outer
+        graph.topological_sort()
 
 
 def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_nodes):
@@ -1748,7 +1773,7 @@ def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
     # "still access to all nodes" is the whole point of the group: the inner
     # graph stays on the canvas, expandable and rewirable.
     assert set(group.subgraph.nodes) == {
-        "settings", "mirror", "suite", "dir", "pool",
+        "settings", "mirror", "task_suite", "dir", "pool",
         "tasks_aiflow", "tasks_scratch", "agent_aiflow", "agent_scratch",
         "bench_aiflow", "bench_scratch", "stack",
     }
