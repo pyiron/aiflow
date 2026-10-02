@@ -514,5 +514,55 @@ class TestEnsureSingleResidency(unittest.TestCase):
         self.assertIn(grp.label, wf._graph.nodes, "GroupNode itself must remain")
 
 
+class TestTopologicalSortDiagnostics(unittest.TestCase):
+    """What the sort says when it cannot order the graph."""
+
+    def _chain(self):
+        g = Graph()
+        a = Node("A")
+        a.add_output("out")
+        b = Node("B")
+        b.add_input("inp")
+        g.add_node(a)
+        g.add_node(b)
+        g.add_edge(Edge("A", "out", "B", "inp"))
+        return g
+
+    def test_an_edge_with_no_source_node_is_not_called_a_cycle(self):
+        # Such an edge holds its target's in-degree above zero forever, which
+        # is indistinguishable from a cycle to Kahn's algorithm but has a
+        # different cause: a node that was deleted or renamed under the edge.
+        g = self._chain()
+        del g.nodes["A"]
+
+        with self.assertRaises(ValueError) as caught:
+            g.topological_sort()
+
+        message = str(caught.exception)
+        self.assertIn("A → B", message)
+        self.assertIn("not in the graph", message)
+        self.assertNotIn("cycle", message)
+
+    def test_a_real_cycle_is_still_reported_as_one(self):
+        g = Graph()
+        for label in ("X", "Y"):
+            n = Node(label)
+            n.add_input("inp")
+            n.add_output("out")
+            g.add_node(n)
+        g.add_edge(Edge("X", "out", "Y", "inp"))
+        g.add_edge(Edge("Y", "out", "X", "inp"))
+
+        with self.assertRaises(ValueError) as caught:
+            g.topological_sort()
+
+        self.assertIn("cycle", str(caught.exception))
+
+    def test_an_intact_graph_still_sorts(self):
+        self.assertEqual(
+            [n.label for n in self._chain().topological_sort()], ["A", "B"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

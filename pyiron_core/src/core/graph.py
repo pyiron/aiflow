@@ -2036,13 +2036,27 @@ class Graph:
     # ------------------------------------------------------------------
 
     def topological_sort(self) -> list:
-        """Topological sort using Kahn's algorithm."""
+        """Topological sort using Kahn's algorithm.
+
+        Raises
+        ------
+        ValueError
+            If the graph cannot be ordered.  An edge whose source node is
+            missing is reported as such rather than as a cycle: it blocks its
+            target's in-degree from ever reaching zero, which looks exactly
+            like a cycle to Kahn's algorithm but has a different cause and a
+            different fix (the node was deleted or renamed, see
+            :func:`~core.graph_utils.collapse_node`).
+        """
         from collections import deque
 
         in_degree = {name: 0 for name in self.nodes}
+        dangling = set()
         for edge in self.edges:
             if edge.target in in_degree:
                 in_degree[edge.target] += 1
+                if edge.source not in in_degree:
+                    dangling.add((edge.source, edge.target))
 
         queue = deque(sorted([n for n, d in in_degree.items() if d == 0]))
         ordered = []
@@ -2057,6 +2071,14 @@ class Graph:
                         queue.append(edge.target)
 
         if len(ordered) != len(self.nodes):
+            if dangling:
+                missing = ", ".join(
+                    f"{src} → {tgt}" for src, tgt in sorted(dangling)
+                )
+                raise ValueError(
+                    "Cannot perform topological sort: edge(s) whose source "
+                    f"node is not in the graph: {missing}"
+                )
             raise ValueError("Graph contains cycles, cannot perform topological sort")
         return ordered
 
