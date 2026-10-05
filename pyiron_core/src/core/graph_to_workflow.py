@@ -105,6 +105,18 @@ def _is_local_node(node: Node) -> bool:
     return False
 
 
+def _is_local_group_node(group_node: GroupNode) -> bool:
+    """Return True when the group node's factory was defined in a non-importable context."""
+    module = getattr(group_node, "_factory_module", None)
+    if not module:
+        return True
+    if module == "__main__":
+        return True
+    if module.startswith("ipykernel") or module.startswith("__session__"):
+        return True
+    return False
+
+
 def _get_node_source(node: Node) -> Optional[str]:
     """
     Return the source code of the function wrapped by *node*, or None.
@@ -921,6 +933,13 @@ def _group_node_decorator_fn_only(
     sub_module_to_names: Dict[str, Set[str]] = {}
     for module, name in sub_imports:
         sub_module_to_names.setdefault(module, set()).add(name)
+    # Also import any importable GroupNode factories called directly in this body.
+    for _child in group_node.subgraph.nodes.values():
+        if isinstance(_child, GroupNode) and not _is_local_group_node(_child):
+            _fm = getattr(_child, "_factory_module", None)
+            _fn = getattr(_child, "_factory_name", None) or _child.label
+            if _fm:
+                sub_module_to_names.setdefault(_fm, set()).add(_fn)
     for module in sorted(sub_module_to_names):
         names = sorted(sub_module_to_names[module])
         body.append(f"from {module} import {', '.join(names)}")
@@ -1041,6 +1060,30 @@ def graph_to_workflow_code(
     for module, name in imports:
         module_to_names.setdefault(module, set()).add(name)
 
+    # Pre-scan: collect importable GroupNode factory imports before emitting the
+    # import block.  Local group nodes will be defined inline as @group_node
+    # functions; importable ones just need a from-import like any other symbol.
+    has_local_groups = False
+    if group_style == "decorator":
+        for _node in graph.nodes.values():
+            if not isinstance(_node, GroupNode):
+                continue
+            if _is_local_group_node(_node):
+                has_local_groups = True
+                # Any importable group factories nested inside a local group also
+                # need a top-level import (the local group's body calls them).
+                for _nested in _iter_nested_group_nodes(_node, set()):
+                    if not _is_local_group_node(_nested):
+                        _fm = getattr(_nested, "_factory_module", None)
+                        _fn = getattr(_nested, "_factory_name", None) or _nested.label
+                        if _fm:
+                            module_to_names.setdefault(_fm, set()).add(_fn)
+            else:
+                _fm = getattr(_node, "_factory_module", None)
+                _fn = getattr(_node, "_factory_name", None) or _node.label
+                if _fm:
+                    module_to_names.setdefault(_fm, set()).add(_fn)
+
     local_sources: Dict[str, str] = {}
     if inline_local_nodes:
         if recurse_imports:
@@ -1087,7 +1130,7 @@ def graph_to_workflow_code(
 
     lines.append("from core import Workflow")
 
-    if group_style == "decorator":
+    if group_style == "decorator" and has_local_groups:
         lines.append("from core import group_node")
 
     if local_sources:
@@ -1108,8 +1151,7 @@ def graph_to_workflow_code(
         lines.append("")
 
     if group_style == "decorator":
-        has_groups = any(isinstance(n, GroupNode) for n in graph.nodes.values())
-        if has_groups:
+        if has_local_groups:
             lines.append("# ── Group node factories ─────────────────────────────")
             lines.append("")
         seen_factory_names: Set[str] = set()
@@ -1120,10 +1162,19 @@ def graph_to_workflow_code(
                 continue
             if isinstance(node, GroupNode):
                 factory_name = getattr(node, "_factory_name", None) or node.label
+                if not _is_local_group_node(node):
+                    # Importable factory — already collected into module_to_names
+                    # during pre-scan; nothing to inline here.
+                    seen_factory_names.add(factory_name)
+                    continue
                 # Emit definitions for any nested GroupNodes referenced inside
                 # this factory's subgraph that are not at the top-level graph.
                 for nested in _iter_nested_group_nodes(node, seen_factory_names):
                     nested_name = getattr(nested, "_factory_name", None) or nested.label
+                    if not _is_local_group_node(nested):
+                        # Importable nested factory — collected in pre-scan.
+                        seen_factory_names.add(nested_name)
+                        continue
                     fn_lines = _group_node_decorator_fn_only(
                         nested,
                         nested_name,

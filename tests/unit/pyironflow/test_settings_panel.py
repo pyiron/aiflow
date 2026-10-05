@@ -529,6 +529,39 @@ class TestSettingsPush(unittest.TestCase):
         )
 
 
+class TestClaudeCliStatus(unittest.TestCase):
+    """The panel must report the CLI the agent will actually start."""
+
+    def _widget(self) -> PyironFlowWidget:
+        w = PyironFlowWidget.__new__(PyironFlowWidget)
+        w.flow_widget = MagicMock()
+        w._add_log_entry = MagicMock()
+        return w
+
+    def test_the_panel_finds_a_cli_that_is_not_on_the_path(self):
+        # A kernel's PATH is not the user's: shutil.which comes back empty
+        # while claude_bin() still finds the binary the IDE extension ships,
+        # and the panel used to report "not found" in exactly that case.
+        widget = self._widget()
+        with (
+            patch("shutil.which", return_value=None),
+            patch(
+                "pyiron_ai.workflow_bench.claude_bin",
+                return_value="/somewhere/off/the/path/claude",
+            ),
+        ):
+            widget._push_credential_status()
+        payload = json.loads(widget.flow_widget.settings_status)
+        self.assertEqual(payload["claude_cli"], "/somewhere/off/the/path/claude")
+
+    def test_a_genuinely_missing_cli_is_still_reported_as_missing(self):
+        widget = self._widget()
+        with patch("pyiron_ai.workflow_bench.claude_bin", return_value=None):
+            widget._push_credential_status()
+        payload = json.loads(widget.flow_widget.settings_status)
+        self.assertEqual(payload["claude_cli"], "")
+
+
 class TestDatabaseDefaults(unittest.TestCase):
     """The form's starting values for an unconfigured database."""
 

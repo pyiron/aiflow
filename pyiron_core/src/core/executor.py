@@ -33,6 +33,30 @@ except ImportError:
     REMOTE_GRAPH_EXECUTOR_AVAILABLE = False
 
 
+def _apply_remote_outputs(node: Node, result) -> None:
+    """Write a remotely computed result back onto the local node's ports.
+
+    ``Node.run`` returns its outputs — a single value, or a tuple in port order —
+    and it runs in the *worker's* copy of the node.  Under a
+    ``ThreadPoolExecutor`` that copy is this very object, so the ports are
+    already filled and this is a harmless rewrite.  Under a process or cluster
+    executor it is a pickled duplicate that dies with the task, and without this
+    the local ports stay empty: ``_propagate_outputs`` then feeds ``NotData`` to
+    every downstream node while the run reports success.
+
+    A result that does not match the port layout is left alone rather than
+    guessed at — the node's own ports are then the better source.
+    """
+    ports = list(node.outputs.values())
+    if not ports or result is None:
+        return
+    values = (result,) if len(ports) == 1 else result
+    if not isinstance(values, tuple) or len(values) != len(ports):
+        return
+    for port, value in zip(ports, values):
+        port.set_value(value)
+
+
 class execution_stats:
     """Container for execution statistics."""
     
@@ -141,21 +165,26 @@ class GraphExecutor:
         execution_plan = self._create_execution_plan(
             pyiron_database, store_path, global_store, verbose
         )
-        
+
         # Step 2: Execute according to plan
-        if executor is None:
-            if verbose:
-                print("Executing sequentially...")
-            self._execute_sequential(execution_plan, db, verbose)
-        elif REMOTE_GRAPH_EXECUTOR_AVAILABLE and isinstance(executor, RemoteGraphExecutor):
-            if verbose:
-                print(f"Executing with RemoteGraphExecutor (entire graph on remote process)...")
-            self._execute_remote(executor, verbose)
-        else:
-            if verbose:
-                print(f"Executing with {type(executor).__name__}...")
-            self._execute_parallel(execution_plan, executor, db, verbose)
-        
+        from .remote_cache import collect_executors
+
+        self.graph._last_submissions = []
+        self.graph._last_job_failures = []
+        with collect_executors():
+            if executor is None:
+                if verbose:
+                    print("Executing sequentially...")
+                self._execute_sequential(execution_plan, db, verbose)
+            elif REMOTE_GRAPH_EXECUTOR_AVAILABLE and isinstance(executor, RemoteGraphExecutor):
+                if verbose:
+                    print(f"Executing with RemoteGraphExecutor (entire graph on remote process)...")
+                self._execute_remote(executor, verbose)
+            else:
+                if verbose:
+                    print(f"Executing with {type(executor).__name__}...")
+                self._execute_parallel(execution_plan, executor, db, verbose)
+
         # Step 3: Finalize
         self.stats.execution_time = time.time() - start_time
         
@@ -274,20 +303,54 @@ class GraphExecutor:
         verbose: bool
     ):
         """Execute nodes sequentially following the execution plan."""
+        from .remote_cache import NodeSubmitted, QueueJobFailed
+
+        # Labels whose input is still in the queue — see Graph._run_work_list,
+        # which does the same thing for the plain execution path.
+        blocked: set = set()
+
         for plan in execution_plan:
             node = plan["node"]
-            
+
+            if node.label in blocked:
+                continue
+
             if not plan["should_execute"]:
                 # Node was already restored, just propagate outputs
                 self._propagate_outputs(node)
                 continue
-            
+
             # Execute the node
             try:
                 self._execute_node_with_wiring(node, db)
+            except NodeSubmitted as submission:
+                # Submitted without waiting: not a failure, so do not dress it
+                # up as one.  Skip what needs its result and keep going.
+                submission.blocked = sorted(
+                    self.graph._collect_dependents(node.label) - {node.label}
+                )
+                blocked.update(submission.blocked)
+                self.graph._last_submissions.append(submission)
+                if verbose:
+                    print(f"  [queue] {submission.describe()}")
+                continue
+            except QueueJobFailed as failure:
+                # The node's last job died and was deliberately not re-submitted.
+                # Ahead of the generic handler below, which would rewrap it as a
+                # plain RuntimeError and lose the post-mortem with the type.
+                if not failure.non_modal:
+                    raise
+                failure.blocked = sorted(
+                    self.graph._collect_dependents(node.label) - {node.label}
+                )
+                blocked.update(failure.blocked)
+                self.graph._last_job_failures.append(failure)
+                if verbose:
+                    print(f"  [queue] {failure.describe()}")
+                continue
             except Exception as e:
                 raise RuntimeError(f"Node {node.label} failed: {e}") from e
-            
+
             # Store outputs if needed
             if plan["store"] and getattr(self.graph, "_recording_enabled", True):
                 pyiron_database = self._get_pyiron_database()
@@ -357,7 +420,7 @@ class GraphExecutor:
                 plan = futures[future]
                 node = plan["node"]
                 try:
-                    future.result()
+                    _apply_remote_outputs(node, future.result())
                     if plan["store"] and getattr(self.graph, "_recording_enabled", True):
                         pyiron_database = self._get_pyiron_database()
                         if pyiron_database is not None:
@@ -446,11 +509,12 @@ class GraphExecutor:
                 print(f"Error traceback:\n{result['error']['traceback']}")
             raise RuntimeError(error_msg)
         
-        # Make negative indexes work
         if verbose:
             print(f"Remote execution successful, restoring outputs...")
-            self.stats.nodes_executed = self.stats.nodes_total
-            self.stats.nodes_restored = 0
+
+        # Outside the verbose branch: what ran does not depend on who is watching.
+        self.stats.nodes_executed = self.stats.nodes_total
+        self.stats.nodes_restored = 0
         
         # Restore outputs to graph nodes
         outputs = result['outputs']

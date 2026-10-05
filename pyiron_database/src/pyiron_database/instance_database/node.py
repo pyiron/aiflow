@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import json
 import pathlib
@@ -19,7 +20,12 @@ from pyiron_database.obj_reconstruction.util import (
 from core.node import NotData, Node, GroupNode
 from core import Graph, Edge
 
-from .InstanceDatabase import InstanceDatabase
+from .InstanceDatabase import (
+    InstanceDatabase,
+    STATUS_INCOMPLETE,
+    STATUS_PENDING,
+    STATUS_SUBMITTED,
+)
 
 # Set up logger for this module
 logger = logging.getLogger(__name__)
@@ -556,6 +562,40 @@ def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
     return record
 
 
+def _write_node_data(db: InstanceDatabase, node_data: InstanceDatabase.NodeData) -> None:
+    """Insert *node_data*, overwriting a checkpoint row left by an earlier submit.
+
+    ``create()`` is an ``INSERT ... ON CONFLICT DO NOTHING``: first write wins.
+    That is the right rule between two finished runs of the same node — they are
+    identical by construction, since the hash covers the inputs — but it is the
+    wrong rule against a row in :data:`STATUS_INCOMPLETE`, which exists
+    precisely because the run had *not* finished.  Without this the completion
+    write would be silently dropped and the node would stay "submitted" (or
+    "pending") forever, with its outputs on disk but no ``output_path``
+    pointing at them.
+
+    Backends whose ``update()`` is not implemented (Neo4j) keep the old
+    behaviour: they never write checkpoint rows in the first place.
+    """
+    existing = None
+    try:
+        existing = db.read(node_data.hash)
+    except Exception:
+        # A read failure must not cost us the write; fall through to create().
+        existing = None
+
+    if existing is None or getattr(existing, "status", None) not in STATUS_INCOMPLETE:
+        db.create(node_data)
+        return
+
+    fields = {f.name: getattr(node_data, f.name) for f in dataclasses.fields(node_data)}
+    fields.pop("hash", None)
+    try:
+        db.update(node_data.hash, **fields)
+    except NotImplementedError:
+        db.create(node_data)
+
+
 def store_node_in_database(
     db: InstanceDatabase,
     node: Node,
@@ -566,6 +606,7 @@ def store_node_in_database(
     node_hash: str | None = None,
     verify_roundtrip: bool = False,
     is_terminal: bool = False,
+    status: str | None = None,
 ) -> str:
     """
     Store a node in a database.
@@ -587,6 +628,14 @@ def store_node_in_database(
             recompute its hash.  Raises ``ValueError`` with a diff if the
             restored hash does not match the stored hash.  Use this to diagnose
             serialisation asymmetries that produce stale DB entries.
+        status (str | None): Lifecycle marker for the row.  Pass
+            :data:`~.InstanceDatabase.STATUS_SUBMITTED` to record a node that is
+            about to block on a cluster executor; the default ``None`` means the
+            row describes a finished run.  When a status is given and
+            *store_input_nodes_recursively* is set, the upstream rows written
+            alongside it are marked
+            :data:`~.InstanceDatabase.STATUS_PENDING` — they belong to the same
+            unfinished run but are not themselves queued.
 
     Returns:
         str: The hash of the stored node.
@@ -643,6 +692,12 @@ def store_node_in_database(
         if verbose and connected_nodes:
             print(f"  [DB] Recursively storing {len(connected_nodes)} input nodes...")
 
+        # An upstream node of a check-pointed node is not itself queued, and its
+        # outputs were not stored either — but it must still be marked, or its
+        # row is indistinguishable from a finished node with nothing to show,
+        # and it can never be completed later (see _write_node_data).
+        _upstream_status = STATUS_PENDING if status is not None else None
+
         _upstream_failures: list[str] = []
         for connected_node in connected_nodes:
             try:
@@ -654,6 +709,7 @@ def store_node_in_database(
                     storage_path=storage_path,
                     verbose=verbose,
                     verify_roundtrip=verify_roundtrip,
+                    status=_upstream_status,
                 )
             except Exception as _e:
                 _upstream_failures.append(
@@ -794,8 +850,9 @@ def store_node_in_database(
         user=node_dict["node"].get("user", None),
         definition=definition,
         is_terminal=is_terminal,
+        status=status,
     )
-    db.create(node_data)
+    _write_node_data(db, node_data)
 
     if verify_roundtrip:
         restored_node, _ = restore_node_from_database(db, node_hash)

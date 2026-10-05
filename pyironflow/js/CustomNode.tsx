@@ -352,7 +352,10 @@ const StatusBadge: React.FC<{ status: string }> = ({ status }) => {
   // nothing has happened yet) and LoadedFromCache (a valid result, but reused
   // rather than recomputed — it shares the Success green, so the ring outline
   // and this dot are what tell the two apart).
-  const hollow = status === "Queued" || status === "LoadedFromCache";
+  const hollow =
+    status === "Queued" ||
+    status === "LoadedFromCache" ||
+    status === "WillLoadFromCache";
 
   return (
     <span
@@ -1091,6 +1094,29 @@ const NodeComponent: React.FC<{ data: NodeData }> = memo(({ data }) => {
           </button>
         )}
         <button onClick={() => sendCmd("source")}>Source</button>
+        {/* A node that is out on a cluster, or that came back Failed because
+            its job died, is where the user is looking when they ask "what
+            happened?" — so the job report has to be reachable from here and
+            not only from the Database panel.  Retry only clears the dead job
+            out of the way; submitting again stays a press of Run. */}
+        {(status === "Submitted" || status === "Failed") && (
+          <button
+            onClick={() => sendCmd("queue_info")}
+            title="What the scheduler says about this node's job: state, resources, working directory and the tail of what it wrote"
+          >
+            Queue
+          </button>
+        )}
+        {status === "Failed" && (
+          <button
+            disabled={busy}
+            onClick={() => sendCmd("retry")}
+            title="Archive the dead job's files and free the cache key, so that pressing Run submits a fresh job — raise the executor's limits first if that is what killed it"
+            style={{ color: COLOR.error, borderColor: COLOR.error }}
+          >
+            Retry
+          </button>
+        )}
         {data.is_group && (
           <>
             <button

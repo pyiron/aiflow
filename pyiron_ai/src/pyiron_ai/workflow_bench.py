@@ -65,6 +65,10 @@ Command line
 from __future__ import annotations
 
 import ast
+import functools
+import glob
+import hashlib
+import inspect
 import json
 import os
 import re
@@ -75,7 +79,7 @@ import sys
 import sysconfig
 import tempfile
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
@@ -322,12 +326,47 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 #  Node-library mirror — keeping reference solutions out of the agent's reach   #
 # --------------------------------------------------------------------------- #
 
+#: Modules the from-scratch arm is not allowed to touch.  The point of that arm
+#: is to measure what the agent achieves *without* the framework.
+FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
+
+#: Installed in the same ``site-packages`` the scratch arm reads from, and the
+#: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.
+SCRATCH_HIDDEN = FRAMEWORK_MODULES + ("pyiron_database", "pyiron_workflow")
+
+#: Third-party packages whose sources the scratch arm may read.  Keep in step
+#: with the stack :data:`SCRATCH_GEN_PROMPT` names — a package the prompt
+#: offers but the allowlist omits is a promise the harness does not keep.
+SCRATCH_PACKAGES = (
+    "numpy",
+    "scipy",
+    "pandas",
+    "matplotlib",
+    "ase",
+    "lammps",
+    "phonopy",
+    "pymatgen",
+    "sklearn",
+    "spglib",
+    "tensorpotential",
+)
+
 #: Directories omitted from the mirror.  ``Workflows`` is the important one: it
 #: holds complete, hand-written solutions to several benchmark tasks (GaN surface
 #: phase diagram, melting temperature, H diffusion NEB, grain-boundary energy).
 #: Leaving it visible would turn the aiflow arm into a retrieval benchmark and
 #: make the comparison against the from-scratch arm meaningless.
-MIRROR_EXCLUDE = ("Workflows", "__pycache__", ".git", "tests", ".ipynb_checkpoints")
+#: ``benchmark.py`` is the harness's own node library.  It used to live under
+#: ``Workflows/`` and was hidden by that entry; as a top-level module it has to
+#: be named, or the agent's index advertises the benchmark that is grading it.
+MIRROR_EXCLUDE = (
+    "Workflows",
+    "benchmark.py",
+    "__pycache__",
+    ".git",
+    "tests",
+    ".ipynb_checkpoints",
+)
 
 
 def build_node_library_mirror(
@@ -370,6 +409,49 @@ def build_node_library_mirror(
         ignore_dangling_symlinks=True,
     )
     return target
+
+
+@functools.lru_cache(maxsize=1)
+def scratch_lib_dirs() -> tuple[str, ...]:
+    """Package sources the scratch arm may read, one ``--add-dir`` each.
+
+    The scratch arm needs to read the third-party stack it has to drive by
+    hand — the counterpart of the aiflow arm's access to the node library.
+    Granting the whole of :data:`SITE_PACKAGES` is the obvious way to do that
+    and it is wrong, because the aiflow stack is installed into that same
+    directory: one ``--add-dir`` also hands over :data:`SCRATCH_HIDDEN`, which
+    includes ``core`` (the framework this arm exists to do without) and
+    ``pyiron_ai`` (the harness — the task suite and the ``plausible``-tier
+    ranges a solution is graded against).  Neither needs an import to read, so
+    :func:`check_no_framework_imports` cannot catch it.
+
+    Hence an allowlist rather than a blocklist.  A filtered *view* of
+    site-packages would be neater, but the agent resolves a path to its
+    realpath before checking it against the allowed roots, so a directory of
+    symlinks grants nothing.
+
+    :data:`SCRATCH_PACKAGES` is the same list :data:`SCRATCH_GEN_PROMPT` names
+    to the agent, and packages absent from the environment are skipped — a
+    missing optional dependency must not add an unreadable root.
+    """
+    return tuple(
+        str(SITE_PACKAGES / pkg)
+        for pkg in SCRATCH_PACKAGES
+        if (SITE_PACKAGES / pkg).is_dir()
+    )
+
+
+def scratch_lib_roots_text() -> str:
+    """:func:`scratch_lib_dirs` as a bullet list for the scratch prompts.
+
+    The prompt has to name the real paths: with an allowlist there is no single
+    site-packages root to point at, and an agent told to grep a directory it
+    cannot read spends its wall clock finding that out.
+    """
+    dirs = scratch_lib_dirs()
+    if not dirs:
+        return "   (none — no third-party sources are readable)"
+    return "\n".join(f"   - {d}" for d in dirs)
 
 
 # --------------------------------------------------------------------------- #
@@ -612,6 +694,10 @@ OUTPUT
 ------
 Write exactly ONE file, `workflow.py`, in the current working directory.
 
+Use the **Write** tool (not Edit) to create or overwrite `workflow.py`.
+`workflow.py` may already exist from a previous run — Write overwrites it;
+Edit will fail with "Cannot create new file — file already exists."
+
 Hard requirements:
 1. It must end with a module-level, fully wired `wf = Workflow("...")`.
 2. It must NOT call `wf.run()`, `.pull()` or plot-showing code at import time —
@@ -628,6 +714,11 @@ Hard requirements:
    (build structure, choose engine, relax, evaluate, post-process) is its own
    node, wired through ports. A workflow that puts the whole calculation inside
    one `@as_function_node` does not satisfy the task.
+8. **Port names must come from the NODE_INDEX, not from intuition.**
+   Every `NodeName(port=...)` input and every `.outputs.portname` reference
+   must exactly match a name listed after `->` in `./{index}`.
+   Wrong guesses (e.g. `.outputs.vector` when the index says `-> linspace`)
+   are the single most common cause of a `constructs` failure.
 {result_contract}
 Reply with a one-line summary only; the file is the deliverable.
 """
@@ -655,6 +746,16 @@ with a fully wired module-level `wf`. If the error suggests a wrong port name or
 a missing node, re-check `./{index}` (the complete node catalogue) and then the
 node's source under `{nodes}`; consult `{guide}` for API questions.
 
+`./{index}` is the complete and authoritative list of what the library
+contains — and therefore of what it does not. It is generated from the library
+itself, so a node listed there exists at the import path and with the port names
+shown. Do not grep to confirm that a node is missing: a search that finds
+nothing means your pattern was wrong, not that the node is absent. **Never write
+your own version of a node the index lists.** If wiring the listed node failed,
+fix the wiring — the import path and the `-> portname` in the index are exact,
+and a hand-rolled replacement fails the task even when it computes the right
+number.
+
 If the traceback's deepest frame is inside `pyiron_nodes` rather than inside
 `workflow.py`, the library node itself is broken: switch to a different node
 that achieves the same thing rather than reimplementing its job by hand.
@@ -666,9 +767,12 @@ STAGE_HINTS = {
     "syntax": "The file is not valid Python — it failed `ast.parse`.",
     "constructs": (
         "The file could not be imported, or it did not leave a module-level "
-        "`wf` bound to a `Workflow`. Typical causes: a wrong import path, a "
-        "port name that does not exist on a node, or wiring a multi-output "
-        "node without naming the output port."
+        "`wf` bound to a `Workflow`. The most common cause is a **wrong "
+        "output-port name**: look at the `-> portname` in `./NODE_INDEX.md` "
+        "for every node you wired — the name there is exact, names like "
+        "`vector` or `result` that feel natural are often wrong. Other causes: "
+        "a wrong import path, or wiring a multi-output node without naming the "
+        "port."
     ),
     "executes": (
         "The workflow imported fine but `wf.run()` raised. Typical causes: an "
@@ -741,8 +845,9 @@ Hard requirements:
    `tensorpotential.calculator.grace_fm`.
 5. It must run headless in under {timeout} seconds, and calling `main()` twice in
    two separate processes must give the same answer — seed anything random.
-6. Library sources are readable under `{site_packages}` if you need to check an
-   API; use Grep/Glob there rather than guessing.
+6. If you need to check an API, use Grep/Glob rather than guessing. These are
+   the only directories you can read:
+{lib_roots}
 {result_contract}
 Reply with a one-line summary only; the file is the deliverable.
 """
@@ -763,7 +868,8 @@ Error
 
 Fix `solution.py` in place. The same hard requirements still apply — `main()`
 must return a dict of results, nothing may run at import time, and `core` /
-`pyiron_nodes` remain off limits. Library sources are under `{site_packages}`.
+`pyiron_nodes` remain off limits. Readable library sources:
+{lib_roots}
 
 Reply with a one-line summary only; the corrected file is the deliverable.
 """
@@ -832,6 +938,303 @@ class ClaudeRun:
 #: Cached output of ``claude --version``, populated once on first use.
 _CLAUDE_VERSION_CACHE: Optional[str] = None
 
+#: Environment variable holding an explicit path to the ``claude`` binary.
+CLAUDE_BIN_ENV = "AIFLOW_CLAUDE_BIN"
+
+#: Globs for the usual install locations, searched when ``claude`` is not on
+#: ``PATH``.  The IDE extensions ship a version-stamped binary and keep several
+#: versions side by side, so those patterns are globbed and the newest wins.
+CLAUDE_BIN_GLOBS = (
+    "~/.claude/local/claude",
+    "~/.local/bin/claude",
+    "~/.npm-global/bin/claude",
+    "~/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.vscode-server-insiders/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.cursor-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+    "~/.windsurf-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
+)
+
+
+def _version_sort_key(path: str) -> tuple:
+    """Sort key ordering version-stamped paths numerically, so 2.1.9 < 2.1.10."""
+    return tuple(int(part) for part in re.findall(r"\d+", path))
+
+
+def discover_claude_bin() -> Optional[str]:
+    """Return the newest executable ``claude`` in :data:`CLAUDE_BIN_GLOBS`, if any."""
+    found = [
+        match
+        for pattern in CLAUDE_BIN_GLOBS
+        for match in glob.glob(os.path.expanduser(pattern))
+        if os.access(match, os.X_OK)
+    ]
+    if not found:
+        return None
+    return max(found, key=_version_sort_key)
+
+
+def claude_bin() -> Optional[str]:
+    """Locate the ``claude`` CLI: ``$AIFLOW_CLAUDE_BIN``, then ``PATH``, then disk.
+
+    A Jupyter kernel inherits the environment of whatever launched Jupyter, not
+    of the shell the user works in, so ``claude`` is routinely absent from a
+    kernel's ``PATH`` while being perfectly available in a terminal — and a
+    benchmark that cannot start the agent reports every task as a failure of the
+    agent.  Hence the fallback to :func:`discover_claude_bin`, which finds the
+    binary the IDE extension ships even when nothing is on ``PATH``.  Setting
+    ``AIFLOW_CLAUDE_BIN`` overrides both and pins a specific build.
+
+    Returns ``None`` when nothing executable can be found, which the callers
+    turn into an explicit harness error.
+    """
+    override = os.environ.get(CLAUDE_BIN_ENV, "").strip()
+    if override:
+        return override if os.access(override, os.X_OK) else None
+    return shutil.which("claude") or discover_claude_bin()
+
+
+def agent_env() -> Optional[dict[str, str]]:
+    """Extra environment the ``claude`` subprocess needs, or ``None``.
+
+    A key stored in the keyring by the settings panel is invisible to a child
+    process unless a caller hands it over.  A key already in ``os.environ`` is
+    inherited anyway and needs no help, and when the CLI has its own
+    subscription credentials there is nothing to pass at all — hence ``None``
+    in both of those cases rather than an empty dict.
+
+    Every caller that starts an agent should merge this in, so the GUI
+    assistant and the benchmark authenticate by the same rule.
+    """
+    if os.environ.get("ANTHROPIC_API_KEY"):
+        return None
+    try:
+        from pyiron_ai.node_store import get_anthropic_api_key
+    except Exception:  # pragma: no cover - node_store is an optional import here
+        return None
+    key = get_anthropic_api_key()
+    return {"ANTHROPIC_API_KEY": key} if key else None
+
+
+#: Input fields worth showing next to a tool name, most telling first.  A
+#: `Read` is about its path, a `Bash` about its command; showing the whole
+#: input object instead would bury that in JSON.
+_TOOL_ARG_KEYS = (
+    "file_path", "path", "notebook_path", "command", "pattern", "query",
+    "label", "name", "node_path", "url", "description",
+)
+
+
+def _tool_line(name: str, args: Any) -> str:
+    """One line describing a tool call, e.g. ``Read(NODE_INDEX.md)``."""
+    name = str(name or "tool").replace("mcp__aiflow__", "")
+    if not isinstance(args, dict) or not args:
+        return f"{name}()"
+    detail = ""
+    for key in _TOOL_ARG_KEYS:
+        if args.get(key):
+            detail = str(args[key])
+            break
+    else:
+        detail = str(next(iter(args.values())))
+    detail = " ".join(detail.split())
+    if len(detail) > 70:
+        detail = detail[:69] + "…"
+    return f"{name}({detail})"
+
+
+def _clip(text: str, limit: int = 800) -> str:
+    """*text* trimmed to something a progress line can carry.
+
+    Every one of these is re-sent with the whole transcript on the next update,
+    so an agent that thinks in essays would otherwise make the chat slower the
+    longer it worked.
+    """
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def describe_stream_event(
+    event: dict, tool_names: Optional[dict[str, str]] = None
+) -> list[tuple[str, dict]]:
+    """``stream-json`` event → the chat lines it is worth showing, if any.
+
+    Claude Code emits one JSON object per step of its own reasoning.  Most of
+    them say nothing a waiting user can use — the interesting ones are what the
+    agent is thinking, which tool it just reached for, and which tool call came
+    back an error.  Everything else is dropped here rather than in the UI, so
+    the transcript that gets saved is already the readable version.
+    """
+    tool_names = {} if tool_names is None else tool_names
+    kind = event.get("type")
+    lines: list[tuple[str, dict]] = []
+
+    if kind == "system" and event.get("subtype") == "init":
+        model = event.get("model") or ""
+        return [(f"Session started{f' on {model}' if model else ''}.", {})]
+
+    if kind == "assistant":
+        for block in (event.get("message") or {}).get("content") or []:
+            btype = block.get("type")
+            if btype == "text" and block.get("text", "").strip():
+                lines.append((_clip(block["text"]), {}))
+            elif btype == "thinking" and block.get("thinking", "").strip():
+                lines.append((_clip(block["thinking"]), {}))
+            elif btype == "tool_use":
+                name = block.get("name", "tool")
+                tool_names[block.get("id", "")] = name
+                lines.append(
+                    (_tool_line(name, block.get("input")),
+                     {"tool": name, "status": "running"})
+                )
+        return lines
+
+    if kind == "user":
+        # Only failures: a successful tool result repeats what the tool line
+        # already said, at twenty times the length.
+        for block in (event.get("message") or {}).get("content") or []:
+            if block.get("type") == "tool_result" and block.get("is_error"):
+                name = tool_names.get(block.get("tool_use_id", ""), "tool")
+                body = block.get("content")
+                if isinstance(body, list):
+                    body = " ".join(
+                        p.get("text", "") for p in body if isinstance(p, dict)
+                    )
+                body = " ".join(str(body or "").split())[:200]
+                lines.append(
+                    (f"{name} failed: {body}", {"tool": name, "status": "error"})
+                )
+        return lines
+
+    return lines
+
+
+def progress_listener(emit) -> Optional[Any]:
+    """An ``on_event`` callback that narrates the run through *emit*.
+
+    Returns ``None`` when *emit* is falsy, which is load-bearing: a ``None``
+    ``on_event`` keeps :func:`run_claude_code` on its plain single-blob path.
+    Callers can therefore write ``on_event=progress_listener(say if verbose
+    else None)`` and get the quiet behaviour for free.
+
+    *emit* is called as ``emit(line)`` for a plain reporter such as ``print``,
+    or as ``emit(line, **extra)`` when it accepts the tool/status keywords the
+    GUI chat uses.
+    """
+    if not emit:
+        return None
+    names: dict[str, str] = {}
+
+    # Decided once, by signature: catching TypeError around the call instead
+    # would also swallow a TypeError raised *inside* emit and then call it a
+    # second time.
+    try:
+        params = list(inspect.signature(emit).parameters.values())
+        takes_extra = any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+        ) or {"tool", "status"} <= {p.name for p in params}
+    except (TypeError, ValueError):  # builtins such as print have no signature
+        takes_extra = False
+
+    def listen(event: dict) -> None:
+        for content, extra in describe_stream_event(event, names):
+            if takes_extra:
+                emit(content, **extra)
+            else:
+                emit(content)
+
+    return listen
+
+
+def render_chat_log(paths, title: str = "") -> str:
+    """Turn saved ``stream-json`` chat logs into a readable transcript.
+
+    The logs :func:`run_claude_code` writes are one raw event per line — the
+    agent's reasoning is in there, but reading it means reading JSON.  This
+    renders the same events through :func:`describe_stream_event`, i.e. exactly
+    what the GUI chat shows while a run is in flight: what the agent was
+    thinking, which tool it reached for, and which tool call came back an error.
+
+    *paths* are rendered in order under one heading each, so a task's generation
+    turn and its repair turns read as a single transcript.  Missing or
+    unreadable files become a note rather than an exception: a transcript is
+    documentation, and failing to write one must never fail the benchmark.
+    """
+    lines: list[str] = []
+    if title:
+        lines += [title, "=" * len(title), ""]
+    for path in paths:
+        path = Path(path)
+        heading = path.stem.replace("chat_", "").replace("_", " ")
+        lines += [f"── {heading} ".ljust(78, "─"), ""]
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError as exc:
+            lines += [f"(cannot read {path.name}: {exc})", ""]
+            continue
+        names: dict[str, str] = {}
+        said = 0
+        for line in raw:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            for content, extra in describe_stream_event(event, names):
+                tool = extra.get("tool")
+                status = extra.get("status")
+                prefix = "  ⚠ " if status == "error" else ("  · " if tool else "")
+                lines.append(f"{prefix}{content}" if prefix else content)
+                if not tool:
+                    lines.append("")
+                said += 1
+        if not said:
+            lines += ["(no events recorded)", ""]
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def write_reasoning_digest(task_dir, title: str = "") -> str:
+    """Render every ``chat_*.jsonl`` in *task_dir* into ``reasoning.md``.
+
+    Returns the path written, or ``""`` when the task kept no chat logs (the
+    ``save_chat=False`` case) or the write failed.  The empty string is what the
+    results table stores, and what the GUI reads as "no link for this row".
+
+    Rendering once, at the end of a task, rather than on demand keeps the
+    artifact next to the snapshots and error files it talks about, so a run
+    directory stays a self-contained record of what the agent did.
+    """
+    task_dir = Path(task_dir)
+    try:
+        logs = sorted(task_dir.glob("chat_*.jsonl"), key=_chat_log_order)
+        if not logs:
+            return ""
+        target = task_dir / "reasoning.md"
+        target.write_text(render_chat_log(logs, title), encoding="utf-8")
+        return str(target)
+    except OSError:
+        return ""
+
+
+#: The order the turns of a task happened in, which is not alphabetical.
+_CHAT_LOG_STAGES = ("gen", "repair", "optimize", "variant")
+
+
+def _chat_log_order(path) -> tuple:
+    """Sort key putting ``chat_gen`` first and ``chat_repair_10`` after ``_2``."""
+    stem = Path(path).stem
+    stage = stem.split("_")[1] if "_" in stem else stem
+    try:
+        rank = _CHAT_LOG_STAGES.index(stage)
+    except ValueError:
+        rank = len(_CHAT_LOG_STAGES)
+    digits = re.findall(r"\d+", stem)
+    return (rank, int(digits[0]) if digits else 0, stem)
+
 
 def _claude_version() -> str:
     """Return the installed ``claude`` CLI version string (cached after first call)."""
@@ -839,9 +1242,9 @@ def _claude_version() -> str:
     if _CLAUDE_VERSION_CACHE is not None:
         return _CLAUDE_VERSION_CACHE
     try:
-        claude = shutil.which("claude")
+        claude = claude_bin()
         if claude is None:
-            _CLAUDE_VERSION_CACHE = "unknown (claude not on PATH)"
+            _CLAUDE_VERSION_CACHE = "unknown (claude not found)"
         else:
             _CLAUDE_VERSION_CACHE = subprocess.check_output(
                 [claude, "--version"], stderr=subprocess.DEVNULL, text=True
@@ -858,9 +1261,13 @@ def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple
     node library and the workflow guide, the scratch arm may read the
     third-party library sources it has to drive instead.  Neither may read the
     other's reference material.
+
+    The scratch arm gets :func:`scratch_lib_dirs` rather than
+    :data:`SITE_PACKAGES` itself, because the aiflow stack is installed into
+    that same directory — see :data:`SCRATCH_HIDDEN`.
     """
     if arm == "scratch":
-        return (str(SITE_PACKAGES),)
+        return scratch_lib_dirs()
     return (str(lib_dir or PYIRON_NODES_ROOT), str(AIFLOW_ROOT / "docs"))
 
 
@@ -881,6 +1288,7 @@ def run_claude_code(
     should_stop: Optional[Any] = None,
     effort: Optional[str] = None,
     chat_log_path: Optional[str | Path] = None,
+    bare: bool = False,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -924,13 +1332,28 @@ def run_claude_code(
         ``callable() -> bool``, polled while streaming.  When it returns true
         the agent's process group is killed and the run comes back as an error.
         Only consulted together with *on_event*.
+    bare :
+        Run with ``--bare``, so the agent sees none of this machine's own
+        CLAUDE.md, auto-memory, hooks or plugins.  The benchmark sets it on
+        both arms, which is what makes a score independent of the operator's
+        setup; the GUI assistant leaves it off, because there the user's own
+        configuration is the point.  The scratch arm is always bare regardless.
     """
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
 
-    claude = shutil.which("claude")
+    claude = claude_bin()
     if claude is None:
-        return ClaudeRun(is_error=True, error="`claude` CLI not found on PATH")
+        return ClaudeRun(
+            is_error=True,
+            error=(
+                "`claude` CLI not found — it is not on this process's PATH, "
+                f"${CLAUDE_BIN_ENV} is unset or does not point at an "
+                "executable, and none of the usual install locations "
+                f"({', '.join(CLAUDE_BIN_GLOBS)}) hold one. Install the CLI, or "
+                f"set os.environ['{CLAUDE_BIN_ENV}'] to the binary before running."
+            ),
+        )
 
     # When a chat log is requested we need streaming events; combine with any
     # caller-supplied on_event so neither callback is lost.
@@ -967,10 +1390,16 @@ def run_claude_code(
         "--permission-mode", "acceptEdits",
         "--max-budget-usd", str(max_budget_usd),
     ]
-    # Prevent the scratch arm from discovering the aiflow CLAUDE.md (which
-    # describes @as_function_node, @group_node, and the whole aiflow API surface)
-    # via upward directory traversal from bench_runs/ inside the repo.
-    if arm == "scratch":
+    # Keep the agent out of this machine's own configuration: no CLAUDE.md
+    # auto-discovery, no auto-memory, no hooks or plugins.  For the scratch arm
+    # that is a correctness requirement — the aiflow CLAUDE.md, reachable by
+    # walking up from bench_runs/ inside the repo, describes @as_function_node,
+    # @group_node and the whole API surface.  For the aiflow arm it is a
+    # reproducibility requirement: without it the arm's score depends on which
+    # directory the kernel happened to start in, and on whose memory files are
+    # on the machine.  The benchmark asks for it on both arms; scratch gets it
+    # unconditionally so no caller can switch it off there.
+    if bare or arm == "scratch":
         cmd.append("--bare")
     for d in arm_dirs(arm, lib_dir):
         cmd += ["--add-dir", d]
@@ -1211,7 +1640,7 @@ def generation_prompt(
         return SCRATCH_GEN_PROMPT.format(
             task=task.strip(),
             timeout=exec_timeout_s,
-            site_packages=SITE_PACKAGES,
+            lib_roots=scratch_lib_roots_text(),
             result_contract=contract,
         )
 
@@ -1274,7 +1703,7 @@ def repair_prompt(
             stage=stage,
             stage_hint=SCRATCH_STAGE_HINTS.get(stage, ""),
             error=error,
-            site_packages=SITE_PACKAGES,
+            lib_roots=scratch_lib_roots_text(),
         )
     return REPAIR_PROMPT.format(
         stage=stage,
@@ -1431,11 +1860,6 @@ def check_syntax(source: str) -> tuple[bool, str]:
         return True, ""
     except SyntaxError as exc:
         return False, f"SyntaxError: {exc.msg} (line {exc.lineno}, offset {exc.offset})"
-
-
-#: Modules the from-scratch arm is not allowed to touch.  The point of that arm
-#: is to measure what the agent achieves *without* the framework.
-FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
 
 
 def check_no_framework_imports(source: str) -> tuple[bool, str]:
@@ -2342,6 +2766,29 @@ class BenchOutcome:
     workflow_path: str = ""
     agent_error: str = ""
 
+    # ── the audit trail: where to look when a number needs explaining ───────
+    #: the task's scratch directory, holding every per-attempt snapshot, the
+    #: error text that provoked each repair, and the raw chat logs
+    task_dir: str = ""
+    #: :func:`run_config_tag` of the settings that produced this row.  Stored so
+    #: a resumed run can tell its own result from one left by a different model
+    #: or repair budget in the same directory, and refuse to reuse the latter.
+    run_tag: str = ""
+    #: readable transcript of every agent turn, written by
+    #: :func:`write_reasoning_digest`; empty when the run kept no chat logs
+    reasoning_path: str = ""
+    #: Claude Code session the task ran in.  Resuming it (``claude --resume``)
+    #: replays what the agent saw, which is the only way to ask it afterwards
+    #: why it did what it did.
+    session_id: str = ""
+    #: when the task started, UTC ISO-8601 — orders the rows of a parallel run
+    #: and lines a failure up against anything else happening at that hour
+    started_utc: str = ""
+    #: validation timeout actually applied.  Tasks whose physics legitimately
+    #: takes longer raise it, so a reader cannot infer it from the run's
+    #: settings alone — and "timed out" means nothing without it.
+    exec_timeout_s: int = 0
+
     #: the generation turn ran out of wall clock rather than producing something
     #: wrong.  Separate column because the two are different failures: one is a
     #: statement about the framework, the other about the ceiling.
@@ -2368,10 +2815,148 @@ class BenchOutcome:
     c2_violations_after: int = -1
 
 
+#: Filename of the per-task completion record that makes a run resumable.
+OUTCOME_NAME = "outcome.json"
+#: Bumped whenever the record's meaning changes.  Records written under an
+#: older schema are recomputed rather than guessed at.
+OUTCOME_SCHEMA = 1
+
+
+def save_outcome(task_dir, outcome: BenchOutcome) -> Optional[str]:
+    """Record a finished task so a later run can reuse it instead of paying again.
+
+    Harness failures are deliberately **not** recorded.  A task that never
+    reached the agent — no CLI, a wall-clock timeout — has not been measured,
+    and writing it down would freeze one broken afternoon into every run that
+    followed, at no cost and with no way to notice.  Returns the path written,
+    or ``None`` when the outcome was not worth keeping.
+    """
+    if outcome.blamed_on == "harness":
+        return None
+    path = Path(task_dir) / OUTCOME_NAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"schema": OUTCOME_SCHEMA, "outcome": asdict(outcome)},
+            indent=2,
+            sort_keys=True,
+            default=str,
+        )
+    )
+    return str(path)
+
+
+def load_outcome(
+    task_dir,
+    *,
+    task: Optional[str] = None,
+    arm: Optional[str] = None,
+    run_tag: Optional[str] = None,
+) -> Optional[BenchOutcome]:
+    """Read back a recorded result, or ``None`` if there is nothing safe to reuse.
+
+    Every mismatch — missing file, unreadable JSON, older schema, a different
+    task or arm or configuration — returns ``None`` rather than raising.  The
+    cost of being wrong here is asymmetric: a needless rerun costs one agent
+    turn, while reusing a foreign record puts a number in the results table
+    that no run ever produced.
+    """
+    path = Path(task_dir) / OUTCOME_NAME
+    try:
+        blob = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(blob, dict) or blob.get("schema") != OUTCOME_SCHEMA:
+        return None
+    stored = blob.get("outcome")
+    if not isinstance(stored, dict):
+        return None
+    # An exact field match, not a subset: a record written before a measured
+    # field existed would otherwise contribute a silently defaulted column to
+    # the statistics, which is indistinguishable from having measured a zero.
+    if set(stored) != {f.name for f in fields(BenchOutcome)}:
+        return None
+    for key, want in (("task", task), ("arm", arm), ("run_tag", run_tag)):
+        if want is not None and stored.get(key) != want:
+            return None
+    try:
+        return BenchOutcome(**stored)
+    except TypeError:
+        return None
+
+
 def slugify(text: str, max_len: int = 40) -> str:
     """Filesystem-safe stub of a task prompt, for naming scratch directories."""
     slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
     return slug[:max_len] or "task"
+
+
+def task_hash(task: str, n: int = 6) -> str:
+    """Short digest of a task prompt, insensitive to surrounding whitespace."""
+    return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:n]
+
+
+def task_dirname(task: str, max_len: int = 40) -> str:
+    """Directory name for one task: a readable slug plus a disambiguating hash.
+
+    :func:`slugify` truncates at *max_len*, and the suite's prompts are long
+    enough that most of them reach that ceiling.  Two tasks opening with the
+    same forty characters would share a directory, and the second would be
+    graded on the ``workflow.py`` the first one left behind — a silent wrong
+    number rather than an error.  The hash is taken from the whole prompt.
+    """
+    return f"{slugify(task, max_len)}_{task_hash(task)}"
+
+
+#: Settings that change *what is measured*, and therefore decide which results
+#: may be reused.  Anything absent from this list — ``tier``, ``limit``,
+#: ``arms``, ``max_workers``, ``verbose`` — only selects or schedules tasks; it
+#: does not change the number a finished task reports.
+#:
+#: ``lib_dir`` is deliberately **not** here.  The default node-library mirror is
+#: a fresh ``mkdtemp`` on every call, so hashing the path would give every run a
+#: new tag and no run would ever resume.  ``allow_reference_workflows`` is the
+#: flag that actually changes what the agent can see.
+RUN_CONFIG_KEYS = (
+    "model",
+    "effort",
+    "max_repairs",
+    "exec_timeout_s",
+    "agent_timeout_s",
+    "max_budget_usd",
+    "run_variant",
+    "run_optimize",
+    "allow_reference_workflows",
+)
+
+
+def run_config_tag(**cfg) -> str:
+    """Short directory name identifying one benchmark configuration.
+
+    Results are reused by directory, so two runs may share one only if they
+    would measure the same thing: a Sonnet run and an Opus run of the same
+    task suite get different tags and cannot overwrite — or silently be
+    mistaken for — each other.
+
+    The model alias stays readable at the front because it is the knob people
+    actually scan a directory listing for; the rest is folded into the digest,
+    since a path spelling out every flag would not leave room for the task
+    directory inside it.  Keys not supplied count as ``None``, so a caller that
+    knows fewer settings still gets a stable tag.
+    """
+    unknown = sorted(set(cfg) - set(RUN_CONFIG_KEYS))
+    if unknown:
+        raise ValueError(
+            f"unknown run-config key(s) {unknown}; expected a subset of "
+            f"{list(RUN_CONFIG_KEYS)}. A setting that changes the measurement "
+            "has to be added to RUN_CONFIG_KEYS, or runs that differ by it "
+            "would share a directory and reuse each other's results."
+        )
+    payload = json.dumps(
+        {key: cfg.get(key) for key in RUN_CONFIG_KEYS}, sort_keys=True, default=str
+    )
+    digest = hashlib.sha256(payload.encode()).hexdigest()[:6]
+    return f"{slugify(str(cfg.get('model') or 'model'), 16)}_{digest}"
 
 
 # --------------------------------------------------------------------------- #
@@ -2431,6 +3016,11 @@ def write_freeze_manifest(
         "agent_budget_usd": AGENT_BUDGET_USD,
         "agent_timeout_s": AGENT_TIMEOUT_S,
         "tools": AGENT_TOOLS,
+        # Both arms run --bare, so no CLAUDE.md, auto-memory, hook or plugin on
+        # the operator's machine can reach the agent.  Recorded because a run
+        # made without it is not comparable with one made with it.
+        "bare": True,
+        "scratch_hidden": list(SCRATCH_HIDDEN),
         "effort": effort or "cli_default",
         "backend": "claude_code",
         "claude_code_version": _claude_version(),
@@ -2480,6 +3070,42 @@ def update_freeze_manifest_model_id(run_dir: Path, model_id: str) -> None:
 #  Aggregation                                                                 #
 # --------------------------------------------------------------------------- #
 
+#: Per-task token columns summed by :func:`summarize`, in billing order.  They
+#: are kept apart rather than pre-summed because the three input kinds are
+#: priced differently and a cache read is roughly a tenth of a fresh token.
+TOKEN_COLUMNS = (
+    "total_tokens_in",
+    "total_tokens_cache_created",
+    "total_tokens_cache_read",
+    "total_tokens_out",
+)
+
+
+#: The repair budget assumed when nobody says what it was.
+DEFAULT_MAX_REPAIRS = 3
+
+
+def resolve_max_repairs(max_repairs, df=None) -> int:
+    """Return a usable repair budget, filling in a missing one from the data.
+
+    The budget normally arrives from the settings node that drove the run, but
+    it can go missing — a cleared field on the canvas, or a cached group run
+    restored from a store written before the budget was persisted.  Losing the
+    label is no reason to refuse to report numbers that are all present, so
+    fall back to the deepest repair cycle the frame actually contains and only
+    then to :data:`DEFAULT_MAX_REPAIRS`.
+    """
+    if max_repairs is not None:
+        try:
+            return int(max_repairs)
+        except (TypeError, ValueError):
+            pass
+    try:
+        observed = int(df["repair_cycles"].dropna().max())
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return DEFAULT_MAX_REPAIRS
+    return max(observed, DEFAULT_MAX_REPAIRS)
+
 
 def summarize(df, max_repairs: int = 3):
     """Aggregate a per-task results frame into benchmark statistics.
@@ -2495,6 +3121,8 @@ def summarize(df, max_repairs: int = 3):
 
     if len(df) == 0:
         return pd.DataFrame()
+
+    max_repairs = resolve_max_repairs(max_repairs, df)
 
     tiers = sorted(df["tier"].dropna().unique()) if "tier" in df.columns else []
     arms = sorted(df["arm"].dropna().unique()) if "arm" in df.columns else []
@@ -2591,9 +3219,111 @@ def summarize(df, max_repairs: int = 3):
         if "total_seconds" in sub:
             row["mean_seconds_per_task"] = round(float(sub["total_seconds"].mean()), 1)
 
+        # Token budget.  Cost alone cannot be compared across models or across
+        # months — tokens are what the harness actually consumed, and the cache
+        # split says how much of the input was paid for at full price.
+        present = [c for c in TOKEN_COLUMNS if c in sub.columns]
+        for col in present:
+            row[col] = int(sub[col].sum())
+        if present:
+            billed = sum(row[c] for c in present)
+            row["tokens_total"] = billed
+            row["mean_tokens_per_task"] = int(round(billed / n))
+            read = row.get("total_tokens_cache_read", 0)
+            fresh = row.get("total_tokens_in", 0) + row.get(
+                "total_tokens_cache_created", 0
+            )
+            row["cache_read_pct"] = (
+                round(100.0 * read / (read + fresh), 1) if read + fresh else float("nan")
+            )
+        if "num_turns" in sub:
+            row["mean_turns"] = round(float(sub["num_turns"].mean()), 1)
+
+        # What a usable answer cost, as opposed to what the attempt cost.  An
+        # arm that is cheap per task and solves nothing is not the cheap arm.
+        if "cost_usd" in sub and "final_stage" in sub:
+            solved = int((sub["final_stage"] == "complete").sum())
+            row["n_complete"] = solved
+            row["cost_per_solved_task"] = (
+                round(float(sub["cost_usd"].sum()) / solved, 3)
+                if solved
+                else float("nan")
+            )
+
         rows.append(row)
 
     return pd.DataFrame(rows)
+
+
+def find_freeze_manifest(df) -> Optional[Path]:
+    """The ``freeze_manifest.json`` covering the rows of *df*, if there is one.
+
+    A task directory is ``<run>/<arm>/<task>``, so the manifest is two levels
+    up; a repetition adds one more (``<run>/rep_003/<arm>/<task>``) and is found
+    by walking the same way.  Returns ``None`` when no manifest exists, which is
+    itself worth reporting — results nobody can reproduce are results with an
+    asterisk.
+    """
+    if df is None or "task_dir" not in getattr(df, "columns", ()):
+        return None
+    for value in df["task_dir"]:
+        text = str(value or "").strip()
+        if not text or text.lower() in ("nan", "none"):
+            continue
+        for parent in Path(text).parents:
+            candidate = parent / "freeze_manifest.json"
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def format_provenance(df) -> list[str]:
+    """Report what the run was made with, or say that the record is missing.
+
+    Every number above is conditional on the agent, the library and the prompts
+    that produced it.  :func:`write_freeze_manifest` records all three; this
+    puts the short version where the numbers are, so a reader never has to take
+    the pass rate on trust.
+    """
+    manifest_path = find_freeze_manifest(df)
+    if manifest_path is None:
+        return [
+            "",
+            "Provenance:",
+            "  no freeze_manifest.json next to these results — the commits, "
+            "prompt digests",
+            "  and CLI version this run used are not recorded, so it cannot be "
+            "reproduced.",
+            "  The CLI and `RunBenchmarkSuite` write one; a hand-wired canvas "
+            "does not.",
+        ]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return ["", "Provenance:", f"  {manifest_path.name} is unreadable: {exc}"]
+
+    def _short(key: str) -> str:
+        return str(manifest.get(key) or "unknown")[:12]
+
+    lines = ["", "Provenance:"]
+    for label, value in (
+        ("run started", manifest.get("timestamp_utc")),
+        ("model requested / resolved",
+         f"{manifest.get('model_alias')} / {manifest.get('model_id_actual')}"),
+        ("effort", manifest.get("effort")),
+        ("claude code", manifest.get("claude_code_version")),
+        ("aiflow commit", _short("aiflow_commit")),
+        ("pyiron_nodes commit", _short("pyiron_nodes_commit")),
+        ("agent ran --bare", manifest.get("bare")),
+        ("budget per turn", f"${manifest.get('agent_budget_usd')}"),
+        ("agent timeout", f"{manifest.get('agent_timeout_s')} s"),
+        ("gen prompt sha256", _short("gen_prompt_sha256")),
+        ("guide sha256", _short("guide_sha256")),
+    ):
+        if value not in (None, "", "None / None"):
+            lines.append(f"  {label:<40} {value}")
+    lines.append(f"  {'full record':<40} {manifest_path}")
+    return lines
 
 
 def format_summary(stats, df=None) -> str:
@@ -2643,7 +3373,16 @@ def format_summary(stats, df=None) -> str:
         ("blamed_library", "failures caused by a library node", "{:.0f}"),
         ("mean_seconds_per_task", "mean wall-clock per task", "{:.1f} s"),
         ("total_seconds", "total wall-clock", "{:.1f} s"),
+        ("mean_turns", "mean agent turns per task", "{:.1f}"),
+        ("tokens_total", "tokens used (all turns)", "{:,.0f}"),
+        ("mean_tokens_per_task", "mean tokens per task", "{:,.0f}"),
+        ("total_tokens_in", "  of which fresh input", "{:,.0f}"),
+        ("total_tokens_cache_created", "  of which cache writes", "{:,.0f}"),
+        ("total_tokens_cache_read", "  of which cache reads", "{:,.0f}"),
+        ("total_tokens_out", "  of which output", "{:,.0f}"),
+        ("cache_read_pct", "input served from cache", "{:.1f}%"),
         ("cost_usd", "total cost", "${:.2f}"),
+        ("cost_per_solved_task", "cost per completed task", "${:.3f}"),
     ]
     lines += ["", "Aggregate:"]
     for key, label, fmt in extras:
@@ -2692,7 +3431,12 @@ def format_summary(stats, df=None) -> str:
             ("timed_out", "timed out", "{:.0f}"),
             ("blamed_library", "library's fault", "{:.0f}"),
             ("mean_seconds_per_task", "mean s/task", "{:.0f}"),
+            ("mean_turns", "mean turns", "{:.1f}"),
+            ("mean_tokens_per_task", "tokens/task", "{:,.0f}"),
+            ("tokens_total", "tokens", "{:,.0f}"),
+            ("cache_read_pct", "from cache", "{:.0f}%"),
             ("cost_usd", "cost", "${:.2f}"),
+            ("cost_per_solved_task", "$/solved", "${:.3f}"),
         ]
         names = [str(g).split("=", 1)[1] for g in arm_rows["group"]]
         lines.append("  " + " " * 16 + "".join(f"{nm:>12}" for nm in names))
@@ -2713,8 +3457,61 @@ def format_summary(stats, df=None) -> str:
         cols = [c for c in cols if c in per_tier.columns]
         lines.append(per_tier[cols].to_string(index=False))
 
+    if df is not None:
+        lines += format_provenance(df)
+
     lines.append("=" * 78)
     return "\n".join(lines)
+
+
+#: Per-task columns :func:`task_table` keeps, in reading order: what the task
+#: was, how far it got, what it cost, and where the evidence is.  Anything not
+#: in the frame is skipped, so an older ``results.csv`` still renders.
+TASK_TABLE_COLUMNS = (
+    "task",
+    "arm",
+    "tier",
+    "stage_first",
+    "final_stage",
+    "repair_cycles",
+    "blamed_on",
+    "timed_out",
+    "num_turns",
+    "tokens_total",
+    "cost_usd",
+    "total_seconds",
+    "workflow_path",
+    "reasoning_path",
+    "session_id",
+    "task_dir",
+)
+
+
+def task_table(df):
+    """One row per task, trimmed to what a critical reader clicks through.
+
+    The aggregate :func:`summarize` answers "how well did it do"; this answers
+    "show me".  It keeps the identity of the task, how far up the ladder it got,
+    what that cost in turns, tokens and dollars, and the three paths that make a
+    number checkable: the artifact the agent wrote, the rendered transcript of
+    its reasoning, and the scratch directory holding every intermediate attempt
+    with the error that provoked the next one.
+
+    ``workflow_path`` and ``reasoning_path`` are what the GUI turns into
+    clickable links (``LINK_COLUMNS`` in ``pyironflow.gui_utilities``), so the
+    column names matter: renaming them silently disables the links.
+    """
+    import pandas as pd
+
+    if df is None or len(df) == 0:
+        return pd.DataFrame(columns=list(TASK_TABLE_COLUMNS))
+
+    out = df.copy()
+    present = [c for c in TOKEN_COLUMNS if c in out.columns]
+    if present:
+        out["tokens_total"] = out[present].fillna(0).sum(axis=1).astype(int)
+    columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns]
+    return out[columns].reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -2756,8 +3553,14 @@ def _main(argv: list[str]) -> int:
                              "(default: omitted — CLI uses its own default)")
     parser.add_argument("--repeats", type=int, default=1, metavar="N",
                         help="number of independent repetitions per cell (default: 1); "
-                             "each rep is saved to <workdir>/rep_NNN/ and results are "
-                             "aggregated across all reps at the end")
+                             "each rep is saved to <workdir>/<config>/rep_NNN/ and "
+                             "results are aggregated across all reps at the end; "
+                             "raising it later only pays for the new repetitions")
+    parser.add_argument("--no-resume", action="store_true",
+                        help="re-run every task even if its directory already holds a "
+                             "finished result; by default a completed task is reused "
+                             "and costs nothing, so growing --repeats only pays for "
+                             "the new repetitions")
     parser.add_argument("--aggregate", metavar="DIR",
                         help="post-hoc: load rep_*/results.csv under DIR and write "
                              "stats_per_cell.csv; does not run any tasks")
@@ -2804,13 +3607,25 @@ def _main(argv: list[str]) -> int:
 
         # Drive the same WorkflowAgent node the GUI workflow uses, so the
         # generate/validate/repair loop has exactly one implementation.
-        from pyiron_nodes.Workflows.workflow_agent_benchmark import WorkflowAgent
+        from pyiron_nodes.benchmark import WorkflowAgent
 
         tasks = get_tasks(args.tier, args.limit)
         arms = list(ARMS) if args.arms == "both" else [args.arms]
-        root = Path(args.workdir).resolve()
         lib_dir = str(build_node_library_mirror(args.allow_reference_workflows))
         n_reps = max(1, args.repeats)
+        # A directory per configuration under the work dir, so runs that differ
+        # in model or repair budget keep their own results instead of landing on
+        # top of each other.  ``--aggregate`` is pointed at one of these.
+        tag = run_config_tag(
+            model=args.model,
+            effort=args.effort,
+            max_repairs=args.max_repairs,
+            exec_timeout_s=args.exec_timeout,
+            run_variant=not args.no_variant,
+            run_optimize=getattr(args, "optimize", False),
+            allow_reference_workflows=args.allow_reference_workflows,
+        )
+        root = Path(args.workdir).resolve() / tag
         print(
             f"running {len(tasks)} task(s) × {len(arms)} arm(s) × {n_reps} rep(s) "
             f"with model={args.model} into {root}\n"
@@ -2821,11 +3636,16 @@ def _main(argv: list[str]) -> int:
             "arm", "tier", "stage_first", "final_stage", "repair_cycles",
             "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
             "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
-            "measured_json", "total_seconds", "cost_usd", "model_id_actual",
+            "measured_json", "total_seconds", "num_turns", "cost_usd",
+            "model_id_actual",
         ]
 
         for rep in range(1, n_reps + 1):
-            rep_dir = root / f"rep_{rep:03d}" if n_reps > 1 else root
+            # Always ``rep_NNN``, even for a single repetition: a first run with
+            # --repeats 1 that wrote straight into the root could not be
+            # extended by a later --repeats 5, which would look for rep_001 and
+            # find nothing, and pay for all five.
+            rep_dir = root / f"rep_{rep:03d}"
             rep_label = f"rep {rep}/{n_reps}" if n_reps > 1 else "run"
 
             # Write freeze manifest before launching any tasks.
@@ -2859,6 +3679,8 @@ def _main(argv: list[str]) -> int:
                         verbose=True,
                         effort=args.effort or "",
                         save_chat=not getattr(args, "no_chat", False),
+                        run_tag=tag,
+                        resume=not args.no_resume,
                     )
                     agent.run()
                     result = agent.outputs.result.value

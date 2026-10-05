@@ -66,6 +66,8 @@ export interface FlowPanelProps {
   inlineLocalNodes: boolean;
   setInlineLocalNodes: (v: boolean) => void;
   onOpenWorkflowFile?: (path: string) => void;
+  /** Sends a backend command for a `data-pf-cmd` link in rendered markdown. */
+  onRunCommand?: (cmd: string, arg: string) => void;
   logData: LogEntry[];
   onClearLog: () => void;
   logFilterLevel: "all" | "info" | "warning" | "error";
@@ -303,6 +305,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   outputData, outputMime, onClear, onRegenerateCode,
   groupStyle, setGroupStyle, inlineLocalNodes, setInlineLocalNodes,
   onOpenWorkflowFile,
+  onRunCommand,
   logData, onClearLog, logFilterLevel, onLogFilterChange,
   currentSettings, onSaveSettings, dbPasswordStatus, dbDefaults, browseResult, settingsStatus,
   selectedSubTab, onSelectSubTab,
@@ -966,6 +969,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
             outputMime={hasRunOutput ? runOutputMime : mimeIsDescription(outputMime) ? "[]" : outputMime}
             outputData={outputData}
             onOpenWorkflowFile={onOpenWorkflowFile}
+            onRunCommand={onRunCommand}
             activePort={activePort}
             onSelectPort={setActivePort}
           />

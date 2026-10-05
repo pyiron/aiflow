@@ -1577,12 +1577,30 @@ def _is_matplotlib_figure(obj) -> bool:
         return False
 
 
-# DataFrame columns whose absolute .py paths become clickable canvas-tab links.
+# DataFrame path columns that become clickable links, as
+# ``(column, inserted column name)``.  A ``.py`` artifact opens as a canvas tab,
+# anything else (the agent's own transcript) in the Output panel's file view.
+# Order is the order the link columns appear in, leftmost first.
+LINK_COLUMNS = (
+    ("workflow_path", "workflow"),
+    ("reasoning_path", "reasoning"),
+)
+
+# Kept for callers that only care about the artifact column.
 WORKFLOW_LINK_COLUMNS = ("workflow_path",)
 
 # Above this many rows the table is rendered the plain way — building an anchor
 # per row is only worth it for result tables a human is going to click through.
 MAX_LINKED_ROWS = 200
+
+
+def _link_columns(df) -> list:
+    """Return the :data:`LINK_COLUMNS` entries present in *df*, in that order."""
+    try:
+        columns = list(df.columns)
+    except Exception:
+        return []
+    return [(name, title) for name, title in LINK_COLUMNS if name in columns]
 
 
 def _workflow_link_column(df) -> Optional[str]:
@@ -1599,13 +1617,15 @@ def _workflow_link_column(df) -> Optional[str]:
 
 def _dataframe_html_with_links(obj) -> Optional[dict]:
     """
-    Render a DataFrame that carries workflow paths as HTML with clickable links.
+    Render a DataFrame that carries file paths as HTML with clickable links.
 
-    A leading ``workflow`` column is inserted whose cells are anchors tagged
-    ``data-pf-workflow="<abs path>"``.  The frontend (``DataFrameView`` in
-    ``OutputPanel.tsx``) listens for clicks on that attribute and asks the
-    backend to open the file — as a new canvas tab when it is a workflow, in
-    the source editor otherwise.
+    One leading column is inserted per :data:`LINK_COLUMNS` entry the frame
+    carries — ``workflow`` for the artifact, ``reasoning`` for the agent's saved
+    transcript — whose cells are anchors tagged ``data-pf-workflow="<abs
+    path>"``.  The frontend (``DataFrameView`` in ``OutputPanel.tsx``) listens
+    for clicks on that attribute and asks the backend to open the file — as a
+    new canvas tab when it is a workflow, in the file view otherwise, which is
+    what makes a transcript readable from the results table.
 
     Returns a ``text/html`` MIME part, or ``None`` when *obj* is not a
     DataFrame, carries no path column, or is too large to be worth linking —
@@ -1616,8 +1636,8 @@ def _dataframe_html_with_links(obj) -> Optional[dict]:
 
     if type(obj).__name__ != "DataFrame":
         return None
-    path_column = _workflow_link_column(obj)
-    if path_column is None:
+    path_columns = _link_columns(obj)
+    if not path_columns:
         return None
     try:
         if len(obj) > MAX_LINKED_ROWS:
@@ -1636,8 +1656,11 @@ def _dataframe_html_with_links(obj) -> Optional[dict]:
             )
 
         linked = obj.copy()
-        links = [_link(v) for v in linked[path_column]]
-        if not any(links):
+        columns = [
+            (title, [_link(v) for v in linked[name]]) for name, title in path_columns
+        ]
+        columns = [(title, links) for title, links in columns if any(links)]
+        if not columns:
             return None
 
         def _escape_labels(labels) -> list:
@@ -1654,8 +1677,10 @@ def _dataframe_html_with_links(obj) -> Optional[dict]:
         linked.columns = _escape_labels([str(c) for c in linked.columns])
         linked.index = _escape_labels(list(linked.index))
 
-        # Leading column so pandas' column elision can never hide it.
-        linked.insert(0, "workflow", links)
+        # Leading columns so pandas' column elision can never hide them;
+        # inserted back to front so they keep their LINK_COLUMNS order.
+        for title, links in reversed(columns):
+            linked.insert(0, title, links)
         html = linked.to_html(escape=False, border=0)
     except Exception:
         return None

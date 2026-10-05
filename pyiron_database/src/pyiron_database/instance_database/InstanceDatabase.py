@@ -5,6 +5,26 @@ from dataclasses import dataclass
 from datetime import datetime
 
 
+#: ``NodeData.status`` for a node that has been handed to an executor but has
+#: not come back yet.  The row exists only so the node can be found again after
+#: the client dies; it carries no outputs, and the restore path must never treat
+#: it as a completed run.
+STATUS_SUBMITTED = "Submitted"
+
+#: ``NodeData.status`` for a node recorded as part of *another* node's
+#: check-point.  Writing a submitted node stores its whole upstream graph so the
+#: workflow can be rebuilt, but those upstream rows describe nodes that are not
+#: queued and whose outputs were not stored.  They need their own marker for two
+#: reasons: they must not be listed as outstanding queue jobs, and — like a
+#: submitted row — they must be *updatable*, so the completion write that lands
+#: when the node really does finish is not dropped by ``ON CONFLICT DO NOTHING``.
+STATUS_PENDING = "Pending"
+
+#: Statuses that mean "this row was written before the node finished".  A row in
+#: one of these states has no outputs by design and may be overwritten.
+STATUS_INCOMPLETE = frozenset({STATUS_SUBMITTED, STATUS_PENDING})
+
+
 class InstanceDatabase(abc.ABC):
     @dataclass
     class NodeData:
@@ -28,6 +48,13 @@ class InstanceDatabase(abc.ABC):
         # True when this node has no downstream consumers in the executed graph
         # (i.e. it is a leaf/sink node such as a plot or summary table).
         is_terminal: bool = False
+        # Lifecycle marker.  ``SUBMITTED`` is written *before* a node blocks on
+        # a cluster executor, so a kernel that dies during the wait still
+        # leaves the node — and, recursively, its whole upstream graph, marked
+        # ``PENDING`` — on record and therefore rebuildable.  ``None`` means
+        # "finished", which is what every row written before this column
+        # existed means too.
+        status: str | None = None
 
     @abc.abstractmethod
     def init(self) -> None:

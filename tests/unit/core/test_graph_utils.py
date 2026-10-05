@@ -241,5 +241,69 @@ class TestExpandCollapseNode(unittest.TestCase):
         )
 
 
+class TestExpandLabelClash(unittest.TestCase):
+    """Children are inlined by label, so a taken label must be refused."""
+
+    def _graph_with_group(self):
+        """A group holding ``A``→``B``, in a graph that also holds ``C``."""
+        g = Graph()
+        for label, ports in (("A", ("out",)), ("B", ("inp", "out"))):
+            n = Node(label)
+            for p in ports:
+                (n.add_output if p == "out" else n.add_input)(p)
+            g.add_node(n)
+        c = Node("C")
+        c.add_input("inp")
+        g.add_node(c)
+        g.add_edge(Edge("A", "out", "B", "inp"))
+        g.add_edge(Edge("B", "out", "C", "inp"))
+        return g, g.group_nodes(["A", "B"])
+
+    def test_expand_refuses_a_child_label_already_taken(self):
+        g, grp = self._graph_with_group()
+        # A stranger moves in under a child's name.  Expanding would inline the
+        # child by label, find the name taken, and silently drop it — and the
+        # later collapse would then delete the stranger instead.
+        impostor = Node("A")
+        impostor.add_output("out")
+        g.nodes["A"] = impostor
+
+        with self.assertRaises(ValueError) as caught:
+            expand_node(g, grp.label)
+
+        self.assertIn("'A'", str(caught.exception))
+        self.assertIn("shadow", str(caught.exception))
+        self.assertFalse(grp.expanded, "a refused expand must change nothing")
+        self.assertIs(g.nodes["A"], impostor)
+
+    def test_a_group_node_may_not_be_shadowed_by_its_own_child(self):
+        # The case that broke a real canvas: the group and one of its children
+        # carry the same label, so collapse deletes the group node itself and
+        # leaves its outgoing edges without a source.
+        g, grp = self._graph_with_group()
+        g.rename_node(grp.label, "A")
+
+        with self.assertRaises(ValueError):
+            expand_node(g, "A")
+
+        self.assertIn("A", g.nodes)
+        g.topological_sort()  # still orderable, i.e. still intact
+
+    def test_expanding_twice_is_not_a_clash(self):
+        # The children found at the top level on the second call are the very
+        # objects just put there, which is identity, not a collision.
+        g, grp = self._graph_with_group()
+        expand_node(g, grp.label)
+        expand_node(g, grp.label)
+
+        self.assertTrue(grp.expanded)
+        self.assertIn("A", g.nodes)
+        self.assertIn("B", g.nodes)
+
+        collapse_node(g, grp.label)
+        self.assertEqual(set(g.nodes), {grp.label, "C"})
+        g.topological_sort()
+
+
 if __name__ == "__main__":
     unittest.main()

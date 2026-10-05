@@ -53,6 +53,18 @@ def expand_node(graph: "Graph", group_label: str):
 
     Works for both top-level GroupNodes and GroupNodes nested inside an
     already-expanded parent.
+
+    Raises
+    ------
+    ValueError
+        If a child's label is already taken at the top level by a different
+        node.  Children are inlined *by label*, so such a child could not be
+        added and its edges would be read as the existing node's — the group
+        would appear to feed its own children.  Worse, the later
+        :func:`collapse_node` removes every child label from the top-level
+        graph, so a label shared with the group node itself (or with a
+        neighbour) deletes that node and leaves its edges without a source.
+        Refusing here keeps a confusing canvas from becoming a broken one.
     """
     # Find the GroupNode at any nesting level
     group_node, _host = _find_node_and_graph(graph, group_label)
@@ -61,6 +73,23 @@ def expand_node(graph: "Graph", group_label: str):
         raise ValueError(f"Group node '{group_label}' not found in graph")
     if not isinstance(group_node, GroupNode):
         raise TypeError(f"Node '{group_label}' is not a GroupNode")
+
+    # Identity, not membership: re-expanding a group, or expanding one nested
+    # in an already-expanded parent, legitimately finds its own children up
+    # here already.  Only a *different* node under the same label is a clash.
+    clashes = sorted(
+        child.label
+        for child in group_node.subgraph.nodes.values()
+        if graph.nodes.get(child.label) not in (None, child)
+    )
+    if clashes:
+        raise ValueError(
+            f"Cannot expand '{group_label}': it contains "
+            f"{'a node' if len(clashes) == 1 else 'nodes'} labelled "
+            f"{', '.join(repr(c) for c in clashes)}, which would shadow the "
+            f"node{'' if len(clashes) == 1 else 's'} of that name already in "
+            f"the graph.  Rename one side so the labels are unique."
+        )
 
     group_node.expanded = True
 
