@@ -170,6 +170,7 @@ def search(
     *,
     base_url: str | None = None,
     timeout: float = 5.0,
+    limit: int | None = None,
 ) -> list[RemoteFunctionArtifact]:
     """
     Search the catalog for function artifacts matching *query*.
@@ -183,6 +184,10 @@ def search(
         environment variable.  Returns ``[]`` when neither is set.
     timeout:
         Request timeout in seconds.
+    limit:
+        Cap on the number of artifacts returned.  Sent to the server *and*
+        applied to the parsed response, so the cap holds even against a
+        server that predates the parameter or ignores it.
 
     Returns
     -------
@@ -200,7 +205,12 @@ def search(
         return []
 
     endpoint = f"{url}/search"
-    payload = {"query": query, "filter": {"artifact_type": ["function"]}}
+    payload: dict[str, Any] = {
+        "query": query,
+        "filter": {"artifact_type": ["function"]},
+    }
+    if limit is not None:
+        payload["limit"] = limit
     # Debug, not print: the sidebar fires this on every debounced keystroke,
     # and a print lands in the notebook's output area under the widget.
     logging.getLogger(__name__).debug(
@@ -227,7 +237,10 @@ def search(
         if artifact is not None:
             results.append(artifact)
 
-    return results
+    # Also applied here: an older server ignores the payload's "limit" and
+    # returns its own page size, which would otherwise outweigh the local
+    # results purely by being longer.
+    return results[:limit] if limit is not None else results
 
 
 def get_filter_options(

@@ -1,0 +1,344 @@
+"""The sidebar's text box has two modes, and they are meant to disagree.
+
+``filter`` matches substrings and shows a pruned tree — the behaviour the
+sidebar always had, which used to be a JS substring match over every module's
+functions, eagerly preloaded into the browser.
+
+``search`` ranks with sim-atlas's keyword search and shows a flat list.  That
+ranking tokenises on ``[a-z0-9]+`` *after* lowercasing, so a CamelCase name is
+a single token: ``search("grain")`` cannot reach ``BuildMgGrainBoundary``
+while ``filter("grain")`` finds it.  The divergence is pinned below so that
+fixing ``tokenize`` upstream flips a visible assertion rather than passing
+unnoticed.
+"""
+
+import json
+
+import pytest
+
+from pyironflow import node_catalog_client
+
+
+def _tree(widget) -> list:
+    return json.loads(widget.flow_widget.tree_data or "[]")
+
+
+def _results(widget):
+    return next((n for n in _tree(widget) if n.get("path") == "remote::results"), None)
+
+
+def _names(nodes) -> list:
+    """Every function name anywhere in *nodes*."""
+    found = []
+    for node in nodes:
+        for fn in node.get("functions") or []:
+            found.append(fn["name"])
+        found.extend(_names(node.get("children") or []))
+    return found
+
+
+def _paths(nodes) -> list:
+    found = []
+    for node in nodes:
+        found.append(node.get("path"))
+        found.extend(_paths(node.get("children") or []))
+    return found
+
+
+def _filter(widget, query, *, case_sensitive=False):
+    widget._dispatch_command(
+        "search_catalog",
+        json.dumps(
+            {"query": query, "mode": "filter", "caseSensitive": case_sensitive}
+        ),
+    )
+
+
+def _search(widget, query, limit=50):
+    widget._dispatch_command(
+        "search_catalog",
+        json.dumps({"query": query, "mode": "search", "limit": limit}),
+    )
+
+
+# --------------------------------------------------------------------------- #
+#  The divergence the two modes exist for                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_filter_finds_a_camelcase_node_by_an_inner_word(widget):
+    _filter(widget, "grain")
+    assert "BuildMgGrainBoundary" in _names(_tree(widget))
+
+
+def test_search_misses_a_camelcase_node_by_an_inner_word(widget):
+    """Pins the gap, so the upstream ``tokenize`` fix flips this assertion.
+
+    ``BuildMgGrainBoundary`` lowercases to one token, and only the query's
+    trailing token is matched as a prefix, so "grain" reaches the snake_case
+    node beside it and nothing else.  When sim-atlas splits CamelCase, this
+    test fails and should be rewritten to expect both.
+    """
+    _search(widget, "grain")
+    names = [c["name"] for c in _results(widget)["children"]]
+    assert "build_mg_grain_boundary" in names
+    assert "BuildMgGrainBoundary" not in names
+
+
+def test_search_finds_the_camelcase_node_by_a_longer_fragment(widget):
+    """What the typo-tolerant ranking does buy: trigram and prefix matches."""
+    _search(widget, "grainboundary")
+    names = [c["name"] for c in _results(widget)["children"]]
+    assert "BuildMgGrainBoundary" in names
+
+
+# --------------------------------------------------------------------------- #
+#  filter mode                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_filter_returns_a_tree_not_a_flat_list(widget, package):
+    _filter(widget, "multiply")
+    assert str(package / "ops.py") in _paths(_tree(widget))
+    assert _results(widget) is None
+
+
+def test_filter_drops_modules_with_no_match(widget, package):
+    _filter(widget, "multiply")
+    paths = _paths(_tree(widget))
+    assert str(package / "ops.py") in paths
+    assert str(package / "structure.py") not in paths
+
+
+def test_filter_keeps_only_the_matching_functions_of_a_module(widget):
+    _filter(widget, "multiply")
+    assert _names(_tree(widget)) == ["Multiply"]
+
+
+def test_filter_expands_the_modules_it_kept(widget, package):
+    """The backend does what the client-side autoExpandPaths used to."""
+    _filter(widget, "multiply")
+    ops = next(n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py"))
+    assert ops["expanded"] is True
+
+
+def _walk(nodes):
+    for node in nodes:
+        yield node
+        yield from _walk(node.get("children") or [])
+
+
+def test_filter_is_case_insensitive_by_default(widget):
+    _filter(widget, "MULTIPLY")
+    assert "Multiply" in _names(_tree(widget))
+
+
+def test_filter_honours_case_sensitivity(widget):
+    _filter(widget, "multiply", case_sensitive=True)
+    assert "Multiply" not in _names(_tree(widget))
+    _filter(widget, "Multiply", case_sensitive=True)
+    assert "Multiply" in _names(_tree(widget))
+
+
+def test_filter_matches_the_import_path_too(widget, package):
+    """Typing a package or module name keeps that module's nodes."""
+    _filter(widget, "structure")
+    assert "BuildMgGrainBoundary" in _names(_tree(widget))
+
+
+def test_filter_matching_nothing_empties_the_tree(widget):
+    _filter(widget, "nothing-matches-this")
+    assert _names(_tree(widget)) == []
+
+
+# --------------------------------------------------------------------------- #
+#  search mode                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+def test_search_returns_a_flat_list_under_one_section(widget):
+    _search(widget, "multiply")
+    section = _results(widget)
+    assert [c["importPath"].rsplit(".", 1)[-1] for c in section["children"]] == [
+        "Multiply"
+    ]
+    assert all(c["type"] == "function" for c in section["children"])
+
+
+def test_search_results_are_rendered_verbatim(widget):
+    """A ranked hit need not contain the query, so it is not re-filtered."""
+    _search(widget, "multiply")
+    assert all(c["nodeType"] == "remote" for c in _results(widget)["children"])
+
+
+def test_search_leaves_the_tree_alone(widget, package):
+    _search(widget, "multiply")
+    paths = _paths(_tree(widget))
+    assert str(package / "ops.py") in paths
+    assert str(package / "structure.py") in paths
+
+
+def test_search_asks_for_more_than_the_ten_sim_atlas_defaults_to(widget, monkeypatch):
+    seen = {}
+    index = widget._node_index()
+    original = index.search_nodes
+
+    def spy(query, limit=25):
+        seen["limit"] = limit
+        return original(query, limit)
+
+    monkeypatch.setattr(index, "search_nodes", spy)
+    _search(widget, "multiply")
+    assert seen["limit"] > 10
+
+
+def test_a_search_without_matches_says_so(widget):
+    _search(widget, "zzzz-nothing-matches-this")
+    section = _results(widget)
+    assert "no matches" in section["name"]
+    assert section["children"] == []
+
+
+# --------------------------------------------------------------------------- #
+#  Switching between them                                                       #
+# --------------------------------------------------------------------------- #
+
+
+def test_an_empty_query_restores_the_whole_tree(widget, package):
+    _filter(widget, "multiply")
+    assert str(package / "structure.py") not in _paths(_tree(widget))
+
+    _filter(widget, "   ")
+
+    assert str(package / "structure.py") in _paths(_tree(widget))
+    assert _results(widget) is None
+
+
+def test_switching_to_filter_clears_the_search_results(widget):
+    _search(widget, "multiply")
+    assert _results(widget) is not None
+
+    _filter(widget, "multiply")
+
+    assert _results(widget) is None
+
+
+def test_switching_to_search_unprunes_the_tree(widget, package):
+    _filter(widget, "multiply")
+    assert str(package / "structure.py") not in _paths(_tree(widget))
+
+    _search(widget, "multiply")
+
+    assert str(package / "structure.py") in _paths(_tree(widget))
+
+
+def test_a_bare_string_payload_still_filters(widget):
+    """A frontend built before the modes existed keeps working."""
+    widget._dispatch_command("search_catalog", "multiply")
+    assert _names(_tree(widget)) == ["Multiply"]
+    assert _results(widget) is None
+
+
+# --------------------------------------------------------------------------- #
+#  Interaction with the rest of the sidebar                                     #
+# --------------------------------------------------------------------------- #
+
+
+def test_saving_a_node_while_filtered_keeps_the_filter(widget, package, ops_source):
+    """The tree is republished *through* the filter, not over it."""
+    import textwrap
+
+    _filter(widget, "multiply")
+
+    code = ops_source + textwrap.dedent(
+        '''
+
+        @as_function_node
+        def MultiplyThrice(x: float = 1.0):
+            product = x * x * x
+            return product
+        '''
+    )
+    widget._dispatch_command(
+        "saveNodeSource",
+        json.dumps({"code": code, "file_path": str(package / "ops.py")}),
+    )
+
+    names = _names(_tree(widget))
+    assert "MultiplyThrice" in names
+    # Still filtered: structure.py has no "multiply" match and stays hidden.
+    assert str(package / "structure.py") not in _paths(_tree(widget))
+
+
+def test_remote_results_follow_the_local_ones(widget, package, monkeypatch):
+    monkeypatch.setenv(
+        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
+    )
+    monkeypatch.setattr(
+        node_catalog_client,
+        "search",
+        lambda *a, **k: [
+            node_catalog_client.RemoteFunctionArtifact(
+                artifact_id="r1", name="Multiply", python_import="remote_pkg.Multiply"
+            ),
+            # The same node as the local hit: listed once, local copy kept.
+            node_catalog_client.RemoteFunctionArtifact(
+                artifact_id="r2",
+                name="Multiply",
+                python_import=f"{package.name}.ops.Multiply",
+            ),
+        ],
+    )
+
+    _search(widget, "multiply")
+
+    assert [c["importPath"] for c in _results(widget)["children"]] == [
+        f"{package.name}.ops.Multiply",
+        "remote_pkg.Multiply",
+    ]
+
+
+def test_filter_does_not_reach_the_remote_catalog(widget, monkeypatch):
+    """No substring endpoint server-side, and a remote hit has no file."""
+    monkeypatch.setenv(
+        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
+    )
+    called = []
+    monkeypatch.setattr(
+        node_catalog_client, "search", lambda *a, **k: called.append(a) or []
+    )
+
+    _filter(widget, "multiply")
+
+    assert called == []
+
+
+def test_the_unfiltered_tree_stays_available_to_other_panels(widget, package):
+    """The Migrate node picker browses the library in its own right.
+
+    It reads ``tree_data_full``, so a query typed in the sidebar must not
+    shorten its list — the two panels are visible at the same time.
+    """
+    _filter(widget, "multiply")
+
+    assert str(package / "structure.py") not in _paths(_tree(widget))
+    full = json.loads(widget.flow_widget.tree_data_full or "[]")
+    assert str(package / "structure.py") in _paths(full)
+
+
+def test_clearing_a_filter_gives_every_module_all_its_nodes_back(widget, package):
+    """Filtering must not write its matches into the tree it filters.
+
+    The pruned view used to be built by overwriting each module's
+    ``functions`` with the matching ones, so clearing the box left ``ops.py``
+    holding just the one node that had matched.
+    """
+    _filter(widget, "multiply")
+    _filter(widget, "")
+
+    ops = next(
+        n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py")
+    )
+    names = [f["name"] for f in ops.get("functions") or []]
+    # Either untouched (lazily loaded on expand) or complete — never truncated.
+    assert names in ([], ["Multiply", "Negate", "Settings"])

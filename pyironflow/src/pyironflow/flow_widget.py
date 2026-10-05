@@ -405,6 +405,22 @@ class PyironFlowWidget:
         self._save_root: Optional[pathlib.Path] = None
         self._counter = 0
         self._selected_nodes: List[str] = []
+
+        # --- Sidebar tree --------------------------------------------------
+        # ``_tree_full`` is the tree as it exists; what the sidebar shows is
+        # derived from it by ``_publish_tree``.  Keeping the two apart is what
+        # lets a filter survive a save: before, every writer mutated the
+        # published (possibly pruned) tree, so the next keystroke rebuilt it
+        # from scratch and threw the mutation away.
+        self._tree_full: list = []
+        #: ``(query, case_sensitive)`` while filter mode is narrowing the tree.
+        self._active_filter: Optional[tuple] = None
+        #: ``{resolved module path: [function dicts]}`` for the active filter.
+        #: Kept beside the tree rather than written into it, so clearing the
+        #: filter gives every module all of its nodes back.
+        self._filter_matches: dict = {}
+        #: The "Sim-Atlas Results" section appended in search mode.
+        self._results_section: Optional[dict] = None
         self.tab_id = str(uuid.uuid4())
         #: {node label: run status} — mirrored to the `node_status` traitlet.
         self._node_status: dict = {}
@@ -1134,11 +1150,97 @@ class PyironFlowWidget:
                 "children": node_tree,
             }
         )
-        self.flow_widget.tree_data = json.dumps(combined)
+        self._tree_full = combined
+        self._publish_tree()
 
         index = self._node_index()
         if index is not None and not index.built_once:
             index.build_in_background()
+
+    # -----------------------------------------------------------------------
+    # Publishing the tree
+    # -----------------------------------------------------------------------
+
+    def _publish_tree(self) -> None:
+        """Serialise ``_tree_full`` to the widget, filtered and with results.
+
+        The single writer of ``tree_data``.  Everything else edits
+        ``_tree_full`` and calls this, so the published view is always the
+        current tree seen through the current query.
+        """
+        tree = self._tree_full
+        self.flow_widget.tree_data_full = json.dumps(tree)
+        if self._active_filter is not None:
+            query, case_sensitive = self._active_filter
+            tree = self._prune_tree(
+                tree, query, case_sensitive, self._filter_matches
+            )
+        if self._results_section is not None:
+            tree = [*tree, self._results_section]
+        self.flow_widget.tree_data = json.dumps(tree)
+
+    def _set_results_section(self, header_name: str, items: list) -> None:
+        """Show *items* under a results heading, replacing any previous one.
+
+        The section is tagged ``nodeType: "remote"`` and keeps the
+        ``remote::results`` path the sidebar and the tests key off.
+        """
+        self._results_section = {
+            "name": header_name,
+            "path": "remote::results",
+            "type": "directory",
+            "nodeType": "remote",
+            "children": items,
+        }
+        self._publish_tree()
+
+    def _clear_results_section(self) -> None:
+        """Drop the results section, if there is one."""
+        if self._results_section is not None:
+            self._results_section = None
+            self._publish_tree()
+
+    @staticmethod
+    def _prune_tree(
+        nodes: list, query: str, case_sensitive: bool, matches_by_file: dict
+    ) -> list:
+        """A copy of *nodes* reduced to what matches *query*, ancestors expanded.
+
+        *matches_by_file* maps a resolved module path to the nodes the index
+        matched in it.  A module with matches is shown with exactly those;
+        a workflow file, which has no sim-atlas records, matches on its own
+        name.  Nothing here is written back into the tree: the caller keeps
+        the unfiltered one, so clearing the box restores every module in full.
+        """
+        needle = query if case_sensitive else query.lower()
+
+        def matches(text: str) -> bool:
+            return needle in (text if case_sensitive else text.lower())
+
+        def resolved(node: dict) -> str:
+            try:
+                return str(pathlib.Path(node.get("path", "")).resolve())
+            except OSError:
+                return ""
+
+        def prune(node: dict) -> Optional[dict]:
+            if node.get("type") == "directory":
+                kept = [p for p in map(prune, node.get("children") or []) if p]
+                if kept:
+                    return {**node, "children": kept, "expanded": True}
+                if matches(node.get("name", "")):
+                    return {**node, "children": [], "expanded": True}
+                return None
+            if node.get("type") == "file":
+                hits = matches_by_file.get(resolved(node))
+                if hits:
+                    return {**node, "functions": hits, "expanded": True}
+                if matches(node.get("name", "")):
+                    return {**node, "expanded": True}
+                return None
+            return node if matches(node.get("name", "")) else None
+
+        return [p for p in map(prune, nodes) if p]
 
     # -----------------------------------------------------------------------
     # Node library index (sim-atlas)
@@ -1225,11 +1327,7 @@ class PyironFlowWidget:
                 )
                 return
 
-            current_tree = (
-                json.loads(self.flow_widget.tree_data)
-                if self.flow_widget.tree_data
-                else []
-            )
+            current_tree = self._tree_full
 
             def _inject(nodes) -> bool:
                 for node in nodes:
@@ -1250,7 +1348,13 @@ class PyironFlowWidget:
                     f"'{file_path}' not found in tree",
                 )
 
-            self.flow_widget.tree_data = json.dumps(current_tree)
+            if self._active_filter is not None:
+                # The file just changed, so the matches computed when the
+                # query was typed are stale: re-run it rather than publish a
+                # filter that cannot see the node that was just saved.
+                self._cmd_filter_nodes(*self._active_filter)
+            else:
+                self._publish_tree()
             self._add_log_entry(
                 "info",
                 f"Tree updated: {len(function_nodes)} function(s) in "
@@ -1262,68 +1366,6 @@ class PyironFlowWidget:
                 "warning",
                 f"_reload_file_functions_in_tree: {e}",
             )
-
-    def _load_all_node_functions(self):
-        """Load function lists for all .py files in the nodes section in one pass.
-
-        Answered from the sim-atlas index.  While its first build is still
-        running the answer is deferred until the build has finished, instead of
-        importing every module on the kernel thread.
-        """
-        index = self._node_index()
-        if index is not None and not index.built_once:
-            self._add_log_entry("info", "Indexing the node library for search…")
-
-            def _when_built():
-                with self._cmd_lock:
-                    self._load_all_node_functions()
-
-            index.build_in_background(on_done=_when_built)
-            return
-        try:
-            np_ = pathlib.Path(self.nodes_path)
-            if not np_.exists():
-                return
-            nodes_root = np_.resolve()
-            current_tree = json.loads(self.flow_widget.tree_data) if self.flow_widget.tree_data else []
-
-            def _inject_all(nodes):
-                for node in nodes:
-                    if (node.get("type") == "file"
-                            and node.get("path", "").endswith(".py")
-                            and node.get("fileType") != "workflow"):
-                        file_path = node["path"]
-                        try:
-                            rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
-                            fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
-                        except ValueError:
-                            fqn = pathlib.Path(file_path).stem
-                        try:
-                            functions = self._list_node_functions(file_path)
-                            fn_nodes = []
-                            for f in functions:
-                                raw_import = f.get("import_path", "")
-                                fn_nodes.append({
-                                    "name": f["name"],
-                                    "path": file_path,
-                                    "type": "function",
-                                    "nodeType": f.get("type", "function"),
-                                    "importPath": raw_import if raw_import else f"{fqn}.{f['name']}",
-                                    "decorator": f.get("decorator", ""),
-                                    "error": f.get("error", ""),
-                                })
-                            if fn_nodes:
-                                node["functions"] = fn_nodes
-                        except Exception:
-                            pass
-                    if "children" in node:
-                        _inject_all(node["children"])
-
-            _inject_all(current_tree)
-            self.flow_widget.tree_data = json.dumps(current_tree)
-            self._add_log_entry("info", "All node functions loaded for search.")
-        except Exception as e:
-            self._add_log_entry("error", f"loadAllNodeFunctions: {e}")
 
     @staticmethod
     def _manual_file_tree(
@@ -1749,165 +1791,216 @@ class PyironFlowWidget:
         """Show the source of *path* in the Output panel's (locked) editor."""
         self._cmd_edit_module_file(json.dumps({"file_path": str(path)}))
 
-    def _inject_remote_section(self, header_name: str, items: list) -> None:
-        """
-        Replace the top-level "🔍 Remote Results" section in ``tree_data``
-        with one titled *header_name* and containing *items*.
+    # -----------------------------------------------------------------------
+    # Sidebar query modes
+    # -----------------------------------------------------------------------
+    #
+    # The box offers two modes because sim-atlas's ranking and a substring
+    # match genuinely disagree.  Ranking tokenises on ``[a-z0-9]+`` after
+    # lowercasing, so ``BuildMgGrainBoundary`` is one token: "grain" does not
+    # reach it, while "grainboundary" does (trigram) and "build" does (prefix).
+    # Filter is the default because it is the behaviour the sidebar had.
 
-        The section directory is tagged ``nodeType: "remote"`` so the React
-        sidebar's search filter always keeps it — even when *items* is empty
-        (error / no-match states) whose header would otherwise be dropped for
-        not matching the query string.
-        """
-        remote_section = {
-            "name": header_name,
-            "path": "remote::results",
-            "type": "directory",
-            "nodeType": "remote",
-            "children": items,
-        }
+    #: How many hits either mode asks for.  ``search`` defaults to 10
+    #: server-side, which would silently truncate the sidebar.
+    _SEARCH_LIMIT = 50
+
+    def _sources(self) -> list:
+        """The catalogs to query, local first so its copy wins on a tie."""
+        sources: list = []
+        index = self._node_index()
+        if index is not None:
+            from pyironflow.sim_atlas_index import LocalIndexSource
+
+            sources.append(LocalIndexSource(index))
         try:
-            existing_tree = (
-                json.loads(self.flow_widget.tree_data)
-                if self.flow_widget.tree_data
-                else []
-            )
-        except (json.JSONDecodeError, AttributeError):
-            existing_tree = []
+            from pyironflow.node_sources import HttpAtlasSource
+        except ImportError:
+            return sources
+        remote = HttpAtlasSource()
+        if remote.base_url:
+            sources.append(remote)
+        return sources
 
-        # Remove any previously injected remote results section
-        existing_tree = [
-            node for node in existing_tree
-            if node.get("path") != "remote::results"
-        ]
-        # Last, not first.  A search only ever runs with a query typed, and the
-        # sidebar's filterBySearch has by then pruned the local tree down to the
-        # matching entries — so a trailing section is not buried.  Injecting at
-        # the top instead displaces "Workflows" and "Nodes" on every keystroke,
-        # which moves the user's own tree out from under the cursor.
-        existing_tree.append(remote_section)
-        self.flow_widget.tree_data = json.dumps(existing_tree)
+    def _cmd_search_catalog(self, payload: str) -> None:
+        """Handle ``search_catalog`` from the React sidebar.
 
-    def _remove_remote_section(self) -> None:
-        """Drop the search results section from ``tree_data``, if there is one."""
-        try:
-            tree = json.loads(self.flow_widget.tree_data or "[]")
-        except (json.JSONDecodeError, AttributeError):
+        *payload* is JSON — ``{"query", "mode", "caseSensitive", "limit"}``.
+        A bare string is read as a filter-mode query, so a frontend built
+        before the modes existed keeps working.
+        """
+        query, mode, case_sensitive, limit = self._parse_search_payload(payload)
+
+        if not query:
+            # Clearing the box restores the tree.  Without this, ranking an
+            # empty query returns the whole catalog at score 1.0 and the
+            # sidebar dumps the library as a flat list.
+            self._active_filter = None
+            self._filter_matches = {}
+            self._clear_results_section()
+            self._publish_tree()
             return
-        kept = [n for n in tree if n.get("path") != "remote::results"]
-        if len(kept) != len(tree):
-            self.flow_widget.tree_data = json.dumps(kept)
 
-    def _local_search_items(self, query: str) -> list:
-        """Tree items for the sim-atlas index's keyword matches of *query*."""
+        index = self._node_index()
+        if index is not None and not index.built_once:
+            # Querying now would answer from an empty store.  Defer rather
+            # than import the library on the kernel thread.
+            self._add_log_entry("info", "Indexing the node library…")
+
+            def _when_built():
+                with self._cmd_lock:
+                    self._cmd_search_catalog(payload)
+
+            index.build_in_background(on_done=_when_built)
+            return
+
+        if mode == "search":
+            self._cmd_search_nodes(query, limit)
+        else:
+            self._cmd_filter_nodes(query, case_sensitive)
+
+    @staticmethod
+    def _parse_search_payload(payload: str) -> tuple:
+        """``(query, mode, case_sensitive, limit)`` from a command payload."""
+        mode, case_sensitive = "filter", False
+        limit = PyironFlowWidget._SEARCH_LIMIT
+        try:
+            data = json.loads(payload)
+        except (json.JSONDecodeError, TypeError):
+            data = None
+        if isinstance(data, dict):
+            query = str(data.get("query") or "").strip()
+            mode = "search" if data.get("mode") == "search" else "filter"
+            case_sensitive = bool(data.get("caseSensitive"))
+            limit = int(data.get("limit") or limit)
+        else:
+            query = str(payload or "").strip()
+        return query, mode, case_sensitive, limit
+
+    def _cmd_filter_nodes(self, query: str, case_sensitive: bool) -> None:
+        """Narrow the tree to the nodes whose name or path contains *query*.
+
+        The index supplies the matching functions per module; the tree is then
+        pruned to the modules that have any.  Nothing is appended: a filtered
+        tree *is* the result, so a separate results section would duplicate it.
+        """
+        self._clear_results_section()
+        try:
+            hits = self._filter_hits(query, case_sensitive)
+        except Exception as exc:
+            self._add_log_entry("error", f"search_catalog: filter failed: {exc}")
+            hits = []
+
+        self._active_filter = (query, case_sensitive)
+        self._filter_matches = self._matches_by_file(hits)
+        self._publish_tree()
+
+    def _filter_hits(self, query: str, case_sensitive: bool) -> list:
+        """Substring hits from every source that can answer them."""
+        hits: list = []
+        for source in self._sources():
+            try:
+                hits.extend(
+                    source.filter(
+                        query,
+                        self._SEARCH_LIMIT,
+                        case_sensitive=case_sensitive,
+                    )
+                )
+            except Exception as exc:
+                self._add_log_entry(
+                    "error", f"search_catalog: {source.label}: {exc}"
+                )
+        return hits
+
+    def _matches_by_file(self, hits: list) -> dict:
+        """*hits* grouped as ``{resolved module path: [function dicts]}``.
+
+        Hits the index cannot place on disk — anything from a remote catalog —
+        are dropped: a filtered tree row is a file the user can open, rename
+        or delete, and a remote node has no file behind it.
+        """
+        from pyironflow.node_sources import hit_kind
+
         index = self._node_index()
         if index is None:
-            return []
-        from pyironflow.sim_atlas_index import node_kind
+            return {}
 
-        items = []
-        for node in index.search(query):
-            if not node.python_import:
+        by_file: dict = {}
+        for hit in hits:
+            path = index.file_for_node_id(hit.artifact_id)
+            if path is None:
                 continue
-            items.append(
+            node_type, decorator = hit_kind(hit)
+            by_file.setdefault(str(path), []).append(
                 {
-                    "name": node.python_import.rsplit(".", 1)[-1],
-                    "path": f"remote::{node.id}",
+                    "name": hit.python_import.rsplit(".", 1)[-1],
+                    "path": str(path),
                     "type": "function",
-                    "nodeType": "remote",
-                    "importPath": node.python_import,
-                    "decorator": node_kind(node.keywords)[1],
+                    "nodeType": node_type,
+                    "importPath": hit.python_import,
+                    "decorator": decorator,
                 }
             )
-        return items
+        return by_file
 
-    def _cmd_search_catalog(self, query: str) -> None:
+    def _cmd_search_nodes(self, query: str, limit: int) -> None:
+        """Rank *query* across every source and show the hits as a flat list.
+
+        Unlike filter mode this does not touch the tree: a ranked list has an
+        order the tree cannot express, and a hit need not contain the query at
+        all, so hiding the rest of the tree behind it would be misleading.
         """
-        Handle the ``search_catalog`` command sent from the React sidebar.
+        from pyironflow.node_sources import hit_kind, search_all
 
-        The local sim-atlas index of ``nodes_path`` is always searched.  When a
-        remote catalog URL is configured as well — via ``Settings → Node
-        catalog`` (which exports ``SIM_ATLAS_API_URL``) or via that environment
-        variable directly — its results are appended below the local ones.
-        ``node_catalog_client.get_base_url()`` is the same resolution
-        ``search()`` itself performs, so asking it here means the remote half
-        can never be enabled while the client would return nothing.
+        self._active_filter = None
+        self._filter_matches = {}
+        sources = self._sources()
+        outcome = search_all(sources, query, limit=limit)
 
-        Without a remote catalog, finding nothing locally is not worth a
-        section of its own: any previous results are just cleared.
-        """
-        try:
-            local_items = self._local_search_items(query)
-        except Exception as exc:
-            self._add_log_entry("error", f"search_catalog: local search failed: {exc}")
-            local_items = []
-
-        try:
-            from pyironflow import node_catalog_client
-        except ImportError:
-            self._add_log_entry(
-                "error", "search_catalog: node_catalog_client not available."
-            )
-            self._inject_remote_section(
-                "⚠ Sim-Atlas Results — catalog client unavailable", local_items
-            )
-            return
-
-        catalog_url = node_catalog_client.get_base_url()
-        if not catalog_url:
-            if local_items:
-                self._inject_remote_section("🔍 Sim-Atlas Results", local_items)
-            else:
-                self._remove_remote_section()
-            return
-
-        try:
-            artifacts = node_catalog_client.search(query)
-        except node_catalog_client.CatalogError as exc:
-            self._add_log_entry("error", f"search_catalog: catalog error: {exc}")
-            self._inject_remote_section(
-                f"⚠ Sim-Atlas Results — remote search failed: {exc}", local_items
-            )
-            return
-
-        # Map artifacts to the tree-data dict format understood by the JS TreeView
-        seen = {item["importPath"] for item in local_items}
-        remote_items = []
-        for art in artifacts:
-            if not art.python_import or art.python_import in seen:
+        items = []
+        for hit in outcome.hits:
+            if not hit.python_import:
                 continue
-            name = art.name or art.python_import.rsplit(".", 1)[-1]
-            item: dict = {
-                "name": name,
-                "path": f"remote::{art.artifact_id}",
+            node_type, decorator = hit_kind(hit)
+            item = {
+                "name": hit.python_import.rsplit(".", 1)[-1],
+                "path": f"remote::{hit.artifact_id}",
                 "type": "function",
+                # Rendered verbatim: a ranked hit need not contain the query.
                 "nodeType": "remote",
-                "importPath": art.python_import,
-                "decorator": "as_function_node",
+                "importPath": hit.python_import,
+                "decorator": decorator,
             }
-            if getattr(art, "source", ""):
-                item["source"] = art.source
-            remote_items.append(item)
+            if hit.source:
+                item["source"] = hit.source
+            if hit.origins:
+                item["origins"] = hit.origins
+            items.append(item)
 
-        items = local_items + remote_items
-        if not items:
-            self._add_log_entry(
-                "info", f"search_catalog: no results for '{query}'"
-            )
-            self._inject_remote_section(
-                f"🔍 Sim-Atlas Results — no matches for '{query}' ({catalog_url})",
-                [],
-            )
-            return
+        for label, message in outcome.errors:
+            # A catalog that is configured but unreachable is worth saying out
+            # loud, unlike one that was never configured.
+            self._add_log_entry("error", f"search_catalog: {label}: {message}")
 
-        self._inject_remote_section(
-            f"🔍 Sim-Atlas Results (local + {catalog_url})", items
-        )
+        self._set_results_section(self._results_header(query, items, outcome), items)
+        self._publish_tree()
         self._add_log_entry(
-            "info",
-            f"search_catalog: {len(local_items)} local and {len(remote_items)} "
-            f"remote result(s) for '{query}'",
+            "info", f"search_catalog: {len(items)} result(s) for '{query}'"
         )
+
+    @staticmethod
+    def _results_header(query: str, items: list, outcome) -> str:
+        """The results heading, naming whatever went wrong along the way."""
+        if outcome.errors:
+            detail = "; ".join(f"{label}: {msg}" for label, msg in outcome.errors)
+            return f"⚠ Sim-Atlas Results — search failed ({detail})"
+        if not items:
+            return f"🔍 Sim-Atlas Results — no matches for '{query}'"
+        origins = sorted({o for item in items for o in item.get("origins", [])})
+        if origins:
+            return f"🔍 Sim-Atlas Results ({', '.join(origins)})"
+        return "🔍 Sim-Atlas Results"
 
     # -----------------------------------------------------------------------
     # Command dispatcher
@@ -2302,9 +2395,6 @@ class PyironFlowWidget:
 
             elif command == "createWorkflowDirectory":
                 self._cmd_create_workflow_directory(payload)
-
-            elif command == "loadAllNodeFunctions":
-                self._load_all_node_functions()
 
             elif command == "migrate":
                 self._cmd_migrate(payload)
@@ -4842,14 +4932,11 @@ class PyironFlowWidget:
                 targets = raw_targets
             else:
                 try:
-                    tree = (
-                        json.loads(self.flow_widget.tree_data)
-                        if self.flow_widget.tree_data
-                        else []
-                    )
+                    # ``_tree_full``, not the published view: a scan must not
+                    # narrow just because the sidebar is filtered.
                     targets = [
                         node["path"]
-                        for node in tree
+                        for node in self._tree_full
                         if node.get("path") and node.get("type") == "directory"
                     ] or None
                 except Exception:
@@ -5411,11 +5498,7 @@ class PyironFlowWidget:
                         }
                     )
 
-            current_tree = (
-                json.loads(self.flow_widget.tree_data)
-                if self.flow_widget.tree_data
-                else []
-            )
+            current_tree = self._tree_full
 
             def _update(nodes):
                 for node in nodes:
@@ -5431,7 +5514,7 @@ class PyironFlowWidget:
                 return False
 
             if _update(current_tree):
-                self.flow_widget.tree_data = json.dumps(current_tree)
+                self._publish_tree()
         except Exception as e:
             self._add_log_entry(
                 "error",

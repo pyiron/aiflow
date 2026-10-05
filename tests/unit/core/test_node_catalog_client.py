@@ -142,6 +142,37 @@ class TestSearch(unittest.TestCase):
             results = search("relax", base_url="http://catalog.example.com")
         self.assertEqual(len(results), 1)
 
+    # -- limit ---------------------------------------------------------------
+
+    def test_limit_is_sent_in_the_payload(self):
+        resp = _make_response(_scored_response([]))
+        with patch.object(
+            _ncc_mod.urllib.request, "urlopen", return_value=resp
+        ) as mock_open:
+            search("relax", base_url="http://catalog.example.com", limit=25)
+        body = json.loads(mock_open.call_args.args[0].data.decode())
+        self.assertEqual(body["limit"], 25)
+
+    def test_limit_is_omitted_when_not_given(self):
+        resp = _make_response(_scored_response([]))
+        with patch.object(
+            _ncc_mod.urllib.request, "urlopen", return_value=resp
+        ) as mock_open:
+            search("relax", base_url="http://catalog.example.com")
+        body = json.loads(mock_open.call_args.args[0].data.decode())
+        self.assertNotIn("limit", body)
+
+    def test_limit_caps_a_server_that_ignores_it(self):
+        """An older server returns its own page size; the cap still holds."""
+        many = [self._artifact_dict(id=f"id{i}", python_import=f"pkg.mod.F{i}")
+                for i in range(10)]
+        resp = _make_response(_scored_response(many))
+        with _patch_urlopen(resp):
+            results = search(
+                "relax", base_url="http://catalog.example.com", limit=3
+            )
+        self.assertEqual(len(results), 3)
+
     def test_empty_response_returns_empty_list(self):
         resp = _make_response(_scored_response([]))
         with _patch_urlopen(resp):

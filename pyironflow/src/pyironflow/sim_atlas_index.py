@@ -33,6 +33,14 @@ from datetime import datetime, timezone
 from typing import Any
 
 
+#: Where ``sim_atlas.settings`` looks for a config, lowest priority first.
+_ATLAS_CONFIG_FILES = (
+    pathlib.Path("/etc/sim_atlas_config.toml"),
+    pathlib.Path.home() / ".sim_atlas_config.toml",
+    pathlib.Path(".sim_atlas_config.toml"),
+)
+
+
 def _import_sim_atlas_settings() -> None:
     """Import ``sim_atlas.settings`` without it writing a server config.
 
@@ -40,23 +48,31 @@ def _import_sim_atlas_settings() -> None:
     writes ``.sim_atlas_config.toml`` — with a fresh JWT secret — into the
     working directory, i.e. next to the user's notebook.  Only the server needs
     that secret, so a throwaway one is supplied for the (cached) import.
+
+    A user who *has* a config gets it read as written: supplying the throwaway
+    secret unconditionally would shadow their own ``jwt_secret``.
     """
     if "sim_atlas.settings" in sys.modules:
         return
     key = "SIM_ATLAS_JWT_SECRET"
-    had_key = key in os.environ
-    if not had_key:
+    supply = key not in os.environ and not any(
+        path.exists() for path in _ATLAS_CONFIG_FILES
+    )
+    if supply:
         os.environ[key] = secrets.token_urlsafe(32)
     try:
         importlib.import_module("sim_atlas.settings")
     finally:
-        if not had_key:
+        if supply:
             os.environ.pop(key, None)
 
 
 _import_sim_atlas_settings()
 
-from sim_atlas.models import ArtifactType, Filter, NodeMetadata  # noqa: E402
+from sim_atlas.api.nodes import compose_node  # noqa: E402
+from sim_atlas.models import ArtifactType, Filter  # noqa: E402
+from sim_atlas.models import NodeRequest as AtlasNodeRequest  # noqa: E402
+from sim_atlas.security import Creator  # noqa: E402
 from sim_atlas.storage import FileSystemStorage  # noqa: E402
 from sim_atlas.storage.storage_interface import (  # noqa: E402
     NodeAlreadyExistsError,
@@ -74,26 +90,43 @@ from sim_atlas_toolkit.node_store import (  # noqa: E402
     NodeStatus,
     NodeStore,
 )
+from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
 from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
 from sim_atlas_toolkit.uploader import upload  # noqa: E402
 
-__all__ = ["LocalSimAtlas", "NodeIndex", "get_index", "module_name_for", "node_kind"]
+from pyironflow.node_sources import (  # noqa: E402
+    CatalogHit,
+    NodeSource,
+    node_kind,
+)
+
+__all__ = [
+    "LocalIndexSource",
+    "LocalSimAtlas",
+    "NodeIndex",
+    "get_index",
+    "module_name_for",
+    "node_kind",
+]
 
 logger = logging.getLogger(__name__)
 
-#: sim-atlas keyword → (tree ``nodeType``, decorator shown in the sidebar)
-_KIND_BY_KEYWORD = {
-    "function_node": ("function", "as_function_node"),
-    "group_node": ("function", "group_node"),
-    "inp_dataclass_node": ("class", "as_inp_dataclass_node"),
-    "out_dataclass_node": ("class", "as_out_dataclass_node"),
-}
+#: Stamped on every record this index composes.  Nothing here is ever pushed
+#: to a server, so the name only has to be recognisable in a dump.
+_LOCAL_CREATOR = Creator(name="pyironflow", email="local")
 
 
-def node_kind(keywords: list[str]) -> tuple[str, str]:
-    """``(nodeType, decorator)`` for the sidebar, from a node's sim-atlas keywords."""
-    kind = next((k for k in keywords if k in _KIND_BY_KEYWORD), "function_node")
-    return _KIND_BY_KEYWORD[kind]
+def _as_response(stored) -> NodeResponse:
+    """A stored ``NodeMetadata`` as the toolkit's ``NodeResponse``.
+
+    The toolkit and the backend define the same shape twice; parsers are
+    handed the toolkit's model, so the storage's model is converted back
+    rather than leaked.  ``embedding`` is dropped: the local index is keyword
+    searched and the field does not exist on the toolkit side.
+    """
+    return node_response_adapter.validate_python(
+        stored.model_dump(exclude={"embedding"})
+    )
 
 
 class LocalSimAtlas(NodeStore):
@@ -106,22 +139,24 @@ class LocalSimAtlas(NodeStore):
             self.storage = FileSystemStorage(path)
 
     async def create_node(self, node: NodeRequest) -> NodeResult:
-        data = node.model_dump()
-        data["id"] = data.get("id") or data.get("hash")
-        data.setdefault("creator_name", "local")
-        data.setdefault("creator_email", "local")
-        data.setdefault(
-            "creation_timestamp", datetime.now(timezone.utc).isoformat()
-        )
+        # Composed by sim-atlas itself rather than by hand: ``compose_node`` is
+        # what the server's ``POST /nodes`` runs, so a node stored here is
+        # stamped exactly as the same node uploaded to a real catalog would be
+        # (content-addressable id, creator, timestamp).
+        request = AtlasNodeRequest.model_validate(node.model_dump())
+        metadata = compose_node(request, _LOCAL_CREATOR)
         try:
-            stored = self.storage.create_node(NodeMetadata.model_validate(data))
+            stored = self.storage.create_node(metadata)
         except (NodeAlreadyExistsError, NodeDuplicateError) as exc:
-            return NodeResult(status=NodeStatus.EXISTS, node=exc.args[0])
-        return NodeResult(status=NodeStatus.CREATED, node=stored)
+            # ``.node``, not ``args[0]``: the exception's first argument is its
+            # message, so reading args[0] would hand a *string* to callers that
+            # go on to read ``.keywords`` off it.
+            return NodeResult(status=NodeStatus.EXISTS, node=_as_response(exc.node))
+        return NodeResult(status=NodeStatus.CREATED, node=_as_response(stored))
 
     async def read_node(self, node_id: str) -> NodeResponse | None:
         try:
-            return self.storage.read_node(node_id)
+            return _as_response(self.storage.read_node(node_id))
         except KeyError:
             return None
 
@@ -146,10 +181,57 @@ def module_name_for(file_path: str | pathlib.Path, nodes_path: str | pathlib.Pat
 @dataclass
 class _ModuleEntry:
     mtime: float
+    #: The file this module was read from.  Atlas records know only a dotted
+    #: import path, but every tree row needs a path on disk — that is what
+    #: clicking, renaming and deleting act on — so the way back is kept here.
+    path: pathlib.Path | None = None
     #: Tree-data function dicts, in definition order.
     functions: list[dict] = field(default_factory=list)
     #: Import error, when the module could not be imported at all.
     error: str = ""
+
+
+def _leaf_name(node) -> str:
+    """The bare node name.
+
+    The aiflow parser stores ``name = python_import`` for function nodes but a
+    short label for group nodes, so neither field alone is the leaf.
+    """
+    name = node.name or ""
+    import_path = node.python_import or ""
+    if import_path and name == import_path:
+        return import_path.rsplit(".", 1)[-1]
+    return name or import_path.rsplit(".", 1)[-1]
+
+
+def _matches_substring(node, needle: str, case_sensitive: bool) -> bool:
+    """Whether *node* contains *needle* in its leaf name or its import path.
+
+    This is the contract the sidebar's old client-side filter had: a match on
+    the bare name *or* on the dotted path, so typing a package name keeps that
+    package's nodes.  It is written here rather than delegated to
+    ``FileSystemStorage.suggest`` because ``Suggestion`` carries no keywords,
+    and without them a hit cannot be given its ``nodeType`` or decorator icon
+    without a second lookup per result.
+    """
+    if not needle:
+        return False
+    haystacks = (_leaf_name(node), node.python_import or "")
+    if not case_sensitive:
+        haystacks = tuple(h.lower() for h in haystacks)
+    return any(needle in h for h in haystacks)
+
+
+def _hit_from_node(node) -> CatalogHit:
+    """A stored node as a :class:`CatalogHit`, detached from the store."""
+    return CatalogHit(
+        name=_leaf_name(node),
+        python_import=node.python_import or "",
+        artifact_id=node.id,
+        description=(node.brief_description or node.docstring or "").strip(),
+        source=(node.source_code or "").strip(),
+        keywords=list(node.keywords or []),
+    )
 
 
 def _is_node_object(obj: Any) -> bool:
@@ -266,7 +348,7 @@ class NodeIndex:
             if entry is not None and entry.mtime == mtime and not force:
                 return
             reload = entry is not None or force
-            new_entry = _ModuleEntry(mtime=mtime)
+            new_entry = _ModuleEntry(mtime=mtime, path=file_path)
             try:
                 module = self._import(name, reload=reload)
             except (Exception, SystemExit) as exc:
@@ -372,15 +454,66 @@ class NodeIndex:
                 for f in entry.functions
             ]
 
-    def search(self, query: str, limit: int = 25) -> list[NodeResponse]:
-        """Keyword (BM25) search over the indexed nodes."""
+    # Every storage call below runs under ``self._lock``.  ``FileSystemStorage``
+    # keeps its nodes in a plain dict and does no locking of its own, so a
+    # query iterating ``_nodes.values()`` while the background build thread
+    # creates or deletes a record raises "dictionary changed size during
+    # iteration".  Results are converted to ``CatalogHit`` *inside* the lock
+    # for the same reason, and because ``storage.filter()`` hands back the
+    # live stored objects rather than copies.
+
+    def search_nodes(self, query: str, limit: int = 25) -> list[CatalogHit]:
+        """Nodes ranked against *query* by sim-atlas's keyword search.
+
+        Ranking is token-based, so a hit need not contain *query* as a
+        substring (spelling-tolerant) and a CamelCase name that does contain
+        it may be missed — ``BuildMgGrainBoundary`` is a single token, so
+        "grain" does not reach it.  :meth:`filter_nodes` is the substring
+        half of that pair.
+        """
         with self._lock:
             response = self.store.storage.search(
                 query,
                 filter=Filter(artifact_type=[ArtifactType.FUNCTION]),
                 limit=limit,
             )
-        return [item.node for item in response.results.data]
+            return [_hit_from_node(item.node) for item in response.results.data]
+
+    def filter_nodes(
+        self, query: str, limit: int | None = None, *, case_sensitive: bool = False
+    ) -> list[CatalogHit]:
+        """Nodes whose leaf name or import path contains *query*.
+
+        Alphabetical by import path, and unpaginated unless *limit* is given:
+        the caller groups these into a tree, and capping a flat list before
+        grouping would show a module only some of whose matches survived.
+        """
+        needle = query if case_sensitive else query.lower()
+        with self._lock:
+            items = self.store.storage.filter(
+                Filter(artifact_type=[ArtifactType.FUNCTION])
+            )
+            hits = [
+                _hit_from_node(item.node)
+                for item in items
+                if _matches_substring(item.node, needle, case_sensitive)
+            ]
+        hits.sort(key=lambda hit: hit.python_import)
+        return hits[:limit] if limit is not None else hits
+
+    def file_for_node_id(self, node_id: str) -> pathlib.Path | None:
+        """The file defining the node stored under *node_id*.
+
+        A node id is the hash of its source, so two modules with identical
+        bodies share one record; the lowest module name wins so that repeated
+        calls agree with each other.
+        """
+        with self._lock:
+            refs = self._refs.get(node_id)
+            if not refs:
+                return None
+            entry = self._modules.get(min(refs))
+            return entry.path if entry is not None else None
 
 
 _INDEXES: dict[pathlib.Path, NodeIndex] = {}
@@ -420,3 +553,45 @@ def _run_coroutine(coro):
     if "error" in result:
         raise result["error"]
     return result["value"]
+
+
+class LocalIndexSource(NodeSource):
+    """The node library under ``nodes_path``, as a :class:`NodeSource`.
+
+    Lives here rather than in :mod:`pyironflow.node_sources` because it is the
+    only source that needs sim-atlas installed, and the HTTP source must stay
+    importable where it is not.
+    """
+
+    def __init__(self, index: "NodeIndex", label: str = "Node library"):
+        self.index = index
+        self.label = label
+
+    @property
+    def status(self) -> str | None:
+        return "indexing…" if self.index.is_building else None
+
+    @property
+    def can_search(self) -> bool:
+        # Whatever is already indexed is queryable while the build continues,
+        # so a partial answer beats no answer on the first keystroke.
+        return True
+
+    def search(self, query: str, limit: int) -> list[CatalogHit]:
+        return self.index.search_nodes(query, limit)
+
+    def filter(
+        self, query: str, limit: int, *, case_sensitive: bool = False
+    ) -> list[CatalogHit]:
+        return self.index.filter_nodes(
+            query, limit, case_sensitive=case_sensitive
+        )
+
+    def start(self, on_ready=None) -> None:
+        if self.index.built_once and not self.index.is_building:
+            if on_ready is not None:
+                on_ready(self)
+            return
+        self.index.build_in_background(
+            on_done=(lambda: on_ready(self)) if on_ready is not None else None
+        )
