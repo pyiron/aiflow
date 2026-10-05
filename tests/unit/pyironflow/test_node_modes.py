@@ -194,11 +194,26 @@ def test_search_results_are_rendered_verbatim(widget):
     assert all(c["nodeType"] == "remote" for c in _results(widget)["children"])
 
 
-def test_search_leaves_the_tree_alone(widget, package):
+def test_search_replaces_the_tree_with_the_result_list(widget, package):
+    """The ranked list is the view, not an addendum below the library.
+
+    Appending it under the tree only ever worked because the old client-side
+    filter had pruned the tree down first.
+    """
     _search(widget, "multiply")
-    paths = _paths(_tree(widget))
-    assert str(package / "ops.py") in paths
-    assert str(package / "structure.py") in paths
+
+    top = _tree(widget)
+    assert [n["path"] for n in top] == ["remote::results"]
+    assert str(package / "ops.py") not in _paths(top)
+
+
+def test_search_keeps_the_library_available_to_other_panels(widget, package):
+    """Only the sidebar view is replaced; `tree_data_full` is untouched."""
+    _search(widget, "multiply")
+
+    full = json.loads(widget.flow_widget.tree_data_full or "[]")
+    assert str(package / "ops.py") in _paths(full)
+    assert str(package / "structure.py") in _paths(full)
 
 
 def test_search_asks_for_more_than_the_ten_sim_atlas_defaults_to(widget, monkeypatch):
@@ -246,13 +261,23 @@ def test_switching_to_filter_clears_the_search_results(widget):
     assert _results(widget) is None
 
 
-def test_switching_to_search_unprunes_the_tree(widget, package):
+def test_switching_to_search_drops_the_pruned_tree(widget, package):
     _filter(widget, "multiply")
-    assert str(package / "structure.py") not in _paths(_tree(widget))
+    assert str(package / "ops.py") in _paths(_tree(widget))
 
     _search(widget, "multiply")
 
-    assert str(package / "structure.py") in _paths(_tree(widget))
+    assert [n["path"] for n in _tree(widget)] == ["remote::results"]
+
+
+def test_clearing_the_box_after_a_search_restores_the_tree(widget, package):
+    _search(widget, "multiply")
+    _search(widget, "")
+
+    paths = _paths(_tree(widget))
+    assert str(package / "ops.py") in paths
+    assert str(package / "structure.py") in paths
+    assert _results(widget) is None
 
 
 def test_a_bare_string_payload_still_filters(widget):

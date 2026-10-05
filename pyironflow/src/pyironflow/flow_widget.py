@@ -1170,13 +1170,17 @@ class PyironFlowWidget:
         """
         tree = self._tree_full
         self.flow_widget.tree_data_full = json.dumps(tree)
-        if self._active_filter is not None:
+        if self._results_section is not None:
+            # Search mode: the ranked list *is* the view.  Appending it below
+            # the tree would bury it under the whole library — that placement
+            # only ever worked because the old client-side filter had pruned
+            # the tree down first.
+            tree = [self._results_section]
+        elif self._active_filter is not None:
             query, case_sensitive = self._active_filter
             tree = self._prune_tree(
                 tree, query, case_sensitive, self._filter_matches
             )
-        if self._results_section is not None:
-            tree = [*tree, self._results_section]
         self.flow_widget.tree_data = json.dumps(tree)
 
     def _set_results_section(self, header_name: str, items: list) -> None:
@@ -1191,6 +1195,9 @@ class PyironFlowWidget:
             "type": "directory",
             "nodeType": "remote",
             "children": items,
+            # Seeds the sidebar's expansion while a query is active; results
+            # the user has to click open are results they will not see.
+            "expanded": True,
         }
         self._publish_tree()
 

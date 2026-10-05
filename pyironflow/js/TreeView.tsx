@@ -317,13 +317,32 @@ export default function TreeView({
   useEffect(() => { setFilteredData(treeData); }, [treeData]);
 
   // Matching happens in Python now: `tree_data` arrives already pruned in
-  // filter mode, or with a results section appended in search mode.  The only
-  // local shaping left is the extension filter.
+  // filter mode, or as the results list alone in search mode.  The only local
+  // shaping left is the extension filter.
   useEffect(() => {
     setFilteredData(
       extensions ? filterByExtensions(treeData, extensions) : treeData,
     );
   }, [extensions, treeData]);
+
+  // While a query is active the view is entirely query-driven, so the backend
+  // decides what is open — it marks every surviving ancestor and the results
+  // section `expanded`.  This replaces the set rather than adding to it, which
+  // is why it is gated on there being a query: during ordinary browsing the
+  // same flag arrives from `get_module_functions` for a single module, and
+  // honouring it there would collapse everything else the user had opened.
+  useEffect(() => {
+    if (!localSearch.trim()) return;
+    const open = new Set<string>();
+    const walk = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (node.expanded) open.add(node.path);
+        if (node.children) walk(node.children);
+      }
+    };
+    walk(treeData);
+    setExpandedDirs(open);
+  }, [treeData, localSearch]);
 
   // ── Query (debounced) ────────────────────────────────────────────
   useEffect(() => {
