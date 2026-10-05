@@ -32,3 +32,8 @@ bench_runs/
 # calphy simulation output (working_directory parameter in calphy nodes)
 calphy_workdir/
 calphy/
+# sim-atlas writes this into the working directory on import when no config
+# exists, with a freshly generated JWT secret in it.  pyironflow's index
+# suppresses that (see sim_atlas_index._import_sim_atlas_settings), but a bare
+# `python -c "import sim_atlas..."` here still triggers it.
+.sim_atlas_config.toml

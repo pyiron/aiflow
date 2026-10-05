@@ -204,24 +204,6 @@ def _leaf_name(node) -> str:
     return name or import_path.rsplit(".", 1)[-1]
 
 
-def _matches_substring(node, needle: str, case_sensitive: bool) -> bool:
-    """Whether *node* contains *needle* in its leaf name or its import path.
-
-    This is the contract the sidebar's old client-side filter had: a match on
-    the bare name *or* on the dotted path, so typing a package name keeps that
-    package's nodes.  It is written here rather than delegated to
-    ``FileSystemStorage.suggest`` because ``Suggestion`` carries no keywords,
-    and without them a hit cannot be given its ``nodeType`` or decorator icon
-    without a second lookup per result.
-    """
-    if not needle:
-        return False
-    haystacks = (_leaf_name(node), node.python_import or "")
-    if not case_sensitive:
-        haystacks = tuple(h.lower() for h in haystacks)
-    return any(needle in h for h in haystacks)
-
-
 def _hit_from_node(node) -> CatalogHit:
     """A stored node as a :class:`CatalogHit`, detached from the store."""
     return CatalogHit(
@@ -459,17 +441,16 @@ class NodeIndex:
     # query iterating ``_nodes.values()`` while the background build thread
     # creates or deletes a record raises "dictionary changed size during
     # iteration".  Results are converted to ``CatalogHit`` *inside* the lock
-    # for the same reason, and because ``storage.filter()`` hands back the
-    # live stored objects rather than copies.
+    # for the same reason; the storage search methods hand back hydrated
+    # copies, but the conversion still must not outlive the lock.
 
     def search_nodes(self, query: str, limit: int = 25) -> list[CatalogHit]:
         """Nodes ranked against *query* by sim-atlas's keyword search.
 
-        Ranking is token-based, so a hit need not contain *query* as a
-        substring (spelling-tolerant) and a CamelCase name that does contain
-        it may be missed — ``BuildMgGrainBoundary`` is a single token, so
-        "grain" does not reach it.  :meth:`filter_nodes` is the substring
-        half of that pair.
+        Ranking matches whole tokens, their prefixes and near spellings, so
+        a hit need not contain *query* as a substring at all — and a fragment
+        starting mid-word ("oundar") reaches nothing.  :meth:`filter_nodes`
+        is the substring half of that pair and covers the inverse case.
         """
         with self._lock:
             response = self.store.storage.search(
@@ -488,18 +469,24 @@ class NodeIndex:
         the caller groups these into a tree, and capping a flat list before
         grouping would show a module only some of whose matches survived.
         """
-        needle = query if case_sensitive else query.lower()
+        if not query.strip():
+            # ``search_substring`` reads a blank query as "no constraint" and
+            # hands back the whole catalog.  A filter with nothing typed is
+            # not a filter, so answer it here rather than narrow to everything.
+            return []
         with self._lock:
-            items = self.store.storage.filter(
-                Filter(artifact_type=[ArtifactType.FUNCTION])
+            # sim-atlas owns what "contains" means — name or import path,
+            # case folded unless asked otherwise.  Its ranking is discarded:
+            # a filtered tree is browsed, not ranked.
+            response = self.store.storage.search_substring(
+                query,
+                Filter(artifact_type=[ArtifactType.FUNCTION]),
+                limit=limit or max(self.store.storage.count(), 1),
+                case_sensitive=case_sensitive,
             )
-            hits = [
-                _hit_from_node(item.node)
-                for item in items
-                if _matches_substring(item.node, needle, case_sensitive)
-            ]
+            hits = [_hit_from_node(item.node) for item in response.results.data]
         hits.sort(key=lambda hit: hit.python_import)
-        return hits[:limit] if limit is not None else hits
+        return hits
 
     def file_for_node_id(self, node_id: str) -> pathlib.Path | None:
         """The file defining the node stored under *node_id*.

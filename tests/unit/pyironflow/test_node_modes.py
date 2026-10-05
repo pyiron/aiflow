@@ -4,12 +4,15 @@
 sidebar always had, which used to be a JS substring match over every module's
 functions, eagerly preloaded into the browser.
 
-``search`` ranks with sim-atlas's keyword search and shows a flat list.  That
-ranking tokenises on ``[a-z0-9]+`` *after* lowercasing, so a CamelCase name is
-a single token: ``search("grain")`` cannot reach ``BuildMgGrainBoundary``
-while ``filter("grain")`` finds it.  The divergence is pinned below so that
-fixing ``tokenize`` upstream flips a visible assertion rather than passing
-unnoticed.
+``search`` ranks with sim-atlas's keyword search and shows a flat list.
+
+Since sim-atlas learned to split CamelCase identifiers the two agree on the
+case that originally motivated the split ("grain" finds
+``BuildMgGrainBoundary`` either way).  What is left is narrower and pinned
+below: ranking matches whole tokens, their prefixes and near spellings, so
+only ``filter`` catches a fragment starting mid-word ("oundar"); and only
+``search`` matches a multi-word query against a name that joins the words
+together ("grain boundary").
 """
 
 import json
@@ -71,25 +74,45 @@ def test_filter_finds_a_camelcase_node_by_an_inner_word(widget):
     assert "BuildMgGrainBoundary" in _names(_tree(widget))
 
 
-def test_search_misses_a_camelcase_node_by_an_inner_word(widget):
-    """Pins the gap, so the upstream ``tokenize`` fix flips this assertion.
+def test_search_also_finds_a_camelcase_node_by_an_inner_word(widget):
+    """sim-atlas splits CamelCase now, so the modes agree on the common case.
 
-    ``BuildMgGrainBoundary`` lowercases to one token, and only the query's
-    trailing token is matched as a prefix, so "grain" reaches the snake_case
-    node beside it and nothing else.  When sim-atlas splits CamelCase, this
-    test fails and should be rewritten to expect both.
+    This used to be the gap the toggle existed for: ``BuildMgGrainBoundary``
+    lowercased to a single token, so ranking could not reach "grain".  Since
+    the tokenizer splits camel boundaries, both modes find it.
     """
     _search(widget, "grain")
-    names = [c["name"] for c in _results(widget)["children"]]
-    assert "build_mg_grain_boundary" in names
-    assert "BuildMgGrainBoundary" not in names
+    assert "BuildMgGrainBoundary" in [
+        c["name"] for c in _results(widget)["children"]
+    ]
 
 
-def test_search_finds_the_camelcase_node_by_a_longer_fragment(widget):
-    """What the typo-tolerant ranking does buy: trigram and prefix matches."""
-    _search(widget, "grainboundary")
-    names = [c["name"] for c in _results(widget)["children"]]
-    assert "BuildMgGrainBoundary" in names
+def test_only_filter_matches_a_fragment_that_starts_mid_word(widget):
+    """What is left of the divergence, part one.
+
+    "oundar" starts inside a token, and ranking matches whole tokens, their
+    prefixes and near spellings — never their middles.
+    """
+    _filter(widget, "oundar")
+    assert "BuildMgGrainBoundary" in _names(_tree(widget))
+
+    _search(widget, "oundar")
+    assert _results(widget)["children"] == []
+
+
+def test_only_search_matches_words_the_name_joins_together(widget):
+    """What is left of the divergence, part two.
+
+    "grain boundary" is two tokens; as a literal substring it appears in
+    neither name, so filter cannot see it.
+    """
+    _search(widget, "grain boundary")
+    assert "BuildMgGrainBoundary" in [
+        c["name"] for c in _results(widget)["children"]
+    ]
+
+    _filter(widget, "grain boundary")
+    assert _names(_tree(widget)) == []
 
 
 # --------------------------------------------------------------------------- #

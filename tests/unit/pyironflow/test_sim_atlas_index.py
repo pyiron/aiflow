@@ -230,3 +230,21 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
             reader.join()
 
     assert errors == []
+
+
+def test_a_blank_filter_query_matches_nothing(index):
+    """Not everything.
+
+    ``FileSystemStorage.search_substring`` reads a blank query as "no
+    constraint" and returns the whole catalog.  A filter with nothing typed
+    is not a filter, so the index answers that case itself.
+    """
+    assert index.filter_nodes("") == []
+    assert index.filter_nodes("   ") == []
+
+
+def test_filter_is_case_sensitive_when_asked(index):
+    assert [h.name for h in index.filter_nodes("multiply", case_sensitive=True)] == []
+    assert [h.name for h in index.filter_nodes("Multiply", case_sensitive=True)] == [
+        "Multiply"
+    ]
