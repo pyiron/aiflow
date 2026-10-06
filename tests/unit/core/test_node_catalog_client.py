@@ -162,6 +162,48 @@ class TestSearch(unittest.TestCase):
         body = json.loads(mock_open.call_args.args[0].data.decode())
         self.assertNotIn("limit", body)
 
+    def test_limit_is_clamped_to_what_the_server_accepts(self):
+        """Outside 1..100 the request is a 422, i.e. no results at all.
+
+        Clamping returns a short page instead of failing the whole catalog.
+        """
+        resp = _make_response(_scored_response([]))
+        for asked, sent in ((200, 100), (0, 1)):
+            with patch.object(
+                _ncc_mod.urllib.request, "urlopen", return_value=resp
+            ) as mock_open:
+                search(
+                    "relax", base_url="http://catalog.example.com", limit=asked
+                )
+            body = json.loads(mock_open.call_args.args[0].data.decode())
+            self.assertEqual(body["limit"], sent)
+
+    # -- mode ----------------------------------------------------------------
+
+    def test_mode_defaults_to_keyword_and_is_always_sent(self):
+        """Never left to the server's default, which can change under us."""
+        resp = _make_response(_scored_response([]))
+        with patch.object(
+            _ncc_mod.urllib.request, "urlopen", return_value=resp
+        ) as mock_open:
+            search("relax", base_url="http://catalog.example.com")
+        body = json.loads(mock_open.call_args.args[0].data.decode())
+        self.assertEqual(body["mode"], "keyword")
+
+    def test_substring_mode_is_sent_when_asked(self):
+        """What the sidebar's filter needs: literal matching, not ranking."""
+        resp = _make_response(_scored_response([]))
+        with patch.object(
+            _ncc_mod.urllib.request, "urlopen", return_value=resp
+        ) as mock_open:
+            search(
+                "elax",
+                base_url="http://catalog.example.com",
+                mode="substring",
+            )
+        body = json.loads(mock_open.call_args.args[0].data.decode())
+        self.assertEqual(body["mode"], "substring")
+
     def test_limit_caps_a_server_that_ignores_it(self):
         """An older server returns its own page size; the cap still holds."""
         many = [self._artifact_dict(id=f"id{i}", python_import=f"pkg.mod.F{i}")

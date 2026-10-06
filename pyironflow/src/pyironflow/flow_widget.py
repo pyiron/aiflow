@@ -2896,31 +2896,40 @@ class PyironFlowWidget:
         self._publish_tree()
 
     def _filter_hits(self, query: str, case_sensitive: bool) -> list:
-        """Substring hits from every source that can answer them."""
-        hits: list = []
-        for source in self._sources():
-            try:
-                hits.extend(
-                    source.filter(
-                        query,
-                        self._SEARCH_LIMIT,
-                        case_sensitive=case_sensitive,
-                    )
-                )
-            except Exception as exc:
-                self._add_log_entry(
-                    "error", f"search_catalog: {source.label}: {exc}"
-                )
-        return hits
+        """Substring hits from every source, merged so each knows the others.
+
+        The merge is what gives a row its availability badge: a node both
+        catalogs hold arrives as one hit carrying a ref from each.  Its
+        reciprocal-rank order is discarded downstream — ``_matches_by_file``
+        regroups per module and the sidebar sorts each module alphabetically —
+        so merging costs nothing here beyond the refs it hands back.
+        """
+        from pyironflow.node_sources import filter_all
+
+        outcome = filter_all(
+            self._sources(),
+            query,
+            limit=self._SEARCH_LIMIT,
+            case_sensitive=case_sensitive,
+        )
+        for label, message in outcome.errors:
+            self._add_log_entry("error", f"search_catalog: {label}: {message}")
+        return outcome.hits
 
     def _matches_by_file(self, hits: list) -> dict:
         """*hits* grouped as ``{resolved module path: [function dicts]}``.
 
-        Hits the index cannot place on disk — anything from a remote catalog —
-        are dropped: a filtered tree row is a file the user can open, rename
-        or delete, and a remote node has no file behind it.
+        Hits the index cannot place on disk — anything a remote catalog alone
+        returned — are dropped: a filtered tree row is a file the user can
+        open, rename or delete, and a remote-only node has no file behind it.
+
+        A node *both* catalogs hold does survive, badged as such.  That rests
+        on ``_sources()`` listing the local source first and ``merge_hits``
+        keeping the first source's copy, so the merged hit carries the **local**
+        ``artifact_id`` and still resolves to a file.  Reorder ``_sources()``
+        and every shared node silently vanishes from the filtered tree.
         """
-        from pyironflow.node_sources import hit_kind
+        from pyironflow.node_sources import availability_fields, hit_kind
 
         index = self._node_index()
         if index is None:
@@ -2932,16 +2941,16 @@ class PyironFlowWidget:
             if path is None:
                 continue
             node_type, decorator = hit_kind(hit)
-            by_file.setdefault(str(path), []).append(
-                {
-                    "name": hit.python_import.rsplit(".", 1)[-1],
-                    "path": str(path),
-                    "type": "function",
-                    "nodeType": node_type,
-                    "importPath": hit.python_import,
-                    "decorator": decorator,
-                }
-            )
+            entry = {
+                "name": hit.python_import.rsplit(".", 1)[-1],
+                "path": str(path),
+                "type": "function",
+                "nodeType": node_type,
+                "importPath": hit.python_import,
+                "decorator": decorator,
+            }
+            entry.update(availability_fields(hit))
+            by_file.setdefault(str(path), []).append(entry)
         return by_file
 
     def _cmd_search_nodes(self, query: str, limit: int) -> None:
@@ -2951,7 +2960,11 @@ class PyironFlowWidget:
         order the tree cannot express, and a hit need not contain the query at
         all, so hiding the rest of the tree behind it would be misleading.
         """
-        from pyironflow.node_sources import hit_kind, search_all
+        from pyironflow.node_sources import (
+            availability_fields,
+            hit_kind,
+            search_all,
+        )
 
         self._active_filter = None
         self._filter_matches = {}
@@ -2976,6 +2989,7 @@ class PyironFlowWidget:
                 item["source"] = hit.source
             if hit.origins:
                 item["origins"] = hit.origins
+            item.update(availability_fields(hit))
             items.append(item)
 
         for label, message in outcome.errors:

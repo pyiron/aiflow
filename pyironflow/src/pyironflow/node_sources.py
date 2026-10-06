@@ -24,10 +24,17 @@ Two kinds of source exist:
 importable where sim-atlas is absent, which is why the local source lives on
 the other side of the line and why :func:`node_kind` is here rather than there.
 
-:func:`search_all` queries several sources at once.  Each source's list is
-already ranked, but their scores are not comparable across sources, so the
-merge ranks by position (reciprocal rank fusion) and drops repeated import
-paths, keeping the copy from the source listed first.
+:func:`search_all` and :func:`filter_all` query several sources at once.  Each
+source's list is already ranked, but their scores are not comparable across
+sources, so the merge ranks by position (reciprocal rank fusion) and drops
+repeated import paths, keeping the copy from the source listed first.
+
+A merged hit remembers every catalog that returned it, and each catalog's own
+id for it, in :attr:`CatalogHit.refs` — which is what :func:`availability`
+reads to tell the sidebar whether a node is local, remote, in both, or in both
+with the copies deviating.  That evidence is *positive only*: the remote leg is
+capped at one page of results, so a node showing as local-only may simply not
+have ranked into the page we saw.
 
 :func:`hits_to_tree` turns hits into the tree-data dicts the React sidebar
 renders — directories and modules taken from the import path, so a catalog
@@ -36,20 +43,26 @@ node sits where it would in a local node library.
 
 from __future__ import annotations
 
+import hashlib
+import textwrap
 from concurrent.futures import ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Optional, Sequence
 
 from pyironflow import node_catalog_client
 
 __all__ = [
     "CatalogHit",
+    "SourceRef",
     "NodeSource",
     "HttpAtlasSource",
     "SearchOutcome",
     "node_kind",
     "search_all",
+    "filter_all",
     "merge_hits",
+    "availability",
+    "availability_fields",
     "hits_to_tree",
 ]
 
@@ -57,6 +70,24 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Data model
 # ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SourceRef:
+    """What one catalog knows about one node.
+
+    ``artifact_id`` is that catalog's id for the node.  Both sim-atlas sides
+    derive it as ``sha256`` of the node's source, so two catalogs holding the
+    same code normally agree on it — see :func:`availability` for when they
+    do not.
+    """
+
+    label: str
+    #: ``"local"`` or ``"remote"``; ``""`` when the source did not say.
+    kind: str = ""
+    artifact_id: str = ""
+    #: ``sha256`` of the *normalised* source; ``""`` when no source was stored.
+    fingerprint: str = ""
 
 
 @dataclass
@@ -70,8 +101,13 @@ class CatalogHit:
     source: str = ""
     #: sim-atlas ``keywords``; carries the node's kind (see :func:`node_kind`).
     keywords: list[str] = field(default_factory=list)
-    #: Labels of the sources that returned this node, first one first.
-    origins: list[str] = field(default_factory=list)
+    #: One entry per catalog that returned this node, first one first.
+    refs: list[SourceRef] = field(default_factory=list)
+
+    @property
+    def origins(self) -> list[str]:
+        """Labels of the catalogs that returned this node, first one first."""
+        return [ref.label for ref in self.refs]
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +168,99 @@ def hit_kind(hit: CatalogHit) -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# Availability
+# ---------------------------------------------------------------------------
+
+
+def _normalise(source: str) -> str:
+    """*source* reduced to what two catalogs ought to agree on.
+
+    Deliberately *not* the normalisation sim-atlas's aiflow parser applies
+    before hashing: that one does ``replace("\\r\\n", "")``, which deletes the
+    newline and joins the two lines rather than normalising the line ending.
+    """
+    return textwrap.dedent(source.replace("\r\n", "\n")).strip()
+
+
+def _fingerprint(source: str) -> str:
+    """``sha256`` of the normalised *source*; ``""`` when there is none.
+
+    This is **not** a node's sim-atlas id and must never be compared against
+    one.  An id hashes the *unstripped* source, while every ``CatalogHit``
+    stores a stripped copy and ``inspect.getsource`` always leaves a trailing
+    newline — so a recomputed hash would essentially never match an id.  The
+    fingerprint is only ever compared with another fingerprint.
+    """
+    text = _normalise(source)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+
+
+def availability(hit: CatalogHit) -> tuple[str, str]:
+    """``(state, detail)`` for *hit*: which catalogs hold it, and whether they agree.
+
+    ``state`` is one of ``"local"``, ``"remote"``, ``"synced"`` or
+    ``"differs"``, or ``""`` when no catalog identified its kind — ``detail``
+    is a sentence for the badge's tooltip.
+
+    Agreement is decided on ``artifact_id`` first.  Where the ids differ the
+    normalised sources are compared as a *fallback that may only downgrade a
+    would-be* ``"differs"`` *to* ``"synced"``, never the other way about: an id
+    mismatch is known to be producible by infrastructure alone, because
+    sim-atlas's toolkit parsers do not all normalise source the same way before
+    hashing it.  When the ids differ and the sources cannot be compared the
+    answer is the quieter ``"synced"`` — telling a user their copy deviates
+    when nothing at all is known would be a guess they cannot act on, and the
+    uncertainty belongs in the tooltip instead.
+
+    Note that a missing remote ref is weak evidence: the remote leg is capped
+    at one page of results, so ``"local"`` means "not among the remote matches
+    we saw", not "not in the catalog".
+    """
+    local = [ref for ref in hit.refs if ref.kind == "local"]
+    remote = [ref for ref in hit.refs if ref.kind == "remote"]
+    if not local and not remote:
+        return "", ""
+    if not remote:
+        return "local", "Only in your node library."
+
+    names = ", ".join(dict.fromkeys(ref.label for ref in remote))
+    if not local:
+        return "remote", f"Only in {names} — not installed locally."
+
+    ids_local = {ref.artifact_id for ref in local if ref.artifact_id}
+    ids_remote = {ref.artifact_id for ref in remote if ref.artifact_id}
+    if ids_local & ids_remote:
+        return "synced", f"In your node library and in {names} — identical."
+
+    prints_local = {ref.fingerprint for ref in local if ref.fingerprint}
+    prints_remote = {ref.fingerprint for ref in remote if ref.fingerprint}
+    if not prints_local or not prints_remote:
+        return (
+            "synced",
+            f"In your node library and in {names}; the catalog ids differ but "
+            f"the sources could not be compared.",
+        )
+    if prints_local & prints_remote:
+        return (
+            "synced",
+            f"In your node library and in {names} — same code, different "
+            f"catalog id.",
+        )
+    return (
+        "differs",
+        f"In your node library and in {names}, but the two copies differ.",
+    )
+
+
+def availability_fields(hit: CatalogHit) -> dict:
+    """The badge keys for *hit*'s tree-data dict, or ``{}`` when unknown."""
+    state, detail = availability(hit)
+    if not state:
+        return {}
+    return {"availability": state, "availabilityDetail": detail}
+
+
+# ---------------------------------------------------------------------------
 # Sources
 # ---------------------------------------------------------------------------
 
@@ -140,6 +269,15 @@ class NodeSource:
     """Base class of the catalogs queried from the sidebar."""
 
     label: str = "Catalog"
+    #: ``"local"`` or ``"remote"``.  The sidebar badges a node by this rather
+    #: than by :attr:`label`, so nothing in the frontend has to recognise a
+    #: human name like "Node library" or a catalog URL.
+    kind: str = ""
+
+    @property
+    def ref(self) -> SourceRef:
+        """How this source identifies itself in a merged hit."""
+        return SourceRef(label=self.label, kind=self.kind)
 
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         """Nodes ranked against *query*, best first.  Raises on failure."""
@@ -179,6 +317,8 @@ class HttpAtlasSource(NodeSource):
     ``SIM_ATLAS_API_URL`` environment variable is read at query time.
     """
 
+    kind = "remote"
+
     def __init__(
         self,
         base_url: Optional[str] = None,
@@ -206,13 +346,45 @@ class HttpAtlasSource(NodeSource):
         if not self.base_url:
             return []
         artifacts = node_catalog_client.search(
-            query, base_url=self.base_url, timeout=self.timeout, limit=limit
+            query,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            limit=limit,
+            # Sent explicitly.  Omitting it leaves the ranking to whatever the
+            # server defaults to, which is a thing that can change under us.
+            mode="hybrid",
         )
         return [_hit_from_artifact(a) for a in artifacts]
 
-    # filter(): the server exposes ranking and type-ahead, but no substring
-    # endpoint, and a remote hit has no file on disk to graft into the tree.
-    # Inherited no-op.
+    def filter(
+        self, query: str, limit: int, *, case_sensitive: bool = False
+    ) -> list[CatalogHit]:
+        """Remote nodes whose name or import path contains *query*.
+
+        ``mode="substring"`` runs the server's ``search_substring``, the same
+        storage call the local index makes, so both halves of a filter answer
+        the same question.
+        """
+        if not self.base_url:
+            return []
+        artifacts = node_catalog_client.search(
+            query,
+            base_url=self.base_url,
+            timeout=self.timeout,
+            limit=limit,
+            mode="substring",
+        )
+        hits = [_hit_from_artifact(a) for a in artifacts]
+        if case_sensitive:
+            # The server's request model has no case_sensitive field, so it
+            # always folds.  Narrowing here can only drop rows the user did not
+            # ask for; it can never invent a match the catalog did not return.
+            hits = [
+                hit
+                for hit in hits
+                if query in hit.python_import or query in hit.name
+            ]
+        return hits
 
 
 def _hit_from_artifact(art: node_catalog_client.RemoteFunctionArtifact) -> CatalogHit:
@@ -246,38 +418,58 @@ class SearchOutcome:
 _RRF_K = 60
 
 
-def merge_hits(ranked_lists: Iterable[tuple[str, list[CatalogHit]]]) -> list[CatalogHit]:
+def merge_hits(
+    ranked_lists: Iterable[tuple[str | SourceRef, list[CatalogHit]]],
+) -> list[CatalogHit]:
     """Merge per-source rankings by reciprocal rank fusion.
 
     Hits sharing an import path are one node: the first source's copy is
     kept (so list local sources first) and every source is recorded in
-    ``origins``.
+    ``refs`` — each with *that* source's own ``artifact_id``, which is what
+    lets :func:`availability` tell a shared node from two that merely share a
+    name.  A bare string is accepted in place of a :class:`SourceRef` and read
+    as a label alone.
+
+    Hits are deduped on ``python_import``, so a node re-exported under a second
+    path merges as two.  The inputs are left untouched.
     """
     merged: dict[str, CatalogHit] = {}
     score: dict[str, float] = {}
     first_seen: dict[str, int] = {}
-    for label, hits in ranked_lists:
+    for origin, hits in ranked_lists:
+        src = origin if isinstance(origin, SourceRef) else SourceRef(label=origin)
         for rank, hit in enumerate(hits):
             key = hit.python_import
             if key not in merged:
-                merged[key] = CatalogHit(**{**hit.__dict__, "origins": []})
+                # A shallow copy with a fresh ``refs``: the caller's hit keeps
+                # whatever refs it arrived with.
+                merged[key] = CatalogHit(**{**hit.__dict__, "refs": []})
                 first_seen[key] = len(first_seen)
                 score[key] = 0.0
-            if label not in merged[key].origins:
-                merged[key].origins.append(label)
+            if not any(ref.label == src.label for ref in merged[key].refs):
+                merged[key].refs.append(
+                    replace(
+                        src,
+                        artifact_id=hit.artifact_id,
+                        fingerprint=_fingerprint(hit.source),
+                    )
+                )
             score[key] += 1.0 / (_RRF_K + rank + 1)
     order = sorted(merged, key=lambda k: (-score[k], first_seen[k]))
     return [merged[k] for k in order]
 
 
-def search_all(
+def _query_all(
     sources: Sequence[NodeSource],
-    query: str,
-    *,
-    limit: int = 25,
-    timeout: float = 10.0,
+    call: Callable[[NodeSource], list[CatalogHit]],
+    timeout: float,
 ) -> SearchOutcome:
-    """Query every ready source in parallel and merge what comes back."""
+    """Run *call* against every ready source in parallel and merge the results.
+
+    One slow catalog must not hold up the rest, nor the user: a source that has
+    not answered within *timeout* is recorded as an error and left to finish on
+    its own thread, so the answer degrades to the sources that did reply.
+    """
     errors: list[tuple[str, str]] = []
     pending: list[tuple[str, str]] = []
     ready: list[NodeSource] = []
@@ -290,12 +482,12 @@ def search_all(
         return SearchOutcome([], errors, pending)
 
     pool = ThreadPoolExecutor(max_workers=len(ready), thread_name_prefix="catalog")
-    futures = {pool.submit(src.search, query, limit): src for src in ready}
+    futures = {pool.submit(call, src): src for src in ready}
     done, not_done = wait(futures, timeout=timeout)
     # Never block on a hung request: its thread finishes on its own.
     pool.shutdown(wait=False)
 
-    per_source: list[tuple[str, list[CatalogHit]]] = []
+    per_source: list[tuple[SourceRef, list[CatalogHit]]] = []
     for fut, src in futures.items():
         if fut in not_done:
             errors.append((src.label, f"timed out after {timeout:g} s"))
@@ -304,9 +496,46 @@ def search_all(
         if exc is not None:
             errors.append((src.label, str(exc) or type(exc).__name__))
             continue
-        per_source.append((src.label, fut.result()))
-    hits = merge_hits(per_source)[:limit]
-    return SearchOutcome(hits, errors, pending)
+        per_source.append((src.ref, fut.result()))
+    return SearchOutcome(merge_hits(per_source), errors, pending)
+
+
+def search_all(
+    sources: Sequence[NodeSource],
+    query: str,
+    *,
+    limit: int = 25,
+    timeout: float = 10.0,
+) -> SearchOutcome:
+    """Query every ready source in parallel and merge what comes back."""
+    outcome = _query_all(sources, lambda src: src.search(query, limit), timeout)
+    outcome.hits = outcome.hits[:limit]
+    return outcome
+
+
+def filter_all(
+    sources: Sequence[NodeSource],
+    query: str,
+    *,
+    limit: int = 25,
+    case_sensitive: bool = False,
+    timeout: float = 2.0,
+) -> SearchOutcome:
+    """Substring-match every ready source in parallel and merge what comes back.
+
+    Unlike :func:`search_all` the merged list is not truncated: the caller
+    regroups these per module, and capping a flat list before grouping would
+    show a module only some of whose matches survived.
+
+    The timeout is shorter than a ranked search's because filtering runs on
+    every keystroke — a catalog that has gone away must cost the user a short
+    pause, not a five-second one.
+    """
+    return _query_all(
+        sources,
+        lambda src: src.filter(query, limit, case_sensitive=case_sensitive),
+        timeout,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -368,6 +597,7 @@ def hits_to_tree(hits: Sequence[CatalogHit], root: str, *, ranked: bool) -> list
             function["description"] = hit.description
         if hit.origins:
             function["origins"] = hit.origins
+        function.update(availability_fields(hit))
 
         if len(parts) >= 2:
             path = f"{path}/{parts[-2]}.py"

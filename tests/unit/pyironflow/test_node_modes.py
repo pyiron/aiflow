@@ -346,19 +346,26 @@ def test_remote_results_follow_the_local_ones(widget, package, monkeypatch):
     ]
 
 
-def test_filter_does_not_reach_the_remote_catalog(widget, monkeypatch):
-    """No substring endpoint server-side, and a remote hit has no file."""
+def test_filter_asks_the_remote_catalog_for_substring_matches(widget, monkeypatch):
+    """``mode="substring"`` runs the server's own ``search_substring``.
+
+    That is the same storage call the in-process index makes, so both halves
+    of a filter answer the question the user actually asked, rather than one
+    matching and the other ranking.
+    """
     monkeypatch.setenv(
         node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
     )
-    called = []
+    modes = []
     monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: called.append(a) or []
+        node_catalog_client,
+        "search",
+        lambda *a, **k: modes.append(k.get("mode")) or [],
     )
 
     _filter(widget, "multiply")
 
-    assert called == []
+    assert modes == ["substring"]
 
 
 def test_the_unfiltered_tree_stays_available_to_other_panels(widget, package):
@@ -390,3 +397,161 @@ def test_clearing_a_filter_gives_every_module_all_its_nodes_back(widget, package
     names = [f["name"] for f in ops.get("functions") or []]
     # Either untouched (lazily loaded on expand) or complete — never truncated.
     assert names in ([], ["Multiply", "Negate", "Settings"])
+
+
+# --------------------------------------------------------------------------- #
+#  Availability badges                                                          #
+# --------------------------------------------------------------------------- #
+#
+# A row says which catalogs hold its node: "local", "remote", "synced" (both,
+# agreeing) or "differs" (both, but the copies deviate).  Agreement is decided
+# on the catalogs' node ids, which are both sha256 of the node's source.
+
+
+ATLAS_URL = "https://catalog.example.org/api/v1"
+
+
+def _remote(monkeypatch, *artifacts):
+    """Point the widget at a catalog that answers with *artifacts*."""
+    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
+    monkeypatch.setattr(
+        node_catalog_client, "search", lambda *a, **k: list(artifacts)
+    )
+
+
+def _local_hit(widget, name):
+    """The local index's own record of *name*, for its id and source."""
+    (hit,) = [
+        h
+        for h in widget._node_index().filter_nodes(name)
+        if h.python_import.endswith(f".{name}")
+    ]
+    return hit
+
+
+def _function(widget, name):
+    """The function dict for *name* anywhere in the published tree."""
+    for node in _walk(_tree(widget)):
+        for fn in node.get("functions") or []:
+            if fn["name"] == name:
+                return fn
+        if node.get("type") == "function" and node.get("name") == name:
+            return node
+    raise AssertionError(f"no row for {name}")
+
+
+def test_filter_badges_a_node_both_catalogs_hold_as_synced(
+    widget, package, monkeypatch
+):
+    """Same import path, same node id — one row, badged as shared."""
+    local = _local_hit(widget, "Multiply")
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id=local.artifact_id,
+            name="Multiply",
+            python_import=local.python_import,
+            source=local.source,
+        ),
+    )
+
+    _filter(widget, "Multiply")
+
+    assert _function(widget, "Multiply")["availability"] == "synced"
+
+
+def test_filter_badges_a_node_the_catalog_lacks_as_local(
+    widget, package, monkeypatch
+):
+    _remote(monkeypatch)
+
+    _filter(widget, "Multiply")
+
+    assert _function(widget, "Multiply")["availability"] == "local"
+
+
+def test_filter_badges_a_deviating_copy_as_differs(widget, package, monkeypatch):
+    """Same import path, different id *and* different source."""
+    local = _local_hit(widget, "Multiply")
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id="a-different-hash",
+            name="Multiply",
+            python_import=local.python_import,
+            source="@as_function_node\ndef Multiply(x, y):\n    return x / y\n",
+        ),
+    )
+
+    _filter(widget, "Multiply")
+
+    row = _function(widget, "Multiply")
+    assert row["availability"] == "differs"
+    assert "differ" in row["availabilityDetail"]
+
+
+def test_filter_does_not_add_rows_for_nodes_only_the_catalog_has(
+    widget, package, monkeypatch
+):
+    """A filtered row is a file the user can open; a remote-only node is not.
+
+    The badge tells them a node they *have* is also published; it does not
+    turn the tree into a catalogue of things they do not have.
+    """
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id="r1",
+            name="MultiplyRemotely",
+            python_import="remote_pkg.MultiplyRemotely",
+        ),
+    )
+
+    _filter(widget, "Multiply")
+
+    assert "MultiplyRemotely" not in _names(_tree(widget))
+
+
+def test_filter_falls_back_to_the_local_catalog_when_the_remote_fails(
+    widget, package, monkeypatch
+):
+    """A catalog that has gone away costs a log line, not the filter."""
+    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
+
+    def boom(*a, **k):
+        raise node_catalog_client.CatalogError("connection refused")
+
+    monkeypatch.setattr(node_catalog_client, "search", boom)
+
+    _filter(widget, "Multiply")
+
+    assert _function(widget, "Multiply")["availability"] == "local"
+    levels = {e["level"] for e in json.loads(widget.flow_widget.log_data or "[]")}
+    assert "error" in levels
+
+
+def test_search_badges_its_results(widget, package, monkeypatch):
+    """The ranked list carries the same badge the filtered tree does."""
+    local = _local_hit(widget, "Multiply")
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id=local.artifact_id,
+            name="Multiply",
+            python_import=local.python_import,
+            source=local.source,
+        ),
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id="r9",
+            name="Elsewhere",
+            python_import="remote_pkg.Elsewhere",
+        ),
+    )
+
+    _search(widget, "multiply")
+
+    badges = {
+        c["name"]: c.get("availability") for c in _results(widget)["children"]
+    }
+    assert badges["Multiply"] == "synced"
+    assert badges["Elsewhere"] == "remote"

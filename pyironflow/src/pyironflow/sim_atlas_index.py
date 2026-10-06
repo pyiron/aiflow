@@ -550,6 +550,8 @@ class LocalIndexSource(NodeSource):
     importable where it is not.
     """
 
+    kind = "local"
+
     def __init__(self, index: "NodeIndex", label: str = "Node library"):
         self.index = index
         self.label = label

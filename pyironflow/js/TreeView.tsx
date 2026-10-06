@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { TreeNode, TreeSection } from "./types";
+import AvailabilityBadge from "./AvailabilityBadge";
 import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
 import { SendCommandContext } from "./contexts";
 
@@ -663,6 +664,16 @@ export default function TreeView({
             </span>
           )}
 
+          {/* ── Availability badge ───────────────────────────────── */}
+          {/* Search results are rows in their own right; they carry no hover
+              actions, so the right edge is theirs. */}
+          {node.type === "function" && node.availability && (
+            <AvailabilityBadge
+              value={node.availability}
+              detail={node.availabilityDetail}
+            />
+          )}
+
           {/* ── Hover action buttons ─────────────────────────────── */}
           {isHovered && !renaming && showActions && (
             <div
@@ -931,6 +942,16 @@ export default function TreeView({
                           }}>
                             error
                           </span>
+                        )}
+
+                        {/* Availability badge — at most one pill per row, so
+                            a broken node shows its error and nothing else:
+                            where an unusable node is published is noise. */}
+                        {!hasNodeError && func.availability && (
+                          <AvailabilityBadge
+                            value={func.availability}
+                            detail={func.availabilityDetail}
+                          />
                         )}
 
                         {/* Hover buttons — valid nodes */}
