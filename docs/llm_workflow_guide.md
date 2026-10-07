@@ -307,6 +307,62 @@ def MinMax(values: list):
     return minimum, maximum  # ports: "minimum", "maximum"
 ```
 
+### ⚠️ Type hints are mandatory — the GUI cannot render input boxes without them
+
+**Every parameter of every `@as_function_node` and `@group_node` must carry a
+type annotation.**  The GUI inspects the annotation to decide what widget to
+draw next to a port:
+
+| Annotation | GUI widget |
+|------------|------------|
+| `str` | text input |
+| `int` | integer spinner |
+| `float` | number input |
+| `bool` | checkbox |
+| `Literal["a", "b"]` | dropdown |
+| none / complex type | connection socket only (no input box) |
+
+A missing annotation does not raise an error, but the port silently becomes
+connection-only: the user must wire an edge to set its value and cannot type a
+literal into the GUI.  For parameters like `temperature`, `n_steps`, or
+`element` this is a serious usability loss.
+
+**Rules:**
+- Annotate *all* scalar parameters (`str`, `int`, `float`, `bool`).  Complex
+  objects (ASE `Atoms`, trajectories, node outputs) that are always connected
+  via an edge may omit the annotation.
+- Use `Optional[T]` (or `T | None` on Python ≥ 3.10) when `None` is a valid
+  value; `Optional[str] = None` renders a text input that the user can leave
+  blank.
+- **Do NOT add `from __future__ import annotations`** to any module that
+  contains a `@group_node` factory or a `@as_function_node` with a `: Node`-typed
+  parameter.  That future-import turns every annotation into a plain string at
+  parse time.  A parameter annotated `: Node` (or any Node subclass) becomes the
+  string `"Node"`, which breaks the self-edge injection that `IterToDataFrame` and
+  similar higher-order nodes depend on.  `Optional` and `Literal` resolve correctly
+  without the future import on all supported Python versions — just import them
+  from `typing` at the top of the module.
+- `@group_node` factory parameters follow the same rule — they become the
+  outer boundary ports that users see on the canvas.
+
+```python
+# WRONG — no type hints; GUI shows sockets only, no text boxes
+@as_function_node
+def MyNode(element, n_steps=1000, temperature=300.0):
+    ...
+
+# CORRECT — GUI shows text box for element, spinners for the numbers
+from __future__ import annotations
+from typing import Optional
+from core import as_function_node
+
+@as_function_node
+def MyNode(element: str, n_steps: int = 1000, temperature: float = 300.0):
+    ...
+```
+
+---
+
 ### Internal imports — nodes must be self-contained
 
 Each node function executes in an isolated namespace where only the aiflow

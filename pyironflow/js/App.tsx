@@ -909,6 +909,12 @@ function AppInner({ model, dbg }: AppProps) {
   const [logData, setLogData] = useState<LogEntry[]>([]);
   const [logFilterLevel, setLogFilterLevel] = useState<"all" | "info" | "warning" | "error">("all");
   const prevErrorCountRef = useRef<number>(0);
+  // A tab switch replaces the whole log with the one belonging to the tab
+  // being switched to.  Old errors in it are not news, so the jump to the Log
+  // panel that a rising error count normally triggers is skipped for that one
+  // push — otherwise every switch to a tab that has ever failed yanks the user
+  // away from whatever panel they had open.
+  const suppressLogJumpRef = useRef<boolean>(false);
   const [aiData, setAIData] = useState<ChatMessage[]>([]);
   const [aiState, setAIState] = useState<AIState>({});
   // Node run state — drives the toolbar Run/Stop swap.  Kept out of `nodes` on
@@ -921,6 +927,9 @@ function AppInner({ model, dbg }: AppProps) {
     stopping: false,
   });
   const [dbData, setDbData] = useState<DbData>({ status: "ok", rows: [] });
+  // Rows whose recovery the backend has not acknowledged yet.  Recovery takes
+  // seconds, so the row's button has to show that something is happening.
+  const [recoveringIds, setRecoveringIds] = useState<Set<number>>(new Set());
 
   // ── Settings ───────────────────────────────────────────────────────
   const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
@@ -1450,7 +1459,17 @@ function AppInner({ model, dbg }: AppProps) {
     const onOutputMime = () => {
       try {
         const raw = model.get("output_mime");
-        if (!raw || raw === "[]" || raw === "{}" || raw === "") return;
+        if (!raw || raw === "{}" || raw === "") return;
+        // An empty bundle means "this tab has nothing to show" and has to
+        // empty the panel.  Ignoring it, as this used to, left whichever tab
+        // was in front last showing its result under a different workflow's
+        // canvas — now that every tab carries its own output, that is wrong
+        // on every switch to a tab that has not run anything.
+        if (raw === "[]") {
+          setOutputMime("[]");
+          setOutputData("");
+          return;
+        }
         const p = JSON.parse(raw);
         if (Array.isArray(p) && p.length > 0) {
           setOutputMime(raw);
@@ -1475,7 +1494,9 @@ function AppInner({ model, dbg }: AppProps) {
         const p = JSON.parse(raw);
         if (!Array.isArray(p)) return;
         const newErrorCount = (p as LogEntry[]).filter(e => e.level === "error").length;
-        if (newErrorCount > prevErrorCountRef.current) {
+        if (suppressLogJumpRef.current) {
+          suppressLogJumpRef.current = false;
+        } else if (newErrorCount > prevErrorCountRef.current) {
           setAppState(prev => ({ ...prev, selectedPanel: "flow" }));
           setSelectedFlowTab("log");
           setLogFilterLevel("error");
@@ -1606,6 +1627,9 @@ function AppInner({ model, dbg }: AppProps) {
         if (!raw || raw === "{}" || raw === "") return;
         const d = JSON.parse(raw) as DbData;
         setDbData(d);
+        // The backend refreshes the table as the last step of every command,
+        // so a new table is the signal that any pending recovery has finished.
+        setRecoveringIds((prev) => (prev.size ? new Set() : prev));
       } catch (e) {
         dbg.log("error", `onDbData: ${e}`);
       }
@@ -2126,10 +2150,10 @@ function AppInner({ model, dbg }: AppProps) {
     () => sendCommand("refreshTree", ""),
     [sendCommand],
   );
-  const handleAddTab = useCallback(
-    () => sendCommand(CMD.ADD_TAB, ""),
-    [sendCommand],
-  );
+  const handleAddTab = useCallback(() => {
+    suppressLogJumpRef.current = true;
+    sendCommand(CMD.ADD_TAB, "");
+  }, [sendCommand]);
 
   const handleSwitchTab = useCallback(
     (tab: WorkflowTab) => {
@@ -2137,6 +2161,9 @@ function AppInner({ model, dbg }: AppProps) {
         ...prev,
         activeTabIndex: prev.tabs.findIndex((t) => t.id === tab.id),
       }));
+      // The log that arrives next belongs to the tab being opened, not to this
+      // one — see suppressLogJumpRef.
+      suppressLogJumpRef.current = true;
       sendCommand(CMD.SWITCH_TAB, tab.id);
     },
     [sendCommand],
@@ -2144,6 +2171,9 @@ function AppInner({ model, dbg }: AppProps) {
   const handleRemoveTab = useCallback(
     (e: React.MouseEvent, tab: WorkflowTab) => {
       e.stopPropagation();
+      // TabStrip has already asked, if the tab had a run that closing throws
+      // away; by the time this fires the decision is made.
+      suppressLogJumpRef.current = true;
       sendCommand(CMD.REMOVE_TAB, tab.id);
     },
     [sendCommand],
@@ -3033,9 +3063,11 @@ function AppInner({ model, dbg }: AppProps) {
                         onAddAsGroup={(id) =>
                           sendCommand(CMD.DB_ADD_AS_GROUP, String(id))
                         }
-                        onRecover={(id) =>
-                          sendCommand(CMD.DB_RECOVER, String(id))
-                        }
+                        onRecover={(id) => {
+                          setRecoveringIds((prev) => new Set(prev).add(id));
+                          sendCommand(CMD.DB_RECOVER, String(id));
+                        }}
+                        recoveringIds={recoveringIds}
                         onJobInfo={(id) =>
                           sendCommand(CMD.DB_JOB_INFO, String(id))
                         }

@@ -851,9 +851,16 @@ def _serialise_port(port) -> dict:
     """
     type_hint = port.type
     if type_hint is not None and not isinstance(type_hint, str):
-        try:
-            type_hint = f"{type_hint.__module__}.{type_hint.__qualname__}"
-        except AttributeError:
+        if isinstance(type_hint, type):
+            try:
+                type_hint = f"{type_hint.__module__}.{type_hint.__qualname__}"
+            except AttributeError:
+                type_hint = str(type_hint)
+        else:
+            # A subscripted typing construct is not a class, and its
+            # __qualname__ is the bare name — "Optional" for Optional[str] —
+            # so going through it would silently drop the argument and bring
+            # the port back as an unrenderable non-primitive.  str() keeps it.
             type_hint = str(type_hint)
     value = port._value
     if not isinstance(value, (str, int, float, bool, type(None))):
@@ -878,6 +885,37 @@ def _serialise_port(port) -> dict:
     return out
 
 
+def _repair_unsubscripted_port_types(node) -> None:
+    """Give back type arguments that an older save dropped.
+
+    ``_serialise_port`` used to write every hint through ``__qualname__``,
+    which collapses ``Optional[str]`` to the bare special form
+    ``typing.Optional``.  A port carrying that reads as non-primitive, so the
+    GUI shows no field to type into — and rows written before the fix still
+    hold it.  The factory signature has the real annotation, so take it there.
+    """
+    import typing as _typing
+
+    special = getattr(_typing, "_SpecialForm", ())
+    damaged = [
+        name
+        for name, port in node.inputs.ports.items()
+        if isinstance(port.type, special)
+    ]
+    if not damaged:
+        return
+    try:
+        factory = getattr(
+            importlib.import_module(node._factory_module), node._factory_name
+        )
+        hints = _typing.get_type_hints(getattr(factory, "_fn", factory))
+    except Exception:
+        return
+    for name in damaged:
+        if name in hints:
+            node.inputs.ports[name].type = hints[name]
+
+
 def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
     import importlib as _importlib
 
@@ -890,6 +928,13 @@ def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
                 type_hint = getattr(mod, cls_name, type_hint)
         except Exception:
             pass
+    if isinstance(type_hint, str):
+        # Still a string: either a subscripted generic, which no attribute
+        # lookup can produce, or a name that did not import.  _resolve_type
+        # evaluates the former and hands the latter straight back.
+        from .ports import _resolve_type
+
+        type_hint = _resolve_type(type_hint)
 
     if port_name not in collection.ports:
         # Add port WITHOUT value — Port.__init__ loses None
@@ -1481,14 +1526,7 @@ class GroupNode(Node):
 
             # Apply remote output values back to the local subgraph so that
             # _collect_subgraph_outputs() can pull them onto GroupNode ports.
-            for _node_label, _port_values in _result_snapshot.items():
-                _node = self.subgraph.nodes.get(_node_label)
-                if _node is None:
-                    continue
-                for _port_name, _value in _port_values.items():
-                    _port = _node.outputs.ports.get(_port_name)
-                    if _port is not None:
-                        _port.set_value(_value)
+            self._apply_subgraph_snapshot(_result_snapshot)
         else:
             # Propagate _db from the outer graph so inner nodes with store=True
             # can persist their results.  Done here (at execution time) so that
@@ -1594,6 +1632,22 @@ class GroupNode(Node):
         labels = {bp.internal_node_label for bp in self._output_boundaries.values()}
         labels |= {label for label, _ in self._exposed_output_map.values()}
         return {label for label in labels if label in self.subgraph.nodes}
+
+    def _apply_subgraph_snapshot(self, snapshot: dict) -> None:
+        """Spread ``{inner label: {port: value}}`` back over the subgraph.
+
+        What a remotely run subgraph hands back, and therefore also what its
+        compute job leaves in the cache — so recovering a group node reads the
+        same shape the run path does and has to unpack it the same way.
+        """
+        for node_label, port_values in snapshot.items():
+            node = self.subgraph.nodes.get(node_label)
+            if node is None:
+                continue
+            for port_name, value in port_values.items():
+                port = node.outputs.ports.get(port_name)
+                if port is not None:
+                    port.set_value(value)
 
     def _collect_subgraph_outputs(self) -> None:
         """Pull subgraph output values back onto GroupNode ports."""
@@ -2064,6 +2118,8 @@ class GroupNode(Node):
         self._factory_version = state.get("factory_version")
         self._factory_inputs = state.get("factory_inputs", {})
 
+        _repair_unsubscripted_port_types(self)
+
     def __reduce__(self):
         return (_reconstruct_group_node, (), self.__getstate__())
 
@@ -2428,7 +2484,16 @@ def set_node_outputs(node: "Node", result) -> None:
     matching length.  Shared by in-process execution and by recovery, which
     reads the same value back out of a compute job's cache file — the two must
     unpack it identically or a recovered node differs from a run one.
+
+    A group node is the exception: what it leaves in the cache is a snapshot of
+    its whole subgraph, keyed by inner node label, and its own ports are filled
+    from that rather than from the value directly.
     """
+    if isinstance(node, GroupNode) and isinstance(result, dict):
+        node._apply_subgraph_snapshot(result)
+        node._collect_subgraph_outputs()
+        return
+
     output_ports = list(node.outputs.ports.values())
     if len(output_ports) == 1:
         output_ports[0].set_value(result)

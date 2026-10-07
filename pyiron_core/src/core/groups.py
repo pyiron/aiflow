@@ -438,6 +438,25 @@ class WorkflowGroupFactory:
                 value=pval, has_explicit_default=True,
             )
 
+        # _clear_sentinels marks every factory parameter that has a default as
+        # explicitly defaulted, which forces it into the node hash.  That makes
+        # the hash depend on the factory signature rather than on the values:
+        # adding a new defaulted parameter changes the hash of every existing
+        # call, so DB entries written before the parameter existed stop
+        # matching after a reload.  Clear the flag for ports still sitting at
+        # their default so the hash covers only values that actually differ.
+        # `ready` is set independently by _clear_sentinels, so value
+        # forwarding into the subgraph is unaffected.
+        for alias, port in wg.inputs.ports.items():
+            if alias in RESERVED_PORTS:
+                continue
+            if getattr(port, "_has_explicit_default", False):
+                try:
+                    if port._value == port.default:
+                        port._has_explicit_default = False
+                except Exception:
+                    pass
+
         return wg
 
     # ================================================================== #

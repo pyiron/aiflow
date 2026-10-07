@@ -30,7 +30,9 @@ from core import Workflow, as_function_node
 from core.cancellation import (
     GraphCancelled,
     attach_stopper,
+    is_detached,
     publish_cancel,
+    request_detach,
     stopper_for,
     submit_and_wait,
 )
@@ -327,6 +329,94 @@ def test_a_stopper_that_fails_still_reports_the_stop():
                     label="slurm-job",
                     poll=0.05,
                 )
+    finally:
+        executor.shutdown()
+
+
+# --------------------------------------------------------------------------- #
+#  Detaching: ending the driver without ending the job                         #
+# --------------------------------------------------------------------------- #
+
+
+def test_a_detached_stop_leaves_the_submitted_job_alone():
+    """Closing a workflow tab must not take someone's allocation with it.
+
+    The driver thread lets go; the job stays in the queue, check-pointed and
+    recoverable.  So neither lever that ends submitted work may be pulled —
+    not the stopper (``scancel``), and not ``Future.cancel()``, which would
+    drop a job that has not started yet.
+    """
+    executor = _FakeExecutor()
+    attach_stopper(executor, lambda: executor.__setattr__("stopped", 1))
+
+    event = threading.Event()
+    request_detach(event)
+    event.set()
+    try:
+        with publish(event):
+            with pytest.raises(GraphCancelled):
+                submit_and_wait(
+                    executor,
+                    executor.run_until_stopped,
+                    {},
+                    label="slurm-job",
+                    poll=0.05,
+                )
+        assert executor.stopped == 0, "the detach called scancel after all"
+    finally:
+        executor.shutdown()
+
+
+def test_a_detached_stop_does_not_drop_work_that_is_merely_queued():
+    """The ``Future.cancel()`` half, which needs no stopper to bite."""
+    event = threading.Event()
+    request_detach(event)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        blocker = pool.submit(time.sleep, 0.3)
+        submitted = []
+
+        class _Watch:
+            def submit(self, fn, *args, **kwargs):
+                future = pool.submit(fn, *args, **kwargs)
+                submitted.append(future)
+                return future
+
+        event.set()
+        with publish(event):
+            with pytest.raises(GraphCancelled):
+                submit_and_wait(
+                    _Watch(), _slow_but_finite, {}, label="queued", poll=0.05
+                )
+        blocker.result()
+        # Still queued or already running — either way, nobody cancelled it.
+        assert not submitted[0].cancelled()
+
+
+def test_an_undetached_stop_still_cancels_the_job():
+    """The Stop button's behaviour, unchanged: a user asking for the work to
+    end means the work ends, wherever it is running."""
+    executor = _FakeExecutor()
+
+    def _scancel():
+        executor.stopped += 1
+        executor.halt.set()
+
+    attach_stopper(executor, _scancel)
+
+    event = threading.Event()
+    event.set()
+    assert not is_detached(event)
+    try:
+        with publish(event):
+            with pytest.raises(GraphCancelled):
+                submit_and_wait(
+                    executor,
+                    executor.run_until_stopped,
+                    {},
+                    label="slurm-job",
+                    poll=0.05,
+                )
+        assert executor.stopped == 1
     finally:
         executor.shutdown()
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Cross2Icon } from "@radix-ui/react-icons";
 
 import { BORDER, COLOR, FONT, TEXT } from "./theme";
@@ -18,6 +18,101 @@ import { WorkflowTab } from "./types";
  * Kept out of App.tsx so both halves can be rendered on their own in tests:
  * App pulls in ReactFlow, which needs a ResizeObserver jsdom does not have.
  */
+
+/** How long a "Stop & close" offer stands before it reverts to a plain ✕. */
+const CLOSE_CONFIRM_MS = 5000;
+
+/**
+ * The spin keyframe for `RunningMark`, rendered next to the marks that use it.
+ *
+ * Not in `GLOBAL_CSS`: that is injected into `document.head` once per document
+ * behind an id guard, so a leftover tag from an earlier render of the widget
+ * stops any newly added rule from ever reaching the page (see the note on
+ * `groupCandidateStyle` in theme.ts).  A `<style>` rendered by the component
+ * itself has no such gap.
+ */
+const SPIN_CSS = `@keyframes pf-tab-spin { to { transform: rotate(360deg); } }`;
+
+/**
+ * The marker on a tab whose workflow is running.
+ *
+ * Each tab runs its own workflow, so the tab in front is not necessarily the
+ * one that is busy — without this there is nothing to say that the run you
+ * started five minutes ago is still going.
+ */
+function RunningMark() {
+  return (
+    <svg
+      data-testid="tab-running"
+      aria-label="running"
+      width="11"
+      height="11"
+      viewBox="0 0 24 24"
+      style={{ animation: "pf-tab-spin 1s linear infinite", flexShrink: 0 }}
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        fill="none"
+        stroke={COLOR.accent}
+        strokeWidth="4"
+        strokeDasharray="42 15"
+      />
+    </svg>
+  );
+}
+
+/**
+ * Whether closing *tab* throws work away, and so has to be confirmed.
+ *
+ * A run waiting on a queue does not: closing lets go of the driver thread and
+ * leaves the submitted job running, check-pointed and recoverable.  A plain
+ * local run has nowhere to carry on, so it dies with the tab.
+ */
+function needsCloseConfirm(tab: WorkflowTab): boolean {
+  return !!tab.running && !tab.queued;
+}
+
+/**
+ * Turn ✕ on a tab that is running into a two-step: offer, then close.
+ *
+ * In-app rather than a `window.confirm`, to match how the rest of the widget
+ * asks before something irreversible (the database panel's delete plan).  The
+ * offer times out so a stray click cannot leave a tab armed indefinitely.
+ */
+function useCloseConfirm(
+  onClose: (e: React.MouseEvent, tab: WorkflowTab) => void,
+) {
+  const [armed, setArmed] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const disarm = useCallback(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    setArmed(null);
+  }, []);
+
+  useEffect(() => disarm, [disarm]);
+
+  /** What the ✕ click should do for *tab*, given what it is already showing. */
+  const handleClick = useCallback(
+    (e: React.MouseEvent, tab: WorkflowTab) => {
+      e.stopPropagation();
+      if (!needsCloseConfirm(tab) || armed === tab.id) {
+        disarm();
+        onClose(e, tab);
+        return;
+      }
+      if (timer.current) clearTimeout(timer.current);
+      setArmed(tab.id);
+      timer.current = setTimeout(() => setArmed(null), CLOSE_CONFIRM_MS);
+    },
+    [armed, disarm, onClose],
+  );
+
+  return { armed, handleClick, disarm };
+}
 
 export interface TabStripProps {
   tabs: WorkflowTab[];
@@ -51,6 +146,8 @@ export function TabStrip({
     strip.scrollLeft += e.deltaY !== 0 ? e.deltaY : e.deltaX;
   }, []);
 
+  const confirm = useCloseConfirm(onClose);
+
   return (
     <div
       className="pf-tab-strip"
@@ -71,14 +168,19 @@ export function TabStrip({
         height: "100%",
       }}
     >
+      <style>{SPIN_CSS}</style>
       {tabs.map((tab, index) => {
         const active = index === activeTabIndex;
+        const arming = confirm.armed === tab.id;
         return (
           <button
             key={tab.id}
             ref={active ? activeRef : undefined}
-            onClick={() => onSwitch(tab)}
-            title={tab.label}
+            onClick={() => {
+              confirm.disarm();
+              onSwitch(tab);
+            }}
+            title={tab.running ? `${tab.label} — running` : tab.label}
             aria-current={active ? "true" : undefined}
             style={{
               padding: "3px 10px 3px 12px",
@@ -97,6 +199,7 @@ export function TabStrip({
               whiteSpace: "nowrap",
             }}
           >
+            {tab.running && <RunningMark />}
             {/* Only the label is ellipsised.  The ✕ sits outside it, so a long
                 workflow name can never eat the way to close the tab. */}
             <span
@@ -109,27 +212,53 @@ export function TabStrip({
             >
               {tab.label}
             </span>
-            <span
-              onClick={(e) => onClose(e, tab)}
-              title="Close tab"
-              role="button"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                opacity: 0.45,
-                transition: "opacity 0.15s",
-                cursor: "pointer",
-                marginLeft: "2px",
-              }}
-              onMouseEnter={(e) =>
-                ((e.currentTarget as HTMLElement).style.opacity = "1")
-              }
-              onMouseLeave={(e) =>
-                ((e.currentTarget as HTMLElement).style.opacity = "0.45")
-              }
-            >
-              <Cross2Icon />
-            </span>
+            {arming ? (
+              /* The tab is running something that only exists here.  Say what
+                 the second click costs rather than quietly throwing it away. */
+              <span
+                onClick={(e) => confirm.handleClick(e, tab)}
+                title={`Stop '${tab.label}' and close the tab`}
+                role="button"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  marginLeft: "2px",
+                  padding: "0 5px",
+                  borderRadius: "4px",
+                  background: COLOR.errorSurface,
+                  border: `1px solid ${COLOR.errorSurfaceBorder}`,
+                  color: COLOR.errorText,
+                  fontSize: `${FONT.baseUI - 1}px`,
+                  cursor: "pointer",
+                }}
+              >
+                Stop &amp; close
+              </span>
+            ) : (
+              <span
+                onClick={(e) => confirm.handleClick(e, tab)}
+                title={
+                  needsCloseConfirm(tab) ? "Close tab (will ask)" : "Close tab"
+                }
+                role="button"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  opacity: 0.45,
+                  transition: "opacity 0.15s",
+                  cursor: "pointer",
+                  marginLeft: "2px",
+                }}
+                onMouseEnter={(e) =>
+                  ((e.currentTarget as HTMLElement).style.opacity = "1")
+                }
+                onMouseLeave={(e) =>
+                  ((e.currentTarget as HTMLElement).style.opacity = "0.45")
+                }
+              >
+                <Cross2Icon />
+              </span>
+            )}
           </button>
         );
       })}
@@ -158,31 +287,56 @@ export function TabMenuList({
   onAddTab,
   onDismiss,
 }: TabMenuListProps) {
+  const confirm = useCloseConfirm(onClose);
   return (
     <>
+      <style>{SPIN_CSS}</style>
       {tabs.map((tab, index) => {
         const active = index === activeTabIndex;
+        const arming = confirm.armed === tab.id;
         return (
           <div key={tab.id} style={{ display: "flex", alignItems: "center" }}>
             <button
-              onClick={() => onPick(tab)}
-              title={tab.label}
+              onClick={() => {
+                confirm.disarm();
+                onPick(tab);
+              }}
+              title={tab.running ? `${tab.label} — running` : tab.label}
               aria-current={active ? "true" : undefined}
               style={{
                 ...rowStyle(active),
+                display: "flex",
+                alignItems: "center",
+                gap: "5px",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
               }}
             >
+              {tab.running && <RunningMark />}
               {tab.label}
             </button>
             <button
-              onClick={(e) => onClose(e, tab)}
-              title={`Close ${tab.label}`}
-              style={{ ...smallButton, marginLeft: "4px", flexShrink: 0 }}
+              onClick={(e) => confirm.handleClick(e, tab)}
+              title={
+                arming
+                  ? `Stop '${tab.label}' and close the tab`
+                  : `Close ${tab.label}`
+              }
+              style={{
+                ...smallButton,
+                marginLeft: "4px",
+                flexShrink: 0,
+                ...(arming
+                  ? {
+                      background: COLOR.errorSurface,
+                      border: `1px solid ${COLOR.errorSurfaceBorder}`,
+                      color: COLOR.errorText,
+                    }
+                  : null),
+              }}
             >
-              <Cross2Icon />
+              {arming ? "Stop & close" : <Cross2Icon />}
             </button>
           </div>
         );

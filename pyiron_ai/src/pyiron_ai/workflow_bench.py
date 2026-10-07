@@ -220,9 +220,9 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
     # researcher would recognise as a day of work, and every one is scored.
     "atomistic_hard": [
         _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
-           "nickel. Use an EAM potential. Report the barrier in "
+           "aluminum. Use an EAM potential. Report the barrier in "
            "electronvolts as `barrier_eV`.",
-           expect={"barrier_eV": (0.1, 1.2)}, timeout_s=900,
+           expect={"barrier_eV": (0.05, 0.2)}, timeout_s=900,
            variant="Now compute the same barrier in fcc palladium instead of nickel, "
                    "but this time use the GRACE universal machine-learning potential "
                    "instead of EAM. Report it again as `barrier_eV`."),
@@ -873,6 +873,59 @@ must return a dict of results, nothing may run at import time, and `core` /
 
 Reply with a one-line summary only; the corrected file is the deliverable.
 """
+
+#: Asks for a readable write-up of a finished run.  Unlike the generation and
+#: repair prompts this one is not part of the measurement — it describes a
+#: result rather than producing one — but it is digested into the freeze
+#: manifest alongside them, because a report is an artifact of the prompt that
+#: wrote it and two runs summarised by different prompts are not comparable.
+SUMMARY_PROMPT = """\
+You are writing the summary of a finished benchmark of agentic workflow
+generation. The benchmark compares two arms: `aiflow`, where the agent wires
+nodes from the `pyiron_nodes` library into a workflow, and `scratch`, where it
+writes plain Python with that framework forbidden. A task is scored by how far
+it climbs a validation ladder: {stages} — reaching `complete` means it
+survived the whole ladder.
+
+Read these files in the working directory:
+
+- `summary.txt` — the formatted headline statistics
+- `stats.md` — one row per group (overall, per tier, per arm, per arm x tier)
+- `provenance.txt` — what the run was made with, or a note that it is unrecorded
+
+Write `SUMMARY.md`: a short report for someone who did not run the benchmark.
+
+Requirements:
+
+1. Start with a single `# ` heading, then lead with the result — the one or two
+   sentences a reader would keep. Do not open with method or caveats.
+2. Use `##` sections. Keep it under {max_words} words. Prose and short tables;
+   no bullet-point soup.
+3. Quote the numbers you are given. Never invent, round misleadingly, or infer a
+   figure that is not in the files — if something is not measured, say so.
+4. {figure_rule}
+5. Say plainly how much to trust it. A run of one repetition cannot separate a
+   real difference between the arms from noise; a run whose failures are blamed
+   on the harness measured the harness. Call that out when the numbers show it,
+   in the body rather than in a disclaimer at the end.
+6. End with a short "What to look at next" section naming the concrete follow-up
+   the numbers point to.
+
+Reply with a one-line confirmation only; `SUMMARY.md` is the deliverable.
+"""
+
+#: Inserted into :data:`SUMMARY_PROMPT` when figures were supplied.  Kept
+#: separate so a run with no figures does not instruct the model to place
+#: markers it has nowhere to put.
+SUMMARY_FIGURE_RULE = """Place each of these figures where it belongs in the \
+narrative by putting its marker on a line of its own. The markers are replaced \
+with the rendered image, so do not write any other image syntax, and do not \
+describe a figure you have not placed:
+{figures}"""
+
+SUMMARY_NO_FIGURE_RULE = (
+    "No figures accompany this report, so do not refer the reader to one."
+)
 
 SCRATCH_STAGE_HINTS = {
     "syntax": "The file is not valid Python — it failed `ast.parse`.",
@@ -2701,6 +2754,10 @@ class BenchOutcome:
     #: is this task range-checked at all?  Unscored tasks auto-pass ``plausible``
     #: and are excluded from that tier's rate by :func:`summarize`.
     scored: bool = False
+    #: ``{name: value}`` the workflow actually produced — the diffusion barrier,
+    #: the lattice constant, whatever the task asked for.  JSON because the keys
+    #: differ per task; :func:`expand_measured` turns it into real columns, which
+    #: is what makes the physical results analysable after the run.
     measured_json: str = ""
 
     repair_cycles: int = 0
@@ -2762,8 +2819,20 @@ class BenchOutcome:
     variant_seconds: float = 0.0
     variant_cost_usd: float = 0.0
     variant_diff_loc: int = 0
+    #: what the *variant* produced, judged against its own ranges.  Separate
+    #: from ``measured_json`` because they are answers to different questions —
+    #: a variant that quietly returns the primary's number has not been edited.
+    variant_measured_json: str = ""
 
+    #: The workflow this row's numbers describe.  Both the optimization turn and
+    #: the follow-up variant rewrite the agent's file **in place**, so this
+    #: points at the snapshot taken before they did; without it the results
+    #: table would link every scored task to a file that was edited afterwards.
     workflow_path: str = ""
+    #: The same workflow after the follow-up edit, and after the optimization
+    #: turn.  Empty when that step did not run.
+    variant_path: str = ""
+    optimized_path: str = ""
     agent_error: str = ""
 
     # ── the audit trail: where to look when a number needs explaining ───────
@@ -3033,6 +3102,7 @@ def write_freeze_manifest(
         "scratch_gen_prompt_sha256": _sha256_str(SCRATCH_GEN_PROMPT),
         "repair_prompt_sha256": _sha256_str(REPAIR_PROMPT),
         "scratch_repair_prompt_sha256": _sha256_str(SCRATCH_REPAIR_PROMPT),
+        "summary_prompt_sha256": _sha256_str(SUMMARY_PROMPT),
         "stage_hints_sha256": _sha256_str(repr(STAGE_HINTS)),
         "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
         "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
@@ -3481,10 +3551,80 @@ TASK_TABLE_COLUMNS = (
     "cost_usd",
     "total_seconds",
     "workflow_path",
+    "variant_path",
     "reasoning_path",
     "session_id",
     "task_dir",
 )
+
+#: Prefix for the columns :func:`expand_measured` adds.  Namespaced so a
+#: quantity called ``cost`` or ``loc`` cannot collide with a harness column.
+MEASURED_PREFIX = "measured_"
+VARIANT_MEASURED_PREFIX = "variant_measured_"
+
+
+def expand_measured(df):
+    """Turn the ``measured_json`` blobs into one column per physical quantity.
+
+    The ladder records *that* a workflow produced a plausible number; this is
+    what records *which* number — the diffusion barrier, the lattice constant,
+    the formation energy.  Without it the result exists only inside a JSON
+    string, which is to say it cannot be plotted, correlated or compared across
+    models without re-parsing every row by hand.
+
+    Keys differ per task, so the frame is sparse by construction: a column is
+    ``NaN`` for every task that does not measure that quantity.  That is the
+    honest shape — the alternative is one column of dicts, which no groupby can
+    touch.  Non-numeric values are kept as they are rather than coerced, so a
+    string verdict survives instead of silently becoming ``NaN``.
+    """
+    import pandas as pd
+
+    if df is None or not len(df):
+        return df
+
+    out = df
+    for source, prefix in (
+        ("measured_json", MEASURED_PREFIX),
+        ("variant_measured_json", VARIANT_MEASURED_PREFIX),
+    ):
+        if source not in out.columns:
+            continue
+        rows = [_measured_mapping(value) for value in out[source]]
+        names = sorted({k for row in rows for k in row})
+        if not names:
+            continue
+        if out is df:
+            out = df.copy()
+        for name in names:
+            column = f"{prefix}{name}"
+            # A task whose own column already exists must not be clobbered by
+            # the expansion — the recorded measurement wins over a re-derived one.
+            if column in out.columns:
+                continue
+            out[column] = pd.Series(
+                [row.get(name) for row in rows], index=out.index, dtype="object"
+            ).infer_objects()
+    return out
+
+
+def _measured_mapping(value) -> dict:
+    """``measured_json`` as a flat ``{name: value}`` dict, whatever shape it is in.
+
+    Rows come from JSON on disk, from a dataclass in memory, or from a CSV that
+    turned a missing value into ``nan`` — and a malformed one must cost its own
+    row's columns, never the whole table.
+    """
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items()}
+    text = str(value or "").strip()
+    if not text or text in ("nan", "{}", "null"):
+        return {}
+    try:
+        loaded = json.loads(text)
+    except ValueError:
+        return {}
+    return {str(k): v for k, v in loaded.items()} if isinstance(loaded, dict) else {}
 
 
 def task_table(df):
@@ -3497,20 +3637,31 @@ def task_table(df):
     its reasoning, and the scratch directory holding every intermediate attempt
     with the error that provoked the next one.
 
-    ``workflow_path`` and ``reasoning_path`` are what the GUI turns into
-    clickable links (``LINK_COLUMNS`` in ``pyironflow.gui_utilities``), so the
-    column names matter: renaming them silently disables the links.
+    ``workflow_path``, ``variant_path`` and ``reasoning_path`` are what the GUI
+    turns into clickable links (``LINK_COLUMNS`` in
+    ``pyironflow.gui_utilities``), so the column names matter: renaming them
+    silently disables the links.  ``workflow_path`` is the version the ladder
+    scored and ``variant_path`` the version after the follow-up edit — they are
+    different files, and before they were split the table linked only the
+    second one.
+
+    The physical results come last, one column per quantity, so the number a
+    task actually produced sits beside the verdict on it.
     """
     import pandas as pd
 
     if df is None or len(df) == 0:
         return pd.DataFrame(columns=list(TASK_TABLE_COLUMNS))
 
-    out = df.copy()
+    out = expand_measured(df.copy())
     present = [c for c in TOKEN_COLUMNS if c in out.columns]
     if present:
         out["tokens_total"] = out[present].fillna(0).sum(axis=1).astype(int)
-    columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns]
+    measured = sorted(
+        c for c in out.columns
+        if c.startswith(MEASURED_PREFIX) and c != "measured_json"
+    )
+    columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns] + measured
     return out[columns].reset_index(drop=True)
 
 
@@ -3556,6 +3707,11 @@ def _main(argv: list[str]) -> int:
                              "each rep is saved to <workdir>/<config>/rep_NNN/ and "
                              "results are aggregated across all reps at the end; "
                              "raising it later only pays for the new repetitions")
+    parser.add_argument("--rep-index", type=int, default=None, metavar="N",
+                        help="run only repetition N into <workdir>/<config>/rep_NNN; "
+                             "this is how a Slurm array fans repetitions out, one "
+                             "array task per repetition, all sharing one config "
+                             "directory so --aggregate can find them afterwards")
     parser.add_argument("--no-resume", action="store_true",
                         help="re-run every task even if its directory already holds a "
                              "finished result; by default a completed task is reused "
@@ -3640,13 +3796,26 @@ def _main(argv: list[str]) -> int:
             "model_id_actual",
         ]
 
-        for rep in range(1, n_reps + 1):
+        # --rep-index claims one repetition rather than running a range, which
+        # is how a Slurm array fans out: every task writes its own rep_NNN under
+        # the one shared config directory.  Without it each array task would
+        # write rep_001 of its own private directory -- and, with resume on,
+        # tasks 2..N would reuse task 1's results and report five repetitions
+        # that are one repetition copied five times.
+        rep_indices = (
+            [int(args.rep_index)] if args.rep_index else list(range(1, n_reps + 1))
+        )
+        for rep in rep_indices:
             # Always ``rep_NNN``, even for a single repetition: a first run with
             # --repeats 1 that wrote straight into the root could not be
             # extended by a later --repeats 5, which would look for rep_001 and
             # find nothing, and pay for all five.
             rep_dir = root / f"rep_{rep:03d}"
-            rep_label = f"rep {rep}/{n_reps}" if n_reps > 1 else "run"
+            rep_label = (
+                f"rep {rep}"
+                if args.rep_index
+                else (f"rep {rep}/{n_reps}" if n_reps > 1 else "run")
+            )
 
             # Write freeze manifest before launching any tasks.
             write_freeze_manifest(
@@ -3698,7 +3867,13 @@ def _main(argv: list[str]) -> int:
             df.to_csv(rep_dir / "results.csv", index=False)
             print(f"\nper-task results written to {rep_dir / 'results.csv'}")
 
-        if n_reps > 1:
+        if args.rep_index:
+            print(
+                f"\nrepetition {args.rep_index} written to {rep_dir}\n"
+                f"aggregate the array with:\n"
+                f"  python -m pyiron_ai.workflow_bench --aggregate {root}"
+            )
+        elif n_reps > 1:
             from pyiron_ai.bench_stats import aggregate_repeats
             print(f"\n{'=' * 70}")
             print(f"  AGGREGATING {n_reps} REPETITIONS")

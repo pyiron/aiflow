@@ -205,5 +205,99 @@ class TestRoundtripCorpus(unittest.TestCase):
         self.assertTrue(diffs)
 
 
+class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
+    """A factory-GroupNode boundary port sitting at its default must not enter
+    the node hash, so that adding a defaulted parameter to a factory does not
+    invalidate DB entries written before that parameter existed.
+
+    ``_clear_sentinels`` marks *every* factory parameter that has a default as
+    explicitly defaulted, which forces it into the hash.  That makes the hash a
+    function of the factory signature rather than of the values: when ``Lammps``
+    gained ``piston_species=None``, existing callers that never mention that
+    parameter started hashing differently, so DB entry 226 stopped matching
+    after a workflow save+reload.
+
+    The fix lives in ``core/groups.py`` ``WorkflowGroupFactory.__call__``: after
+    ``_clear_sentinels``, clear ``_has_explicit_default`` on any boundary port
+    whose value still equals its default.  Call syntax is deliberately not part
+    of the rule — ``AddGroup()`` and ``AddGroup(x=0.0)`` compute the same thing
+    and must hash the same (see ``test_group_hashing.py``).
+    """
+
+    def test_non_default_port_stays_in_the_hash(self):
+        """A port set away from its default keeps _has_explicit_default=True."""
+        wf = Workflow("t")
+        wf.grp = AddGroup(x=3.0, y=4.0)
+
+        port_x = wf.grp.inputs.ports.get("x")
+        self.assertIsNotNone(port_x)
+        self.assertNotEqual(port_x.value, port_x.default)
+        self.assertTrue(
+            getattr(port_x, "_has_explicit_default", False),
+            "Port 'x' holds a non-default value and must stay in the hash.",
+        )
+
+    def test_default_valued_port_has_explicit_default_false(self):
+        """A port left at its factory default has _has_explicit_default=False.
+
+        Calling ``MulAddGroup(x=3.0, y=4.0)`` without ``z`` simulates a caller
+        written against the schema that predates ``z``.
+        """
+        wf = Workflow("t")
+        wf.grp = MulAddGroup(x=3.0, y=4.0)
+
+        port_z = wf.grp.inputs.ports.get("z")
+        self.assertIsNotNone(port_z, "Port 'z' should exist in MulAddGroup")
+        self.assertEqual(port_z.value, port_z.default,
+                         "Port 'z' should be at its factory default")
+        self.assertFalse(
+            getattr(port_z, "_has_explicit_default", True),
+            "Port 'z' is at its factory default; _has_explicit_default must be "
+            "False so it is excluded from the hash.  This is the groups.py fix "
+            "for the schema-evolution hash bug.",
+        )
+
+    def test_default_valued_port_excluded_from_hash(self):
+        """A port at its default must not appear in the hash JSON at all."""
+        try:
+            from pyiron_database.instance_database.node import node_inputs_to_jsongroup
+        except ImportError:
+            self.skipTest("pyiron_database not available")
+
+        wf = Workflow("t")
+        wf.grp = MulAddGroup(x=3.0, y=4.0)  # z left at its default
+
+        jg = node_inputs_to_jsongroup(wf.grp)
+        self.assertNotIn(
+            "z",
+            jg.data,
+            "Port 'z' (at its factory default) must not appear in the hash "
+            "JSON, so a caller predating 'z' hashes identically.",
+        )
+
+    def test_adding_a_defaulted_parameter_preserves_the_hash(self):
+        """The end-to-end invariant: the hash ignores ports left at default.
+
+        ``MulAddGroup(x, y, z=0.0)`` must hash the same as a hypothetical
+        two-parameter ``AddGroup``-style call would have, i.e. the presence of
+        the extra defaulted port 'z' contributes nothing.
+        """
+        try:
+            from pyiron_database.instance_database.node import node_inputs_to_jsongroup
+        except ImportError:
+            self.skipTest("pyiron_database not available")
+
+        wf = Workflow("t")
+        wf.with_z = MulAddGroup(x=3.0, y=4.0, z=0.0)   # z explicitly at default
+        wf.without_z = MulAddGroup(x=3.0, y=4.0)       # z omitted
+
+        self.assertEqual(
+            node_inputs_to_jsongroup(wf.with_z).data,
+            node_inputs_to_jsongroup(wf.without_z).data,
+            "Passing a parameter at its default must not change the hash "
+            "inputs; otherwise call syntax leaks into node identity.",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

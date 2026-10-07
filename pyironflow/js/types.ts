@@ -445,6 +445,15 @@ export interface WorkflowTab {
   /** Whether this graph's results are written to the database.  Per graph,
    *  not global: Graph._recording_enabled is what core/executor consults. */
   recording?: boolean;
+
+  /** A run is in flight in this tab — which may well not be the tab in
+   *  front, since each tab runs its own workflow independently. */
+  running?: boolean;
+
+  /** That run is waiting on work handed to an executor.  Closing such a tab
+   *  lets go of the driver and leaves the queued job alone, so it needs no
+   *  confirmation; closing a plain local run throws the work away and does. */
+  queued?: boolean;
 }
 
 /** Whether results are being stored at all, and where — see _storage_state. */

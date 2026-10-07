@@ -210,6 +210,33 @@ def _mime_parts_for_port(label: str, value) -> list:
 #: Guards the lazy creation of a widget's command lock (see ``_cmd_lock``).
 _CMD_LOCK_INIT = threading.Lock()
 
+#: Traitlets whose content belongs to one tab rather than to the GUI as a
+#: whole, with the value an untouched tab shows.
+#:
+#: Every tab writes into the *same* ``ReactFlowWidget`` — one widget is shared
+#: by all of them, and switching tabs is nothing but re-pushing the new tab's
+#: graph into it.  So a run left going in a background tab used to overwrite
+#: the canvas in front of the user, clear its node badges, un-stick its
+#: Run/Stop button the moment it finished, and interleave its log into one
+#: belonging to a different workflow.
+#:
+#: These are therefore written through ``_push_tab_trait``, which records the
+#: value on the widget and only touches the shared traitlet while that widget
+#: is the tab being shown.  ``replay_tab_traits`` puts a tab's half of the
+#: widget back on screen when it returns to the front.  ``app_state`` is
+#: deliberately absent: it *describes* the set of tabs, so it belongs to all
+#: of them (see ``_push_app_state``).
+_TAB_TRAITS = {
+    "mydata": "{}",
+    "node_status": "{}",
+    "run_state": "{}",
+    "output_mime": "[]",
+    "output_data": "",
+    "log_data": "[]",
+    "ai_data": "[]",
+    "ai_state": "{}",
+}
+
 #: Commands refused while a node run is in flight.
 #:
 #: A run executes on a worker thread and mutates ``self.graph`` in place, so a
@@ -417,6 +444,10 @@ class PyironFlowWidget:
         self._counter = 0
         self._selected_nodes: List[str] = []
         self.tab_id = str(uuid.uuid4())
+        #: This tab's own value for every traitlet in ``_TAB_TRAITS``.  Written
+        #: by ``_push_tab_trait`` whether or not the tab is in front; replayed
+        #: into the shared widget by ``replay_tab_traits`` when it returns.
+        self._tab_traits: dict = dict(_TAB_TRAITS)
         #: {node label: run status} — mirrored to the `node_status` traitlet.
         self._node_status: dict = {}
 
@@ -472,28 +503,111 @@ class PyironFlowWidget:
         )
 
     # -----------------------------------------------------------------------
+    # Tab-local traitlets — see ``_TAB_TRAITS``
+    # -----------------------------------------------------------------------
+
+    @property
+    def is_front(self) -> bool:
+        """True when this tab is the one the shared widget is showing.
+
+        ``main_widget is None`` is the single-widget shape — a notebook that
+        built one ``PyironFlowWidget`` directly, and every test that does the
+        same — where there is nothing to be behind, so the answer is yes and
+        all the pushes below behave exactly as they did before tabs became
+        independent.
+
+        A widget whose tab has been closed is no longer in ``wf_widgets`` and
+        so is never in front.  That is what makes a worker thread outliving
+        its tab harmless: its ``finish()`` writes into a cache nobody reads.
+
+        ``getattr`` throughout: widgets are also built with ``__new__`` and
+        hand-injected attributes, the same reason ``_cmd_lock`` is lazy.
+        """
+        main = getattr(self, "main_widget", None)
+        if main is None:
+            return True
+        widgets = getattr(main, "wf_widgets", None) or []
+        index = getattr(main, "active_tab_index", 0)
+        return 0 <= index < len(widgets) and widgets[index] is self
+
+    def _front_widget(self) -> "PyironFlowWidget":
+        """The widget of the tab being shown — ``self`` when there is no doubt.
+
+        For the handful of messages that belong to whatever the user is
+        looking at rather than to the tab that produced them.
+        """
+        if self.is_front:
+            return self
+        widgets = getattr(self.main_widget, "wf_widgets", None) or []
+        index = getattr(self.main_widget, "active_tab_index", 0)
+        return widgets[index] if 0 <= index < len(widgets) else self
+
+    def _push_tab_trait(self, name: str, value: str) -> None:
+        """Record *value* for this tab, and show it if this tab is in front."""
+        self._tab_traits[name] = value
+        if self.is_front:
+            setattr(self.flow_widget, name, value)
+
+    def _tab_trait(self, name: str) -> str:
+        """This tab's value for *name*.
+
+        Always read through here rather than off ``flow_widget``: a background
+        tab's traitlet holds whatever the *front* tab put there, so reading it
+        back — to append to a log, to merge into a run state — would graft one
+        workflow's output onto another's.
+        """
+        return self._tab_traits.get(name, _TAB_TRAITS.get(name, ""))
+
+    def replay_tab_traits(self) -> None:
+        """Put this tab's half of the shared widget back on screen.
+
+        Called when this tab becomes the front one.  Traitlets suppress a
+        notification when the value is unchanged, which is exactly right here:
+        unchanged means the frontend is already showing it.
+
+        ``mydata`` is left out.  Every caller follows this with an
+        ``update_gui``, which re-serialises the canvas from the live graph —
+        authoritative where the cached copy may not be, since a run going on
+        in the background changes node values without re-pushing.  Replaying
+        it as well would also cost a second ELK layout and fitView on every
+        tab switch, which is very much visible.
+        """
+        for name in _TAB_TRAITS:
+            if name == "mydata":
+                continue
+            try:
+                setattr(self.flow_widget, name, self._tab_trait(name))
+            except Exception as e:  # pragma: no cover - traitlet rejection
+                print(
+                    f"[PyironFlow] replaying {name}: {e}",
+                    file=sys.stderr,
+                )
+
+    # -----------------------------------------------------------------------
     # Initialisation
     # -----------------------------------------------------------------------
 
     def initialize(self):
         """Push all initial data to the frontend."""
-        self.flow_widget.output_data = ""
-        self.flow_widget.output_mime = "[]"
-        self.flow_widget.log_data = json.dumps([])
+        self._clear_output()
+        self._push_tab_trait("log_data", json.dumps([]))
         self.flow_widget.settings_data = json.dumps({})
-        self.flow_widget.ai_data = json.dumps(
-            [
-                {
-                    "id": str(datetime.datetime.now().timestamp()),
-                    "role": "assistant",
-                    "content": (
-                        "Hello! I'm your AI workflow assistant. "
-                        "Ask me anything about building or optimising "
-                        "your workflows."
-                    ),
-                    "timestamp": datetime.datetime.now().isoformat(),
-                }
-            ]
+        self._push_tab_trait(
+            "ai_data",
+            json.dumps(
+                [
+                    {
+                        "id": str(datetime.datetime.now().timestamp()),
+                        "role": "assistant",
+                        "content": (
+                            "Hello! I'm your AI workflow assistant. "
+                            "Ask me anything about building or optimising "
+                            "your workflows."
+                        ),
+                        "timestamp": datetime.datetime.now().isoformat(),
+                    }
+                ]
+            ),
         )
         self._log_diagnostics()
         self._attach_log_handler()
@@ -510,6 +624,14 @@ class PyironFlowWidget:
         log panel (log_data traitlet).
 
         Only attaches once per widget instance.
+
+        The log is per tab, but a record arriving here has no tab: the handler
+        sits on the root logger, and only the widget that got ``initialize()``
+        ever installs one.  It therefore delivers to whichever tab is in front,
+        which is the only one the user could read it in.  The cost is that a
+        ``logger.warning`` raised by a run in a *background* tab lands in the
+        front tab's log rather than its own — everything the run itself reports
+        goes through ``_add_log_entry`` directly and stays where it belongs.
         """
         import logging
 
@@ -523,7 +645,7 @@ class PyironFlowWidget:
                 try:
                     level = record.levelname.lower()  # "warning", "error", etc.
                     msg = self.format(record)
-                    widget_ref._add_log_entry(level, msg)
+                    widget_ref._front_widget()._add_log_entry(level, msg)
                 except Exception:
                     pass  # never let the handler crash the node
 
@@ -596,7 +718,7 @@ class PyironFlowWidget:
                 _e("warning", "  ⚠ get_file_tree missing — tree will use fallback")
             )
 
-        self.flow_widget.log_data = json.dumps(entries)
+        self._push_tab_trait("log_data", json.dumps(entries))
 
     # -----------------------------------------------------------------------
     # Log / output helpers
@@ -606,8 +728,8 @@ class PyironFlowWidget:
         """Append to log_data traitlet."""
         try:
             existing = (
-                json.loads(self.flow_widget.log_data)
-                if self.flow_widget.log_data
+                json.loads(self._tab_trait("log_data"))
+                if self._tab_trait("log_data")
                 else []
             )
             existing.append(
@@ -617,7 +739,7 @@ class PyironFlowWidget:
                     "message": message,
                 }
             )
-            self.flow_widget.log_data = json.dumps(existing)
+            self._push_tab_trait("log_data", json.dumps(existing))
         except Exception as e:
             print(
                 f"[PyironFlow log error] {e}: {message}",
@@ -631,7 +753,7 @@ class PyironFlowWidget:
     def _push_node_status(self):
         """Mirror ``self._node_status`` to the frontend."""
         try:
-            self.flow_widget.node_status = json.dumps(self._node_status)
+            self._push_tab_trait("node_status", json.dumps(self._node_status))
         except Exception as e:
             self._add_log_entry("warning", f"push node_status: {e}")
 
@@ -662,8 +784,14 @@ class PyironFlowWidget:
         if status in (NodeStatus.RUNNING, NodeStatus.SUBMITTED) and getattr(
             self, "_run_thread", None
         ):
+            was_queued = self._run_on_queue()
             self._run_executing = label
             self._push_run_state(executing=label)
+            # The executing node decides whether this tab's run is queue-backed,
+            # and that is what closing the tab asks about.  Only on a change:
+            # app_state goes out to every tab, and this fires per transition.
+            if self._run_on_queue() != was_queued:
+                self._push_app_state()
 
     def _invalidate_node_status(self, label: str):
         """Reset the status of ``label`` and everything downstream to NotRun.
@@ -786,7 +914,11 @@ class PyironFlowWidget:
                 from core.remote_cache import is_checkpoint_row
 
                 db_row = self.db.read(node_hash)
-                if db_row is not None and not is_checkpoint_row(db_row):
+                if (
+                    db_row is not None
+                    and not is_checkpoint_row(db_row)
+                    and getattr(db_row, "output_path", None) is not None
+                ):
                     has_cache = True
 
             if not has_cache:
@@ -826,6 +958,52 @@ class PyironFlowWidget:
         thread = getattr(self, "_run_thread", None)
         return thread is not None and thread.is_alive()
 
+    def _run_on_queue(self) -> bool:
+        """True when this tab's run is waiting on work handed to an executor.
+
+        What makes closing the tab safe without asking: the local driver can be
+        let go and the cluster job carries on, check-pointed in the database and
+        recoverable from the database panel.  A run with no executor has nowhere
+        to carry on, so ending the tab really does throw the work away — which
+        is why the tab bar asks before closing that one.
+
+        An ``executor`` port that is wired to an executor node — how the canvas
+        does it, and the test ``_mark_outstanding_submissions`` already uses —
+        or one carrying an executor set in code.  Not every node has the port;
+        what counts is whether anything was put in it.
+
+        Best-effort, like every other read of a graph a worker thread is busy
+        mutating: this is read for a tab-bar label, which must never be able to
+        raise.  Unsure means "not queued", so the close path asks rather than
+        quietly detaching.
+        """
+        if not self._run_active:
+            return False
+        try:
+            label = getattr(self, "_run_executing", None) or getattr(
+                self, "_run_label", None
+            )
+            node = self.graph.nodes.get(label) if label else None
+            if node is None or not hasattr(node, "inputs"):
+                return False
+            port = node.inputs.ports.get("executor")
+            if port is None:
+                return False
+            if getattr(port, "connected", False):
+                return True
+            from core.ports import NotData
+
+            value = getattr(port, "value", None)
+            # `NotData` is the sentinel string an untouched port carries, so
+            # "has a value" is everything except it and None.  Compared as a
+            # string rather than with `!=`, which on an arbitrary object is
+            # whatever that object's `__ne__` decides to return.
+            if value is None or (isinstance(value, str) and value == NotData):
+                return False
+            return True
+        except Exception:
+            return False
+
     def _push_run_state(self, **changes):
         """Merge *changes* into the ``run_state`` traitlet the toolbar reads.
 
@@ -833,16 +1011,16 @@ class PyironFlowWidget:
         the running node's Run button for Stop and to grey out the others.
         """
         try:
-            state = json.loads(self.flow_widget.run_state or "{}")
+            state = json.loads(self._tab_trait("run_state") or "{}")
         except json.JSONDecodeError:
             state = {}
         state.update(changes)
         try:
-            self.flow_widget.run_state = json.dumps(state)
+            self._push_tab_trait("run_state", json.dumps(state))
         except Exception as e:
             self._add_log_entry("warning", f"push run_state: {e}")
 
-    def _cmd_stop_run(self):
+    def _cmd_stop_run(self, detach: bool = False):
         """Ask a running graph to stop at its next node boundary.
 
         Dispatched *before* ``_cmd_lock`` is taken — see
@@ -856,6 +1034,11 @@ class PyironFlowWidget:
         be minutes, during which nothing else on the canvas changes.  Without
         this acknowledgement a working Stop button and one whose message never
         arrived look exactly the same.
+
+        *detach* ends the local run but leaves work already submitted to a
+        queue alone — see :func:`core.cancellation.request_detach`.  It is for
+        closing a tab, never for the Stop button: a user pressing Stop is
+        saying they want the work to end, wherever it is running.
         """
         if not self._run_active or self._run_cancel is None:
             # Nothing to stop.  Re-push anyway: if the frontend somehow still
@@ -866,6 +1049,18 @@ class PyironFlowWidget:
                 running=False, node=None, executing=None, stopping=False
             )
             return
+
+        from core.cancellation import fork_unsafe_reason, request_detach
+
+        executing = self._run_executing or self._run_label
+        if detach:
+            # No `stopping` push and no log line: the only caller is a tab
+            # being closed, whose toolbar and log are both going away.  The
+            # GUI reports the detach into the tab that survives.
+            request_detach(self._run_cancel)
+            self._run_cancel.set()
+            return
+
         self._run_cancel.set()
         self._push_run_state(
             running=True,
@@ -873,9 +1068,7 @@ class PyironFlowWidget:
             executing=self._run_executing,
             stopping=True,
         )
-        from core.cancellation import fork_unsafe_reason
 
-        executing = self._run_executing or self._run_label
         node_obj = self.graph.nodes.get(executing) if executing else None
         # Only promise a kill when the node really is in a forked child: the
         # engine declines to fork when this kernel cannot do it safely, and the
@@ -910,10 +1103,19 @@ class PyironFlowWidget:
             first["metadata"] = meta
             parts = [first] + list(parts[1:])
 
-        self.flow_widget.output_mime = json.dumps(parts)
+        self._push_tab_trait("output_mime", json.dumps(parts))
         text_parts = [p["data"] for p in parts if p.get("mime_type") == "text/plain"]
         if text_parts:
-            self.flow_widget.output_data = "\n".join(text_parts)
+            self._push_tab_trait("output_data", "\n".join(text_parts))
+
+    def _clear_output(self) -> None:
+        """Empty this tab's Output panel.
+
+        The pair of pushes is one thought — "there is nothing to show here" —
+        and it happens in a dozen places, so it gets a name.
+        """
+        self._push_tab_trait("output_mime", "[]")
+        self._push_tab_trait("output_data", "")
 
     def _show_workflow_description(self):
         """Render wf.description as a markdown preview in the output panel."""
@@ -999,8 +1201,7 @@ class PyironFlowWidget:
                 self._hide_ipy_output()
 
             elif result is not None and _is_ipywidget(result):
-                self.flow_widget.output_mime = "[]"
-                self.flow_widget.output_data = ""
+                self._clear_output()
                 self._show_widget_in_ipy_output(result)
                 self._add_log_entry(
                     "info",
@@ -1009,8 +1210,7 @@ class PyironFlowWidget:
                 )
 
             else:
-                self.flow_widget.output_mime = "[]"
-                self.flow_widget.output_data = ""
+                self._clear_output()
                 self._hide_ipy_output()
                 self._add_log_entry(
                     "warning",
@@ -1073,11 +1273,23 @@ class PyironFlowWidget:
         ``recording`` is read off the graph rather than off the main widget's
         setting because the graph is what ``core.executor`` actually consults,
         and it is per-graph: two tabs can differ.
+
+        ``running``/``queued`` are what let the tab bar mark a workflow that is
+        still going in a tab nobody is looking at, and what decides whether
+        closing that tab asks first — see :meth:`_run_on_queue`.
+
+        ``_run_label`` as well as ``_run_active``: the worker thread schedules
+        its own last act on the main thread and is therefore still alive while
+        that act runs, so the thread outlives the run by a hair.  The label is
+        cleared in the same breath as ``run_state.running``, which is the
+        moment the tab stops being busy.
         """
         return {
             "id": widget.tab_id,
             "label": widget.graph.label,
             "recording": bool(getattr(widget.graph, "_recording_enabled", True)),
+            "running": bool(widget._run_active and widget._run_label),
+            "queued": bool(widget._run_on_queue()),
         }
 
     def _seed_recording(self, graph, main_widget=None) -> None:
@@ -1118,6 +1330,17 @@ class PyironFlowWidget:
         return {"connected": self.db is not None, "label": label}
 
     def _push_app_state(self):
+        """Push the tab bar's state — the one channel that is not per tab.
+
+        ``app_state`` describes the whole set of tabs, so a run in a tab nobody
+        is looking at is welcome to refresh it: that is how its own "running"
+        marker lights up.  The three fields that describe *a* tab rather than
+        all of them — where results are stored, which roots Save can target,
+        which one it will write to — are read off the tab in front instead of
+        off ``self``, so a background push cannot change what the toolbar says
+        about the workflow the user has open.
+        """
+        front = self._front_widget()
         if self.main_widget is None:
             state = {
                 "tabs": [self._tab_entry(self)],
@@ -1130,9 +1353,9 @@ class PyironFlowWidget:
                 ],
                 "activeTabIndex": self.main_widget.active_tab_index,
             }
-        state["storage"] = self._storage_state()
-        state["roots"] = self._workflow_roots()
-        state["saveRoot"] = str(self._save_root or self.workflow_path)
+        state["storage"] = front._storage_state()
+        state["roots"] = front._workflow_roots()
+        state["saveRoot"] = str(front._save_root or front.workflow_path)
         self.flow_widget.app_state = json.dumps(state)
 
     # -----------------------------------------------------------------------
@@ -1529,7 +1752,7 @@ class PyironFlowWidget:
             "outstanding": outstanding,
         }
         if self.db is None:
-            self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+            self._emit_db_data({"status": "no_db", "rows": []})
             return
         try:
             import pandas as pd
@@ -1591,10 +1814,22 @@ class PyironFlowWidget:
                         "gpus": resources["gpus"],
                     }
                 )
-            self.flow_widget.db_data = json.dumps({"status": "ok", "rows": rows})
+            self._emit_db_data({"status": "ok", "rows": rows})
         except Exception as e:
             self._add_log_entry("error", f"_push_db_data: {e}")
-            self.flow_widget.db_data = json.dumps({"status": "no_db", "rows": []})
+            self._emit_db_data({"status": "no_db", "rows": []})
+
+    def _emit_db_data(self, payload: dict) -> None:
+        """Push a DB panel payload, stamped so that it always reaches the front end.
+
+        A traitlet only notifies on a *changed* value, and a refresh that finds
+        the table exactly as it was serialises to the same string — which is
+        precisely what a Recover on a job that is still running produces.  The
+        panel waits on this push to drop the row's progress spinner, so the
+        stamp is what stops that wait from hanging forever.
+        """
+        self._db_push_seq = getattr(self, "_db_push_seq", 0) + 1
+        self.flow_widget.db_data = json.dumps({**payload, "seq": self._db_push_seq})
 
     def _resources_of(self, executor_hash: str) -> dict:
         """What the row's executor asked the queue for, or empty figures.
@@ -1821,6 +2056,7 @@ class PyironFlowWidget:
         """
         if self.db is None:
             self._add_log_entry("error", "db_recover: no database connected.")
+            self._push_db_data(**getattr(self, "_db_filters", {}))
             return
         try:
             import pyiron_database
@@ -1875,11 +2111,14 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "info", f"db_recover: collected the result of '{label}' from the queue."
             )
-            # The row is no longer outstanding; show that, keeping the filters
-            # the user is looking through.
-            self._push_db_data(**getattr(self, "_db_filters", {}))
         except Exception as e:
             self._add_log_entry("error", f"db_recover: {e}")
+        finally:
+            # A collected row is no longer outstanding, so the panel has to be
+            # refreshed — keeping the filters the user is looking through.  It
+            # runs on every path, including the failures, because the panel
+            # also reads this push as "the command is done".
+            self._push_db_data(**getattr(self, "_db_filters", {}))
 
     def _carry_over_provenance(self, node, node_hash: str, cache_dir: str) -> None:
         """Give a restored node the ``start_time``/``cpu_time``/``user`` of its run.
@@ -2473,16 +2712,19 @@ class PyironFlowWidget:
             return
 
         main_gui = self.main_widget
-        main_gui.add_tab()
-        main_gui.wf_widgets[-1].graph = graph.copy()
-        main_gui.wf_widgets[-1].graph.force_module_reload = (
-            main_gui.force_module_reload
-        )
-        main_gui.graph = main_gui.wf_widgets[-1].graph
-        self.flow_widget.output_mime = "[]"
-        self.flow_widget.output_data = ""
+        # A run in a background tab produced this: add the tab, but leave the
+        # user where they are.  Being yanked to a new canvas by a workflow you
+        # are not watching is exactly what running two of them has to avoid.
+        activate = self.is_front
+        main_gui.add_tab(activate=activate)
+        opened = main_gui.wf_widgets[-1]
+        opened.graph = graph.copy()
+        opened.graph.force_module_reload = main_gui.force_module_reload
+        if activate:
+            main_gui.graph = opened.graph
+        self._clear_output()
         self._hide_ipy_output()
-        main_gui.wf_widgets[-1].update_gui(export_data=True, sleep_time=0)
+        opened.update_gui(export_data=True, sleep_time=0)
         main_gui._broadcast_app_state()
         self._add_log_entry(
             "info", f"Graph added as new tab: {label or graph.label}"
@@ -3088,13 +3330,12 @@ class PyironFlowWidget:
 
             # ── Panel helpers ─────────────────────────────────────────
             elif command == "clearOutput":
-                self.flow_widget.output_data = ""
-                self.flow_widget.output_mime = "[]"
+                self._clear_output()
                 self._hide_ipy_output()
             elif command == "clearLog":
-                self.flow_widget.log_data = json.dumps([])
+                self._push_tab_trait("log_data", json.dumps([]))
             elif command == "clearAI":
-                self.flow_widget.ai_data = json.dumps([])
+                self._push_tab_trait("ai_data", json.dumps([]))
 
             elif command == "ai_send":
                 self._cmd_ai_send(payload)
@@ -3883,8 +4124,7 @@ class PyironFlowWidget:
                 self.main_widget._broadcast_app_state()
 
             self._add_log_entry("info", "Workflow code applied successfully.")
-            self.flow_widget.output_mime = "[]"
-            self.flow_widget.output_data = ""
+            self._clear_output()
             self.update_gui()
 
         except Exception as e:
@@ -3958,8 +4198,7 @@ class PyironFlowWidget:
                     workflow_code_to_graph_and_run,
                 )
 
-                self.flow_widget.output_data = ""
-                self.flow_widget.output_mime = "[]"
+                self._clear_output()
                 self._hide_ipy_output()
                 self._set_mime_output(
                     [
@@ -4080,8 +4319,7 @@ class PyironFlowWidget:
                     self._hide_ipy_output()
 
             else:  # script mode
-                self.flow_widget.output_data = ""
-                self.flow_widget.output_mime = "[]"
+                self._clear_output()
                 self._hide_ipy_output()
                 self._set_mime_output(
                     [
@@ -4222,7 +4460,7 @@ class PyironFlowWidget:
         except Exception as e:
             result = {"valid": False, "error": str(e)}
 
-        self.flow_widget.output_data = json.dumps({"validate_result": result})
+        self._push_tab_trait("output_data", json.dumps({"validate_result": result}))
 
     def _cmd_show_node_error(self, payload: str):
         try:
@@ -5167,8 +5405,7 @@ class PyironFlowWidget:
                 )
                 return
 
-            self.flow_widget.output_data = ""
-            self.flow_widget.output_mime = "[]"
+            self._clear_output()
             self._hide_ipy_output()
             self._set_mime_output(
                 [
@@ -5269,11 +5506,21 @@ class PyironFlowWidget:
                         self._push_run_state(
                             running=False, node=None, executing=None, stopping=False
                         )
+                        # Clears this tab's marker in the tab bar.  `_run_label`
+                        # has just been cleared, which is what `_tab_entry`
+                        # reads — the thread itself is still alive here, since
+                        # it is what scheduled this callback.
+                        self._push_app_state()
 
                 _run_on_main_thread(finish)
 
             self._run_thread = kernel_thread(work, name="aiflow-run")
             self._run_thread.start()
+            # Light up this tab's "running" marker, now that `_run_active` is
+            # true — a run in a tab the user is not looking at has to be
+            # visible from the tab bar, which is the whole point of letting a
+            # second one start.
+            self._push_app_state()
 
         elif command in ("expand", "collapse"):
             if target_node.expanded:
@@ -5365,8 +5612,7 @@ class PyironFlowWidget:
                     if target_idx is not None:
                         target_widget = main_gui.wf_widgets[target_idx]
                         _merge_graph_into_target(out, target_widget.graph)
-                        self.flow_widget.output_mime = "[]"
-                        self.flow_widget.output_data = ""
+                        self._clear_output()
                         self._hide_ipy_output()
                         target_widget.update_gui(export_data=True, sleep_time=0)
                         main_gui._broadcast_app_state()
@@ -5396,21 +5642,19 @@ class PyironFlowWidget:
                 self._hide_ipy_output()
             else:
                 self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
-                self.flow_widget.output_mime = "[]"
-                self.flow_widget.output_data = ""
+                self._clear_output()
                 self._show_widget_in_ipy_output(out)
         elif _is_ipywidget(out):
-            self.flow_widget.output_mime = "[]"
-            self.flow_widget.output_data = ""
+            self._clear_output()
             self._show_widget_in_ipy_output(out)
         else:
             self._capture_and_display(lambda: out)
 
         try:
             current_output = (
-                json.loads(self.flow_widget.output_mime)
-                if self.flow_widget.output_mime
-                and self.flow_widget.output_mime != "[]"
+                json.loads(self._tab_trait("output_mime"))
+                if self._tab_trait("output_mime")
+                and self._tab_trait("output_mime") != "[]"
                 else []
             )
             exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
@@ -6013,7 +6257,7 @@ class PyironFlowWidget:
 
     def _ai_messages(self) -> list:
         try:
-            return json.loads(self.flow_widget.ai_data or "[]")
+            return json.loads(self._tab_trait("ai_data") or "[]")
         except json.JSONDecodeError:
             return []
 
@@ -6032,16 +6276,16 @@ class PyironFlowWidget:
         }
         message.update({k: v for k, v in extra.items() if v is not None})
         _lift_code_out_of_tool_args(message)
-        self.flow_widget.ai_data = json.dumps(self._ai_messages() + [message])
+        self._push_tab_trait("ai_data", json.dumps(self._ai_messages() + [message]))
 
     def _push_ai_state(self, **changes):
         """Merge *changes* into the ``ai_state`` traitlet the chat reads."""
         try:
-            state = json.loads(self.flow_widget.ai_state or "{}")
+            state = json.loads(self._tab_trait("ai_state") or "{}")
         except json.JSONDecodeError:
             state = {}
         state.update(changes)
-        self.flow_widget.ai_state = json.dumps(state)
+        self._push_tab_trait("ai_state", json.dumps(state))
 
     def _ai_request_confirmation(self, pending):
         """Ask the user, in the chat, to approve a destructive tool call.
@@ -6203,7 +6447,7 @@ class PyironFlowWidget:
         for message in messages:
             if message.get("pendingId") == pending_id:
                 message.update(changes)
-        self.flow_widget.ai_data = json.dumps(messages)
+        self._push_tab_trait("ai_data", json.dumps(messages))
 
     def _ai_canvas_mode(self, config, *, created: bool = False):
         """*config* with its Task setting brought in line with the canvas.
@@ -6347,7 +6591,7 @@ class PyironFlowWidget:
             return
 
         messages = payload_data.get("messages") or []
-        self.flow_widget.ai_data = json.dumps(messages)
+        self._push_tab_trait("ai_data", json.dumps(messages))
         config = AssistantConfig.from_dict(payload_data.get("config"))
         save_config(config)
         self._push_ai_state(config=config.to_dict(),
@@ -6358,7 +6602,7 @@ class PyironFlowWidget:
 
     def _cmd_ai_new_conversation(self):
         """Start an empty chat, leaving anything already saved on disk alone."""
-        self.flow_widget.ai_data = "[]"
+        self._push_tab_trait("ai_data", "[]")
         self._push_ai_state(conversations=self._ai_conversations())
 
     def _ai_payload_name(self, payload: str) -> str:
@@ -6528,7 +6772,7 @@ class PyironFlowWidget:
 
         time.sleep(sleep_time)
         if export_data:
-            self.flow_widget.mydata = json.dumps(data)
+            self._push_tab_trait("mydata", json.dumps(data))
             self._sync_node_status()
             self._push_app_state()
         return data

@@ -425,6 +425,9 @@ def _resolve_type(type_spec: Any) -> Any:
                 if not name.startswith("_")
             }
         )
+        # Serialised hints keep their module prefix ("typing.Optional[str]"),
+        # which the bare names above cannot satisfy.
+        ns["typing"] = typing
         return eval(type_spec, {}, ns)  # noqa: S307
     except Exception:
         return type_spec
@@ -775,6 +778,11 @@ class Port:
                     return int(value)
             except Exception:
                 pass
+        # The GUI sends JSON numbers, so a float port typed as "1" arrives as
+        # int.  json.dumps(1) != json.dumps(1.0), which would change the node
+        # hash and lose the cache match for an otherwise unchanged value.
+        if self.type is float and isinstance(value, int) and not isinstance(value, bool):
+            return float(value)
         return value
 
     # ------------------------------------------------------------------ #

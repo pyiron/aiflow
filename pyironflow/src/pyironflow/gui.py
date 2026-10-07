@@ -247,7 +247,13 @@ class PyironFlow:
             self._active_widget.ipy_output,
         ]
 
-    def add_tab(self):
+    def add_tab(self, activate: bool = True):
+        """Open a new, empty workflow tab.
+
+        *activate* is what the + button does.  A node that returns a ``Graph``
+        while running in a tab the user is not watching passes ``False``: its
+        new tab appears in the bar, but the canvas in front stays put.
+        """
         label = f"Workflow_{len(self.wf_widgets)}"
         new_wf = Graph(label=label, force_module_reload=self.force_module_reload, db=self.db)
         w = PyironFlowWidget(
@@ -263,8 +269,12 @@ class PyironFlow:
         )
         w.graph.force_module_reload = self.force_module_reload
         self.wf_widgets.append(w)
-        self.active_tab_index = len(self.wf_widgets) - 1
-        self.graph = w.graph
+        if activate:
+            self.active_tab_index = len(self.wf_widgets) - 1
+            self.graph = w.graph
+            # Before anything is pushed: a fresh tab shows its own empty log
+            # and output panel, not the ones belonging to the tab it replaced.
+            w.replay_tab_traits()
         self._broadcast_app_state()
         self._update_vbox()
         w.update_gui(export_data=True, sleep_time=0)
@@ -289,6 +299,8 @@ class PyironFlow:
     def _delete_tab_at_index(self, index: int):
         if not (0 <= index < len(self.wf_widgets)):
             return
+        closing = self.wf_widgets[index]
+        note = self._stop_run_for_close(closing)
         del self.wf_widgets[index]
         if not self.wf_widgets:
             default = Graph(
@@ -310,9 +322,39 @@ class PyironFlow:
             self.wf_widgets.append(w)
         self.active_tab_index = min(self.active_tab_index, len(self.wf_widgets) - 1)
         self.graph = self.wf_widgets[self.active_tab_index].graph
+        self._active_widget.replay_tab_traits()
+        if note:
+            # Into the tab that survives: the log belonging to the one just
+            # closed went with it.
+            self._active_widget._add_log_entry("info", note)
         self._broadcast_app_state()
         self._update_vbox()
         self._active_widget.update_gui(export_data=True, sleep_time=0)
+
+    def _stop_run_for_close(self, widget) -> str:
+        """End the run in a tab being closed.  Returns what to report, if any.
+
+        A run waiting on a cluster job is *detached*: the driver thread lets
+        go, and the job stays in the queue, check-pointed in the database and
+        recoverable from the database panel.  Killing someone's allocation
+        because they tidied up a tab would be the wrong trade by a long way.
+
+        Anything else is cancelled outright — there is nowhere for it to carry
+        on.  The tab bar asks before closing that one (see ``TabStrip``), so by
+        the time this runs the user has already agreed to lose the work.
+        """
+        if not widget._run_active:
+            return ""
+        label = widget._run_label
+        if widget._run_on_queue():
+            widget._cmd_stop_run(detach=True)
+            return (
+                f"Closed '{widget.graph.label}' while '{label}' was waiting on "
+                f"the queue. The submitted job was left running — recover it "
+                f"from the database panel."
+            )
+        widget._cmd_stop_run()
+        return f"Closed '{widget.graph.label}' — stopping its run of '{label}'."
 
     def _switch_tab_by_id(self, tab_id: str):
         idx = next(
@@ -331,6 +373,11 @@ class PyironFlow:
             return
         self.active_tab_index = index
         self.graph = self.wf_widgets[index].graph
+        # The shared ReactFlowWidget shows one tab at a time; this is what
+        # makes it show this one — its canvas, its node badges, its Run/Stop
+        # state, its output panel, its log — including while another tab's
+        # workflow carries on running behind it.
+        self._active_widget.replay_tab_traits()
         self._broadcast_app_state()
         self._update_vbox()
         self._active_widget.update_gui(export_data=True, sleep_time=0)

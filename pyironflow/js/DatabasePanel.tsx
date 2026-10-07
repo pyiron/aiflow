@@ -21,6 +21,8 @@ interface DatabasePanelProps {
   onOpenWorkflow: (id: number) => void;
   onAddAsGroup: (id: number) => void;
   onRecover: (id: number) => void;
+  /** Rows whose recovery is still in flight — their button shows a spinner. */
+  recoveringIds?: Set<number>;
   /** What happened to a row's queue job — the post-mortem in the Output panel. */
   onJobInfo: (id: number) => void;
   onDeleteNode: (id: number) => void;
@@ -38,6 +40,34 @@ interface DatabasePanelProps {
  * and the one case where Retry, rather than Recover, is what the user wants. */
 function jobDied(row: DbRow): boolean {
   return !!row.status && !row.result_ready && !!row.final_state;
+}
+
+/* Rendered by the component rather than appended to a stylesheet, for the
+ * reason spelled out on `SPIN_CSS` in TabStrip.tsx. */
+const SPIN_CSS = `@keyframes pf-db-spin { to { transform: rotate(360deg); } }`;
+
+/** The marker on a row whose result the backend is still collecting. */
+function RecoveringMark({ color }: { color: string }) {
+  return (
+    <svg
+      data-testid="db-recovering"
+      aria-label="recovering"
+      width="9"
+      height="9"
+      viewBox="0 0 24 24"
+      style={{ animation: "pf-db-spin 1s linear infinite", display: "block" }}
+    >
+      <circle
+        cx="12"
+        cy="12"
+        r="9"
+        fill="none"
+        stroke={color}
+        strokeWidth="4"
+        strokeDasharray="42 15"
+      />
+    </svg>
+  );
 }
 
 const CELL: React.CSSProperties = {
@@ -344,6 +374,7 @@ export default function DatabasePanel({
   onOpenWorkflow,
   onAddAsGroup,
   onRecover,
+  recoveringIds,
   onJobInfo,
   onDeleteNode,
   onRetry,
@@ -509,6 +540,7 @@ export default function DatabasePanel({
         boxSizing: "border-box",
       }}
     >
+      <style>{SPIN_CSS}</style>
       {/* Header */}
       <div
         style={{
@@ -822,27 +854,42 @@ export default function DatabasePanel({
                       ⊕
                     </button>
                     {row.status ? (
-                      <button
-                        title={
-                          row.result_ready
-                            ? "Collect the finished job's result into a new canvas tab"
-                            : "Reopen the workflow as submitted; collects the result once the job has written one"
-                        }
-                        onClick={() => onRecover(row.id)}
-                        style={{
-                          marginLeft: "3px",
-                          padding: "2px 6px",
-                          border: `1px solid ${row.result_ready ? COLOR.success : COLOR.accent}`,
-                          borderRadius: "3px",
-                          background: row.result_ready ? COLOR.white : COLOR.accentGlow,
-                          color: row.result_ready ? COLOR.success : COLOR.accentText,
-                          cursor: "pointer",
-                          fontSize: `${FONT.tinyUI}px`,
-                          fontWeight: 600,
-                        }}
-                      >
-                        ⇩
-                      </button>
+                      (() => {
+                        const busy = !!recoveringIds?.has(row.id);
+                        const tint = row.result_ready
+                          ? COLOR.success
+                          : COLOR.accent;
+                        return (
+                          <button
+                            title={
+                              busy
+                                ? "Collecting the result — this can take a while"
+                                : row.result_ready
+                                  ? "Collect the finished job's result into a new canvas tab"
+                                  : "Reopen the workflow as submitted; collects the result once the job has written one"
+                            }
+                            disabled={busy}
+                            onClick={() => onRecover(row.id)}
+                            style={{
+                              marginLeft: "3px",
+                              padding: "2px 6px",
+                              border: `1px solid ${tint}`,
+                              borderRadius: "3px",
+                              background: row.result_ready
+                                ? COLOR.white
+                                : COLOR.accentGlow,
+                              color: row.result_ready
+                                ? COLOR.success
+                                : COLOR.accentText,
+                              cursor: busy ? "progress" : "pointer",
+                              fontSize: `${FONT.tinyUI}px`,
+                              fontWeight: 600,
+                            }}
+                          >
+                            {busy ? <RecoveringMark color={tint} /> : "⇩"}
+                          </button>
+                        );
+                      })()
                     ) : null}
                     {row.queue_id != null ? (
                       <button

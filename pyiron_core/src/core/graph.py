@@ -2366,12 +2366,24 @@ class Graph:
                                 )
                                 return True
                         elif is_terminal:
-                            # Metadata-only entry: node was already run with
-                            # these inputs but output couldn't be stored (e.g.
-                            # a plot node returning an unpicklable Figure).
-                            # Skip execution — there are no outputs to restore.
-                            log("info", f"✓ Skipping terminal node (metadata-only DB entry): {node.label}")
-                            return True
+                            if not wants_storage:
+                                # Metadata-only entry for a node that does not
+                                # want its output stored (e.g. a plot node
+                                # returning an unpicklable Figure). Skip
+                                # execution — there are no outputs to restore.
+                                log("info", f"✓ Skipping terminal node (metadata-only DB entry): {node.label}")
+                                return True
+                            # wants_storage=True but output_path is None: the
+                            # HDF5 was never written (the auto-record predates
+                            # store=True, or storage failed on the prior run).
+                            # Fall through so the node runs and its result is
+                            # persisted this time.
+                            log(
+                                "info",
+                                f"↻ DB entry for '{node.label}' has no stored "
+                                f"output but store=True — re-running to produce "
+                                f"and persist the result",
+                            )
                         else:
                             # The same row, but on a node that feeds others.
                             # Skipping here would hand them nothing: a node that

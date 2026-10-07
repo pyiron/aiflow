@@ -1005,12 +1005,20 @@ def restore_node_from_database(
                 sourceHandle=input_label,
             ))
         else:
-            # Use setattr since PortCollection doesn't support __setitem__
-            setattr(node.inputs, k, v)
+            port = node.inputs.ports.get(k)
+            if port is None:
+                # Use setattr since PortCollection doesn't support __setitem__
+                setattr(node.inputs, k, v)
+            else:
+                # Deliberately not through the ``value`` setter: that coerces
+                # for the benefit of typed-in input, and a row holding 300 in a
+                # float port would come back as 300.0 and hash differently from
+                # the row it was read out of.  What was stored is what the hash
+                # was taken over, so it has to be restored byte-for-byte.
+                port._value = v
             # Any input that was stored was included in the original hash (either
             # because is_different=True or _has_explicit_default=True).  Marking it
             # explicit here ensures the restored node's hash is computed identically.
-            port = node.inputs.ports.get(k)
             if port is not None:
                 port._has_explicit_default = True
 

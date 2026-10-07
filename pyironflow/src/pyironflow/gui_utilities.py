@@ -1583,11 +1583,16 @@ def _is_matplotlib_figure(obj) -> bool:
 # Order is the order the link columns appear in, leftmost first.
 LINK_COLUMNS = (
     ("workflow_path", "workflow"),
+    # The follow-up edit rewrites the workflow in place, so the benchmark keeps
+    # the graded version and the edited one as separate files.  Both need to be
+    # reachable: linking only one of them is what made a reader open the variant
+    # believing it was the solution the numbers describe.
+    ("variant_path", "variant"),
     ("reasoning_path", "reasoning"),
 )
 
 # Kept for callers that only care about the artifact column.
-WORKFLOW_LINK_COLUMNS = ("workflow_path",)
+WORKFLOW_LINK_COLUMNS = ("workflow_path", "variant_path")
 
 # Above this many rows the table is rendered the plain way — building an anchor
 # per row is only worth it for result tables a human is going to click through.

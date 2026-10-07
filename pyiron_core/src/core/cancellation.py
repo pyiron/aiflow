@@ -61,7 +61,9 @@ __all__ = [
     "GraphCancelled",
     "current_cancel",
     "is_cancelled",
+    "is_detached",
     "publish_cancel",
+    "request_detach",
     "kill_process_group",
     "kill_pid_group",
     "run_external",
@@ -125,6 +127,35 @@ def is_cancelled() -> bool:
     """
     event = current_cancel()
     return event is not None and event.is_set()
+
+
+#: Marker attribute set on a cancel event by :func:`request_detach`.  An
+#: attribute rather than a second event so that every existing holder of the
+#: event — node functions calling :func:`is_cancelled`, ``Graph.pull_node``,
+#: ``ForkExecutor`` — keeps working untouched: they all want to stop either
+#: way, and only the *remote* half of a stop has two possible answers.
+_DETACH_ATTR = "_aiflow_detach"
+
+
+def request_detach(event) -> None:
+    """Mark *event* as "end the local run, leave remote work where it is".
+
+    Closing a workflow tab has to let go of the driver thread, but a job that
+    is already in a cluster queue must not go with it: it has been
+    check-pointed in the database, it may be hours into its allocation, and it
+    stays recoverable from the database panel long after the tab is gone.
+    Pressing Stop is the opposite case — a user saying they want the work to
+    end — and deliberately does not set this.
+
+    Does not set the event itself; the caller still has to.
+    """
+    if event is not None:
+        setattr(event, _DETACH_ATTR, True)
+
+
+def is_detached(event) -> bool:
+    """True if *event* was marked by :func:`request_detach`."""
+    return bool(getattr(event, _DETACH_ATTR, False))
 
 
 @contextlib.contextmanager
@@ -742,6 +773,10 @@ def submit_and_wait(
        a killed process group for :class:`ForkExecutor`.
     3. neither, in which case say so and **keep waiting**.
 
+    An event marked by :func:`request_detach` skips straight past 1 and 2: the
+    driver lets go of the future and the work carries on wherever it is.  That
+    is what closing a tab does to a job in a cluster queue.
+
     Step 3 is deliberate.  A ``ThreadPoolExecutor`` cannot be interrupted, and
     walking away from a future that is still going to write into the node's
     output port would corrupt the graph long after the user thought they had
@@ -770,6 +805,17 @@ def submit_and_wait(
 
         if not cancel.is_set():
             continue
+
+        if is_detached(cancel):
+            # Neither cancelling the future nor the stopper: both of those end
+            # the submitted job, and the whole point of a detach is that the
+            # job outlives the thread that was waiting on it.
+            logger.info(
+                "Letting go of '%s' on %s — the submitted work is left running.",
+                label,
+                type(executor).__name__,
+            )
+            raise GraphCancelled(label)
 
         cancel_future = getattr(future, "cancel", None)
         if callable(cancel_future) and cancel_future():
