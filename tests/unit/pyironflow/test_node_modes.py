@@ -555,3 +555,55 @@ def test_search_badges_its_results(widget, package, monkeypatch):
     }
     assert badges["Multiply"] == "synced"
     assert badges["Elsewhere"] == "remote"
+
+
+def test_filter_badges_a_shared_node_whose_catalog_path_differs(
+    widget, package, monkeypatch
+):
+    """The catalog records the uploader's import path, not the user's.
+
+    A node published from a differently-rooted library has the same content
+    hash under a different path.  Keying the merge on the path alone split it
+    into a "local" row beside a "remote" one, each claiming the other did not
+    exist — and both carrying the same ``remote::<hash>`` key.
+    """
+    local = _local_hit(widget, "Multiply")
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id=local.artifact_id,
+            name="Multiply",
+            python_import="pyiron_nodes.ops.Multiply",
+            source=local.source,
+        ),
+    )
+
+    _filter(widget, "Multiply")
+
+    rows = [n for n in _walk(_tree(widget)) for f in n.get("functions") or []
+            if f["name"] == "Multiply"]
+    assert len(rows) == 1
+    assert _function(widget, "Multiply")["availability"] == "synced"
+
+
+def test_search_lists_a_shared_node_once_whatever_its_catalog_path(
+    widget, package, monkeypatch
+):
+    """Two rows would also share a ``path``, which is the sidebar's React key."""
+    local = _local_hit(widget, "Multiply")
+    _remote(
+        monkeypatch,
+        node_catalog_client.RemoteFunctionArtifact(
+            artifact_id=local.artifact_id,
+            name="Multiply",
+            python_import="pyiron_nodes.ops.Multiply",
+            source=local.source,
+        ),
+    )
+
+    _search(widget, "multiply")
+
+    children = _results(widget)["children"]
+    assert [c["name"] for c in children] == ["Multiply"]
+    assert children[0]["availability"] == "synced"
+    assert len({c["path"] for c in children}) == len(children)

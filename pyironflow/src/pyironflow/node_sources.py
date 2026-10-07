@@ -106,8 +106,12 @@ class CatalogHit:
 
     @property
     def origins(self) -> list[str]:
-        """Labels of the catalogs that returned this node, first one first."""
-        return [ref.label for ref in self.refs]
+        """Labels of the catalogs that returned this node, first one first.
+
+        Deduplicated: one catalog can hold several copies of a node, and so
+        contribute several ``refs``, but it is still one catalog.
+        """
+        return list(dict.fromkeys(ref.label for ref in self.refs))
 
 
 # ---------------------------------------------------------------------------
@@ -430,33 +434,77 @@ def merge_hits(
     name.  A bare string is accepted in place of a :class:`SourceRef` and read
     as a label alone.
 
-    Hits are deduped on ``python_import``, so a node re-exported under a second
-    path merges as two.  The inputs are left untouched.
+    Two hits are the same node when they share a sim-atlas ``artifact_id``
+    **or** an import path, and sameness chains through both.  Either alone is
+    too narrow.  An id is the sha256 of a node's source, so matching ids mean
+    the same code however it is imported — and a catalog records the import
+    path of whoever uploaded the node, which need not be the path the same
+    node has in a local library.  Keying on the path alone therefore split
+    every such node into a "local" row beside a "remote" one, each claiming the
+    other did not exist.  Matching paths likewise mean one node even when the
+    ids differ, because that is exactly a local copy that has been edited.
+
+    The inputs are left untouched.
     """
-    merged: dict[str, CatalogHit] = {}
-    score: dict[str, float] = {}
-    first_seen: dict[str, int] = {}
+    #: ``(SourceRef, rank, hit)`` in source order, then rank within a source.
+    entries: list[tuple[SourceRef, int, CatalogHit]] = []
     for origin, hits in ranked_lists:
         src = origin if isinstance(origin, SourceRef) else SourceRef(label=origin)
         for rank, hit in enumerate(hits):
-            key = hit.python_import
-            if key not in merged:
-                # A shallow copy with a fresh ``refs``: the caller's hit keeps
-                # whatever refs it arrived with.
-                merged[key] = CatalogHit(**{**hit.__dict__, "refs": []})
-                first_seen[key] = len(first_seen)
-                score[key] = 0.0
-            if not any(ref.label == src.label for ref in merged[key].refs):
-                merged[key].refs.append(
-                    replace(
-                        src,
-                        artifact_id=hit.artifact_id,
-                        fingerprint=_fingerprint(hit.source),
-                    )
-                )
-            score[key] += 1.0 / (_RRF_K + rank + 1)
-    order = sorted(merged, key=lambda k: (-score[k], first_seen[k]))
-    return [merged[k] for k in order]
+            entries.append((src, rank, hit))
+
+    parent = list(range(len(entries)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        # Toward the lower index, so a group's root is its earliest entry and
+        # the first source's copy stays the one that survives.
+        root_a, root_b = find(a), find(b)
+        if root_a != root_b:
+            parent[max(root_a, root_b)] = min(root_a, root_b)
+
+    first_by_id: dict[str, int] = {}
+    first_by_import: dict[str, int] = {}
+    for i, (_, _, hit) in enumerate(entries):
+        if hit.artifact_id:
+            union(i, first_by_id.setdefault(hit.artifact_id, i))
+        if hit.python_import:
+            union(i, first_by_import.setdefault(hit.python_import, i))
+
+    groups: dict[int, list[int]] = {}
+    for i in range(len(entries)):
+        groups.setdefault(find(i), []).append(i)
+
+    merged: list[tuple[float, int, CatalogHit]] = []
+    for root in sorted(groups):
+        members = groups[root]
+        # A shallow copy with a fresh ``refs``: the caller's hit keeps whatever
+        # refs it arrived with.
+        head = CatalogHit(**{**entries[members[0]][2].__dict__, "refs": []})
+        score = 0.0
+        for i in members:
+            src, rank, hit = entries[i]
+            ref = replace(
+                src,
+                artifact_id=hit.artifact_id,
+                fingerprint=_fingerprint(hit.source),
+            )
+            # One ref per distinct copy, not per catalog: a catalog can hold
+            # the same node under several import paths, and keeping only the
+            # first would have :func:`availability` compare against whichever
+            # copy happened to rank highest rather than against all of them.
+            if ref not in head.refs:
+                head.refs.append(ref)
+            score += 1.0 / (_RRF_K + rank + 1)
+        merged.append((score, members[0], head))
+
+    merged.sort(key=lambda row: (-row[0], row[1]))
+    return [hit for _, _, hit in merged]
 
 
 def _query_all(

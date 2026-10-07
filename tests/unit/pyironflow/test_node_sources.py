@@ -150,6 +150,77 @@ def test_merge_hits_records_each_sources_own_id():
     assert merged.artifact_id == "aaa"
 
 
+def test_merge_hits_unifies_copies_that_share_a_content_hash():
+    """A catalog records the import path of whoever uploaded the node.
+
+    That need not be the path the same node has in a local library, so keying
+    the merge on the path alone split every shared node into a "local" row
+    beside a "remote" one, each claiming the other did not exist.
+    """
+    local = _hit("mylib.ops.Multiply", artifact_id="59d4a6", source=SRC)
+    remote = _hit("pyiron_nodes.ops.Multiply", artifact_id="59d4a6", source=SRC)
+    merged = merge_hits(
+        [
+            (SourceRef(label="library", kind="local"), [local]),
+            (SourceRef(label="atlas", kind="remote"), [remote]),
+        ]
+    )
+    assert len(merged) == 1
+    # The local copy survives, so it still resolves to a file on disk.
+    assert merged[0].python_import == "mylib.ops.Multiply"
+    assert availability(merged[0])[0] == "synced"
+
+
+def test_merge_hits_unifies_copies_that_share_only_an_import_path():
+    """Differing ids at the same path is exactly an edited local copy."""
+    local = _hit("pkg.ops.Add", artifact_id="aaa", source=SRC)
+    remote = _hit("pkg.ops.Add", artifact_id="bbb", source="def Add(): return 0\n")
+    merged = merge_hits(
+        [
+            (SourceRef(label="library", kind="local"), [local]),
+            (SourceRef(label="atlas", kind="remote"), [remote]),
+        ]
+    )
+    assert len(merged) == 1
+    assert availability(merged[0])[0] == "differs"
+
+
+def test_merge_hits_chains_sameness_through_both_keys():
+    """One group, linked id-to-id on one side and path-to-path on the other."""
+    local = _hit("mylib.ops.Add", artifact_id="aaa", source=SRC)
+    by_id = _hit("published.ops.Add", artifact_id="aaa", source=SRC)
+    by_path = _hit("mylib.ops.Add", artifact_id="ccc", source=SRC)
+    merged = merge_hits(
+        [
+            (SourceRef(label="library", kind="local"), [local]),
+            (SourceRef(label="atlas", kind="remote"), [by_id, by_path]),
+        ]
+    )
+    assert len(merged) == 1
+    assert merged[0].python_import == "mylib.ops.Add"
+
+
+def test_merge_hits_keeps_a_ref_per_copy_but_names_a_catalog_once():
+    """One catalog can hold several copies; it is still one catalog.
+
+    Keeping only its first copy would have `availability` compare against
+    whichever one happened to rank highest rather than against all of them.
+    """
+    local = _hit("pkg.ops.Add", artifact_id="aaa", source=SRC)
+    stale = _hit("pkg.ops.Add", artifact_id="bbb", source="def Add(): return 0\n")
+    same = _hit("other.ops.Add", artifact_id="aaa", source=SRC)
+    (merged,) = merge_hits(
+        [
+            (SourceRef(label="library", kind="local"), [local]),
+            (SourceRef(label="atlas", kind="remote"), [stale, same]),
+        ]
+    )
+    assert [r.artifact_id for r in merged.refs] == ["aaa", "bbb", "aaa"]
+    assert merged.origins == ["library", "atlas"]
+    # The atlas does hold this exact code, even though it also holds another.
+    assert availability(merged)[0] == "synced"
+
+
 def test_merge_hits_still_takes_a_bare_label():
     """A caller with nothing to say beyond a name need not build a ref."""
     (merged,) = merge_hits([("local", [_hit("pkg.mod.Add")])])

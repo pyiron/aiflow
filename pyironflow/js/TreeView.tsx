@@ -658,7 +658,17 @@ export default function TreeView({
             <span
               className="tree-label"
               style={{ flex: 1 }}
-              title={node.hasError ? node.errorMessage : node.path}
+              title={
+                node.hasError
+                  ? node.errorMessage
+                  : // A search result's `path` is the synthetic `remote::<id>`
+                    // the results section keys on — it says nothing about where
+                    // the node came from, and showing it raw reads as "remote"
+                    // beside a badge that says otherwise.
+                    node.type === "function"
+                    ? node.importPath ?? node.path
+                    : node.path
+              }
             >
               {highlightMatch(node.name, localSearch)}
             </span>

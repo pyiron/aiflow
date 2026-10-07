@@ -164,6 +164,16 @@ describe("availability badge", () => {
     expect(row("Broken").textContent).toContain("error");
   });
 
+  it("shows a result's import path on hover, not its synthetic key", () => {
+    // Every search result's `path` is `remote::<id>`, which is how the results
+    // section keys its rows and says nothing about where the node came from.
+    // Shown raw it reads as "remote" beside a badge that says otherwise.
+    renderTree(results);
+    expand("🔍 Sim-Atlas Results");
+    const label = screen.getByText("Multiply");
+    expect(label).toHaveAttribute("title", "pkg.ops.Multiply");
+  });
+
   it("renders nothing for a value it does not know, rather than throwing", () => {
     // `tree_data` is cast, never validated, so a newer backend must not
     // take the sidebar down with it.
