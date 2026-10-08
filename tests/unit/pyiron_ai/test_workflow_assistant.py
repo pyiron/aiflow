@@ -7,7 +7,9 @@ validation ladder itself is real: the fixtures are genuinely broken or genuinely
 working workflow modules.
 """
 
+import json
 import pathlib
+import re
 import threading
 
 import pytest
@@ -1016,3 +1018,163 @@ def test_a_name_from_a_text_box_cannot_escape_the_conversations_directory(ai_sto
 def test_loading_a_conversation_that_is_not_there_says_so(ai_storage):
     with pytest.raises(FileNotFoundError):
         wa.load_conversation("never saved")
+
+
+# --------------------------------------------------------------------------- #
+#  The history of past sessions                                                #
+# --------------------------------------------------------------------------- #
+
+
+def chat(*codes: str) -> list[dict]:
+    """A transcript that produced the given workflow listings, in order."""
+    messages: list[dict] = [{"role": "user", "content": "build me something"}]
+    for i, code in enumerate(codes):
+        messages.append({"role": "tool", "content": f"step {i}", "code": code})
+    return messages
+
+
+def test_a_history_row_says_what_was_asked_and_what_came_of_it(ai_storage):
+    wa.save_conversation("a session", chat("wf = 1", "wf = 2"))
+
+    (entry,) = wa.conversation_entries()
+
+    assert entry["name"] == "a session"
+    assert entry["title"] == "build me something"
+    assert (entry["messages"], entry["workflows"]) == (3, 2)
+
+
+def test_the_same_workflow_twice_running_is_one_version(ai_storage):
+    # The assistant re-applying what is already on the canvas must not look
+    # like progress: the chat panel numbers these the same way.
+    versions = wa.conversation_versions(chat("wf = 1", "wf = 1", "wf = 2"))
+
+    assert [v["version"] for v in versions] == [1, 2]
+    assert [v["code"] for v in versions] == ["wf = 1", "wf = 2"]
+
+
+def test_a_session_whose_title_was_never_written_falls_back_to_the_prompt(
+    ai_storage,
+):
+    # Chats saved before titles existed still have to list as something.
+    path = ai_storage / "conversations" / "old format.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({"messages": [{"role": "user", "content": "an old question"}]}),
+        encoding="utf-8",
+    )
+
+    (entry,) = wa.conversation_entries()
+
+    assert entry["title"] == "an old question"
+
+
+def test_one_unreadable_file_does_not_take_the_whole_history_with_it(ai_storage):
+    wa.save_conversation("a good one", chat("wf = 1"))
+    (ai_storage / "conversations" / "broken.json").write_text("{{{", encoding="utf-8")
+
+    assert [e["name"] for e in wa.conversation_entries()] == ["a good one"]
+
+
+def test_re_saving_a_chat_keeps_the_age_it_started_at(ai_storage):
+    wa.save_conversation("ongoing", chat(), title="first")
+    created = wa.load_conversation("ongoing")["created"]
+
+    wa.save_conversation("ongoing", chat("wf = 1"), title="first")
+
+    # When the session started is what orders the history; when it was last
+    # appended to is a different question and has its own field.
+    assert wa.load_conversation("ongoing")["created"] == created
+
+
+def test_deleting_a_chat_takes_its_working_directory_with_it(ai_storage):
+    session = ai_storage / "sessions" / "20261007-120000"
+    session.mkdir(parents=True)
+    (session / "NODE_INDEX.md").write_text("…", encoding="utf-8")
+    wa.save_conversation("done with", chat("wf = 1"), session_dir=str(session))
+
+    removed = wa.delete_conversation("done with")
+
+    assert wa.conversation_entries() == []
+    assert not session.exists()
+    assert removed["session_dir"] == str(session)
+
+
+def test_a_session_directory_outside_the_storage_is_left_alone(ai_storage, tmp_path):
+    # The path comes out of a JSON file a user could have edited by hand; the
+    # delete button must not become rm -rf on whatever it names.
+    elsewhere = tmp_path / "not_a_session"
+    elsewhere.mkdir()
+    wa.save_conversation("tampered", chat(), session_dir=str(elsewhere))
+
+    removed = wa.delete_conversation("tampered")
+
+    assert elsewhere.exists()
+    assert removed["session_dir"] == ""
+
+
+def test_deleting_a_chat_that_is_already_gone_says_so(ai_storage):
+    with pytest.raises(FileNotFoundError):
+        wa.delete_conversation("never existed")
+
+
+def test_an_autosave_name_carries_the_time_and_the_question(ai_storage):
+    name = wa.auto_conversation_name("bulk energy of aluminium please")
+
+    # The stamp matches the scratch directories', so a chat and the run behind
+    # it sit next to each other in a directory listing.
+    assert re.match(r"^\d{8}-\d{6} bulk energy of aluminium please$", name)
+
+
+def test_an_autosave_name_for_a_chat_with_no_prompt_is_still_usable(ai_storage):
+    assert re.match(r"^\d{8}-\d{6}$", wa.auto_conversation_name(""))
+
+
+def test_the_workflows_of_one_chat_can_be_fetched_by_name(ai_storage):
+    wa.save_conversation("two versions", chat("wf = 1", "wf = 2"))
+
+    assert [v["version"] for v in wa.conversation_workflows("two versions")] == [1, 2]
+
+
+def test_a_workflow_only_the_workdir_has_still_counts(ai_storage):
+    # On the Claude Code path the agent writes workflow.py itself rather than
+    # calling a graph tool, so for a chat recorded before the listing was
+    # echoed into the transcript this file is the only copy there is.
+    session = ai_storage / "sessions" / "20261007-111020"
+    session.mkdir(parents=True)
+    (session / "workflow.py").write_text("wf = 1\n", encoding="utf-8")
+    wa.save_conversation("claude built it", chat(), session_dir=str(session))
+
+    (entry,) = wa.conversation_entries()
+
+    assert entry["workflows"] == 1
+    assert wa.conversation_workflows("claude built it")[0]["code"] == "wf = 1\n"
+
+
+def test_the_transcript_wins_over_the_workdir_when_it_has_the_listings(ai_storage):
+    session = ai_storage / "sessions" / "20261007-111020"
+    session.mkdir(parents=True)
+    (session / "workflow.py").write_text("the last one\n", encoding="utf-8")
+    wa.save_conversation(
+        "every version", chat("wf = 1", "wf = 2"), session_dir=str(session)
+    )
+
+    # The transcript holds the whole version history; the file only ever holds
+    # the final attempt, so it is a fallback and not a supplement.
+    assert len(wa.conversation_workflows("every version")) == 2
+
+
+def test_an_empty_workflow_file_is_not_a_workflow(ai_storage):
+    session = ai_storage / "sessions" / "20261007-111020"
+    session.mkdir(parents=True)
+    (session / "workflow.py").write_text("   \n", encoding="utf-8")
+    wa.save_conversation("nothing came of it", chat(), session_dir=str(session))
+
+    assert wa.conversation_entries()[0]["workflows"] == 0
+
+
+def test_a_chat_whose_workdir_is_gone_is_not_an_error(ai_storage):
+    wa.save_conversation(
+        "swept up", chat(), session_dir=str(ai_storage / "sessions" / "deleted")
+    )
+
+    assert wa.conversation_entries()[0]["workflows"] == 0

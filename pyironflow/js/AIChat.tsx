@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
 import { AIConfig, AIState, ChatMessage, ModelCheck } from "./types";
 import CodeBlock from "./CodeBlock";
+import AIHistory from "./AIHistory";
 
 interface AIChatProps {
   aiData: ChatMessage[];
@@ -23,10 +24,37 @@ interface AIChatProps {
   onSaveConversation?: (name: string) => void;
   /** Replace the transcript with a saved one */
   onLoadConversation?: (name: string) => void;
+  /** Delete a saved chat, and the scratch directory its run used */
+  onDeleteConversation?: (name: string) => void;
+  /** Delete several saved chats at once */
+  onDeleteConversations?: (names: string[]) => void;
+  /** Open one workflow out of a saved chat as a new canvas tab */
+  onOpenWorkflow?: (name: string, version: number) => void;
+  /** Re-read the saved conversations from disk */
+  onRefreshHistory?: () => void;
+  /** Put the current chat away and start an empty one */
+  onNewConversation?: () => void;
   title?: string;
   maxHeight?: string;
   disabled?: boolean;
 }
+
+type AISubTab = "chat" | "history";
+
+/** Mirrors FlowPanel's sub-tab strip, so the two panels read as one GUI. */
+const subTabBtnStyle = (active: boolean): React.CSSProperties => ({
+  padding: "0 10px",
+  border: "none",
+  borderRadius: "3px 3px 0 0",
+  borderBottom: active ? "2px solid #007bff" : "2px solid transparent",
+  background: active ? "#eef4ff" : "transparent",
+  color: active ? "#0b3d91" : "#6c757d",
+  cursor: "pointer",
+  fontSize: "11px",
+  fontWeight: active ? 600 : 400,
+  height: "100%",
+  flexShrink: 0,
+});
 
 /** Roles that make up the assistant's working-out rather than its answer. */
 const ACTIVITY_ROLES = new Set(["thinking", "tool"]);
@@ -270,10 +298,16 @@ export default function AIChat({
   onRefreshModels,
   onSaveConversation,
   onLoadConversation,
+  onDeleteConversation,
+  onDeleteConversations,
+  onOpenWorkflow,
+  onRefreshHistory,
+  onNewConversation,
   title = "AI Assistant",
   maxHeight = "400px",
   disabled = false,
 }: AIChatProps) {
+  const [subTab, setSubTab] = useState<AISubTab>("chat");
   const [input, setInput] = useState("");
   const [expandedMessages, setExpandedMessages] = useState<Set<string>>(new Set());
   // Only groups the user has clicked on; everything else follows the run.
@@ -337,6 +371,15 @@ export default function AIChat({
       messagesEndRef.current.scrollIntoView({ behavior: "smooth" });
     }
   }, [aiData]);
+
+  // Opening History asks for a fresh list.  Python pushes one after every run
+  // too, but a chat saved in another tab, or a file removed on disk, only
+  // shows up when somebody looks.
+  const historyRef = useRef(onRefreshHistory);
+  historyRef.current = onRefreshHistory;
+  useEffect(() => {
+    if (subTab === "history") historyRef.current?.();
+  }, [subTab]);
 
   const handleSend = () => {
     if (input.trim() && onSendMessage && !running) {
@@ -476,18 +519,23 @@ export default function AIChat({
                 }}
               >
                 {message.role === "system" ? (
-                  // Progress line: "generating …", "repair 1/3 — …", a verdict
-                  <div style={{
-                    padding: "6px 10px",
-                    background: "#f0f0f0",
-                    color: STATUS_COLOUR[message.status ?? ""] ?? "#666",
-                    fontSize: "12px",
-                    fontStyle: "italic",
-                    borderRadius: "4px",
-                    maxWidth: "100%",
-                    textAlign: "center",
-                  }}>
-                    {message.content}
+                  // Progress line: "generating …", "repair 1/3 — …", a verdict.
+                  // The one announcing a workflow reaching the canvas carries
+                  // that workflow, and shows it like any other version.
+                  <div style={{ width: "95%" }}>
+                    <div style={{
+                      padding: "6px 10px",
+                      background: "#f0f0f0",
+                      color: STATUS_COLOUR[message.status ?? ""] ?? "#666",
+                      fontSize: "12px",
+                      fontStyle: "italic",
+                      borderRadius: "4px",
+                      maxWidth: "100%",
+                      textAlign: "center",
+                    }}>
+                      {message.content}
+                    </div>
+                    {renderCode(message, index)}
                   </div>
                 ) : message.role === "tool" ? (
                   // One graph tool call, collapsed to a single line by default
@@ -809,6 +857,30 @@ export default function AIChat({
             ■ Stop
           </button>
         )}
+        {onNewConversation && (
+          <button
+            className="new-chat-button"
+            onClick={() => {
+              onNewConversation();
+              setSubTab("chat");
+            }}
+            disabled={running}
+            style={{
+              marginLeft: running && onStop ? 0 : "auto",
+              marginRight: "6px",
+              padding: "4px 12px",
+              background: "#ffffff",
+              border: "1px solid #ccc",
+              borderRadius: "3px",
+              cursor: running ? "not-allowed" : "pointer",
+              opacity: running ? 0.5 : 1,
+              fontSize: "12px",
+            }}
+            title="Put this chat in the History tab and start an empty one"
+          >
+            New chat
+          </button>
+        )}
         {onClear && (
           <button
             className="clear-button"
@@ -833,6 +905,43 @@ export default function AIChat({
         )}
       </div>
 
+      {/* ── Sub-tab strip ─────────────────────────────────────────────── */}
+      <div
+        className="ai-subtabs"
+        style={{
+          display: "flex",
+          height: "28px",
+          flexShrink: 0,
+          background: "#f1f3f5",
+          borderBottom: "1px solid #ddd",
+          padding: "0 4px",
+          gap: "2px",
+          alignItems: "center",
+        }}
+      >
+        {(["chat", "history"] as AISubTab[]).map((tab) => (
+          <button
+            key={tab}
+            className={`ai-subtab-${tab}`}
+            onClick={() => setSubTab(tab)}
+            style={subTabBtnStyle(subTab === tab)}
+          >
+            {tab === "chat" ? "Chat" : "History"}
+          </button>
+        ))}
+      </div>
+
+      {/* The chat keeps its scroll position, its expanded tool calls and its
+          pinned activity blocks across a trip to History, so it is hidden
+          rather than unmounted. */}
+      <div
+        style={{
+          display: subTab === "chat" ? "flex" : "none",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+        }}
+      >
       <div
         className="chat-controls"
         style={{
@@ -1050,33 +1159,11 @@ export default function AIChat({
                   cursor: aiData.length ? "pointer" : "not-allowed",
                   opacity: aiData.length ? 1 : 0.5,
                 }}
-                title="Save this conversation"
+                title="Save this conversation under this name"
               >
                 Save
               </button>
             </>
-          )}
-
-          {onLoadConversation && (
-            <select
-              className="ai-load-conversation"
-              value=""
-              disabled={running}
-              onChange={(e) => {
-                if (!e.target.value) return;
-                onLoadConversation(e.target.value);
-                setSaveName(e.target.value);
-              }}
-              style={CONTROL_STYLE}
-              title="Replace the chat with a saved conversation"
-            >
-              <option value="">Load …</option>
-              {(aiState?.conversations ?? []).map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-            </select>
           )}
         </span>
       </div>
@@ -1191,6 +1278,28 @@ export default function AIChat({
           </button>
         </div>
       </div>
+      </div>
+
+      {subTab === "history" && (
+        <AIHistory
+          entries={aiState?.history ?? []}
+          current={aiState?.conversation}
+          onLoad={(name) => {
+            onLoadConversation?.(name);
+            setSaveName(name);
+            // The point of loading is to read or continue it, so go there.
+            setSubTab("chat");
+          }}
+          onDelete={(name) => onDeleteConversation?.(name)}
+          onDeleteMany={
+            onDeleteConversations
+              ? (names) => onDeleteConversations(names)
+              : undefined
+          }
+          onOpenWorkflow={(name, version) => onOpenWorkflow?.(name, version)}
+          onRefresh={onRefreshHistory}
+        />
+      )}
     </div>
   );
 }

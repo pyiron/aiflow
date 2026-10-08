@@ -19,18 +19,44 @@ from pyiron_ai.workflow_assistant import AssistantConfig, AssistantResult
 
 
 @pytest.fixture
-def widget(tmp_path, monkeypatch):
+def ai_storage(tmp_path, monkeypatch):
+    """Somewhere throwaway for saved chats to live.
+
+    Pulled in by the ``widget`` fixture rather than requested test by test: a
+    chat is written to disk whenever a run finishes or the panel is cleared, so
+    a test that forgot to redirect this would leave its fixtures lying around
+    in the user's real ``AI_STORAGE``.
+    """
+    storage = tmp_path / "storage"
+    monkeypatch.setattr(wa, "_ai_storage", lambda: storage)
+    return storage
+
+
+@pytest.fixture
+def widget(tmp_path, monkeypatch, ai_storage):
     """A widget whose assistant settings live in a throwaway config file."""
     import pyironflow.settings_manager as sm
     from pyironflow.flow_widget import PyironFlowWidget
     from pyironflow.reactflow import ReactFlowWidget
 
     monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
-    return PyironFlowWidget(
+    created = PyironFlowWidget(
         workflow_path=str(tmp_path),
         nodes_path="pyiron_nodes",
         flow_widget=ReactFlowWidget(),
     )
+    yield created
+
+    # A request runs on a background thread and writes the chat to disk as the
+    # last thing it does.  A test that has made its assertions and returned may
+    # still have that thread in flight; tearing down here would put the real
+    # AI_STORAGE back underneath it, and the test's fixtures would land in the
+    # user's own history.  So the fixture waits for it.
+    thread = getattr(created, "_ai_thread", None)
+    if thread is not None and thread.is_alive():
+        if created._ai_cancel is not None:
+            created._ai_cancel.set()
+        thread.join(timeout=30)
 
 
 def messages(widget) -> list[dict]:
@@ -661,14 +687,6 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def ai_storage(tmp_path, monkeypatch):
-    """Somewhere throwaway for saved chats to live."""
-    storage = tmp_path / "storage"
-    monkeypatch.setattr(wa, "_ai_storage", lambda: storage)
-    return storage
-
-
 def test_a_saved_conversation_comes_back_as_it_was(widget, ai_storage):
     widget._ai_emit("user", "bulk energy of aluminium")
     widget._ai_emit("thinking", "Reading the node index", tool="Read")
@@ -746,7 +764,10 @@ def test_a_new_conversation_empties_the_panel_without_touching_the_saved_ones(
     widget.dispatch_command("ai_new_conversation", "")
 
     assert messages(widget) == []
-    assert wa.list_conversations() == ["keep me"]
+    # The chat that was on screen is put away rather than thrown away, and the
+    # one already on disk is left exactly where it was.
+    assert "keep me" in wa.list_conversations()
+    assert len(wa.list_conversations()) == 2
 
 
 # --------------------------------------------------------------------------- #
@@ -759,6 +780,285 @@ WORKFLOW = (
     'wf = Workflow("demo")\n'
     'wf.al = Bulk(name="Al")\n'
 )
+
+
+# --------------------------------------------------------------------------- #
+#  The history of past sessions                                                #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def finished_run(monkeypatch):
+    """``ai_request`` that completes at once, so a run can be waited out."""
+    monkeypatch.setattr(
+        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="complete")
+    )
+
+    def run(widget, prompt: str):
+        widget.dispatch_command("ai_request", json.dumps({"prompt": prompt}))
+        assert wait_for(lambda: ai_state(widget).get("running") is False)
+
+    return run
+
+
+def test_a_finished_run_leaves_the_chat_on_disk_unasked(widget, ai_storage, finished_run):
+    finished_run(widget, "bulk energy of aluminium")
+
+    (entry,) = ai_state(widget)["history"]
+    assert entry["title"] == "bulk energy of aluminium"
+    assert wa.load_conversation(entry["name"])["messages"] == messages(widget)
+
+
+def test_a_second_run_grows_the_same_session_rather_than_starting_another(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "first question")
+    finished_run(widget, "and a follow-up")
+
+    assert len(wa.list_conversations()) == 1
+    saved = wa.load_conversation(wa.list_conversations()[0])["messages"]
+    assert [m["content"] for m in saved] == ["first question", "and a follow-up"]
+
+
+def test_clearing_the_panel_puts_the_chat_in_the_history_rather_than_binning_it(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "worth keeping")
+
+    widget.dispatch_command("clearAI", "")
+
+    assert messages(widget) == []
+    assert [e["title"] for e in wa.conversation_entries()] == ["worth keeping"]
+
+
+def test_the_next_chat_after_a_clear_is_a_separate_session(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "the first one")
+    widget.dispatch_command("clearAI", "")
+    finished_run(widget, "an unrelated one")
+
+    assert sorted(e["title"] for e in wa.conversation_entries()) == [
+        "an unrelated one",
+        "the first one",
+    ]
+
+
+def test_saving_by_hand_renames_the_session_instead_of_copying_it(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "needs a better name")
+
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "al energy"}))
+
+    # One session, under the name the user chose — not the autosaved one too.
+    assert wa.list_conversations() == ["al energy"]
+    assert ai_state(widget)["conversation"] == "al energy"
+
+
+def test_saving_a_named_chat_again_keeps_the_name_it_already_had(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "a question")
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "first name"}))
+
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "a copy"}))
+
+    # Renaming a timestamp nobody can read is tidying up; throwing away a name
+    # the user chose is not, so the second save is a copy, not a move.
+    assert sorted(wa.list_conversations()) == ["a copy", "first name"]
+
+
+def test_the_saved_chat_remembers_the_directory_its_run_worked_in(
+    widget, ai_storage, monkeypatch
+):
+    """The real assistant, so the session directory is a real one."""
+    import pyiron_ai.workflow_assistant as assistant
+
+    monkeypatch.setattr(
+        assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
+    )
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps({"prompt": "give me aluminium", "verify": "constructs",
+                    "backend": "openai", "use_tools": False}),
+    )
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+
+    (entry,) = wa.conversation_entries()
+    # Deleting the chat can only take the scratch directory with it if the two
+    # were tied together when the chat was written.
+    assert pathlib.Path(entry["session_dir"]).is_dir()
+    assert pathlib.Path(entry["session_dir"]).parent == ai_storage / "sessions"
+
+
+def test_the_panel_is_told_what_is_in_the_history(widget, ai_storage):
+    wa.save_conversation("one", [{"role": "user", "content": "a"}], title="a")
+
+    widget.dispatch_command("ai_history", "")
+
+    assert [e["name"] for e in ai_state(widget)["history"]] == ["one"]
+
+
+def test_deleting_a_session_drops_it_from_the_history_and_disk(widget, ai_storage):
+    session = ai_storage / "sessions" / "20261007-120000"
+    session.mkdir(parents=True)
+    wa.save_conversation("done with", [{"content": "a"}], session_dir=str(session))
+
+    widget.dispatch_command("ai_delete_conversation", json.dumps({"name": "done with"}))
+
+    assert ai_state(widget)["history"] == []
+    assert not session.exists()
+
+
+def test_deleting_the_open_session_leaves_the_chat_on_screen_alone(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "a mistake")
+    name = ai_state(widget)["conversation"]
+
+    widget.dispatch_command("ai_delete_conversation", json.dumps({"name": name}))
+
+    # The transcript outlives the file it was being written to — deleting from
+    # the history is about the history, not about the chat in front of you.
+    assert [m["content"] for m in messages(widget)] == ["a mistake"]
+    assert ai_state(widget)["history"] == []
+    assert ai_state(widget)["conversation"] == ""
+
+
+def test_carrying_on_after_deleting_the_open_session_saves_one_chat_not_two(
+    widget, ai_storage, finished_run
+):
+    finished_run(widget, "a mistake")
+    widget.dispatch_command(
+        "ai_delete_conversation",
+        json.dumps({"name": ai_state(widget)["conversation"]}),
+    )
+
+    finished_run(widget, "carrying on")
+
+    assert len(wa.list_conversations()) == 1
+
+
+def test_deleting_something_that_is_gone_is_reported_not_raised(widget, ai_storage):
+    widget.dispatch_command("ai_delete_conversation", json.dumps({"name": "no such"}))
+
+    assert "Could not delete" in messages(widget)[-1]["content"]
+
+
+def test_a_clear_out_removes_every_chat_it_was_handed(widget, ai_storage):
+    for name in ("fruitless one", "fruitless two", "the good one"):
+        wa.save_conversation(name, [{"role": "user", "content": name}])
+
+    widget.dispatch_command(
+        "ai_delete_conversation",
+        json.dumps({"names": ["fruitless one", "fruitless two"]}),
+    )
+
+    assert [e["name"] for e in ai_state(widget)["history"]] == ["the good one"]
+    assert "Removed 2 conversations" in messages(widget)[-1]["content"]
+
+
+def test_one_chat_that_will_not_go_does_not_stop_the_rest(widget, ai_storage):
+    wa.save_conversation("real", [{"role": "user", "content": "a"}])
+
+    widget.dispatch_command(
+        "ai_delete_conversation", json.dumps({"names": ["real", "imaginary"]})
+    )
+
+    assert wa.list_conversations() == []
+    assert "Could not delete" in messages(widget)[-1]["content"]
+
+
+def test_a_delete_that_names_nothing_is_logged_not_raised(widget, ai_storage):
+    wa.save_conversation("untouched", [{"role": "user", "content": "a"}])
+
+    widget.dispatch_command("ai_delete_conversation", json.dumps({"names": []}))
+
+    assert wa.list_conversations() == ["untouched"]
+
+
+def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(
+    widget, ai_storage, monkeypatch
+):
+    """The assistant for real, so the listing travels the way it does in use."""
+    import pyiron_ai.workflow_assistant as assistant
+
+    monkeypatch.setattr(
+        assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
+    )
+
+    widget.dispatch_command(
+        "ai_request",
+        json.dumps({"prompt": "give me aluminium", "verify": "constructs",
+                    "backend": "openai", "use_tools": False}),
+    )
+    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+
+    # Without this the chat has no Restore button and the history no version
+    # to reopen, however well the run went.
+    applied = [m for m in messages(widget) if m.get("code")]
+    assert applied, "the workflow that was applied left no listing in the chat"
+    assert "Bulk" in applied[-1]["code"]
+    assert ai_state(widget)["history"][0]["workflows"] == 1
+
+
+def test_a_workflow_from_a_past_session_opens_as_its_own_tab(widget, ai_storage):
+    wa.save_conversation(
+        "last week",
+        [{"role": "user", "content": "a question"},
+         {"role": "tool", "content": "applied", "code": WORKFLOW}],
+    )
+    opened = []
+    widget._open_graph_in_new_tab = lambda graph, label=None: opened.append(
+        (label, list(graph.nodes))
+    )
+
+    widget.dispatch_command(
+        "ai_open_workflow", json.dumps({"name": "last week", "version": 1})
+    )
+
+    assert opened == [("last week v1", ["al"])]
+
+
+def test_asking_for_a_version_that_is_not_there_says_so(widget, ai_storage):
+    wa.save_conversation("last week", [{"role": "user", "content": "a question"}])
+
+    widget.dispatch_command(
+        "ai_open_workflow", json.dumps({"name": "last week", "version": 2})
+    )
+
+    assert "no workflow v2" in messages(widget)[-1]["content"]
+
+
+def test_a_workflow_that_will_not_build_says_why_and_opens_nothing(widget, ai_storage):
+    wa.save_conversation(
+        "broken",
+        [{"role": "tool", "content": "applied", "code": "wf = ("}],
+    )
+    opened = []
+    widget._open_graph_in_new_tab = lambda *a, **k: opened.append(a)
+
+    widget.dispatch_command(
+        "ai_open_workflow", json.dumps({"name": "broken", "version": 1})
+    )
+
+    assert opened == []
+    assert "could not be built" in messages(widget)[-1]["content"]
+
+
+def test_the_panels_own_notices_stay_out_of_the_saved_transcript(widget, ai_storage):
+    widget._ai_emit("user", "a question")
+    widget.dispatch_command("ai_save_conversation", json.dumps({"name": "chat one"}))
+
+    # "Saved as …" is feedback about the button, not part of the conversation;
+    # without this the transcript grows a line every time it is written out.
+    assert messages(widget)[-1]["content"] == "Saved as **chat one**."
+    widget.dispatch_command("clearAI", "")
+    assert [m["content"] for m in wa.load_conversation("chat one")["messages"]] == [
+        "a question"
+    ]
 
 
 def test_a_workflow_in_a_tool_call_becomes_a_code_field_not_a_json_blob(widget):

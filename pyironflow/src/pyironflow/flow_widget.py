@@ -465,6 +465,16 @@ class PyironFlowWidget:
         self._ai_cancel: Optional[threading.Event] = None
         self._ai_ctx = None            # GraphToolContext of the running assistant
         self._ai_bridge = None         # ToolBridge, when Claude Code has tools
+        #: Conversation file this chat is being written to, once it has one.
+        #: Allocated on the first autosave and kept until the chat is cleared,
+        #: so every run of one session updates one file instead of piling up.
+        self._ai_conversation: Optional[str] = None
+        #: True when a human chose ``_ai_conversation``, rather than autosave
+        #: having made it up.  A name nobody chose can be tidied away when it
+        #: is superseded; one the user typed is theirs to delete.
+        self._ai_conversation_named: bool = False
+        #: Scratch directory of the most recent run, filed with the transcript.
+        self._ai_session_dir: Optional[str] = None
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
@@ -3335,6 +3345,13 @@ class PyironFlowWidget:
             elif command == "clearLog":
                 self._push_tab_trait("log_data", json.dumps([]))
             elif command == "clearAI":
+                # Clear empties the panel; it is not a way to lose the chat.
+                # The transcript goes to disk first and stays in the History
+                # tab, where it can be loaded back.
+                self._ai_autosave()
+                self._ai_conversation = None
+                self._ai_conversation_named = False
+                self._ai_session_dir = None
                 self._push_tab_trait("ai_data", json.dumps([]))
 
             elif command == "ai_send":
@@ -3359,6 +3376,12 @@ class PyironFlowWidget:
                 self._cmd_ai_load_conversation(payload)
             elif command == "ai_new_conversation":
                 self._cmd_ai_new_conversation()
+            elif command == "ai_history":
+                self._cmd_ai_history()
+            elif command == "ai_delete_conversation":
+                self._cmd_ai_delete_conversation(payload)
+            elif command == "ai_open_workflow":
+                self._cmd_ai_open_workflow(payload)
 
             elif command == "getSettings":
                 self._cmd_get_settings()
@@ -6371,8 +6394,16 @@ class PyironFlowWidget:
                 # A run that ended with a workflow on the canvas makes the next
                 # request an edit of it, so the Task setting follows it over.
                 after = self._ai_canvas_mode(load_config(), created=built)
-                self._push_ai_state(running=False, config=after.to_dict())
                 self._ai_ctx = None
+                # Every run leaves the chat on disk, so the History tab has it
+                # even if the kernel never gets a clean shutdown.
+                self._ai_autosave()
+                self._push_ai_state(
+                    running=False,
+                    config=after.to_dict(),
+                    history=self._ai_history(),
+                    conversation=self._ai_conversation or "",
+                )
 
         self._ai_thread = kernel_thread(work, name="aiflow-assistant")
         self._ai_thread.start()
@@ -6484,6 +6515,9 @@ class PyironFlowWidget:
             config=config.to_dict(),
             running=running,
             conversations=self._ai_conversations(),
+            # So the History tab is populated the moment it is first opened.
+            history=self._ai_history(),
+            conversation=self._ai_conversation or "",
             models=self._ai_models(),
             model_check=check_model(config),
         )
@@ -6553,25 +6587,260 @@ class PyironFlowWidget:
             self._add_log_entry("warning", f"[AI] cannot list conversations: {e}")
             return []
 
+    def _ai_persistable(self) -> list:
+        """The chat minus the panel's own housekeeping notices.
+
+        "Saved as …", "Could not load …" and the like are feedback about the
+        buttons, not part of the conversation.  Now that a chat is written to
+        disk after every run and before it is cleared, leaving them in would
+        grow a transcript a line of chatter at a time, each save capturing the
+        confirmation printed by the one before it.
+        """
+        return [m for m in self._ai_messages() if not m.get("ephemeral")]
+
+    def _ai_history(self) -> list:
+        from pyiron_ai.workflow_assistant import conversation_entries
+
+        try:
+            return conversation_entries()
+        except Exception as e:
+            self._add_log_entry("warning", f"[AI] cannot read the history: {e}")
+            return []
+
+    def _ai_title(self) -> str:
+        """The first thing the user asked in this chat — the history row's text."""
+        for message in self._ai_messages():
+            if message.get("role") == "user":
+                return " ".join(str(message.get("content", "")).split())[:120]
+        return ""
+
+    def _ai_autosave(self) -> None:
+        """Keep the current chat on disk, under the file it already has.
+
+        Called after every run and before the transcript is thrown away.  A
+        chat the user never saved by hand is exactly the one worth keeping —
+        the history panel is useless if it only lists what somebody remembered
+        to name.  The first call allocates the file name from the opening
+        prompt; later ones overwrite it, so one session stays one file.
+
+        Anything that goes wrong is logged and swallowed: an autosave is a side
+        effect of finishing a run, and must not be able to fail the run.
+        """
+        from pyiron_ai.workflow_assistant import (
+            auto_conversation_name,
+            load_config,
+            save_conversation,
+        )
+
+        messages = self._ai_persistable()
+        if not messages:
+            return
+        try:
+            if not self._ai_conversation:
+                self._ai_conversation = auto_conversation_name(self._ai_title())
+                self._ai_conversation_named = False
+            path = save_conversation(
+                self._ai_conversation,
+                messages,
+                load_config(),
+                session_dir=self._ai_session_dir,
+                title=self._ai_title(),
+            )
+            # conversation_name() may have changed the name; follow it, or the
+            # next autosave allocates a second file for the same chat.
+            self._ai_conversation = path.stem
+        except Exception as e:
+            self._add_log_entry("warning", f"[AI] could not autosave the chat: {e}")
+
+    def _cmd_ai_history(self):
+        """Publish the saved chats for the panel's History tab."""
+        self._push_ai_state(
+            history=self._ai_history(),
+            conversation=self._ai_conversation or "",
+            conversations=self._ai_conversations(),
+        )
+
+    def _ai_payload_names(self, payload: str) -> list:
+        """The chats *payload* names — one under ``name``, or many under ``names``.
+
+        The History tab deletes a row at a time and, for a clear-out, every
+        chat that produced nothing.  Both are the same operation on a different
+        number of files, so they are the same command.
+        """
+        text = (payload or "").strip()
+        if text.startswith("{"):
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                return []
+            names = data.get("names")
+            if isinstance(names, list):
+                return [str(n).strip() for n in names if str(n).strip()]
+        name = self._ai_payload_name(payload)
+        return [name] if name else []
+
+    def _cmd_ai_delete_conversation(self, payload: str):
+        """Delete saved chats, and the scratch directories they ran in."""
+        from pyiron_ai.workflow_assistant import delete_conversation
+
+        names = self._ai_payload_names(payload)
+        if not names:
+            self._add_log_entry(
+                "warning", f"ai_delete_conversation: nothing named in {payload[:80]}"
+            )
+            return
+
+        deleted, failed = [], []
+        for name in names:
+            try:
+                removed = delete_conversation(name)
+            except Exception as e:
+                self._add_log_entry("warning", f"[AI] delete_conversation: {e}")
+                failed.append(f"{name} ({e})")
+                continue
+            deleted.append(name)
+            where = removed.get("session_dir")
+            self._add_log_entry(
+                "info",
+                f"[AI] deleted conversation '{name}'"
+                + (f" and its session directory {where}" if where else ""),
+            )
+            # Deleting from the history does not close the chat on screen — but
+            # it no longer has a file, so the next autosave allocates one rather
+            # than writing silently back into the name just removed.
+            if self._ai_conversation == name:
+                self._ai_conversation = None
+                self._ai_conversation_named = False
+
+        if failed:
+            self._ai_emit(
+                "system",
+                "Could not delete " + ", ".join(failed) + ".",
+                status="error",
+                ephemeral=True,
+            )
+        # A single row speaks for itself — the row disappears.  A clear-out of
+        # many is worth a line saying how many went.
+        elif len(deleted) > 1:
+            self._ai_emit(
+                "system",
+                f"Removed {len(deleted)} conversations.",
+                status="ok",
+                ephemeral=True,
+            )
+        self._cmd_ai_history()
+
+    def _cmd_ai_open_workflow(self, payload: str):
+        """Open a workflow out of a saved chat as a new canvas tab.
+
+        A new tab rather than the current canvas: the point of reaching back
+        into an old session is usually to compare it with what is on screen
+        now, and overwriting that would defeat it.
+        """
+        from core.workflow_to_graph import workflow_code_to_graph
+        from pyiron_ai.workflow_assistant import conversation_workflows
+
+        try:
+            data = json.loads(payload or "{}")
+            name = str(data.get("name", ""))
+            version = int(data.get("version", 0))
+        except (json.JSONDecodeError, TypeError, ValueError):
+            self._add_log_entry(
+                "warning", f"ai_open_workflow: unreadable payload {payload[:80]}"
+            )
+            return
+
+        try:
+            versions = conversation_workflows(name)
+        except Exception as e:
+            self._add_log_entry("warning", f"[AI] ai_open_workflow: {e}")
+            self._ai_emit(
+                "system", f"Could not read '{name}': {e}",
+                status="error", ephemeral=True,
+            )
+            return
+
+        match = next((v for v in versions if v["version"] == version), None)
+        if match is None:
+            self._ai_emit(
+                "system",
+                f"'{name}' has no workflow v{version}.",
+                status="error",
+                ephemeral=True,
+            )
+            return
+
+        try:
+            graph = workflow_code_to_graph(
+                match["code"], force_module_reload=self._force_reload()
+            )
+        except Exception as e:
+            self._add_log_entry("error", f"[AI] ai_open_workflow: {e}")
+            self._ai_emit(
+                "system",
+                f"Workflow v{version} of '{name}' could not be built: {e}",
+                status="error",
+                ephemeral=True,
+            )
+            return
+
+        self._open_graph_in_new_tab(graph, label=f"{name} v{version}")
+
     def _cmd_ai_save_conversation(self, payload: str):
         """Write the chat to ``AI_STORAGE/conversations/<name>.json``."""
         from pyiron_ai.workflow_assistant import load_config, save_conversation
 
         name = self._ai_payload_name(payload)
-        messages = self._ai_messages()
+        messages = self._ai_persistable()
         if not messages:
-            self._ai_emit("system", "There is nothing to save yet.", status="warn")
+            self._ai_emit(
+                "system", "There is nothing to save yet.",
+                status="warn", ephemeral=True,
+            )
             return
         try:
-            path = save_conversation(name, messages, load_config())
+            path = save_conversation(
+                name,
+                messages,
+                load_config(),
+                session_dir=self._ai_session_dir,
+                title=self._ai_title(),
+            )
         except Exception as e:
             self._add_log_entry("error", f"[AI] save_conversation: {e}")
             self._ai_emit("system", f"Could not save the conversation: {e}",
-                          status="error")
+                          status="error", ephemeral=True)
             return
         self._add_log_entry("info", f"[AI] conversation saved to {path}")
-        self._ai_emit("system", f"Saved as **{path.stem}**.")
-        self._push_ai_state(conversations=self._ai_conversations())
+        self._ai_emit("system", f"Saved as **{path.stem}**.", ephemeral=True)
+        # Naming an autosaved chat renames it rather than forking a second copy
+        # — otherwise the history would list the same session twice, once under
+        # a timestamp nobody can read.  A chat that already had a name the user
+        # chose is left where it is: saving that one under a new name is asking
+        # for a copy, and throwing the original away was never requested.
+        previous, was_autosave = self._ai_conversation, not self._ai_conversation_named
+        self._ai_conversation = path.stem
+        self._ai_conversation_named = True
+        if previous and previous != path.stem and was_autosave:
+            self._ai_discard_autosave(previous)
+        self._cmd_ai_history()
+
+    def _ai_discard_autosave(self, name: str) -> None:
+        """Drop the autosaved copy a hand-save has just superseded.
+
+        Only ever called with a name this widget made up itself — never with
+        one a user typed, which is theirs to delete from the History tab.
+        """
+        from pyiron_ai.workflow_assistant import delete_conversation
+
+        try:
+            # The scratch directory belongs to the renamed chat, which still
+            # points at it; only the stale transcript goes.
+            delete_conversation(name, with_session=False)
+        except Exception as e:
+            self._add_log_entry(
+                "warning", f"[AI] could not remove the autosaved '{name}': {e}"
+            )
 
     def _cmd_ai_load_conversation(self, payload: str):
         """Replace the chat with a saved one.
@@ -6580,30 +6849,56 @@ class PyironFlowWidget:
         thread of one conversation, and splicing two of them together would
         leave the assistant answering questions it never saw asked.
         """
-        from pyiron_ai.workflow_assistant import AssistantConfig, load_conversation, save_config
+        from pyiron_ai.workflow_assistant import (
+            AssistantConfig,
+            conversation_name,
+            load_conversation,
+            save_config,
+        )
 
         name = self._ai_payload_name(payload)
         try:
             payload_data = load_conversation(name)
         except Exception as e:
             self._add_log_entry("warning", f"[AI] load_conversation: {e}")
-            self._ai_emit("system", f"Could not load '{name}': {e}", status="error")
+            self._ai_emit(
+                "system", f"Could not load '{name}': {e}",
+                status="error", ephemeral=True,
+            )
             return
+
+        # Whatever is on screen is about to be replaced, so it gets one last
+        # write first — otherwise opening an old chat silently loses the one
+        # the user was in the middle of.
+        self._ai_autosave()
 
         messages = payload_data.get("messages") or []
         self._push_tab_trait("ai_data", json.dumps(messages))
         config = AssistantConfig.from_dict(payload_data.get("config"))
         save_config(config)
+        # Carry on writing to the chat that was opened, and to the scratch
+        # directory it originally ran in.
+        self._ai_conversation = conversation_name(name)
+        # Opening a chat from the history adopts whatever name it has, which is
+        # a name on disk already — not one this widget is free to tidy away.
+        self._ai_conversation_named = True
+        self._ai_session_dir = payload_data.get("session_dir") or None
         self._push_ai_state(config=config.to_dict(),
-                            conversations=self._ai_conversations())
+                            conversations=self._ai_conversations(),
+                            conversation=self._ai_conversation,
+                            history=self._ai_history())
         self._add_log_entry(
             "info", f"[AI] loaded conversation '{name}' ({len(messages)} messages)"
         )
 
     def _cmd_ai_new_conversation(self):
-        """Start an empty chat, leaving anything already saved on disk alone."""
+        """Start an empty chat, keeping the one being replaced on disk."""
+        self._ai_autosave()
+        self._ai_conversation = None
+        self._ai_conversation_named = False
+        self._ai_session_dir = None
         self._push_tab_trait("ai_data", "[]")
-        self._push_ai_state(conversations=self._ai_conversations())
+        self._cmd_ai_history()
 
     def _ai_payload_name(self, payload: str) -> str:
         """The conversation name in *payload*, whether JSON or a bare string."""

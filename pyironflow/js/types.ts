@@ -356,6 +356,12 @@ export interface ChatMessage {
   /** Identifies the waiting call, echoed back with the ai_confirm command */
   pendingId?: string;
   /**
+   * Feedback about the panel's own buttons ("Saved as …", "Could not load …")
+   * rather than part of the conversation. Shown like any other system line,
+   * but left out of the transcript Python writes to disk.
+   */
+  ephemeral?: boolean;
+  /**
    * Progress marker on a system message, or the fate of a confirmation.
    * A "pending" confirm message is the only one whose buttons are live.
    */
@@ -380,10 +386,34 @@ export interface AIState {
   config?: AIConfig;
   /** Saved conversations that can be loaded back, newest first */
   conversations?: string[];
+  /** The same chats with the metadata the History tab lists them by */
+  history?: ConversationEntry[];
+  /** Which saved chat the panel is currently writing to, if any */
+  conversation?: string;
   /** Models each engine can be asked for, keyed by backend name */
   models?: Record<string, string[]>;
   /** Whether the chosen model works; mirrors workflow_assistant.check_model */
   model_check?: ModelCheck;
+}
+
+/**
+ * One past chat session, as the History tab lists it.
+ * Mirrors a row of workflow_assistant.conversation_entries().
+ */
+export interface ConversationEntry {
+  /** File stem under AI_STORAGE/conversations — the handle for every command */
+  name: string;
+  /** What the chat opened with, so a row says what was asked */
+  title?: string;
+  /** ISO-8601, when the session started and when it was last written */
+  created?: string;
+  saved?: string;
+  /** How many messages the transcript holds */
+  messages?: number;
+  /** How many distinct workflows it produced; they are numbered v1 … vN */
+  workflows?: number;
+  /** The run's scratch directory, deleted along with the chat */
+  session_dir?: string;
 }
 
 /**

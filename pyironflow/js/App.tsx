@@ -254,6 +254,12 @@ const CMD = {
   AI_LIST_MODELS: "ai_list_models",
   AI_SAVE_CONVERSATION: "ai_save_conversation",
   AI_LOAD_CONVERSATION: "ai_load_conversation",
+  AI_NEW_CONVERSATION: "ai_new_conversation",
+  // The History tab: the saved sessions, removing one, and opening a workflow
+  // out of one as its own canvas tab.
+  AI_HISTORY: "ai_history",
+  AI_DELETE_CONVERSATION: "ai_delete_conversation",
+  AI_OPEN_WORKFLOW: "ai_open_workflow",
   UPDATE_SETTINGS: "updateSettings",
   BROWSE_DIR: "browse_dir",
   DB_TEST_CONNECTION: "db_test_connection",
@@ -2259,6 +2265,37 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
+  const handleDeleteConversation = useCallback(
+    (name: string) => {
+      sendCommand(CMD.AI_DELETE_CONVERSATION, JSON.stringify({ name }));
+    },
+    [sendCommand],
+  );
+  // Clearing out every session that produced nothing: one command, so the
+  // history is re-read once rather than flickering through each removal.
+  const handleDeleteConversations = useCallback(
+    (names: string[]) => {
+      sendCommand(CMD.AI_DELETE_CONVERSATION, JSON.stringify({ names }));
+    },
+    [sendCommand],
+  );
+  // A workflow out of a past session lands on its own tab, so whatever is on
+  // the canvas now survives the comparison.
+  const handleOpenHistoryWorkflow = useCallback(
+    (name: string, version: number) => {
+      sendCommand(CMD.AI_OPEN_WORKFLOW, JSON.stringify({ name, version }));
+    },
+    [sendCommand],
+  );
+  const handleRefreshHistory = useCallback(() => {
+    sendCommand(CMD.AI_HISTORY, "");
+  }, [sendCommand]);
+  // Python saves the chat before emptying it, so this loses nothing; clearing
+  // the panel here only spares the user the round trip.
+  const handleNewConversation = useCallback(() => {
+    setAIData([]);
+    sendCommand(CMD.AI_NEW_CONVERSATION, "");
+  }, [sendCommand]);
   const handleSaveSettings = useCallback(
     (settings: ControlSettings, dbPassword?: string) => {
       // One command, even when a password comes along: two writes to
@@ -3035,6 +3072,11 @@ function AppInner({ model, dbg }: AppProps) {
                         onRefreshModels={handleRefreshModels}
                         onSaveConversation={handleSaveConversation}
                         onLoadConversation={handleLoadConversation}
+                        onDeleteConversation={handleDeleteConversation}
+                        onDeleteConversations={handleDeleteConversations}
+                        onOpenWorkflow={handleOpenHistoryWorkflow}
+                        onRefreshHistory={handleRefreshHistory}
+                        onNewConversation={handleNewConversation}
                         onClear={handleClearAI}
                         title="AI Assistant"
                         maxHeight={`${panelHeight}px`}

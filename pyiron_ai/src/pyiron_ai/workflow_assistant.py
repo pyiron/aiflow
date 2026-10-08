@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import threading
 import time
 import traceback
@@ -917,7 +918,19 @@ def run_assistant(
             result.applied = on_canvas
             if on_canvas or "declined" in applied:
                 # A decline is the user's answer, not something to repair.
-                emit("system", applied, status="ok" if on_canvas else "warn")
+                #
+                # The listing rides along with the message that announces it.
+                # This is the only place the code is handed to the canvas on
+                # the Claude Code path — the agent writes `workflow.py` and
+                # never calls a graph tool — so without it the transcript ends
+                # up with no record of what was built: no Restore button in the
+                # chat, and nothing for the History tab to count or reopen.
+                emit(
+                    "system",
+                    applied,
+                    status="ok" if on_canvas else "warn",
+                    code=code,
+                )
             else:
                 stage, error = "apply_fail", applied
 
@@ -1126,6 +1139,10 @@ def handle_ai_request(
     emit = widget._ai_emit
 
     session_dir = _session_dir()
+    # The widget files this with the transcript when it autosaves, which is what
+    # lets deleting a chat from the history panel take its scratch directory
+    # with it.  Here is the only place the path is known.
+    widget._ai_session_dir = str(session_dir)
     ctx = GraphToolContext(
         widget,
         confirm=widget._ai_request_confirmation,
@@ -1267,6 +1284,19 @@ def conversation_name(name: str) -> str:
     return cleaned or "conversation"
 
 
+def auto_conversation_name(prompt: str) -> str:
+    """A file name for a chat nobody has named: a stamp and the first words.
+
+    The stamp uses the same format as :func:`_session_dir`, so a conversation
+    and the scratch directory of the run that produced it sort next to each
+    other when someone goes looking in ``AI_STORAGE`` by hand.  The words are
+    there so the directory listing is still readable without opening anything.
+    """
+    words = " ".join(str(prompt or "").split()[:6])[:48].strip()
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return conversation_name(f"{stamp} {words}" if words else stamp)
+
+
 def list_conversations() -> list[str]:
     """Saved conversation names, most recently written first."""
     try:
@@ -1277,20 +1307,67 @@ def list_conversations() -> list[str]:
     return [p.stem for p in files]
 
 
+def conversation_versions(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The workflows a transcript produced, numbered oldest first.
+
+    The Python twin of ``codeVersions`` in ``AIChat.tsx``, and it has to agree
+    with it: a version the history panel calls v2 must be the one the chat
+    panel labelled v2 for the same transcript.  Hence the same rule — the same
+    listing twice in a row (the assistant re-applying what is already on the
+    canvas) counts once, so re-checks do not inflate the numbering.
+    """
+    versions: list[dict[str, Any]] = []
+    previous = ""
+    for message in messages or []:
+        code = (message or {}).get("code")
+        if not code or code == previous:
+            previous = code or previous
+            continue
+        previous = code
+        versions.append(
+            {
+                "version": len(versions) + 1,
+                "code": code,
+                "role": message.get("role", ""),
+                "timestamp": message.get("timestamp", ""),
+            }
+        )
+    return versions
+
+
 def save_conversation(
     name: str,
     messages: list[dict[str, Any]],
     config: Optional[AssistantConfig] = None,
+    session_dir: Optional[str] = None,
+    title: str = "",
 ) -> Path:
     """Write *messages* to ``AI_STORAGE/conversations/<name>.json``.
 
     The config travels with the transcript so that reloading a chat also
     restores the engine and mode it was held under — reading a conversation
     without knowing which backend produced it explains half as much.
+
+    *session_dir* ties the chat to the scratch directory of the run that
+    produced it, which is what lets deleting the one delete the other; *title*
+    is what the history panel shows, so a row says what was asked rather than
+    only when.
     """
     path = conversations_dir() / f"{conversation_name(name)}.json"
+    # A chat is re-saved after every run.  Its age is when it started, not when
+    # it was last appended to, so the first stamp is the one worth keeping.
+    created = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if path.is_file():
+        try:
+            existing = json.loads(path.read_text(encoding="utf-8"))
+            created = existing.get("created") or existing.get("saved") or created
+        except (OSError, json.JSONDecodeError):
+            pass
     payload = {
+        "created": created,
         "saved": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "title": title,
+        "session_dir": str(session_dir) if session_dir else "",
         "config": asdict(config) if config is not None else {},
         "messages": list(messages or []),
     }
@@ -1313,3 +1390,129 @@ def load_conversation(name: str) -> dict[str, Any]:
     payload.setdefault("messages", [])
     payload.setdefault("config", {})
     return payload
+
+
+def _session_workflow(session_dir: str) -> list[dict[str, Any]]:
+    """The ``workflow.py`` a run left behind, as a single version.
+
+    The fallback for a chat whose transcript carries no listing.  On the Claude
+    Code path the agent writes the file itself rather than calling a graph
+    tool, so for runs recorded before that code was echoed into the chat the
+    session directory is the only copy there is.
+    """
+    if not session_dir:
+        return []
+    path = Path(session_dir) / "workflow.py"
+    try:
+        code = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    if not code.strip():
+        return []
+    return [
+        {
+            "version": 1,
+            "code": code,
+            "role": "system",
+            "timestamp": "",
+            "from_session": True,
+        }
+    ]
+
+
+def _versions_of(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a saved chat produced, from the transcript or from its workdir."""
+    versions = conversation_versions(payload.get("messages") or [])
+    return versions or _session_workflow(payload.get("session_dir") or "")
+
+
+def conversation_workflows(name: str) -> list[dict[str, Any]]:
+    """The numbered workflows inside one saved chat."""
+    return _versions_of(load_conversation(name))
+
+
+def _first_prompt(messages: list[dict[str, Any]]) -> str:
+    """What the user opened the chat with — the row's one-line summary."""
+    for message in messages or []:
+        if (message or {}).get("role") == "user":
+            return " ".join(str(message.get("content", "")).split())[:120]
+    return ""
+
+
+def conversation_entries() -> list[dict[str, Any]]:
+    """Every saved chat with the metadata the history panel lists it by.
+
+    One dict per conversation, newest first: name, title, when, how many
+    messages, how many workflows it produced.  Reading every file to build this
+    is affordable — they are a few kB each and there are tens of them — and the
+    alternative, a separate index, is one more thing to get out of step with
+    what is actually on disk.
+
+    A file that cannot be read is skipped rather than raised on: one corrupt
+    chat must not take the whole history panel down with it.
+    """
+    entries: list[dict[str, Any]] = []
+    try:
+        files = [p for p in conversations_dir().glob("*.json") if p.is_file()]
+    except OSError:
+        return []
+    for path in files:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                continue
+        except (OSError, json.JSONDecodeError):
+            continue
+        messages = payload.get("messages") or []
+        entries.append(
+            {
+                "name": path.stem,
+                "title": payload.get("title") or _first_prompt(messages),
+                "created": payload.get("created") or payload.get("saved") or "",
+                "saved": payload.get("saved") or "",
+                "messages": len(messages),
+                "workflows": len(_versions_of(payload)),
+                "session_dir": payload.get("session_dir") or "",
+            }
+        )
+    entries.sort(key=lambda e: (e["saved"], e["name"]), reverse=True)
+    return entries
+
+
+def delete_conversation(name: str, with_session: bool = True) -> dict[str, Any]:
+    """Remove a saved chat, and by default the scratch directory behind it.
+
+    The session directory is only removed when it really is one: the path comes
+    out of a JSON file a user could have edited, so it is deleted only if it
+    resolves to somewhere inside ``AI_STORAGE/sessions``.  Without that check a
+    hand-written ``session_dir`` would turn this button into ``rm -rf`` on an
+    arbitrary path.
+
+    Returns what was removed, so the caller can report it.
+    """
+    path = conversations_dir() / f"{conversation_name(name)}.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"no saved conversation named '{name}'")
+
+    session_dir = ""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        session_dir = (payload or {}).get("session_dir") or ""
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    path.unlink()
+
+    removed_session = ""
+    if with_session and session_dir:
+        candidate = Path(session_dir)
+        sessions_root = _ai_storage() / "sessions"
+        try:
+            inside = candidate.resolve().is_relative_to(sessions_root.resolve())
+        except (OSError, ValueError):
+            inside = False
+        if inside and candidate.is_dir():
+            shutil.rmtree(candidate, ignore_errors=True)
+            removed_session = str(candidate)
+
+    return {"conversation": str(path), "session_dir": removed_session}

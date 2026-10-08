@@ -450,6 +450,49 @@ describe("message rendering", () => {
     expect(screen.getByText("it broke")).toHaveStyle({ color: "#dc3545" });
   });
 
+  it("shows the workflow a progress line says reached the canvas", () => {
+    // On the Claude Code path this message is the only one carrying the
+    // listing — the agent writes workflow.py rather than calling a tool — so
+    // without it there is no version history to go back through at all.
+    render(
+      <AIChat
+        aiData={[
+          message({
+            role: "system",
+            content: "Applied. The canvas now holds 13 nodes.",
+            status: "ok",
+            code: "wf = 1",
+          }),
+        ]}
+      />,
+    );
+
+    expect(screen.getByText(/Applied\. The canvas now holds/)).toBeInTheDocument();
+    expect(screen.getByText("Workflow v1")).toBeInTheDocument();
+  });
+
+  it("offers an earlier version back, but not the one already on the canvas", () => {
+    const onApplyCode = jest.fn();
+    const { container } = render(
+      <AIChat
+        aiData={[
+          message({ id: "a", role: "system", content: "Applied.", code: "wf = 1" }),
+          message({ id: "b", role: "system", content: "Applied.", code: "wf = 2" }),
+        ]}
+        onApplyCode={onApplyCode}
+      />,
+    );
+
+    expect(screen.getByText("Workflow v1")).toBeInTheDocument();
+    expect(screen.getByText("Workflow v2")).toBeInTheDocument();
+
+    // Only v1 can be restored — v2 is what the canvas already holds.
+    const applies = container.querySelectorAll(".code-block-apply");
+    expect(applies).toHaveLength(1);
+    fireEvent.click(applies[0]);
+    expect(onApplyCode).toHaveBeenCalledWith("wf = 1");
+  });
+
   it("still renders a plain assistant reply", () => {
     render(<AIChat aiData={[message({ content: "here is your workflow" })]} />);
 
@@ -576,20 +619,17 @@ describe("saving and loading a conversation", () => {
     expect(onSaveConversation).not.toHaveBeenCalled();
   });
 
-  it("loads the conversation picked from the list", () => {
-    const onLoadConversation = jest.fn();
+  // Loading one back is the History tab's job now — see AIHistory.test.tsx.
+  it("offers the name it will save under as the box's placeholder", () => {
     render(
       <AIChat
-        aiData={[]}
-        onLoadConversation={onLoadConversation}
-        aiState={{ conversations: ["al energy", "sweep"] }}
+        aiData={[message({ role: "user", content: "a sweep over lattice constants" })]}
+        onSaveConversation={jest.fn()}
       />,
     );
 
-    fireEvent.change(screen.getByTitle(/Replace the chat/), {
-      target: { value: "sweep" },
-    });
-
-    expect(onLoadConversation).toHaveBeenCalledWith("sweep");
+    expect(
+      screen.getByTitle(/Name to save this conversation/),
+    ).toHaveAttribute("placeholder", "a sweep over lattice constants");
   });
 });
