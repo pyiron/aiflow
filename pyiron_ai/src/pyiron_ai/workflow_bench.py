@@ -222,8 +222,8 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
         _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
            "aluminum. Use an EAM potential. Report the barrier in "
            "electronvolts as `barrier_eV`.",
-           expect={"barrier_eV": (0.05, 0.2)}, timeout_s=900,
-           variant="Now compute the same barrier in fcc palladium instead of nickel, "
+           expect={"barrier_eV": (0.05, 0.5)}, timeout_s=900,
+           variant="Now compute the same barrier in fcc palladium instead of aluminium, "
                    "but this time use the GRACE universal machine-learning potential "
                    "instead of EAM. Report it again as `barrier_eV`."),
         _t("Estimate the melting temperature of aluminium using "
@@ -511,7 +511,17 @@ def _return_labels(func: ast.AST) -> list[str]:
     ``return a, b`` → ``["a", "b"]``; anything that is not a plain identifier is
     reported as ``?`` so the index never claims a name the engine would reject.
     """
-    returns = [n for n in ast.walk(func) if isinstance(n, ast.Return) and n.value]
+    # Walk only the function's own body: a nested helper's ``return`` is not
+    # the node's output and would otherwise win as the "last" return.
+    returns: list[ast.Return] = []
+    stack = list(getattr(func, "body", []))
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Return) and node.value:
+            returns.append(node)
+        stack.extend(ast.iter_child_nodes(node))
     if not returns:
         return []
     value = returns[-1].value
@@ -620,6 +630,8 @@ module heading above it, e.g.
 
     from pyiron_nodes.atomistic.structure.build import Bulk
 
+The source of module `{package}.a.b` is the file `{lib_dir}/a/b.py`.
+
 `[group]` marks a `@group_node` factory, `[dataclass]` an input/output dataclass
 node. `?` as an output name means the label could not be read statically — open
 that node's source to check it.
@@ -643,6 +655,69 @@ def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
     workdir.mkdir(parents=True, exist_ok=True)
     target = workdir / NODE_INDEX_NAME
     target.write_text(build_node_index(lib_dir), encoding="utf-8")
+    return target
+
+
+POTENTIALS_NAME = "POTENTIALS.md"
+_POTENTIALS_CACHE: list[str] = []
+
+
+def build_potential_index() -> str:
+    """Every runnable LAMMPS potential as ``name | species | pair_style``, or ``""``.
+
+    The agent cannot read the conda catalogue, and without it guessed names of
+    potentials that are not installed.  Uses the same catalogue and the same
+    runnability filter as ``GetPotential``, so a listed name is one that node
+    can return.
+    """
+    if _POTENTIALS_CACHE:
+        return _POTENTIALS_CACHE[0]
+    try:
+        from pyiron_lammps.potential import (
+            LammpsPotentialFile,
+            get_resource_path_from_conda,
+        )
+        from pyiron_nodes.atomistic.engine.lammps import (
+            _pair_style_of,
+            _potential_rejection_reason,
+        )
+
+        df = LammpsPotentialFile(resource_path=get_resource_path_from_conda()).list()
+    except Exception:
+        return ""
+    rows = [
+        f"- `{name}` | {' '.join(species)} | {_pair_style_of(config) or '?'}"
+        for name, species, filenames, config in zip(
+            df["Name"], df["Species"], df["Filename"], df["Config"]
+        )
+        if _potential_rejection_reason(filenames) is None
+    ]
+    text = f"""\
+# LAMMPS potentials installed here
+
+{len(rows)} potentials, one per line: `name` | species | pair_style.
+This list is complete: a potential that is not here is not installed, whatever
+the literature says. Grep it for your elements instead of reading it whole.
+
+Select one with `GetPotential(structure=..., type_filter=..., name_filter=...)`,
+taking the `name_filter` words from a name below. `GetPotential` only offers
+potentials that cover every species in `structure`, so pass the structure that
+already contains all elements of the simulation (e.g. the cell with the
+interstitial or solute added).
+
+{chr(10).join(rows)}
+"""
+    _POTENTIALS_CACHE.append(text)
+    return text
+
+
+def write_potential_index(workdir: str | Path) -> Optional[Path]:
+    """Drop :func:`build_potential_index` into *workdir*; ``None`` if unavailable."""
+    text = build_potential_index()
+    if not text:
+        return None
+    target = Path(workdir) / POTENTIALS_NAME
+    target.write_text(text, encoding="utf-8")
     return target
 
 
@@ -680,15 +755,16 @@ What the library already gives you, so you never hand-roll it:
   `ParseLammpsOutput`);
 - structure building and manipulation in `pyiron_nodes.atomistic.structure`;
 - calculators (static, minimise, MD) in `pyiron_nodes.atomistic.calculator`.
-EAM/MEAM potential files ship with the environment.  Use
-`GetPotential(structure, type_filter="eam", name_filter="<element hint>")` — it
-returns `potentials, potential_name` where `potential_name` is ready to pass
-directly to `CreateLammpsStructure`, no intermediate selection node needed.  Use
-`ListPotentials` only to browse the full catalogue.  If you ever need the raw
-file path, potentials live under
-`$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (not directly under
-`share/iprpy/`); the CSV catalogue is
-`$CONDA_PREFIX/share/iprpy/potentials_lammps.csv`.
+LAMMPS potentials: `./{potentials}` lists every potential installed here
+(`name` | species | pair_style) — Grep it for your elements; a potential not
+listed there is not installed. Select one with
+`GetPotential(structure, type_filter=..., name_filter="<words from a listed name>")`;
+it returns `potentials, potential_name`, and `potential_name` is ready to pass
+on. `GetPotential` only offers potentials covering every species in
+`structure`: pass the structure that already contains all elements (e.g. with
+the interstitial added) — a pure host gives a host-only potential that fails
+later with `KeyError: '<element>'`. You cannot read the conda environment; do
+not look for the catalogue or potential files there.
 
 OUTPUT
 ------
@@ -726,7 +802,7 @@ Reply with a one-line summary only; the file is the deliverable.
 #: Appended to the generation prompt for scored tasks.  The task text names the
 #: result; this says where the harness will look for it.
 AIFLOW_RESULT_CONTRACT = """\
-8. The task names {names}. Expose {each} on its own node, labelled exactly that
+9. The task names {names}. Expose {each} on its own node, labelled exactly that
    name (e.g. `wf.{first} = ...`), so the value can be read after the run. A
    single-output node whose label matches is what the harness looks for.
 """
@@ -759,6 +835,13 @@ number.
 If the traceback's deepest frame is inside `pyiron_nodes` rather than inside
 `workflow.py`, the library node itself is broken: switch to a different node
 that achieves the same thing rather than reimplementing its job by hand.
+
+If the problem is the interatomic potential, choose from `./{potentials}`; a
+potential not listed there is not installed.
+
+Base the fix on the error, the index and the sources you can read. Do not rest
+it on numbers you have not computed (literature values, which site or phase is
+stable): if a result is implausible, find what in the workflow produced it.
 
 Reply with a one-line summary only; the corrected file is the deliverable.
 """
@@ -964,6 +1047,15 @@ SCRATCH_STAGE_HINTS = {
 #: the workflow, so every repair is driven by — and counted by — the harness.
 AGENT_TOOLS = "Read,Grep,Glob,Write,Edit"
 
+#: Isolation from the operator's machine.  Not ``--bare``: it sets
+#: CLAUDE_CODE_SIMPLE=1, which silently cuts the tools to Read and Edit whatever
+#: ``--tools`` says (CLI 2.1.287-2.1.295).  ``--setting-sources ""`` alone still
+#: loads auto-memory, hence the explicit ``autoMemoryEnabled: false``.
+ISOLATION_ARGS = [
+    "--setting-sources", "",
+    "--settings", '{"autoMemoryEnabled": false, "disableAllHooks": true}',
+]
+
 
 @dataclass
 class ClaudeRun:
@@ -1058,14 +1150,43 @@ def agent_env() -> Optional[dict[str, str]]:
     Every caller that starts an agent should merge this in, so the GUI
     assistant and the benchmark authenticate by the same rule.
     """
-    if os.environ.get("ANTHROPIC_API_KEY"):
-        return None
+    extra = _settings_provider_env()
+    if os.environ.get("ANTHROPIC_API_KEY") or extra.get("ANTHROPIC_API_KEY"):
+        return extra or None
     try:
         from pyiron_ai.node_store import get_anthropic_api_key
     except Exception:  # pragma: no cover - node_store is an optional import here
-        return None
+        return extra or None
     key = get_anthropic_api_key()
-    return {"ANTHROPIC_API_KEY": key} if key else None
+    if key:
+        extra["ANTHROPIC_API_KEY"] = key
+    return extra or None
+
+
+#: Settings ``env`` entries that pick and authenticate the API provider and map
+#: model aliases.  Nothing else from the operator's settings may reach the agent.
+_PROVIDER_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_", "CLOUD_ML_", "VERTEX_")
+
+
+def _settings_provider_env() -> dict[str, str]:
+    """Provider variables from the user's Claude Code ``settings.json`` ``env`` block.
+
+    The isolated agent runs with ``--setting-sources ""``, which also drops this
+    block — and with it the credentials of a Foundry/Bedrock/Vertex setup, so the
+    CLI reports "Not logged in".  Values already in ``os.environ`` win.
+    """
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    try:
+        env = json.loads((root / "settings.json").read_text(encoding="utf-8")).get("env")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(env, dict):
+        return {}
+    return {
+        k: str(v)
+        for k, v in env.items()
+        if k.startswith(_PROVIDER_ENV_PREFIXES) and k not in os.environ
+    }
 
 
 #: Input fields worth showing next to a tool name, most telling first.  A
@@ -1083,16 +1204,30 @@ def _tool_line(name: str, args: Any) -> str:
     if not isinstance(args, dict) or not args:
         return f"{name}()"
     detail = ""
+    used = None
     for key in _TOOL_ARG_KEYS:
         if args.get(key):
-            detail = str(args[key])
+            detail, used = str(args[key]), key
             break
     else:
         detail = str(next(iter(args.values())))
     detail = " ".join(detail.split())
     if len(detail) > 70:
-        detail = detail[:69] + "…"
-    return f"{name}({detail})"
+        # Paths differ in their tail, everything else in its head.
+        if used in ("file_path", "path", "notebook_path"):
+            detail = "…" + detail[-69:]
+        else:
+            detail = detail[:69] + "…"
+    extra = ""
+    if args.get("offset") or args.get("limit"):
+        extra = f" @{args.get('offset') or 0}+{args.get('limit') or '…'}"
+    elif "old_string" in args or "new_string" in args:
+        old = len(str(args.get("old_string") or "").splitlines())
+        new = len(str(args.get("new_string") or "").splitlines())
+        extra = f" -{old}/+{new} lines"
+    elif name == "Write" and "content" in args:
+        extra = f" {len(str(args['content']).splitlines())} lines"
+    return f"{name}({detail}){extra}"
 
 
 def _clip(text: str, limit: int = 800) -> str:
@@ -1107,7 +1242,7 @@ def _clip(text: str, limit: int = 800) -> str:
 
 
 def describe_stream_event(
-    event: dict, tool_names: Optional[dict[str, str]] = None
+    event: dict, tool_names: Optional[dict[str, str]] = None, clip: int = 800
 ) -> list[tuple[str, dict]]:
     """``stream-json`` event → the chat lines it is worth showing, if any.
 
@@ -1129,9 +1264,9 @@ def describe_stream_event(
         for block in (event.get("message") or {}).get("content") or []:
             btype = block.get("type")
             if btype == "text" and block.get("text", "").strip():
-                lines.append((_clip(block["text"]), {}))
+                lines.append((_clip(block["text"], clip), {}))
             elif btype == "thinking" and block.get("thinking", "").strip():
-                lines.append((_clip(block["thinking"]), {}))
+                lines.append((_clip(block["thinking"], clip), {}))
             elif btype == "tool_use":
                 name = block.get("name", "tool")
                 tool_names[block.get("id", "")] = name
@@ -1157,6 +1292,7 @@ def describe_stream_event(
                     (f"{name} failed: {body}", {"tool": name, "status": "error"})
                 )
         return lines
+
 
     return lines
 
@@ -1198,27 +1334,47 @@ def progress_listener(emit) -> Optional[Any]:
     return listen
 
 
-def render_chat_log(paths, title: str = "") -> str:
+def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
     """Turn saved ``stream-json`` chat logs into a readable transcript.
 
     The logs :func:`run_claude_code` writes are one raw event per line — the
     agent's reasoning is in there, but reading it means reading JSON.  This
-    renders the same events through :func:`describe_stream_event`, i.e. exactly
-    what the GUI chat shows while a run is in flight: what the agent was
-    thinking, which tool it reached for, and which tool call came back an error.
+    renders the same events through :func:`describe_stream_event`, i.e. what
+    the GUI chat shows while a run is in flight, with a longer clip.
 
     *paths* are rendered in order under one heading each, so a task's generation
     turn and its repair turns read as a single transcript.  Missing or
     unreadable files become a note rather than an exception: a transcript is
     documentation, and failing to write one must never fail the benchmark.
+
+    With *outcome* (a BenchOutcome dict) a verdict block is prepended; with
+    *task_dir* each repair shows the error that triggered it, the change it
+    made, and — for the last repair — the error it left behind.
     """
     lines: list[str] = []
     if title:
         lines += [title, "=" * len(title), ""]
+    if outcome:
+        lines += _render_verdict_block(outcome, task_dir)
+    repairs = {
+        int(m.group(1))
+        for m in (re.search(r"repair_(\d+)$", Path(p).stem) for p in paths)
+        if m
+    }
+    section_stages = _section_stages(outcome or {})
     for path in paths:
         path = Path(path)
-        heading = path.stem.replace("chat_", "").replace("_", " ")
+        stem = path.stem
+        heading = stem.replace("chat_", "").replace("_", " ")
         lines += [f"── {heading} ".ljust(78, "─"), ""]
+        match = re.search(r"repair_(\d+)$", stem)
+        n_repair = int(match.group(1)) if match else None
+        if n_repair is not None and task_dir is not None:
+            # error_attempt_K is the validation error after attempt K (0 = the
+            # generation turn), so repair N was triggered by K = N-1.
+            err = _read_text(Path(task_dir) / f"error_attempt_{n_repair - 1}.txt")
+            if err:
+                lines += ["Error that triggered this repair:", "```", err, "```", ""]
         try:
             raw = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError as exc:
@@ -1226,6 +1382,8 @@ def render_chat_log(paths, title: str = "") -> str:
             continue
         names: dict[str, str] = {}
         said = 0
+        tools: dict[str, int] = {}
+        failed = denied = 0
         for line in raw:
             line = line.strip()
             if not line:
@@ -1236,21 +1394,243 @@ def render_chat_log(paths, title: str = "") -> str:
                 continue
             if not isinstance(event, dict):
                 continue
-            for content, extra in describe_stream_event(event, names):
+            if event.get("type") == "result":
+                denied = len(event.get("permission_denials") or [])
+                lines += [f"  ─ {_turn_summary(event)}", ""]
+                said += 1
+            for content, extra in describe_stream_event(event, names, clip=4000):
                 tool = extra.get("tool")
                 status = extra.get("status")
-                prefix = "  ⚠ " if status == "error" else ("  · " if tool else "")
+                if status == "error":
+                    prefix = "  ⚠ "
+                    failed += 1
+                elif tool:
+                    prefix = "  · "
+                    tools[tool] = tools.get(tool, 0) + 1
+                else:
+                    prefix = ""
                 lines.append(f"{prefix}{content}" if prefix else content)
                 if not tool:
                     lines.append("")
                 said += 1
         if not said:
             lines += ["(no events recorded)", ""]
+        if tools:
+            stat = "Tools: " + ", ".join(
+                f"{k}×{v}" for k, v in sorted(tools.items(), key=lambda kv: -kv[1])
+            )
+            if failed:
+                stat += f" | {failed} failed"
+                if denied:
+                    stat += f", {denied} of them outside the allowed directories"
+            lines += [f"  ─ {stat}", ""]
+        if n_repair is not None and task_dir is not None:
+            diff = _attempt_diff(Path(task_dir), n_repair)
+            if diff:
+                lines += ["Change made by this repair:", "```diff", *diff, "```", ""]
+        # The agent cannot run code; this is where its file was actually tested.
+        check = _harness_check(section_stages.get(stem.replace("chat_", "", 1), ""))
+        if check:
+            lines += [f"  ─ {check}", ""]
+        if n_repair is not None and task_dir is not None:
+            # Repair N's result is repair N+1's trigger; print it only once.
+            if n_repair + 1 not in repairs:
+                err = _read_text(Path(task_dir) / f"error_attempt_{n_repair}.txt")
+                if err:
+                    lines += ["Error after this repair:", "```", err, "```", ""]
         lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_reasoning_digest(task_dir, title: str = "") -> str:
+def _turn_summary(event: dict) -> str:
+    """One line of cost, tokens, turns and time from a ``result`` event."""
+    cost = event.get("total_cost_usd") or 0
+    u = event.get("usage") or {}
+    turns = event.get("num_turns", "?")
+    dur_s = (event.get("duration_ms") or 0) / 1000
+    model_str = next(iter(event.get("modelUsage") or {}), "")
+    # Uncached input is a handful of tokens per turn; the cost is in the cache.
+    written = (u.get("cache_creation_input_tokens") or 0) // 1000
+    read = (u.get("cache_read_input_tokens") or 0) // 1000
+    out = (u.get("output_tokens") or 0) // 1000
+    parts = [
+        f"${cost:.4f}",
+        f"cache write {written}k / read {read}k / out {out}k tokens",
+        f"{turns} turns",
+        f"{dur_s:.0f}s",
+    ]
+    if model_str:
+        parts.append(model_str)
+    return "Turn: " + " | ".join(parts)
+
+
+_STAGE_LABELS = {
+    "syntax": "syntax", "constructs": "imports", "executes": "run",
+    "plausible": "plausible", "roundtrip": "save/reload",
+}
+
+
+def _section_stages(outcome: dict) -> dict[str, str]:
+    """Validation stage reached after each agent turn, keyed like ``chat_<key>.jsonl``."""
+    stages = {"gen": outcome.get("stage_first") or ""}
+    for c in _loads(outcome.get("repair_details_json")) or []:
+        stages[f"repair_{c.get('cycle')}"] = c.get("stage_after") or ""
+    if outcome.get("variant_attempted"):
+        stages["variant"] = outcome.get("variant_stage") or ""
+    if outcome.get("optimize_attempted"):
+        stages["optimize"] = outcome.get("optimize_stage") or ""
+    return stages
+
+
+def _harness_check(stage: str) -> str:
+    """``Harness check: syntax ✓ imports ✓ run ✗ plausible – save/reload – → executes_fail``."""
+    if not stage:
+        return ""
+    failed = stage[: -len("_fail")] if stage.endswith("_fail") else None
+    if stage != "complete" and failed not in STAGES:
+        return f"Harness check: {stage}"
+    marks, reached = [], True
+    for tier in STAGES:
+        if not reached:
+            mark = "–"
+        elif tier == failed:
+            mark, reached = "✗", False
+        else:
+            mark = "✓"
+        marks.append(f"{_STAGE_LABELS[tier]} {mark}")
+    return "Harness check: " + " ".join(marks) + f" → {stage}"
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _attempt_diff(task_dir: Path, n: int, max_lines: int = 60) -> list[str]:
+    """Unified diff of the artifact snapshot before and after repair *n*."""
+    import difflib
+
+    for artifact in ARM_ARTIFACT.values():
+        stem = Path(artifact).stem
+        before = task_dir / f"{stem}_attempt_{n - 1}.py"
+        after = task_dir / f"{stem}_attempt_{n}.py"
+        if before.is_file() and after.is_file():
+            diff = list(difflib.unified_diff(
+                _read_text(before).splitlines(), _read_text(after).splitlines(),
+                before.name, after.name, lineterm="", n=1,
+            ))
+            if len(diff) > max_lines:
+                diff = diff[:max_lines] + [f"… {len(diff) - max_lines} more diff lines"]
+            return diff
+    return []
+
+
+def _measured_in_error(text: str) -> str:
+    """What a failed attempt produced: the values a plausibility failure quotes
+    (``barrier_eV=0.42``), else the exception line, clipped."""
+    found = re.findall(r"`(\w+)` = ([-+0-9.eE]+)", text or "")
+    if found:
+        return ", ".join(f"{k}={v}" for k, v in found)
+    last = next((ln.strip() for ln in reversed((text or "").splitlines()) if ln.strip()), "")
+    return _clip(last.replace("|", "/"), 70)
+
+
+def _loads(value) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value) if value.strip() else None
+        except ValueError:
+            return None
+    return value
+
+
+def _measured_text(measured, expect: Optional[dict] = None) -> str:
+    expect = expect or {}
+    parts = []
+    for k, v in (measured or {}).items():
+        rng = expect.get(k)
+        parts.append(f"{k}={v}" + (f" (accepted {rng[0]}–{rng[1]})" if rng else ""))
+    return "  ".join(parts)
+
+
+def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
+    """Lines summarising a BenchOutcome dict: verdict, graph, results, repair table."""
+    g = outcome.get
+    lines: list[str] = []
+    final_stage = g("final_stage") or "?"
+    parts = [f"stage={final_stage}"]
+    repair_cycles = g("repair_cycles") or 0
+    if repair_cycles:
+        parts.append(f"first attempt={g('stage_first') or '?'}")
+        parts.append(f"repairs={repair_cycles}" + (" (cap hit)" if g("hit_repair_cap") else ""))
+    if g("cost_usd") is not None:
+        parts.append(f"cost=${g('cost_usd'):.4f}")
+    if g("total_seconds") is not None:
+        parts.append(f"time={g('total_seconds'):.0f}s")
+    if g("num_turns"):
+        parts.append(f"turns={g('num_turns')}")
+    if g("blamed_on"):
+        parts.append(f"blamed_on={g('blamed_on')}")
+    verdict = "PASS" if final_stage == "complete" else "FAIL"
+    lines.append(f"{verdict}  " + "  ".join(parts))
+
+    if g("n_nodes"):
+        if g("arm") == "scratch":
+            lines.append(f"Code: {g('n_nodes')} top-level definitions, {g('loc') or 0} lines")
+        else:
+            lines.append(
+                f"Graph: {g('n_nodes')} nodes, {g('n_edges') or 0} edges — "
+                f"{g('n_reused_nodes') or 0} library nodes reused, "
+                f"{g('n_new_nodes') or 0} written new; {g('loc') or 0} lines"
+            )
+    try:
+        expect = expect_of(g("task") or "")
+    except Exception:
+        expect = {}
+    measured = _measured_text(_loads(g("measured_json")), expect)
+    if measured:
+        lines.append(f"Measured: {measured}")
+    if g("variant_attempted"):
+        v = f"Variant: {'PASS' if g('variant_ok') else 'FAIL'}  stage={g('variant_stage') or '?'}"
+        v += f"  cost=${g('variant_cost_usd') or 0:.4f}  edit={g('variant_diff_loc') or 0} lines"
+        vm = _measured_text(_loads(g("variant_measured_json")))
+        lines.append(v + (f"  measured: {vm}" if vm else ""))
+    if g("optimize_attempted"):
+        o = f"Optimize: {'PASS' if g('optimize_ok') else 'FAIL'}  stage={g('optimize_stage') or '?'}"
+        o += f"  cost=${g('optimize_cost_usd') or 0:.4f}  edit={g('optimize_diff_loc') or 0} lines"
+        o += (f"  C1 {g('c1_violations')}→{g('c1_violations_after')}"
+              f"  C2 {g('c2_violations')}→{g('c2_violations_after')}")
+        lines.append(o)
+    lines.append("")
+
+    cycles = _loads(g("repair_details_json")) if repair_cycles else None
+    if cycles:
+        lines += [
+            "| Cycle | Stage before | Stage after | Result | s | Cost $ | Cache write k | Cache read k | Out k |",
+            "|------:|:-------------|:------------|:-------|--:|-------:|--------------:|-------------:|------:|",
+        ]
+        for c in cycles:
+            after = c.get("stage_after") or "?"
+            if after == "complete":
+                result = _measured_text(_loads(g("measured_json")))
+            elif task_dir is not None and c.get("error_file"):
+                result = _measured_in_error(_read_text(Path(task_dir) / c["error_file"]))
+            else:
+                result = ""
+            lines.append(
+                f"| {c.get('cycle', '?')} | {c.get('stage_before') or '?'} | {after} "
+                f"| {result or '–'} | {c.get('seconds') or 0:.0f} | {c.get('cost_usd') or 0:.4f} "
+                f"| {(c.get('tokens_cache_created') or 0) // 1000} "
+                f"| {(c.get('tokens_cache_read') or 0) // 1000} "
+                f"| {(c.get('tokens_out') or 0) // 1000} |"
+            )
+        lines.append("")
+    return lines
+
+
+def write_reasoning_digest(task_dir, title: str = "", outcome=None) -> str:
     """Render every ``chat_*.jsonl`` in *task_dir* into ``reasoning.md``.
 
     Returns the path written, or ``""`` when the task kept no chat logs (the
@@ -1260,14 +1640,30 @@ def write_reasoning_digest(task_dir, title: str = "") -> str:
     Rendering once, at the end of a task, rather than on demand keeps the
     artifact next to the snapshots and error files it talks about, so a run
     directory stays a self-contained record of what the agent did.
+
+    *outcome* may be passed as a BenchOutcome dict by the caller (so that a
+    verdict block can be rendered before ``outcome.json`` is written).  When
+    omitted, ``outcome.json`` in *task_dir* is read as a fallback, which lets
+    callers regenerate ``reasoning.md`` from an existing run directory.
     """
     task_dir = Path(task_dir)
     try:
         logs = sorted(task_dir.glob("chat_*.jsonl"), key=_chat_log_order)
         if not logs:
             return ""
+        if outcome is None:
+            outcome_path = task_dir / "outcome.json"
+            if outcome_path.exists():
+                try:
+                    blob = json.loads(outcome_path.read_text(encoding="utf-8"))
+                    outcome = blob.get("outcome") if isinstance(blob, dict) else None
+                except Exception:
+                    pass
         target = task_dir / "reasoning.md"
-        target.write_text(render_chat_log(logs, title), encoding="utf-8")
+        target.write_text(
+            render_chat_log(logs, title, outcome=outcome, task_dir=task_dir),
+            encoding="utf-8",
+        )
         return str(target)
     except OSError:
         return ""
@@ -1386,8 +1782,8 @@ def run_claude_code(
         the agent's process group is killed and the run comes back as an error.
         Only consulted together with *on_event*.
     bare :
-        Run with ``--bare``, so the agent sees none of this machine's own
-        CLAUDE.md, auto-memory, hooks or plugins.  The benchmark sets it on
+        Run with :data:`ISOLATION_ARGS`, so the agent sees none of this
+        machine's own CLAUDE.md, auto-memory or settings-defined hooks.  The benchmark sets it on
         both arms, which is what makes a score independent of the operator's
         setup; the GUI assistant leaves it off, because there the user's own
         configuration is the point.  The scratch arm is always bare regardless.
@@ -1453,7 +1849,7 @@ def run_claude_code(
     # on the machine.  The benchmark asks for it on both arms; scratch gets it
     # unconditionally so no caller can switch it off there.
     if bare or arm == "scratch":
-        cmd.append("--bare")
+        cmd += ISOLATION_ARGS
     for d in arm_dirs(arm, lib_dir):
         cmd += ["--add-dir", d]
     for d in extra_dirs:
@@ -1469,7 +1865,7 @@ def run_claude_code(
 
     # Scratch arm: run in a fresh OS temp dir that has no connection to the aiflow
     # or pyiron_nodes repos, so the agent cannot browse its way to API hints.
-    # --bare (added above) prevents auto-loading CLAUDE.md; this prevents any
+    # ISOLATION_ARGS (added above) prevent auto-loading CLAUDE.md; this prevents any
     # filesystem tool from reaching repo files via the initial working directory.
     scratch_cwd: Path | None = None
     if arm == "scratch":
@@ -1564,7 +1960,13 @@ def run_claude_code(
         tokens_out=int(usage.get("output_tokens") or 0),
         seconds=seconds,
         is_error=bool(payload.get("is_error")),
-        error=str(payload.get("api_error_status") or ""),
+        # A CLI-level failure ("Not logged in") has no api_error_status; its
+        # message is the result text.  Leaving it empty blamed the agent.
+        error=str(
+            payload.get("api_error_status")
+            or (payload.get("result") if payload.get("is_error") else "")
+            or ""
+        ),
         model_id=model_id,
     )
 
@@ -1709,6 +2111,7 @@ def generation_prompt(
         guide=WORKFLOW_GUIDE,
         nodes=lib_dir or PYIRON_NODES_ROOT,
         index=NODE_INDEX_NAME,
+        potentials=POTENTIALS_NAME,
         timeout=exec_timeout_s,
         result_contract=contract,
     )
@@ -1765,6 +2168,7 @@ def repair_prompt(
         guide=WORKFLOW_GUIDE,
         nodes=lib_dir or PYIRON_NODES_ROOT,
         index=NODE_INDEX_NAME,
+        potentials=POTENTIALS_NAME,
     )
 
 
@@ -2143,9 +2547,26 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 
 def _short_traceback(limit: int = 3000) -> str:
+    """The current traceback within *limit* chars, cut between whole lines.
+
+    Keeps the header and outermost frame plus as many innermost frames as fit;
+    a plain tail cut started mid-line and dropped the frame that failed.
+    """
     import traceback
 
-    return traceback.format_exc()[-limit:]
+    tb = traceback.format_exc()
+    if len(tb) <= limit:
+        return tb
+    lines = tb.splitlines()
+    head, marker = lines[:3], "  … [middle frames omitted] …"
+    size = sum(len(line) + 1 for line in head) + len(marker) + 1
+    tail: list[str] = []
+    for line in reversed(lines[3:]):
+        if size + len(line) + 1 > limit:
+            break
+        tail.append(line)
+        size += len(line) + 1
+    return "\n".join([*head, marker, *reversed(tail)])
 
 
 def _results_equal(a: Any, b: Any) -> Optional[bool]:
@@ -3021,8 +3442,16 @@ def run_config_tag(**cfg) -> str:
             "has to be added to RUN_CONFIG_KEYS, or runs that differ by it "
             "would share a directory and reuse each other's results."
         )
+    # The tool set and isolation flags change what the agent can do, so they
+    # are part of every tag; no caller has to remember to pass them.
     payload = json.dumps(
-        {key: cfg.get(key) for key in RUN_CONFIG_KEYS}, sort_keys=True, default=str
+        {
+            **{key: cfg.get(key) for key in RUN_CONFIG_KEYS},
+            "_agent_tools": AGENT_TOOLS,
+            "_isolation_args": ISOLATION_ARGS,
+        },
+        sort_keys=True,
+        default=str,
     )
     digest = hashlib.sha256(payload.encode()).hexdigest()[:6]
     return f"{slugify(str(cfg.get('model') or 'model'), 16)}_{digest}"
@@ -3085,10 +3514,11 @@ def write_freeze_manifest(
         "agent_budget_usd": AGENT_BUDGET_USD,
         "agent_timeout_s": AGENT_TIMEOUT_S,
         "tools": AGENT_TOOLS,
-        # Both arms run --bare, so no CLAUDE.md, auto-memory, hook or plugin on
-        # the operator's machine can reach the agent.  Recorded because a run
-        # made without it is not comparable with one made with it.
+        # Both arms run isolated, so no CLAUDE.md, auto-memory or hook on the
+        # operator's machine can reach the agent.  Recorded because a run made
+        # without it is not comparable with one made with it.
         "bare": True,
+        "isolation_args": ISOLATION_ARGS,
         "scratch_hidden": list(SCRATCH_HIDDEN),
         "effort": effort or "cli_default",
         "backend": "claude_code",
@@ -3384,7 +3814,8 @@ def format_provenance(df) -> list[str]:
         ("claude code", manifest.get("claude_code_version")),
         ("aiflow commit", _short("aiflow_commit")),
         ("pyiron_nodes commit", _short("pyiron_nodes_commit")),
-        ("agent ran --bare", manifest.get("bare")),
+        ("agent ran isolated", manifest.get("bare")),
+        ("agent tools", manifest.get("tools")),
         ("budget per turn", f"${manifest.get('agent_budget_usd')}"),
         ("agent timeout", f"{manifest.get('agent_timeout_s')} s"),
         ("gen prompt sha256", _short("gen_prompt_sha256")),

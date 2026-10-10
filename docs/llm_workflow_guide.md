@@ -96,6 +96,18 @@ pyiron_nodes/
     interpolate/…      BSpline interpolation nodes
 ```
 
+### Choosing a LAMMPS potential
+
+- Only installed potentials can run. When `./POTENTIALS.md` is present it lists
+  all of them (`name` | species | pair_style); Grep it for your elements. A
+  potential that is not listed is not installed, however well known it is.
+- Select with `GetPotential(structure=..., type_filter=..., name_filter=...)`,
+  taking the `name_filter` words from a listed name. Never invent a name.
+- `GetPotential` and `ListPotentials` offer only potentials that cover **every
+  species in `structure`**. For an interstitial, solute or adsorbate, pass the
+  structure that already contains it. A pure host returns host-only potentials,
+  and LAMMPS then fails with `KeyError: '<element>'` when the extra atom appears.
+
 ### Domain note — calphy melting temperatures
 
 **For a melting point, use `MeltingTemperature` (group node).**  It takes only a

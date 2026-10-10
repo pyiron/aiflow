@@ -696,8 +696,9 @@ def test_discover_claude_bin_returns_none_when_nothing_is_installed(
 # --------------------------------------------------------------------------- #
 
 
-def test_agent_env_hands_over_a_keyring_key(monkeypatch):
+def test_agent_env_hands_over_a_keyring_key(monkeypatch, tmp_path):
     """A key the settings panel stored is invisible to a child process."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(
         "pyiron_ai.node_store.get_anthropic_api_key", lambda: "sk-from-keyring"
@@ -706,15 +707,17 @@ def test_agent_env_hands_over_a_keyring_key(monkeypatch):
     assert wb.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
 
 
-def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(monkeypatch):
+def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(monkeypatch, tmp_path):
     """The subprocess inherits os.environ, so passing it again is noise."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-already-here")
 
     assert wb.agent_env() is None
 
 
-def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch):
+def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch, tmp_path):
     """The CLI's own subscription credentials need no help from us."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr("pyiron_ai.node_store.get_anthropic_api_key", lambda: None)
 
@@ -936,9 +939,10 @@ def test_the_scratch_prompts_name_the_real_roots():
 def test_both_arms_run_bare_when_the_benchmark_asks(monkeypatch, tmp_path):
     """Otherwise the aiflow score depends on where the kernel was started.
 
-    Without ``--bare`` the agent auto-discovers the repo's own CLAUDE.md, which
+    Without isolation the agent auto-discovers the repo's own CLAUDE.md, which
     states the reserved port names and the output-label rule — part of what the
-    benchmark is trying to measure.
+    benchmark is trying to measure.  ``--bare`` itself must not be used: it
+    silently drops Write, Grep and Glob.
     """
     calls = []
     _fake_claude(monkeypatch, record=calls)
@@ -947,9 +951,13 @@ def test_both_arms_run_bare_when_the_benchmark_asks(monkeypatch, tmp_path):
     wb.run_claude_code("p", workdir=tmp_path, arm="aiflow")
     wb.run_claude_code("p", workdir=tmp_path, arm="scratch")
 
-    assert "--bare" in calls[0][0]
-    assert "--bare" not in calls[1][0], "the GUI assistant keeps the user's own setup"
-    assert "--bare" in calls[2][0], "scratch is bare whatever the caller asks"
+    def isolated(cmd):
+        return "--setting-sources" in cmd and "--settings" in cmd
+
+    assert isolated(calls[0][0])
+    assert not isolated(calls[1][0]), "the GUI assistant keeps the user's own setup"
+    assert isolated(calls[2][0]), "scratch is isolated whatever the caller asks"
+    assert not any("--bare" in c[0] for c in calls)
 
 
 # --------------------------------------------------------------------------- #
@@ -1876,6 +1884,7 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
         return wb.ClaudeRun(session_id="s", seconds=1.0)
 
     monkeypatch.setattr(bench_nodes, "run_claude_code", writer)
+    monkeypatch.setattr(wb, "build_potential_index", lambda: "# LAMMPS potentials\n")
 
     for arm in ("aiflow", "scratch"):
         bench_nodes.WorkflowAgent(
@@ -1887,6 +1896,9 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
     assert "## pyiron_nodes." in indexes[0].read_text()
+    potentials = list(pathlib.Path(tmp_path).rglob(wb.POTENTIALS_NAME))
+    assert len(potentials) == 1, "the potential list is library knowledge: aiflow only"
+    assert potentials[0].parent == indexes[0].parent
 
 
 def test_a_single_node_workflow_is_not_counted_as_composition(
@@ -3852,3 +3864,125 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
         f"mirror dest {dest!r} is outside workdir {tmp_path!r} — "
         "would be invisible to Slurm compute nodes"
     )
+
+
+# --------------------------------------------------------------------------- #
+#  Index return labels and reasoning.md error mapping                          #
+# --------------------------------------------------------------------------- #
+
+
+def test_return_labels_ignores_a_nested_helpers_return():
+    import ast
+
+    func = ast.parse(
+        "def node(x):\n"
+        "    def helper(v):\n"
+        "        return v.energy()\n"
+        "    a = helper(x)\n"
+        "    return a, x\n"
+    ).body[0]
+    assert wb._return_labels(func) == ["a", "x"]
+
+
+def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp_path):
+    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
+    (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
+    (tmp_path / "error_attempt_0.txt").write_text("TRIGGER-ZERO")
+    (tmp_path / "error_attempt_1.txt").write_text("RESULT-ONE")
+    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    repair = text.split("── repair 1")[1]
+    assert repair.index("TRIGGER-ZERO") < repair.index("RESULT-ONE")
+    assert "Error that triggered this repair:" in repair
+    assert "Error after this repair:" in repair
+
+
+def test_tool_line_keeps_the_tail_of_a_long_path_and_sizes_edits():
+    path = "/very/long/" + "x" * 80 + "/engine/lammps.py"
+    line = wb._tool_line("Read", {"file_path": path, "offset": 200, "limit": 50})
+    assert line.endswith("/engine/lammps.py) @200+50")
+    edit = wb._tool_line("Edit", {"file_path": "w.py", "old_string": "a\nb", "new_string": "c"})
+    assert edit == "Edit(w.py) -2/+1 lines"
+
+
+def test_short_traceback_keeps_the_header_and_the_exception():
+    def deep(n):
+        if n == 0:
+            raise ValueError("the real cause")
+        deep(n - 1)
+
+    try:
+        deep(60)
+    except ValueError:
+        tb = wb._short_traceback(limit=800)
+    assert len(tb) <= 800
+    assert tb.startswith("Traceback (most recent call last):")
+    assert tb.rstrip().endswith("ValueError: the real cause")
+    assert "middle frames omitted" in tb
+
+
+def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
+    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
+    (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
+    (tmp_path / "workflow_attempt_0.py").write_text("a = 1\n")
+    (tmp_path / "workflow_attempt_1.py").write_text("a = 2\n")
+    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    assert "-a = 1" in text and "+a = 2" in text
+
+
+def test_agent_env_hands_over_the_provider_from_the_users_settings(monkeypatch, tmp_path):
+    """The isolated agent skips settings.json, so its provider must be handed over."""
+    (tmp_path / "settings.json").write_text(json.dumps({"env": {
+        "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "ANTHROPIC_FOUNDRY_API_KEY": "fk",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-x",
+        "SOME_UNRELATED_VAR": "nope",
+    }}))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    for var in ("CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_API_KEY",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("pyiron_ai.node_store.get_anthropic_api_key", lambda: None)
+
+    assert wb.agent_env() == {
+        "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "ANTHROPIC_FOUNDRY_API_KEY": "fk",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-x",
+    }
+
+
+def test_a_cli_failure_without_an_api_status_keeps_its_message(monkeypatch, tmp_path):
+    """"Not logged in" must reach agent_error, or a broken harness is blamed on the agent."""
+    _fake_claude(monkeypatch, payload={
+        "type": "result", "is_error": True, "api_error_status": None,
+        "result": "Not logged in · Please run /login", "num_turns": 1,
+    })
+
+    run = wb.run_claude_code("p", workdir=tmp_path)
+
+    assert run.is_error
+    assert "Not logged in" in run.error
+
+
+def test_harness_check_marks_passed_failed_and_unreached_tiers():
+    assert wb._harness_check("complete") == (
+        "Harness check: syntax ✓ imports ✓ run ✓ plausible ✓ save/reload ✓ → complete"
+    )
+    assert wb._harness_check("executes_fail") == (
+        "Harness check: syntax ✓ imports ✓ run ✗ plausible – save/reload – → executes_fail"
+    )
+    assert wb._harness_check("") == ""
+
+
+def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
+    (tmp_path / "chat_gen.jsonl").write_text("{}\n")
+    (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
+    outcome = {
+        "final_stage": "complete", "stage_first": "executes_fail", "repair_cycles": 1,
+        "repair_details_json": json.dumps(
+            [{"cycle": 1, "stage_before": "executes_fail", "stage_after": "complete"}]
+        ),
+    }
+    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t", outcome=outcome)).read_text()
+    gen, repair = text.split("── repair 1")
+    assert "run ✗" in gen.split("── gen")[1]
+    assert "→ complete" in repair
