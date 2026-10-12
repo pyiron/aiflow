@@ -19,6 +19,8 @@ dependencies = [
     "ipython",
     "ipywidgets",
     "ipytree",
+    "sim-atlas==0.0.17",
+    "sim-atlas-toolkit==0.0.17"
 ]
 version = "0.1.0"
 classifiers = [
