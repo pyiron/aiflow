@@ -40,6 +40,7 @@ from .remote_cache import (
     collect_executors,
     publish_non_modal,
     publish_retry,
+    publish_run_node,
 )
 
 
@@ -2866,7 +2867,9 @@ class Graph:
 
             # Execute.
             try:
-                with self._status_reporting_subgraph_of(node):
+                with self._status_reporting_subgraph_of(node), publish_run_node(
+                    self, node
+                ):
                     out = node.run(db=self._db)
             except GraphCancelled:
                 # Either a GroupNode whose subgraph stopped part-way, or a node

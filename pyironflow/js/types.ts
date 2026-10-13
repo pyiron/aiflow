@@ -279,6 +279,10 @@ export interface DbRow {
   cores: number | null;
   /** GPUs the executor was configured with; null when the database cannot say. */
   gpus: number | null;
+  /** Hash of the sweep that ran this row as one of its cells; "" for any other row. */
+  master_hash: string;
+  /** How many cell rows name this row as their master — > 0 only for a sweep. */
+  n_cells: number;
   /**
    * Lifecycle of the row: "Submitted" for a node handed to a queue and not yet
    * collected, "" for a finished one.  Always "" on a database whose table has

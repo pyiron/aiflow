@@ -3986,3 +3986,307 @@ def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
     gen, repair = text.split("── repair 1")
     assert "run ✗" in gen.split("── gen")[1]
     assert "→ complete" in repair
+
+
+# --------------------------------------------------------------------------- #
+#  RunSingleBenchmark + BenchConfig + BenchmarkGrid: the Slurm sweep           #
+# --------------------------------------------------------------------------- #
+
+
+def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
+    grid = bench_nodes.BenchmarkGrid(
+        tier="generic", task_indices="0-1,3", models="sonnet, opus",
+        repeats=2, arms="both",
+    )
+    grid.run()
+    cells = grid.outputs.cells.value
+    labels = bench_nodes.BENCHMARK_GRID_LABELS.split(",")
+    assert all(list(c) == labels for c in cells)
+    assert len(cells) == 3 * 2 * 2 * 2
+    assert len({tuple(c.values()) for c in cells}) == len(cells)
+    assert {c["task_index"] for c in cells} == {0, 1, 3}
+    assert {c["model_other"] for c in cells} == {"sonnet", "opus"}
+    assert {c["arm"] for c in cells} == {"aiflow", "scratch"}
+    assert {c["rep"] for c in cells} == {1, 2}
+    assert all(c["tier"] == "generic" for c in cells)
+
+
+def test_benchmark_grid_without_indices_takes_the_whole_tier(bench_nodes):
+    grid = bench_nodes.BenchmarkGrid(tier="generic")
+    grid.run()
+    n = len(wb.get_tasks(tier="generic", limit=0))
+    assert [c["task_index"] for c in grid.outputs.cells.value] == list(range(n))
+
+
+@pytest.mark.parametrize("spec", ["999", "-1", "0-999"])
+def test_benchmark_grid_rejects_indices_outside_the_tier(bench_nodes, spec):
+    with pytest.raises(Exception, match="out of range|invalid literal"):
+        bench_nodes.BenchmarkGrid(tier="generic", task_indices=spec).run()
+
+
+def _quiet_config(bench_nodes, **overrides):
+    settings = dict(max_repairs=0, exec_timeout_s=60, run_variant=False,
+                    save_chat=False, verbose=False)
+    settings.update(overrides)
+    return bench_nodes.BenchConfig(**settings).run()
+
+
+def test_run_single_benchmark_takes_its_settings_from_bench_config(
+    bench_nodes, monkeypatch, tmp_path
+):
+    _scripted_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()],
+                    tmp_path)
+    config = _quiet_config(bench_nodes, max_repairs=2)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+
+    node = bench_nodes.RunSingleBenchmark(
+        task="anything", workdir=str(tmp_path / "runs"), lib_dir=str(lib),
+        rep=3, config=config,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "complete"
+    tag = wb.run_config_tag(
+        model="sonnet", effort="", max_repairs=2, exec_timeout_s=60,
+        agent_timeout_s=config.agent_timeout_s, max_budget_usd=config.max_budget_usd,
+        run_variant=False, run_optimize=False, allow_reference_workflows=False,
+    )
+    rep_dir = tmp_path / "runs" / tag / "rep_003"
+    manifest = json.loads((rep_dir / "freeze_manifest.json").read_text())
+    assert manifest["max_repairs"] == 2
+    # The atomic write leaves no temporary siblings behind.
+    assert not [p for p in rep_dir.rglob("*.tmp")]
+
+
+def test_run_single_benchmark_without_config_uses_the_defaults(
+    bench_nodes, monkeypatch, tmp_path
+):
+    _scripted_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()],
+                    tmp_path)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    node = bench_nodes.RunSingleBenchmark(
+        task="anything", workdir=str(tmp_path), lib_dir=str(lib)
+    )
+    assert "store" not in node.inputs.keys()
+    node.run()
+    assert node.outputs.result.value is not None
+
+
+def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tmp_path):
+    """allow_reference_workflows means the real repo, whatever lib_dir says."""
+    seen = {}
+
+    def fake_agent_run(self):
+        seen["lib_dir"] = self.inputs.lib_dir.value
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
+    monkeypatch.setattr(bench_nodes.WorkflowAgent, "run", fake_agent_run, raising=False)
+    node = bench_nodes.RunSingleBenchmark(
+        task="anything", workdir=str(tmp_path), lib_dir="/some/mirror",
+        config=_quiet_config(bench_nodes, allow_reference_workflows=True),
+    )
+    with pytest.raises(Exception, match="stop here"):
+        node.run()
+    assert seen["lib_dir"] == str(wb.PYIRON_NODES_ROOT)
+
+
+def test_a_configured_cell_survives_pickling(bench_nodes):
+    """What a Slurm job receives is the pickled template."""
+    import pickle
+
+    node = bench_nodes.RunSingleBenchmark(
+        task_index=2, config=_quiet_config(bench_nodes, max_repairs=5)
+    )
+    copy = pickle.loads(pickle.dumps(node))
+    assert copy.inputs.task_index.value == 2
+    assert copy.inputs.config.value.max_repairs == 5
+
+
+def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
+    bench_nodes, monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+    workdir = bench_nodes.BenchWorkDir(path="rel/runs")
+    workdir.run()
+    assert workdir.outputs.workdir.value == str(tmp_path / "rel" / "runs")
+
+    captured = {}
+
+    def fake_mirror(allow_reference_workflows=False, dest=None):
+        captured["dest"] = dest
+        return pathlib.Path(dest or "/tmp") / "pyiron_nodes"
+
+    monkeypatch.setattr(bench_nodes, "build_node_library_mirror", fake_mirror)
+    mirror = bench_nodes.NodeLibraryMirror(dest="rel/runs")
+    mirror.run()
+    assert captured["dest"] == tmp_path / "rel" / "runs"
+    bench_nodes.NodeLibraryMirror().run()
+    assert captured["dest"] is None
+
+
+def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
+    bench_nodes, monkeypatch, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from pyiron_nodes.controls import IterToDataFrame
+
+    _scripted_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()],
+                    tmp_path)
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    grid = bench_nodes.BenchmarkGrid(
+        tier="generic", task_indices="0", models="sonnet,opus", repeats=2
+    )
+    grid.run()
+    cell = bench_nodes.RunSingleBenchmark(
+        workdir=str(tmp_path / "runs"), lib_dir=str(lib),
+        config=_quiet_config(bench_nodes),
+    )
+    pool = ThreadPoolExecutor(max_workers=2)
+    try:
+        sweep = IterToDataFrame(
+            node=cell, input_label=bench_nodes.BENCHMARK_GRID_LABELS,
+            values=grid.outputs.cells.value, executor=pool,
+        )
+        sweep.run()
+    finally:
+        pool.shutdown()
+    df = sweep.outputs.df.value
+
+    assert len(df) == 4
+    assert {"tier", "task_index", "model_other", "arm", "rep"} <= set(df.columns)
+    assert "error" not in df.columns or not df["error"].astype(bool).any()
+    assert sorted(df["model"]) == ["opus", "opus", "sonnet", "sonnet"]
+    # Two model configurations → two run directories, two repetitions in each.
+    roots = sorted(p.name for p in (tmp_path / "runs").iterdir())
+    assert len(roots) == 2
+
+    # The rows know where they ran: results.csv lands in the work dir with no
+    # edge back to it.
+    stack = bench_nodes.StackResults(df_aiflow=df, next_to_runs=True)
+    stack.run()
+    assert (tmp_path / "runs" / "results.csv").is_file()
+    for root in roots:
+        assert sorted(p.name for p in (tmp_path / "runs" / root).glob("rep_*")) == [
+            "rep_001", "rep_002"
+        ]
+
+
+def test_summary_splits_a_multi_model_frame_by_model():
+    df = pd.DataFrame({
+        "task": ["a", "a", "a", "a"],
+        "tier": ["generic"] * 4,
+        "model": ["sonnet", "sonnet", "opus", "opus"],
+        "arm": ["aiflow", "scratch", "aiflow", "scratch"],
+        "executes_ok": [True, False, True, True],
+        "executes_ok_first": [True, False, False, True],
+        "repair_cycles": [0, 3, 1, 0],
+    })
+    stats = wb.summarize(df, max_repairs=3)
+    groups = set(stats["group"])
+    assert {"model=opus", "model=sonnet"} <= groups
+    assert "model=opus/arm=scratch" in groups
+    row = stats[stats["group"] == "model=sonnet"].iloc[0]
+    assert row["executes_final_pct"] == 50.0
+
+    text = wb.format_summary(stats, df)
+    assert "Per model:" in text
+    per_tier = text.split("Per tier:")[1]
+    assert "model=" not in per_tier
+
+
+def test_single_model_frames_get_no_model_groups():
+    df = pd.DataFrame({"task": ["a"], "tier": ["generic"], "model": ["sonnet"],
+                       "arm": ["aiflow"], "executes_ok": [True]})
+    assert not any(str(g).startswith("model=") for g in wb.summarize(df)["group"])
+
+
+def test_sweep_demo_renders_on_the_canvas(bench_nodes):
+    """The canvas hides the ports the sweep sets; everything else stays editable."""
+    gui = pytest.importorskip("pyironflow.gui_utilities")
+    import runpy
+
+    demo = pathlib.Path(__file__).resolve().parents[3] / "demos" / "MultipleBenchmarkExecutor.py"
+    wf = runpy.run_path(str(demo))["wf"]
+    rows = {r["id"]: r for r in gui._nodes_to_gui(wf._graph)}
+
+    def ports(name):
+        data = rows[name]["data"]
+        return dict(zip(data["target_labels"], data["target_types"]))
+
+    sweep = ports("IterToDataFrame")
+    assert sweep["input_label"] == "str"  # an editable text field
+    grid = ports("BenchmarkGrid")
+    assert all(t != "NonPrimitive" for t in grid.values()), grid
+    cell = ports("RunSingleBenchmark")
+    # tier, task_index, model_other, arm and rep are set per cell: hidden.
+    assert list(cell) == ["task", "model", "workdir", "lib_dir", "config"]
+    assert cell["config"] == "NonPrimitive"  # filled by wiring BenchConfig
+    assert rows["RunSingleBenchmark"]["style"]["height"] == gui._get_node_height(
+        wf.RunSingleBenchmark,
+        frozenset(bench_nodes.BENCHMARK_GRID_LABELS.split(",")),
+    )
+    assert all(t != "NonPrimitive" for t in ports("BenchConfig").values())
+
+
+def test_a_wired_input_label_hides_nothing(bench_nodes):
+    """Labels from an edge are unknown until the source runs: show every port."""
+    gui = pytest.importorskip("pyironflow.gui_utilities")
+    from core import Workflow, as_function_node
+
+    from pyiron_nodes.controls import IterToDataFrame
+
+    @as_function_node("label")
+    def Label(text: str = "tier,rep"):
+        label = text
+        return label
+
+    wf = Workflow("wired")
+    wf.Cell = bench_nodes.RunSingleBenchmark()
+    wf.Label = Label()
+    wf.Sweep = IterToDataFrame(node=wf.Cell, input_label=wf.Label, values=[])
+    assert gui._swept_ports(wf._graph) == {}
+
+
+def test_next_to_runs_refuses_rows_from_another_layout(bench_nodes):
+    df = pd.DataFrame({"task_dir": ["/somewhere/aiflow/task"], "arm": ["aiflow"]})
+    with pytest.raises(ValueError, match="wire `workdir`"):
+        bench_nodes.StackResults(df_aiflow=df, next_to_runs=True).run()
+
+
+def test_next_to_runs_skips_the_write_when_every_cell_failed(bench_nodes, tmp_path):
+    df = pd.DataFrame({"task_dir": [float("nan")], "arm": ["aiflow"]})
+    node = bench_nodes.StackResults(df_aiflow=df, next_to_runs=True)
+    node.run()
+    assert len(node.outputs.df.value) == 1
+
+
+def test_sweep_demo_has_only_neighbouring_edges():
+    """Every edge of the demo joins adjacent layers of the left-to-right layout."""
+    import runpy
+
+    demo = pathlib.Path(__file__).resolve().parents[3] / "demos" / "MultipleBenchmarkExecutor.py"
+    graph = runpy.run_path(str(demo))["wf"]._graph
+    edges = [(e.source, e.target) for e in graph.edges]
+    succ = {n: [t for s, t in edges if s == n] for n in graph.nodes}
+    depth = {}
+
+    def to_sink(n):
+        if n not in depth:
+            depth[n] = 0 if not succ[n] else 1 + max(to_sink(t) for t in succ[n])
+        return depth[n]
+
+    # Each node sits one column before its nearest consumer — where ELK's
+    # network-simplex layering puts sources.
+    layer = {n: -to_sink(n) for n in graph.nodes}
+    for _ in graph.nodes:
+        for n in graph.nodes:
+            if succ[n]:
+                layer[n] = min(layer[t] for t in succ[n]) - 1
+    long_edges = [(s, t) for s, t in edges if layer[t] - layer[s] > 1]
+    assert not long_edges

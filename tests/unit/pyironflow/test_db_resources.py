@@ -257,3 +257,60 @@ def test_each_executor_is_looked_up_once_however_many_rows_it_ran(widget, db):
 
     assert reads.count(executor) == 1
     assert [r["cores"] for r in _rows(widget) if r["qualname"] == "Add"] == [2] * 5
+
+
+# ---------------------------------------------------------------------------
+# The cells of a sweep
+# ---------------------------------------------------------------------------
+
+
+def test_a_sweep_row_counts_its_cells_and_the_filter_shows_only_them(widget, db):
+    sweep = _row(db, "s" * 64, "IterToDataFrame", {})
+    for i in range(3):
+        db.create(
+            db.NodeData(
+                hash=f"c{i}" + "0" * 62,
+                qualname="Square",
+                module="fixtures",
+                version="0",
+                connected_inputs=[],
+                inputs={"x": i},
+                outputs=[],
+                output_path=None,
+                master_hash=sweep,
+            )
+        )
+    _row(db, "o" * 64, "Other", {})
+
+    widget._push_db_data()
+    rows = {r["qualname"] + r["hash_full"][:2]: r for r in _rows(widget)}
+    assert rows["IterToDataFrame" + "ss"]["n_cells"] == 3
+    assert rows["Other" + "oo"]["n_cells"] == 0
+    assert rows["Square" + "c0"]["master_hash"] == sweep
+
+    widget._push_db_data(master_hash=sweep)
+    shown = _rows(widget)
+    assert sorted(r["hash_full"][:2] for r in shown) == ["c0", "c1", "c2"]
+    # The sweep still reports its count while its cells are the view.
+    widget._push_db_data(qualname="IterToDataFrame")
+    assert _rows(widget)[0]["n_cells"] == 3
+
+
+def test_collecting_a_cell_keeps_its_link_to_the_sweep(widget, db):
+    """Collect ready rebuilds the node from the row; the master must survive."""
+    db.create(
+        db.NodeData(
+            hash="c" * 64,
+            qualname="Square",
+            module="fixtures",
+            version="0",
+            connected_inputs=[],
+            inputs={},
+            outputs=[],
+            output_path=None,
+            master_hash="s" * 64,
+        )
+    )
+    node = Add()
+    widget._carry_over_provenance(node, "c" * 64, cache_dir="")
+    assert node._hash_parent == "s" * 64

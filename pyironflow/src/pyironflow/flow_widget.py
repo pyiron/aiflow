@@ -1741,6 +1741,7 @@ class PyironFlowWidget:
         has_output: bool = False,
         is_terminal: bool = False,
         outstanding: bool = False,
+        master_hash: str = "",
     ):
         """Fetch rows from self.db (with optional filters) and push to db_data traitlet.
 
@@ -1748,6 +1749,11 @@ class PyironFlowWidget:
         and never collected — the ones worth acting on after a crash.  Those
         rows are the only ones the queue is asked about: the lookup costs a
         scheduler call each, and every other row has nothing to look up.
+
+        ``master_hash`` narrows it to the cells of one sweep: the rows an
+        ``IterToDataFrame`` (or ``iterate``) wrote for each executed instance of
+        its template, which carry the sweep's hash as their master.  Each row
+        reports ``n_cells`` so the panel can offer that view where it applies.
 
         The filters are remembered so that a command which changes a row —
         Recover — can refresh the panel without throwing away the view the
@@ -1760,6 +1766,7 @@ class PyironFlowWidget:
             "has_output": has_output,
             "is_terminal": is_terminal,
             "outstanding": outstanding,
+            "master_hash": master_hash,
         }
         if self.db is None:
             self._emit_db_data({"status": "no_db", "rows": []})
@@ -1769,6 +1776,20 @@ class PyironFlowWidget:
 
             df = self._db_table_dataframe()
 
+            # Cells per sweep, counted over the whole table before filtering,
+            # so a sweep row shows its count even when its cells are filtered
+            # out of the current view.
+            _n_cells = (
+                df["master_hash"].dropna().value_counts().to_dict()
+                if "master_hash" in df.columns
+                else {}
+            )
+            if master_hash:
+                df = (
+                    df[df["master_hash"] == master_hash]
+                    if "master_hash" in df.columns
+                    else df.iloc[0:0]
+                )
             if qualname:
                 df = df[df["qualname"].str.contains(qualname, case=False, na=False)]
             if module:
@@ -1822,6 +1843,8 @@ class PyironFlowWidget:
                         "executor": executor_hash,
                         "cores": resources["cores"],
                         "gpus": resources["gpus"],
+                        "master_hash": str(row.get("master_hash", "") or ""),
+                        "n_cells": int(_n_cells.get(h, 0)),
                     }
                 )
             self._emit_db_data({"status": "ok", "rows": rows})
@@ -2131,7 +2154,8 @@ class PyironFlowWidget:
             self._push_db_data(**getattr(self, "_db_filters", {}))
 
     def _carry_over_provenance(self, node, node_hash: str, cache_dir: str) -> None:
-        """Give a restored node the ``start_time``/``cpu_time``/``user`` of its run.
+        """Give a restored node the ``start_time``/``cpu_time``/``user`` of its run,
+        and a sweep cell its ``master_hash``.
 
         ``store_node_in_database`` reads these off the node object
         (``pyiron_database.instance_database.node``), and a node rebuilt from
@@ -2155,6 +2179,14 @@ class PyironFlowWidget:
         start_time = getattr(previous, "start_time", None)
         if start_time is not None:
             node._start_time = start_time
+
+        # A sweep cell's link to the sweep that ran it lives only on the row:
+        # ``store_node_in_database`` reads it off ``_hash_parent``, which a node
+        # rebuilt from the database does not have — so without this, collecting
+        # a cell would orphan it from its sweep's Cells view.
+        master_hash = getattr(previous, "master_hash", None)
+        if master_hash:
+            node._hash_parent = master_hash
 
         user = getattr(previous, "user", None)
         if not user:
@@ -3419,6 +3451,7 @@ class PyironFlowWidget:
                     has_output=bool(f.get("has_output", False)),
                     is_terminal=bool(f.get("is_terminal", False)),
                     outstanding=bool(f.get("outstanding", False)),
+                    master_hash=str(f.get("master_hash", "") or ""),
                 )
 
             elif command == "db_to_dataframe":

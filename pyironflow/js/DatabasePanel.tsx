@@ -10,6 +10,8 @@ interface FilterArgs {
   is_terminal: boolean;
   /** Only nodes handed to a queue and never collected. */
   outstanding: boolean;
+  /** Only the cells of this sweep: rows whose master_hash is this hash. */
+  master_hash?: string;
 }
 
 interface DatabasePanelProps {
@@ -387,6 +389,7 @@ export default function DatabasePanel({
   const [hasOutput, setHasOutput] = useState(false);
   const [isTerminal, setIsTerminal] = useState(false);
   const [outstanding, setOutstanding] = useState(false);
+  const [masterHash, setMasterHash] = useState("");
 
   const [sortCol, setSortCol] = useState<keyof DbRow | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
@@ -396,14 +399,14 @@ export default function DatabasePanel({
   // Refs keep current values for the isVisible effect without causing stale closures.
   const filtersRef = useRef({
     qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
-    outstanding,
+    outstanding, master_hash: masterHash,
   });
   useEffect(() => {
     filtersRef.current = {
       qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
-      outstanding,
+      outstanding, master_hash: masterHash,
     };
-  }, [qualname, module, user, hasOutput, isTerminal, outstanding]);
+  }, [qualname, module, user, hasOutput, isTerminal, outstanding, masterHash]);
 
   const dfActiveRef = useRef(!!dbData.df_table);
   useEffect(() => { dfActiveRef.current = !!dbData.df_table; }, [dbData.df_table]);
@@ -422,7 +425,8 @@ export default function DatabasePanel({
     } else {
       const f = filtersRef.current;
       const hasFilter =
-        f.qualname || f.module || f.user || f.has_output || f.is_terminal || f.outstanding;
+        f.qualname || f.module || f.user || f.has_output || f.is_terminal || f.outstanding ||
+        f.master_hash;
       if (hasFilter) onFilter(f);
       else onRefresh();
     }
@@ -430,8 +434,19 @@ export default function DatabasePanel({
 
   const currentFilters = () => ({
     qualname, module, user, has_output: hasOutput, is_terminal: isTerminal,
-    outstanding,
+    outstanding, master_hash: masterHash,
   });
+
+  // The cells of one sweep: every executed instance of its template, each
+  // stored as its own row with the sweep's hash as master.
+  const showCells = (hash: string) => {
+    setMasterHash(hash);
+    onFilter({ ...currentFilters(), master_hash: hash });
+  };
+  const clearCells = () => {
+    setMasterHash("");
+    onFilter({ ...currentFilters(), master_hash: "" });
+  };
 
   const handleFilter = () => {
     onFilter(currentFilters());
@@ -448,9 +463,10 @@ export default function DatabasePanel({
     setHasOutput(false);
     setIsTerminal(false);
     setOutstanding(false);
+    setMasterHash("");
     onFilter({
       qualname: "", module: "", user: "", has_output: false, is_terminal: false,
-      outstanding: false,
+      outstanding: false, master_hash: "",
     });
   };
 
@@ -683,6 +699,15 @@ export default function DatabasePanel({
           />
           outstanding
         </label>
+        {masterHash ? (
+          <button
+            style={btnStyle()}
+            onClick={clearCells}
+            title="Showing only the cells of one sweep — click to show every row again"
+          >
+            cells of {masterHash.slice(0, 8)} ✕
+          </button>
+        ) : null}
         {dbData.df_table ? (
           <button style={btnStyle()} onClick={handleFilter} title="Return to table view">
             ← Table
@@ -908,6 +933,28 @@ export default function DatabasePanel({
                         }}
                       >
                         🔍
+                      </button>
+                    ) : null}
+                    {row.n_cells > 0 ? (
+                      <button
+                        title={
+                          `This sweep ran its template ${row.n_cells} time(s); each ` +
+                          `cell is stored as its own row. Show only those rows.`
+                        }
+                        onClick={() => showCells(row.hash_full)}
+                        style={{
+                          marginLeft: "3px",
+                          padding: "2px 6px",
+                          border: `1px solid ${BORDER.medium}`,
+                          borderRadius: "3px",
+                          background: COLOR.white,
+                          color: TEXT.primary,
+                          cursor: "pointer",
+                          fontSize: `${FONT.tinyUI}px`,
+                          fontWeight: 600,
+                        }}
+                      >
+                        Cells ({row.n_cells})
                       </button>
                     ) : null}
                     {jobDied(row) ? (

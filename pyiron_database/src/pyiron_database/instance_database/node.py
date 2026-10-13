@@ -607,6 +607,7 @@ def store_node_in_database(
     verify_roundtrip: bool = False,
     is_terminal: bool = False,
     status: str | None = None,
+    executor_hash: str | None = None,
 ) -> str:
     """
     Store a node in a database.
@@ -636,6 +637,11 @@ def store_node_in_database(
             alongside it are marked
             :data:`~.InstanceDatabase.STATUS_PENDING` — they belong to the same
             unfinished run but are not themselves queued.
+        executor_hash (str | None): Hash of the executor node to record in the
+            row's ``executor`` column.  Normally derived from the node's own
+            wired ``executor`` port; a sweep cell has none — its executor sits
+            on the sweep — so the sweep passes it here, which is what lets
+            ``core.remote_cache.cache_directory_for`` find the cell's result.
 
     Returns:
         str: The hash of the stored node.
@@ -785,9 +791,8 @@ def store_node_in_database(
     # the executor port (e.g. the SlurmExecutor node), so the full executor
     # subgraph (including any AdvancedSettings nodes above it) is addressable
     # from this row via GetUpstreamGraph.
-    executor_hash: str | None = None
     _executor_port = node.inputs.ports.get("executor")
-    if _executor_port is not None:
+    if executor_hash is None and _executor_port is not None:
         _executor_connections = getattr(_executor_port, "connections", [])
         if _executor_connections:
             try:

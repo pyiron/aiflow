@@ -72,5 +72,12 @@ important ways.
 - **GroupNode port exposure:** every parameter in a `@group_node` factory function
   becomes an outer boundary port.  If external code (e.g. `IterToDataFrame` or a
   `Node`-typed input) needs to set a port, it must appear in the factory signature.
-- **Template nodes and `store`:** do not add a `store` port to any node that is
-  passed as a template to a higher-order function such as `IterToDataFrame`.
+- **Template nodes and `store`:** don't declare `store` in the signature of a
+  node used as a template by a higher-order function such as `IterToDataFrame`.
+  Setting the reserved port on the template (`set_reserved_port(node, "store",
+  True)` or the canvas toggle) deliberately stores **every cell** as its own
+  row, linked to the sweep — use it only for expensive templates.
+- **Sweeps (`IterToDataFrame`):** type `input_label` on the sweep node, not
+  wired, so the canvas knows (and hides) the template ports the sweep sets.
+  Several labels are comma-separated, with tuple or dict values.  On a cluster
+  executor cells are always check-pointed and collectable after a crash.

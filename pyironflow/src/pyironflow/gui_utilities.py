@@ -264,26 +264,58 @@ def type_to_str(tp: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _visible_input_ports(node: Node) -> list:
+def _visible_input_ports(node: Node, hidden: frozenset = frozenset()) -> list:
     """Input ports the canvas shows, as ``(name, port)`` pairs.
 
     PortList declarations are bookkeeping — they carry the child labels, not a
-    value — so they get no row and no handle.  Every parallel array in GuiData
-    is derived from this one sequence, which is what keeps row index and port
-    identity in step for `change_node_value`.
+    value — so they get no row and no handle.  Ports in *hidden* (see
+    :func:`_swept_ports`) get none either, unless an edge is wired to them and
+    needs the handle.  Every parallel array in GuiData is derived from this one
+    sequence, which is what keeps row index and port identity in step for
+    `change_node_value`.
     """
     return [
         (name, port)
         for name, port in node.inputs.ports.items()
         if not is_port_list_port(port)
+        and not (name in hidden and not port.connected)
     ]
 
 
-def gui_data(node: Node, key: str = None, expanded: bool = False) -> GuiData:
+def _swept_ports(graph) -> dict:
+    """``{template label: ports a sweep sets on it}``, for hiding on the canvas.
+
+    A template reaches its sweep (``IterToDataFrame``, ``iterate``) through a
+    ``self`` edge, and the sweep names the ports it sets in its ``input_label``
+    — comma-separated for several.  Those ports are overwritten for every
+    cell, so a value typed into them on the template would silently do
+    nothing; the canvas leaves them out instead.  Only a literal
+    ``input_label`` counts: a wired one is not known until its source has run.
+    """
+    fed = {(e.target, e.targetHandle) for e in graph.edges}
+    swept: dict = {}
+    for edge in graph.edges:
+        if edge.sourceHandle != "self":
+            continue
+        consumer = graph.nodes.get(edge.target)
+        port = None if consumer is None else consumer.inputs.ports.get("input_label")
+        if port is None or (edge.target, "input_label") in fed:
+            continue
+        if not isinstance(port.value, str):
+            continue
+        labels = {part.strip() for part in port.value.split(",") if part.strip()}
+        if labels:
+            swept[edge.source] = swept.get(edge.source, frozenset()) | labels
+    return swept
+
+
+def gui_data(
+    node: Node, key: str = None, expanded: bool = False, hidden: frozenset = frozenset()
+) -> GuiData:
     label = key
     if node is None:
         return GuiData(label=label)
-    visible = _visible_input_ports(node)
+    visible = _visible_input_ports(node, hidden)
     port_types = [type_to_str(p.type) for _, p in visible]
     port_values = [p.value for _, p in visible]
     is_connected = [p.connected for _, p in visible]
@@ -374,13 +406,13 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
     )
 
 
-def _get_node_height(node: Node) -> int:
+def _get_node_height(node: Node, hidden: frozenset = frozenset()) -> int:
     if isinstance(node, Graph) or node is None:
         return 250
     # Visible inputs only — a PortList declaration gets no row, so counting it
     # would leave a gap at the bottom of the node.  Must stay in step with the
     # JS side (CustomNode.tsx: HEADER_H / ROW_H / BOTTOM_P).
-    n_ports = max(len(node.outputs.ports), len(_visible_input_ports(node)))
+    n_ports = max(len(node.outputs.ports), len(_visible_input_ports(node, hidden)))
     # HEADER_HEIGHT=32  ROW_HEIGHT=24  BOTTOM_PAD=8
     return 32 + 24 * n_ports + 8
 
@@ -808,6 +840,7 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
     rows = []
     _child_idx: dict[str, int] = {}  # parent_label → next child slot index
+    swept = _swept_ports(graph)
     for i, node in enumerate(sorted_nodes):
         # Skip nodes whose parent group is collapsed
         raw_parent = getattr(node, "parent", None)
@@ -829,7 +862,8 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
         if hasattr(graph, "_new_nodes") and k in graph._new_nodes:
             pos_x = max_x + node_width + 100
 
-        style = GuiStyle(width=node_width, height=_get_node_height(node))
+        hidden = swept.get(k, frozenset())
+        style = GuiStyle(width=node_width, height=_get_node_height(node, hidden))
         if hasattr(node, "subgraph"):
             style.backgroundColor = "rgba(251,191,36,0.10)"
             style.border = "2px solid rgba(251,191,36,0.6)"
@@ -866,7 +900,12 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
             style.height = 40 + child_h + 20  # top-pad + tallest child + bottom-pad
         else:
             node_data = asdict(
-                gui_data(node, key=k, expanded=getattr(node, "expanded", False))
+                gui_data(
+                    node,
+                    key=k,
+                    expanded=getattr(node, "expanded", False),
+                    hidden=hidden,
+                )
             )
 
         gui_node = GuiNode(

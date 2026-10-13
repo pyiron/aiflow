@@ -88,6 +88,9 @@ __all__ = [
     "run_is_non_modal",
     "publish_retry",
     "run_is_retry",
+    "RunNode",
+    "publish_run_node",
+    "current_run_node",
     "executor_cache_directory",
     "wait_for_queue_id",
     "release_executor",
@@ -1063,12 +1066,25 @@ def _records_status(db) -> bool:
         return True
 
 
-def record_submission(node, db=None, node_hash: str | None = None) -> str | None:
+def record_submission(
+    node,
+    db=None,
+    node_hash: str | None = None,
+    *,
+    executor_hash: str | None = None,
+    master_hash: str | None = None,
+    show_status: bool = True,
+) -> str | None:
     """Check-point *node* and its upstream graph in the database before waiting.
 
     Returns the hash written, or ``None`` if nothing was written — no database,
     no hash, or a backend that cannot store one.  Never raises: a run must not
     fail because its safety net could not be hung.
+
+    A sweep check-pointing one of its cells passes the cell's *node_hash*, the
+    *executor_hash* of the sweep's executor (the template has no executor port
+    of its own) and the sweep's hash as *master_hash*, and ``show_status=False``
+    — the template on the canvas is not itself the thing in the queue.
 
     The row carries no outputs.  That is what ``STATUS_SUBMITTED`` is for:
     :meth:`Graph._handle_node_storage` would otherwise read a row with no
@@ -1093,6 +1109,8 @@ def record_submission(node, db=None, node_hash: str | None = None) -> str | None
     if node_hash is None:
         return None
 
+    if master_hash is not None:
+        node._hash_parent = master_hash
     try:
         import pyiron_database
 
@@ -1103,6 +1121,7 @@ def record_submission(node, db=None, node_hash: str | None = None) -> str | None
             store_input_nodes_recursively=True,
             node_hash=node_hash,
             status=pyiron_database.STATUS_SUBMITTED,
+            executor_hash=executor_hash,
         )
     except Exception:
         logger.warning(
@@ -1121,6 +1140,8 @@ def record_submission(node, db=None, node_hash: str | None = None) -> str | None
     # for hours, and "Running" says nothing about where.
     from .node import NodeStatus
 
+    if not show_status:
+        return node_hash
     _graph = getattr(node, "_graph", None)
     if _graph is not None and hasattr(_graph, "_set_status"):
         _graph._set_status(node, NodeStatus.SUBMITTED)
@@ -1311,6 +1332,83 @@ def publish_retry(retry):
 def run_is_retry() -> bool:
     """Whether the run on this thread was started with ``retry=True``."""
     return bool(getattr(_active, "retry", False))
+
+
+class RunNode:
+    """The node a graph is executing right now, and what it may store into.
+
+    Published by :meth:`Graph._execute_nodes` around each node's execution, so
+    that a node which runs *other* nodes — a sweep running its template once per
+    cell — can reach the run's database, link what it stores to itself, and
+    name the executor its cells go to.  The template cannot find any of that
+    through its own ``_graph``: nodes are shared between a graph and its copies,
+    and the GUI runs a copy, so the back-reference points at a graph that has
+    no database.
+
+    Hashes are computed on first use; most nodes never ask.
+    """
+
+    def __init__(self, graph, node):
+        self.graph = graph
+        self.node = node
+        self._hash = None
+        self._executor_hash = None
+
+    @property
+    def db(self):
+        return getattr(self.graph, "_db", None)
+
+    @property
+    def recording(self) -> bool:
+        return bool(getattr(self.graph, "_recording_enabled", True))
+
+    @property
+    def storage_path(self):
+        path = getattr(self.db, "storage_path", None)
+        if path is None:
+            path = getattr(self.graph, "_storage_path", None)
+        if path is None:
+            try:
+                import pyiron_database
+
+                path = getattr(pyiron_database, "DATA_STORAGE", None)
+            except ImportError:  # pragma: no cover
+                path = None
+        return path
+
+    @property
+    def node_hash(self) -> str | None:
+        if self._hash is None:
+            self._hash = recovery_hash(self.node)
+        return self._hash
+
+    @property
+    def executor_hash(self) -> str | None:
+        """Hash of the node wired into this node's ``executor`` port."""
+        if self._executor_hash is None:
+            for edge in getattr(self.graph, "edges", []):
+                if edge.target == self.node.label and edge.targetHandle == "executor":
+                    source = self.graph.nodes.get(edge.source)
+                    if source is not None:
+                        self._executor_hash = recovery_hash(source)
+                    break
+        return self._executor_hash
+
+
+@contextlib.contextmanager
+def publish_run_node(graph, node):
+    """Publish *node* as the one *graph* is executing, for the duration."""
+    previous = getattr(_active, "run_node", None)
+    _active.run_node = RunNode(graph, node)
+    try:
+        yield
+    finally:
+        _active.run_node = previous
+
+
+def current_run_node() -> "RunNode | None":
+    """The node the graph on this thread is executing, or ``None``."""
+    return getattr(_active, "run_node", None)
 
 
 def executor_cache_directory(executor) -> str:

@@ -920,17 +920,32 @@ inner.relaxed.inputs.add("store", port_type=bool, default=False,
                           value=True, has_explicit_default=True)
 ```
 
-**Template nodes used inside loops — omit `store` entirely.**
+**Template nodes used inside loops — don't declare `store`; switch it on deliberately.**
 A node passed as a template to a higher-order function (e.g.
-`RelaxStructuresDataFrame`, `IterToDataFrame`) must **not** have a `store`
-input.  If the port is present, any caller or GUI user can set it to `True`,
-triggering a storage attempt on every loop iteration.  Omitting the port makes
-accidental per-iteration caching structurally impossible.
+`RelaxStructuresDataFrame`, `IterToDataFrame`) should not declare `store` in its
+signature, so storing every cell is a deliberate choice and never a default.
+Setting the reserved port on the template (the `store` toggle in the canvas's
+`Ports ▾` menu, or `set_reserved_port(node, "store", True)`) makes the sweep
+store **every cell**: one row per executed instance, with its outputs, linked
+to the sweep through `master_hash`.  A re-run restores stored cells instead of
+recomputing them, and the Database panel lists a sweep's cells via its **Cells**
+button.  Use it for expensive templates; leave it off for cheap ones.
+`wf.storage_enabled = False` turns it off with the rest of the recording.
+
+On a cluster executor (`SlurmExecutor`), cells are check-pointed in the
+database even without `store`: each is submitted under its own hash and
+recorded as `Submitted` first.  After a crashed kernel, **Collect ready** in the
+Database panel completes them, and re-running the sweep re-attaches to running
+jobs instead of submitting them again.  With `SlurmExecutor(non_modal=True)` the
+sweep submits every cell and returns at once; the next run collects what has
+finished.
 
 ```python
-# template — no store port
+from core.node import set_reserved_port
+
+# template — store every cell (expensive relaxations)
 wf.relax_template = Relax(engine=wf.grace_engine, opt_parameters=wf.settings)
-# do NOT add store to a template node
+set_reserved_port(wf.relax_template, "store", True)
 
 # expensive single computation — enable store
 wf.bulk_relax = Relax(structure=wf.bulk_mg, engine=wf.grace_engine,
@@ -1049,9 +1064,39 @@ The `scale_template → sweep` edge uses handle `"self"` because `node` is
 `Node`-typed; `sweep` receives the live `Scale` instance, not one of its
 outputs.
 
-**Do not add `store` to a template node** (see §6 design rules).  The
-template is run once per loop iteration; caching per-iteration results is
-almost never the intent and breaks gracefully only if `store` is absent.
+### Sweeping several inputs at once
+
+`input_label` may name several ports, comma-separated.  Every element of
+`values` is then a tuple with one entry per label, and the DataFrame gets one
+column per label.  `input_label` stays a plain string, so it remains an
+editable text field on the canvas.
+
+```python
+wf.sweep = IterToDataFrame(
+    node=wf.scale_template,
+    input_label="x,factor",
+    values=[(1.0, 2.0), (1.0, 3.0), (2.0, 2.0), (2.0, 3.0)],
+)
+```
+
+A value may also be a dict keyed by label (`{"x": 1.0, "factor": 2.0}`); its
+keys must match `input_label` exactly.  `values` cannot be typed on the canvas,
+so wire it in.  For an ad-hoc grid use
+`InputVector(vec="[(1.0, 2.0), (2.0, 3.0)]")`; for a cartesian product, a node
+such as `benchmark.BenchmarkGrid`, which returns one dict per cell.  A tuple
+of the wrong length, or a dict with the wrong keys, raises `ValueError` before
+the first iteration, which means before anything is queued.
+
+**Type `input_label`; don't wire it.**  The swept ports belong to the sweep: it
+sets them for every cell and puts the template's own values back afterwards.
+With a typed `input_label` the canvas knows them before anything runs and
+hides them on the template, because a value entered there would do nothing.
+In code, setting one on the template logs a warning that it is ignored.
+
+**`store` on a template stores every cell** (see §6 design rules): each loop
+iteration becomes its own database row, linked to the sweep, and is restored
+instead of recomputed on the next run.  Leave it off unless the template is
+expensive.
 
 ### Parallel execution with `IterToDataFrame`
 

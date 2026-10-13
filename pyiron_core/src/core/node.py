@@ -2353,8 +2353,15 @@ class FunctionNode(Node):
 
         return val if port.ready else port.default
 
-    def execute(self) -> None:
-        """Evaluate the wrapped function and distribute results to output ports."""
+    def _call_inputs(self) -> tuple[dict[str, Any], Any]:
+        """The keyword arguments :attr:`func` is called with, and the executor.
+
+        Shared by :meth:`execute` and by sweeps that send this node's function
+        to a cluster themselves (``pyiron_nodes.controls``), so that a cell
+        computed in a job receives exactly the arguments a local run would.
+        The executor is the one wired to a reserved ``executor`` port that the
+        function does not declare, or ``None``.
+        """
         import inspect
 
         func_params = set(inspect.signature(self.func).parameters)
@@ -2429,6 +2436,14 @@ class FunctionNode(Node):
                 for label in port_list.labels
                 if label in values
             }
+        return inputs, external_executor
+
+    def execute(self) -> None:
+        """Evaluate the wrapped function and distribute results to output ports."""
+        import inspect
+
+        func_params = set(inspect.signature(self.func).parameters)
+        inputs, external_executor = self._call_inputs()
 
         effective_executor = self._executor_for_this_run(external_executor)
         if effective_executor is not None:

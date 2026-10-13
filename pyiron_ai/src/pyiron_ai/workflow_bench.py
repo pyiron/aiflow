@@ -3462,6 +3462,22 @@ def run_config_tag(**cfg) -> str:
 # --------------------------------------------------------------------------- #
 
 
+def _replace_atomically(path: Path, write) -> None:
+    """Write *path* via a uniquely named sibling and ``os.replace``.
+
+    Cells of a sweep that share a ``rep_NNN`` directory write its manifest
+    concurrently, from different Slurm nodes.  ``os.replace`` is atomic on the
+    same file system, so a reader sees one complete version or another — never
+    a file half-written by one job and truncated by the next.
+    """
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
+    try:
+        write(tmp)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def write_freeze_manifest(
     run_dir: Path,
     model: str,
@@ -3540,14 +3556,20 @@ def write_freeze_manifest(
 
     run_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = run_dir / "freeze_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    _replace_atomically(
+        manifest_path,
+        lambda tmp: tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8"),
+    )
 
     # Snapshot the workflow guide alongside the manifest so the run is
     # self-contained even if the file is later edited.
     frozen_dir = run_dir / "frozen_inputs"
     frozen_dir.mkdir(exist_ok=True)
     if WORKFLOW_GUIDE.is_file():
-        shutil.copy2(WORKFLOW_GUIDE, frozen_dir / WORKFLOW_GUIDE.name)
+        _replace_atomically(
+            frozen_dir / WORKFLOW_GUIDE.name,
+            lambda tmp: shutil.copy2(WORKFLOW_GUIDE, tmp),
+        )
 
     return manifest
 
@@ -3636,6 +3658,17 @@ def summarize(df, max_repairs: int = 3):
             for t in tiers
             for a in arms
         ]
+    # A sweep over several models must not pool them into one pass rate; each
+    # gets its own row, split by arm when both ran.
+    models = sorted(df["model"].dropna().unique()) if "model" in df.columns else []
+    if len(models) > 1:
+        groups += [(f"model={m}", df[df["model"] == m]) for m in models]
+        if len(arms) > 1:
+            groups += [
+                (f"model={m}/arm={a}", df[(df["model"] == m) & (df["arm"] == a)])
+                for m in models
+                for a in arms
+            ]
 
     rows = []
     for name, sub in groups:
@@ -3949,7 +3982,15 @@ def format_summary(stats, df=None) -> str:
                 cells.append(f"{fmt.format(value):>12}" if value == value else f"{'—':>12}")
             lines.append(f"  {label:<16}" + "".join(cells))
 
-    per_tier = stats[~stats["group"].str.startswith(("overall", "arm="))]
+    model_rows = stats[stats["group"].str.startswith("model=")]
+    if len(model_rows):
+        lines += ["", "Per model:"]
+        cols = ["group", "n_tasks", "executes_first_pct", "executes_final_pct",
+                "plausible_final_pct", "mean_repairs_when_solved", "cost_usd"]
+        cols = [c for c in cols if c in model_rows.columns]
+        lines.append(model_rows[cols].to_string(index=False))
+
+    per_tier = stats[~stats["group"].str.startswith(("overall", "arm=", "model="))]
     if len(per_tier):
         lines += ["", "Per tier:"]
         cols = ["group", "n_tasks", "n_scored", "syntax_final_pct", "constructs_final_pct",
