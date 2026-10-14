@@ -31,10 +31,6 @@ class ReactFlowWidget(anywidget.AnyWidget):
 
     # Sidebar
     tree_data       = traitlets.Unicode("[]").tag(sync=True)
-    #: The same tree before any sidebar filter narrowed it.  Panels that
-    #: browse the library in their own right — the Migrate node picker — read
-    #: this, so typing in the sidebar never shortens their list.
-    tree_data_full  = traitlets.Unicode("[]").tag(sync=True)
 
     # Plain-text output (legacy fallback)
     output_data     = traitlets.Unicode("").tag(sync=True)
