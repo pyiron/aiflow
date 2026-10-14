@@ -209,43 +209,22 @@ export interface TreeNode {
    *  decides which folder actions a directory gets — a workflow folder is a
    *  plain directory, a node folder is a Python package. */
   section?: TreeSection;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
-  availability?: NodeAvailability;
-  /** Sentence for the badge's tooltip, composed in Python so it can name the
-   *  catalogs it is talking about. */
-  availabilityDetail?: string;
-  /** Labels of the catalogs that returned this node, first one first. */
-  origins?: string[];
 }
 
 /** Sections of the sidebar tree.  A node with no section (the remote catalog
  *  results) is read-only: it has no directory on disk to act on. */
 export type TreeSection = "workflow" | "nodes";
 
-/** Which catalogs hold a node.  `"synced"` is both, agreeing on the node's
- *  content hash; `"differs"` is both with the two copies deviating.
- *
- *  Positive evidence only: the remote leg is capped at one page of results,
- *  so `"local"` means "not among the remote matches we saw", not "not there". */
-export type NodeAvailability = "local" | "remote" | "synced" | "differs";
-
 export interface FunctionNode {
   name: string;
   path: string;
   type: "function";
-  /** `"remote"` on a catalog search hit, which has no file behind it. */
-  nodeType: "function" | "class" | "error" | "remote";
+  nodeType: "function" | "class" | "error";
   importPath?: string;
   decorator?: string;
   error?: string;
   /** Optional source code for the node, used for source-first drag-and-drop */
   source?: string;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
-  availability?: NodeAvailability;
-  /** Sentence for the badge's tooltip, composed in Python. */
-  availabilityDetail?: string;
-  /** Labels of the catalogs that returned this node, first one first. */
-  origins?: string[];
 }
 
 // ---------------------------------------------------------------------------
