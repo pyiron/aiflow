@@ -910,6 +910,10 @@ function AppInner({ model, dbg }: AppProps) {
 
   // ── Panel data ─────────────────────────────────────────────────────
   const [treeData, setTreeData] = useState<TreeNode[]>([]);
+  // The library before the sidebar's filter narrowed it.  The Migrate picker
+  // browses it in its own right, so a query typed in the sidebar must not
+  // shorten its list.
+  const [treeDataFull, setTreeDataFull] = useState<TreeNode[]>([]);
   const [outputData, setOutputData] = useState<string>("");
   const [outputMime, setOutputMime] = useState<string>("[]");
   const [logData, setLogData] = useState<LogEntry[]>([]);
@@ -1455,6 +1459,16 @@ function AppInner({ model, dbg }: AppProps) {
         dbg.log("error", `onTreeData: ${e}`);
       }
     };
+    const onTreeDataFull = () => {
+      try {
+        const raw = model.get("tree_data_full");
+        if (!raw || raw === "[]" || raw === "") return;
+        const p = JSON.parse(raw);
+        if (Array.isArray(p)) setTreeDataFull(p as TreeNode[]);
+      } catch (e) {
+        dbg.log("error", `onTreeDataFull: ${e}`);
+      }
+    };
     const onOutputData = () => {
       try {
         setOutputData(model.get("output_data") || "");
@@ -1675,6 +1689,7 @@ function AppInner({ model, dbg }: AppProps) {
     model.on("change:mydata", onMyData);
     model.on("change:node_status", onNodeStatus);
     model.on("change:tree_data", onTreeData);
+    model.on("change:tree_data_full", onTreeDataFull);
     model.on("change:output_data", onOutputData);
     model.on("change:output_mime", onOutputMime);
     model.on("change:log_data", onLogData);
@@ -1690,6 +1705,7 @@ function AppInner({ model, dbg }: AppProps) {
     onMyData();
     onNodeStatus();
     onTreeData();
+    onTreeDataFull();
     onOutputData();
     onOutputMime();
     onLogData();
@@ -1703,6 +1719,7 @@ function AppInner({ model, dbg }: AppProps) {
       model.off("change:mydata", onMyData);
       model.off("change:node_status", onNodeStatus);
       model.off("change:tree_data", onTreeData);
+      model.off("change:tree_data_full", onTreeDataFull);
       model.off("change:output_data", onOutputData);
       model.off("change:output_mime", onOutputMime);
       model.off("change:log_data", onLogData);
@@ -2882,7 +2899,6 @@ function AppInner({ model, dbg }: AppProps) {
                       treeData={treeData}
                       onFileClick={handleTreeNodeClick}
                       onRefresh={handleRefreshTree}
-                      onBatchLoadFunctions={() => sendCommand("loadAllNodeFunctions")}
                       onSearchFocus={() => jupyterKM.disable()}
                       onSearchBlur={() => jupyterKM.enable()}
                       onHoverNode={(path, isDir, fileType) => {
@@ -3136,7 +3152,7 @@ function AppInner({ model, dbg }: AppProps) {
                           setAppState((prev) => ({ ...prev, selectedPanel: "flow" }));
                           setSelectedFlowTab("log");
                         }}
-                        treeData={treeData}
+                        treeData={treeDataFull}
                         onLoadFunctions={(path) =>
                           sendCommand("get_module_functions", path)
                         }

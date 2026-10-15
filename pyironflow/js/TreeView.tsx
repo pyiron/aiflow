@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { TreeNode, TreeSection } from "./types";
+import AvailabilityBadge from "./AvailabilityBadge";
 import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
 import { SendCommandContext } from "./contexts";
 
@@ -17,8 +18,6 @@ interface TreeViewProps {
   title?:                string;
   /** Extra buttons/elements rendered in the title bar alongside the refresh button. */
   extraActions?:         React.ReactNode;
-  onBatchLoadFunctions?: () => void;
-  allFunctionsLoaded?:   boolean;
   /** When provided the tree acts as a node picker: clicking a function node
    *  calls this instead of onFileClick, and the hover action area is replaced
    *  with a compact "Select" button. */
@@ -232,8 +231,16 @@ const actionBtn = (danger = false): React.CSSProperties => ({
 // Main component
 // ---------------------------------------------------------------------------
 
-/** Milliseconds of idle typing before a remote catalog search fires. */
+/** Milliseconds of idle typing before the query is sent. */
 const SEARCH_DEBOUNCE_MS = 400;
+
+/** How the typed query is matched.  See the `searchMode` state below. */
+type SearchMode = "filter" | "search";
+
+const MODE_HINT: Record<SearchMode, string> = {
+  filter: "Show the nodes whose name or import path contains the text",
+  search: "Rank nodes by relevance — tolerates typos, ignores case",
+};
 
 export default function TreeView({
   treeData,
@@ -244,8 +251,6 @@ export default function TreeView({
   extensions,
   title              = "Workflow & Node Explorer",
   extraActions,
-  onBatchLoadFunctions,
-  allFunctionsLoaded = false,
   onNodeSelect,
   onHoverNode,
   onSearchFocus,
@@ -257,10 +262,12 @@ export default function TreeView({
   const [expandedDirs,    setExpandedDirs]    = useState<Set<string>>(new Set());
   const [filteredData,    setFilteredData]    = useState<TreeNode[]>([]);
   const [localSearch,     setLocalSearch]     = useState("");
-  const [autoExpandPaths, setAutoExpandPaths] = useState<Set<string>>(new Set());
   const [caseSensitive,   setCaseSensitive]   = useState(false);
-  const [isBatchLoading,  setIsBatchLoading]  = useState(false);
-  const [hasSearchedOnce, setHasSearchedOnce] = useState(false);
+  // Filter matches substrings and prunes the tree; search ranks with
+  // sim-atlas and returns a flat list.  They genuinely disagree — a CamelCase
+  // name is one token to the ranking, so "grain" finds BuildMgGrainBoundary
+  // in filter mode and not in search mode — so the choice is the user's.
+  const [searchMode,      setSearchMode]      = useState<SearchMode>("filter");
 
   // ── Auto-scroll during drag ──────────────────────────────────────
   const scrollRef    = useRef<HTMLDivElement>(null);
@@ -310,44 +317,50 @@ export default function TreeView({
   // ── Initialise & filter ──────────────────────────────────────────
   useEffect(() => { setFilteredData(treeData); }, [treeData]);
 
+  // Matching happens in Python now: `tree_data` arrives already pruned in
+  // filter mode, or as the results list alone in search mode.  The only local
+  // shaping left is the extension filter.
   useEffect(() => {
-    if (localSearch && localSearch.trim()) {
-      if (!hasSearchedOnce && onBatchLoadFunctions) {
-        setIsBatchLoading(true);
-        setHasSearchedOnce(true);
-        onBatchLoadFunctions();
+    setFilteredData(
+      extensions ? filterByExtensions(treeData, extensions) : treeData,
+    );
+  }, [extensions, treeData]);
+
+  // While a query is active the view is entirely query-driven, so the backend
+  // decides what is open — it marks every surviving ancestor and the results
+  // section `expanded`.  This replaces the set rather than adding to it, which
+  // is why it is gated on there being a query: during ordinary browsing the
+  // same flag arrives from `get_module_functions` for a single module, and
+  // honouring it there would collapse everything else the user had opened.
+  useEffect(() => {
+    if (!localSearch.trim()) return;
+    const open = new Set<string>();
+    const walk = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (node.expanded) open.add(node.path);
+        if (node.children) walk(node.children);
       }
-      setFilteredData(filterBySearch(treeData, localSearch.trim()));
-    } else if (extensions) {
-      setFilteredData(filterByExtensions(treeData, extensions));
-      setAutoExpandPaths(new Set());
-    } else {
-      setFilteredData(treeData);
-      setAutoExpandPaths(new Set());
-    }
-  }, [localSearch, extensions, caseSensitive, treeData]);
+    };
+    walk(treeData);
+    setExpandedDirs(open);
+  }, [treeData, localSearch]);
 
+  // ── Query (debounced) ────────────────────────────────────────────
   useEffect(() => {
-    if (autoExpandPaths.size > 0) setExpandedDirs(autoExpandPaths);
-  }, [autoExpandPaths]);
-
-  useEffect(() => {
-    if (isBatchLoading) {
-      setIsBatchLoading(false);
-      if (localSearch.trim())
-        setFilteredData(filterBySearch(treeData, localSearch.trim()));
-    }
-  }, [treeData]);
-
-  // ── Remote catalog search (debounced) ────────────────────────────
-  useEffect(() => {
-    const q = localSearch.trim();
-    if (!q || !sendCommand) return;
+    if (!sendCommand) return;
     const timer = setTimeout(() => {
-      sendCommand("search_catalog", q);
+      sendCommand(
+        "search_catalog",
+        JSON.stringify({
+          query:         localSearch.trim(),
+          mode:          searchMode,
+          caseSensitive: caseSensitive,
+        }),
+      );
     }, SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [localSearch, sendCommand]);
+    // An empty query is sent too: that is what restores the full tree.
+  }, [localSearch, searchMode, caseSensitive, sendCommand]);
 
   // ── Filter helpers ───────────────────────────────────────────────
   const toggleDir = (path: string) => {
@@ -369,51 +382,6 @@ export default function TreeView({
           ? { ...n, children: filterByExtensions(n.children, exts) }
           : n,
       );
-
-  const filterBySearch = (nodes: TreeNode[], query: string): TreeNode[] => {
-    const lq    = query.toLowerCase();
-    const paths = new Set<string>();
-
-    const filterNode = (node: TreeNode): TreeNode | null => {
-      // Remote catalog results are already relevance-filtered server-side by
-      // the search query itself, so a literal substring match against the
-      // node name would drop most of them (semantic matches rarely contain
-      // the query as a substring). Always keep them.
-      const matches = node.nodeType === "remote" ? true : caseSensitive
-        ? node.name.includes(query)
-        : node.name.toLowerCase().includes(lq);
-
-      if (node.type === "file" && node.path.endsWith(".py") && node.functions) {
-        const mf = node.functions.filter((f) =>
-          caseSensitive
-            ? f.name.includes(query) || (f.importPath?.includes(query) ?? false)
-            : f.name.toLowerCase().includes(lq) || (f.importPath?.toLowerCase().includes(lq) ?? false),
-        );
-        if (mf.length > 0 || matches) {
-          if (mf.length > 0) paths.add(node.path);
-          return { ...node, functions: mf.length > 0 ? mf : node.functions };
-        }
-        return null;
-      }
-      if (node.type === "directory" && node.children) {
-        const fc = node.children
-          .map(filterNode)
-          .filter((n): n is TreeNode => n !== null);
-        if (fc.length > 0 || matches) {
-          if (fc.length > 0) paths.add(node.path);
-          return { ...node, children: fc };
-        }
-        return null;
-      }
-      return matches ? node : null;
-    };
-
-    const filtered = nodes
-      .map(filterNode)
-      .filter((n): n is TreeNode => n !== null);
-    setAutoExpandPaths(paths);
-    return filtered;
-  };
 
   const highlightMatch = (text: string, query: string): React.ReactNode => {
     if (!query.trim()) return text;
@@ -505,8 +473,9 @@ export default function TreeView({
   );
 
   const clearSearch = () => {
+    // Clearing the box sends an empty query, which is what restores the
+    // unpruned tree on the Python side.
     setLocalSearch("");
-    setAutoExpandPaths(new Set());
   };
 
   // ── Which section a row belongs to ───────────────────────────────
@@ -689,10 +658,30 @@ export default function TreeView({
             <span
               className="tree-label"
               style={{ flex: 1 }}
-              title={node.hasError ? node.errorMessage : node.path}
+              title={
+                node.hasError
+                  ? node.errorMessage
+                  : // A search result's `path` is the synthetic `remote::<id>`
+                    // the results section keys on — it says nothing about where
+                    // the node came from, and showing it raw reads as "remote"
+                    // beside a badge that says otherwise.
+                    node.type === "function"
+                    ? node.importPath ?? node.path
+                    : node.path
+              }
             >
               {highlightMatch(node.name, localSearch)}
             </span>
+          )}
+
+          {/* ── Availability badge ───────────────────────────────── */}
+          {/* Search results are rows in their own right; they carry no hover
+              actions, so the right edge is theirs. */}
+          {node.type === "function" && node.availability && (
+            <AvailabilityBadge
+              value={node.availability}
+              detail={node.availabilityDetail}
+            />
           )}
 
           {/* ── Hover action buttons ─────────────────────────────── */}
@@ -963,6 +952,16 @@ export default function TreeView({
                           }}>
                             error
                           </span>
+                        )}
+
+                        {/* Availability badge — at most one pill per row, so
+                            a broken node shows its error and nothing else:
+                            where an unusable node is published is noise. */}
+                        {!hasNodeError && func.availability && (
+                          <AvailabilityBadge
+                            value={func.availability}
+                            detail={func.availabilityDetail}
+                          />
                         )}
 
                         {/* Hover buttons — valid nodes */}
@@ -1261,22 +1260,67 @@ export default function TreeView({
           marginTop:  "6px",
           padding:    "0 2px",
         }}>
-          <label style={{
-            display:    "flex",
-            alignItems: "center",
-            fontSize:   "11px",
-            color:      "#6b7280",
-            cursor:     "pointer",
-            userSelect: "none",
-          }}>
+          <div
+            role="group"
+            aria-label="Match mode"
+            style={{
+              display:      "flex",
+              border:       "1px solid #d1d5db",
+              borderRadius: "5px",
+              overflow:     "hidden",
+              marginRight:  "10px",
+            }}
+          >
+            {(["filter", "search"] as SearchMode[]).map((mode) => {
+              const active = searchMode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSearchMode(mode)}
+                  title={MODE_HINT[mode]}
+                  style={{
+                    padding:    "2px 9px",
+                    border:     "none",
+                    background: active ? "#6366f1" : "transparent",
+                    color:      active ? "#ffffff" : "#6b7280",
+                    fontSize:   "11px",
+                    fontWeight: active ? 600 : 400,
+                    cursor:     "pointer",
+                    transition: "background 0.15s, color 0.15s",
+                  }}
+                >
+                  {mode === "filter" ? "Filter" : "Search"}
+                </button>
+              );
+            })}
+          </div>
+
+          <label
+            style={{
+              display:    "flex",
+              alignItems: "center",
+              fontSize:   "11px",
+              color:      searchMode === "filter" ? "#6b7280" : "#b0b4bb",
+              cursor:     searchMode === "filter" ? "pointer" : "not-allowed",
+              userSelect: "none",
+            }}
+            title={
+              searchMode === "filter"
+                ? "Match the query's capitalisation exactly"
+                : "Search ranking is always case-insensitive"
+            }
+          >
             <input
               type="checkbox"
               checked={caseSensitive}
               onChange={(e) => setCaseSensitive(e.target.checked)}
-              disabled={isBatchLoading}
+              // Ranking lowercases every token, so the box would be a lie.
+              disabled={searchMode !== "filter"}
               style={{
                 marginRight: "6px",
-                cursor:      "pointer",
+                cursor:      "inherit",
                 accentColor: "#6366f1",
               }}
             />
@@ -1285,56 +1329,12 @@ export default function TreeView({
         </div>
       </div>
 
-      {/* ── Batch-load indicator ─────────────────────────────────── */}
-      {isBatchLoading && (
-        <div style={{
-          padding:      "12px",
-          background:   "rgba(99,102,241,0.05)",
-          borderBottom: "1px solid #e5e7eb",
-          display:      "flex",
-          alignItems:   "center",
-          gap:          "8px",
-          fontSize:     "11px",
-          color:        "#6b7280",
-        }}>
-          <div style={{
-            width:          "14px",
-            height:         "14px",
-            border:         "2px solid #d1d5db",
-            borderTopColor: "#6366f1",
-            borderRadius:   "50%",
-            animation:      "spin 1s linear infinite",
-          }} />
-          <span>Loading all functions for search…</span>
-        </div>
-      )}
-
       {/* ── Tree content ─────────────────────────────────────────── */}
       <div
         className="tree-content"
         style={{ padding: "4px", position: "relative" }}
       >
-        {isBatchLoading && (
-          <div style={{
-            position:       "absolute",
-            top: 0, left: 0, right: 0, bottom: 0,
-            background:     "rgba(255,255,255,0.6)",
-            display:        "flex",
-            alignItems:     "center",
-            justifyContent: "center",
-            zIndex:         1,
-          }}>
-            <div style={{
-              fontSize:  "12px",
-              color:     "#6b7280",
-              fontStyle: "italic",
-            }}>
-              Searching…
-            </div>
-          </div>
-        )}
-
-        {filteredData.length === 0 && !isBatchLoading ? (
+        {filteredData.length === 0 ? (
           <div className="tree-empty">
             {localSearch
               ? `No matches for "${localSearch}"`

@@ -68,25 +68,43 @@ def _remote_section(widget):
     )
 
 
+def _search(widget, query: str) -> None:
+    """Run *query* in search mode, with the index already built.
+
+    The command defers while the first index build is still running, so a
+    test that did not build would assert against an empty store.
+    """
+    index = widget._node_index()
+    if index is not None:
+        index.build()
+    widget._dispatch_command(
+        "search_catalog", json.dumps({"query": query, "mode": "search"})
+    )
+
+
 # --------------------------------------------------------------------------- #
 #  The gate                                                                     #
 # --------------------------------------------------------------------------- #
 
 
-def test_no_catalog_configured_is_a_silent_no_op(widget, monkeypatch):
-    before = widget.flow_widget.tree_data
+def test_no_catalog_configured_makes_no_request(widget, monkeypatch):
     called = []
     monkeypatch.setattr(
         node_catalog_client, "search", lambda *a, **k: called.append(a)
     )
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
-    # No catalog is the default state, not an error: no warning section, no
-    # log noise, and above all no HTTP request.
+    # No catalog is the default state, not an error: the local index answers
+    # alone and the client is never reached.
     assert called == []
-    assert widget.flow_widget.tree_data == before
-    assert _remote_section(widget) is None
+    section = _remote_section(widget)
+    # The user asked for a search, so an empty answer is stated rather than
+    # left looking like nothing happened — but it is not dressed as a failure.
+    assert "no matches" in section["name"]
+    assert "⚠" not in section["name"]
+    levels = {e["level"] for e in json.loads(widget.flow_widget.log_data or "[]")}
+    assert "error" not in levels
 
 
 def test_results_are_injected_without_node_store_path(widget, monkeypatch):
@@ -98,7 +116,7 @@ def test_results_are_injected_without_node_store_path(widget, monkeypatch):
         node_catalog_client, "search", lambda *a, **k: [_artifact()]
     )
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     section = _remote_section(widget)
     assert section is not None
@@ -116,7 +134,7 @@ def test_the_query_reaches_the_client(widget, monkeypatch):
         lambda q, *a, **k: (seen.append(q), [_artifact()])[1],
     )
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     assert seen == ["relax"]
 
@@ -139,7 +157,7 @@ def test_results_land_at_the_bottom_of_the_tree(widget, monkeypatch):
         node_catalog_client, "search", lambda *a, **k: [_artifact()]
     )
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     assert _tree(widget)[-1]["path"] == "remote::results"
 
@@ -151,7 +169,7 @@ def test_the_local_tree_survives_a_search(widget, monkeypatch):
     )
     local_before = [n["name"] for n in _tree(widget)]
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     local_after = [n["name"] for n in _tree(widget) if n["path"] != "remote::results"]
     assert local_after == local_before
@@ -162,12 +180,12 @@ def test_a_second_search_replaces_the_first(widget, monkeypatch):
     monkeypatch.setattr(
         node_catalog_client, "search", lambda *a, **k: [_artifact("first", "1")]
     )
-    widget._dispatch_command("search_catalog", "first")
+    _search(widget, "first")
 
     monkeypatch.setattr(
         node_catalog_client, "search", lambda *a, **k: [_artifact("second", "2")]
     )
-    widget._dispatch_command("search_catalog", "second")
+    _search(widget, "second")
 
     sections = [n for n in _tree(widget) if n.get("path") == "remote::results"]
     assert len(sections) == 1
@@ -187,7 +205,7 @@ def test_a_catalog_error_becomes_a_warning_section(widget, monkeypatch):
 
     monkeypatch.setattr(node_catalog_client, "search", _boom)
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     section = _remote_section(widget)
     assert section is not None
@@ -202,7 +220,7 @@ def test_an_empty_result_says_so_rather_than_looking_broken(widget, monkeypatch)
     monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
     monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [])
 
-    widget._dispatch_command("search_catalog", "nothing-matches-this")
+    _search(widget, "nothing-matches-this")
 
     section = _remote_section(widget)
     assert section is not None
@@ -222,6 +240,6 @@ def test_artifacts_without_an_import_path_are_skipped(widget, monkeypatch):
         node_catalog_client, "search", lambda *a, **k: [broken, usable]
     )
 
-    widget._dispatch_command("search_catalog", "relax")
+    _search(widget, "relax")
 
     assert [c["name"] for c in _remote_section(widget)["children"]] == ["usable"]
