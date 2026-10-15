@@ -113,7 +113,7 @@ def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
 def _default_openai_base_url() -> str:
     """The endpoint pyiron_ai falls back to when nothing is configured."""
     try:
-        from pyiron_ai.node_store import DEFAULT_API_BASE
+        from pyiron_ai.llm_settings import DEFAULT_API_BASE
 
         return DEFAULT_API_BASE
     except Exception:
@@ -4206,7 +4206,7 @@ class PyironFlowWidget:
         try:
             from . import credentials
             from .settings_manager import load_section
-            from pyiron_ai.workflow_bench import claude_bin
+            from pyiron_ai.claude_cli import claude_bin
 
             endpoint = load_section("AI_CREDENTIALS")
             self.flow_widget.settings_status = json.dumps(

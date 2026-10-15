@@ -546,7 +546,7 @@ class TestClaudeCliStatus(unittest.TestCase):
         with (
             patch("shutil.which", return_value=None),
             patch(
-                "pyiron_ai.workflow_bench.claude_bin",
+                "pyiron_ai.claude_cli.claude_bin",
                 return_value="/somewhere/off/the/path/claude",
             ),
         ):
@@ -556,7 +556,7 @@ class TestClaudeCliStatus(unittest.TestCase):
 
     def test_a_genuinely_missing_cli_is_still_reported_as_missing(self):
         widget = self._widget()
-        with patch("pyiron_ai.workflow_bench.claude_bin", return_value=None):
+        with patch("pyiron_ai.claude_cli.claude_bin", return_value=None):
             widget._push_credential_status()
         payload = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(payload["claude_cli"], "")

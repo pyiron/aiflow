@@ -14,7 +14,9 @@ from pyiron_ai import graph_tools as gt
 from pyiron_ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
 
 
-BULK = "pyiron_nodes.atomistic.structure.build.Bulk"
+#: Nodes of the toy library (``tests/unit/fixtures/toy_nodes``).
+BULK = "toy_nodes.structure.Bulk"
+STATIC_ENERGY = "toy_nodes.calculator.StaticEnergy"
 
 WORKFLOW_CODE = (
     "from core import Workflow\n"
@@ -37,13 +39,13 @@ RUNTIME_ERROR_CODE = (
 
 
 @pytest.fixture
-def widget(tmp_path):
+def widget(tmp_path, toy_library):
     from pyironflow.flow_widget import PyironFlowWidget
     from pyironflow.reactflow import ReactFlowWidget
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
+        nodes_path=str(toy_library),
         flow_widget=ReactFlowWidget(),
     )
 
@@ -100,7 +102,7 @@ def test_a_workflow_built_by_tool_calls_round_trips_through_code(ctx):
     ctx.call(
         "add_node",
         {
-            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "node_path": STATIC_ENERGY,
             "label": "energy",
         },
     )
@@ -154,7 +156,7 @@ def test_rename_node_keeps_the_connection(ctx):
     ctx.call(
         "add_node",
         {
-            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "node_path": STATIC_ENERGY,
             "label": "energy",
         },
     )
@@ -196,7 +198,7 @@ def test_a_wrong_port_lists_the_ports_that_are_there(ctx):
     ctx.call(
         "add_node",
         {
-            "node_path": "pyiron_nodes.atomistic.calculator.ase.StaticEnergy",
+            "node_path": STATIC_ENERGY,
             "label": "energy",
         },
     )
@@ -313,7 +315,72 @@ def test_search_node_library_finds_a_node_by_name(ctx):
     out = ctx.call("search_node_library", {"query": "Bulk"})
 
     assert "Bulk(" in out
-    assert "pyiron_nodes.atomistic.structure.build" in out
+    assert "toy_nodes.structure" in out
+    assert "-> structure" in out
+
+
+def test_without_a_node_library_the_library_tools_say_so(tmp_path, monkeypatch):
+    """No library is a supported setup, not an error to recover from."""
+    from pyironflow.flow_widget import PyironFlowWidget
+    from pyironflow.reactflow import ReactFlowWidget
+
+    monkeypatch.setattr(gt, "resolve_library", lambda nodes_path=None: None)
+    widget = PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path=str(tmp_path / "no_such_library"),
+        flow_widget=ReactFlowWidget(),
+    )
+    ctx = GraphToolContext(widget, auto_approve=True)
+
+    assert "no node library is configured" in ctx.call(
+        "search_node_library", {"query": "Bulk"}
+    )
+    assert "no node library is configured" in ctx.call(
+        "create_node_in_library",
+        {"module": "extra", "code": "@as_function_node\ndef X():\n    return 1\n"},
+    )
+
+
+NEW_NODE = (
+    "@as_function_node\n"
+    "def Volume(structure: dict = None):\n"
+    "    volume = float(structure['a']) ** 3\n"
+    "    return volume\n"
+)
+
+
+def test_a_node_written_to_the_library_is_found_straight_away(widget, toy_library, tmp_path):
+    session = tmp_path / "session"
+    ctx = GraphToolContext(widget, auto_approve=True, session_dir=session)
+    assert "No node matches" in ctx.call("search_node_library", {"query": "Volume"})
+
+    out = ctx.call("create_node_in_library", {"module": "analysis.geometry", "code": NEW_NODE})
+
+    assert "Node written to" in out, out
+    assert (toy_library / "analysis" / "geometry.py").read_text().strip() == NEW_NODE.strip()
+    assert "toy_nodes.analysis.geometry.`Volume(" in ctx.call(
+        "search_node_library", {"query": "Volume"}
+    )
+    assert "Volume(" in (session / "NODE_INDEX.md").read_text()
+
+
+def test_a_node_cannot_be_written_outside_the_library(ctx, toy_library):
+    out = ctx.call("create_node_in_library", {"module": "..escape", "code": NEW_NODE})
+
+    assert "escapes the node library root" in out
+    assert not (toy_library.parent / "escape.py").exists()
+
+
+def test_a_read_only_library_is_not_written_to(widget, toy_library):
+    from pyiron_ai.node_library import NodeLibrary
+
+    library = NodeLibrary(name="toy_nodes", root=toy_library, writable=False)
+    ctx = GraphToolContext(widget, auto_approve=True, library=library)
+
+    out = ctx.call("create_node_in_library", {"module": "extra", "code": NEW_NODE})
+
+    assert "read-only" in out
+    assert not (toy_library / "extra.py").exists()
 
 
 def test_search_node_library_says_so_when_nothing_matches(ctx):

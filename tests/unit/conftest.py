@@ -20,3 +20,32 @@ if str(TEST_ROOT) not in sys.path:
 # like `from fixtures.nodes import Add` (shorter form).
 if str(TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(TEST_ROOT))
+
+
+import os
+import shutil
+
+import pytest
+
+
+@pytest.fixture
+def toy_library(tmp_path, monkeypatch):
+    """A private copy of ``fixtures/toy_nodes``, importable as ``toy_nodes``.
+
+    Copied so that a test writing a node into the library cannot touch the
+    fixture itself, and put on ``PYTHONPATH`` as well as ``sys.path`` because
+    the validation ladder imports workflows in a child process.
+    """
+    parent = tmp_path / "node_libraries"
+    root = parent / "toy_nodes"
+    shutil.copytree(TEST_ROOT / "fixtures" / "toy_nodes", root)
+    monkeypatch.syspath_prepend(str(parent))
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(filter(None, [str(parent), os.environ.get("PYTHONPATH", "")])),
+    )
+    for name in [m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")]:
+        del sys.modules[name]
+    yield root
+    for name in [m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")]:
+        del sys.modules[name]

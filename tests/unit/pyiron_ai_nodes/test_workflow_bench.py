@@ -11,255 +11,19 @@ import json
 import pathlib
 import re
 import subprocess
-import sys
-import time
 
 import pandas as pd
 import pytest
 
-from pyiron_ai import workflow_bench as wb
-from pyiron_ai import bench_stats as bs
+from pyiron_ai_nodes import workflow_bench as wb
+from pyiron_ai_nodes import bench_stats as bs
 
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 
-# --------------------------------------------------------------------------- #
-#  Validation ladder                                                           #
-# --------------------------------------------------------------------------- #
-
-
-def test_syntax_tier_rejects_unparsable_file():
-    result = wb.validate_workflow_file(FIXTURES / "bad_syntax.py", timeout_s=120)
-
-    assert result.stage == "syntax_fail"
-    assert not result.syntax_ok
-    assert "SyntaxError" in result.error
-
-
-def test_constructs_tier_catches_bad_import():
-    result = wb.validate_workflow_file(FIXTURES / "bad_import.py", timeout_s=120)
-
-    assert result.syntax_ok
-    assert result.stage == "constructs_fail"
-    assert not result.constructs_ok
-    assert "ThisNodeDoesNotExist" in result.error
-
-
-def test_constructs_tier_requires_module_level_wf():
-    result = wb.validate_workflow_file(FIXTURES / "no_wf.py", timeout_s=120)
-
-    assert result.stage == "constructs_fail"
-    assert "no module-level `wf`" in result.error
-
-
-def test_executes_tier_catches_runtime_error():
-    result = wb.validate_workflow_file(FIXTURES / "runtime_error.py", timeout_s=120)
-
-    assert result.constructs_ok
-    assert result.stage == "executes_fail"
-    assert not result.executes_ok
-    assert "deliberate failure inside the node body" in result.error
-    # The graph was still built, so its size is measurable even though it fails.
-    assert result.n_nodes == 2
-    assert result.n_edges == 1
-
-
-def test_full_ladder_passes_including_roundtrip():
-    result = wb.validate_workflow_file(FIXTURES / "good.py", timeout_s=120)
-
-    assert result.stage == "complete"
-    assert (result.syntax_ok, result.constructs_ok, result.executes_ok, result.roundtrip_ok) == (
-        True, True, True, True,
-    )
-    assert result.error == ""
-    assert result.wf_name == "bench_good"
-    assert result.n_nodes == 2
-
-
-def test_timeout_kills_the_validator_child():
-    result = wb.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=5)
-
-    assert result.stage == "executes_fail"
-    assert "TimeoutError" in result.error
-    # Nothing of the child survives the kill.
-    assert subprocess.run(
-        ["pgrep", "-f", "workflow_bench --validate"], capture_output=True
-    ).returncode != 0
-
-
-# --------------------------------------------------------------------------- #
-#  stop_after — the GUI assistant's "check only, never run it" switch           #
-# --------------------------------------------------------------------------- #
-
-
-def test_stop_after_constructs_accepts_a_workflow_that_would_fail_at_runtime():
-    # runtime_error.py builds fine and blows up in wf.run(); with the ladder
-    # stopped at `constructs` it never runs, so the verdict is complete.
-    result = wb.validate_workflow_file(
-        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="constructs"
-    )
-
-    assert result.stage == "complete"
-    assert result.constructs_ok
-    assert not result.executes_ok       # the tier was skipped, not passed
-    assert result.error == ""
-    assert result.n_nodes == 2
-
-
-def test_stop_after_constructs_still_rejects_a_broken_module():
-    result = wb.validate_workflow_file(
-        FIXTURES / "no_wf.py", timeout_s=120, stop_after="constructs"
-    )
-
-    assert result.stage == "constructs_fail"
-    assert "no module-level `wf`" in result.error
-
-
-def test_stop_after_executes_still_fails_a_runtime_error():
-    result = wb.validate_workflow_file(
-        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="executes"
-    )
-
-    assert result.stage == "executes_fail"
-    assert "deliberate failure inside the node body" in result.error
-
-
-def test_stop_after_executes_skips_the_plausible_check():
-    # implausible.py runs but reports a nonsense number; `executes` stops before
-    # the physics check, so it passes.
-    result = wb.validate_workflow_file(
-        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER, stop_after="executes"
-    )
-
-    assert result.stage == "complete"
-    assert result.executes_ok
-    assert not result.plausible_ok
-
-
-def test_stop_after_syntax_never_starts_a_child_process():
-    result = wb.validate_workflow_file(
-        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="syntax"
-    )
-
-    assert result.stage == "complete"
-    assert result.syntax_ok
-    assert not result.constructs_ok
-
-
-def test_stop_after_rejects_an_unknown_tier():
-    with pytest.raises(ValueError, match="stop_after"):
-        wb.validate_workflow_file(FIXTURES / "good.py", stop_after="nonsense")
-
-
-def test_stop_after_defaults_to_the_full_five_tier_ladder():
-    # The benchmark's numbers must not move: the default is still roundtrip.
-    assert wb.validate_workflow_file(FIXTURES / "good.py", timeout_s=120).roundtrip_ok
-
-
-def test_validate_workflow_source_runs_the_ladder_on_in_memory_code(tmp_path):
-    code = (FIXTURES / "good.py").read_text()
-    result = wb.validate_workflow_source(code, timeout_s=120, workdir=tmp_path)
-
-    assert result.stage == "complete"
-    assert result.wf_name == "bench_good"
-    # The code is left behind under the caller's workdir so it can be inspected.
-    assert (tmp_path / "workflow.py").read_text() == code
-
-
-def test_validate_workflow_source_reports_a_syntax_error_without_a_workdir():
-    result = wb.validate_workflow_source("wf = Workflow(", stop_after="constructs")
-
-    assert result.stage == "syntax_fail"
-
-
-def test_missing_file_is_a_construct_failure(tmp_path):
-    result = wb.validate_workflow_file(tmp_path / "nope.py", timeout_s=5)
-
-    assert result.stage == "constructs_fail"
-    assert "no such file" in result.error
-
-
-def test_check_syntax_is_pure():
-    assert wb.check_syntax("a = 1\n") == (True, "")
-    ok, err = wb.check_syntax("def f(:\n")
-    assert not ok and "SyntaxError" in err
-
-
-# --------------------------------------------------------------------------- #
-#  Plausibility tier                                                           #
-# --------------------------------------------------------------------------- #
-
-
 BARRIER = {"barrier_eV": (0.1, 1.2)}
 
-
-def test_check_plausible_accepts_the_closed_interval():
-    assert wb.check_plausible({"x": 0.5}, {"x": (0.1, 1.2)}) == (True, "")
-    assert wb.check_plausible({"x": 0.1}, {"x": (0.1, 1.2)})[0]      # inclusive lower
-    assert wb.check_plausible({"x": 1.2}, {"x": (0.1, 1.2)})[0]      # inclusive upper
-
-
-def test_check_plausible_rejects_out_of_range_missing_and_non_numeric():
-    ok, why = wb.check_plausible({"x": 4000.0}, {"x": (0.1, 1.2)})
-    assert not ok and "outside" in why and "4000" in why
-
-    ok, why = wb.check_plausible({}, {"x": (0.1, 1.2)})
-    assert not ok and "not found" in why
-
-    ok, why = wb.check_plausible({"x": None}, {"x": (0.1, 1.2)})
-    assert not ok and "not found" in why
-
-    ok, why = wb.check_plausible({"x": "quite low"}, {"x": (0.1, 1.2)})
-    assert not ok and "not a number" in why
-
-
-def test_check_plausible_passes_unscored_tasks():
-    """No acceptance range means nothing to judge — it must not fail the tier."""
-    assert wb.check_plausible({}, {}) == (True, "")
-    assert wb.check_plausible({"anything": 1e30}, {}) == (True, "")
-
-
-def test_plausible_tier_rejects_a_workflow_that_runs_but_lies():
-    result = wb.validate_workflow_file(
-        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER
-    )
-
-    assert result.executes_ok, "it does run — that is exactly the point"
-    assert result.stage == "plausible_fail"
-    assert not result.plausible_ok
-    assert result.measured == {"barrier_eV": 4000.0}
-    assert "outside the physically expected range" in result.error
-
-
-def test_plausible_tier_is_skipped_without_an_expectation():
-    result = wb.validate_workflow_file(FIXTURES / "implausible.py", timeout_s=120)
-
-    assert result.stage == "complete"
-    assert result.plausible_ok
-
-
-def test_extract_named_results_reads_the_node_labelled_like_the_result():
-    core = pytest.importorskip("core")
-    module = _load_fixture_module("implausible.py")
-    module.wf.run()
-
-    found = wb.extract_named_results_aiflow(module.wf, ["barrier_eV"])
-    assert found == {"barrier_eV": 4000.0}
-    assert isinstance(module.wf, core.Workflow)
-
-    # A name no node carries is simply absent, which check_plausible reports.
-    assert wb.extract_named_results_aiflow(module.wf, ["not_a_node"]) == {}
-
-
-def _load_fixture_module(name):
-    import importlib.util
-
-    path = FIXTURES / name
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 # --------------------------------------------------------------------------- #
@@ -461,27 +225,6 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     return lib
 
 
-def test_node_index_lists_every_node_with_its_ports(tmp_path):
-    index = wb.build_node_index(_toy_library(tmp_path))
-
-    assert "## pyiron_nodes.atomistic.engine" in index
-    assert "`Emt(fix: bool=True)` -> engine" in index
-    assert "The ASE EMT potential." in index
-    assert "`Pair(a: int=1)` -> a, a" in index, "labels come from the return statement"
-    assert "[group]" in index and "Combo" in index
-    assert "not_a_node" not in index, "only decorated nodes are nodes"
-
-
-def test_node_index_survives_a_module_whose_dependency_is_missing(tmp_path):
-    """Pure ``ast``: the index must not inherit the library's import problems.
-
-    This is the whole reason it is parsed rather than imported — the drift that
-    broke ``M3GNet`` would otherwise have taken the catalogue down with it.
-    """
-    index = wb.build_node_index(_toy_library(tmp_path))
-
-    assert "`Survivor(x: int=0)` -> y" in index
-
 
 def test_node_index_hides_the_reference_workflows(tmp_path):
     index = wb.build_node_index(_toy_library(tmp_path))
@@ -498,18 +241,6 @@ def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
         assert probe in index, f"{probe} is missing — the agent would grep for it"
     assert len(index) < 150_000, "the index has to fit in one Read, that is its point"
 
-
-def test_write_node_index_lands_in_the_agents_workdir_not_the_library(tmp_path):
-    lib = _toy_library(tmp_path)
-    workdir = tmp_path / "run"
-
-    target = wb.write_node_index(lib, workdir)
-
-    assert target == workdir / wb.NODE_INDEX_NAME
-    assert target.is_file() and "Emt" in target.read_text()
-    assert not (lib / wb.NODE_INDEX_NAME).exists(), (
-        "the contaminated condition points at the live repo; never write into it"
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -573,8 +304,9 @@ def test_count_node_reuse_survives_broken_source():
 
 
 def test_count_node_reuse_on_the_good_fixture():
+    # The fixture is self-contained: both of its nodes are defined in the file.
     reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
-    assert (reused, new) == (1, 1)
+    assert (reused, new) == (0, 2)
 
 
 # --------------------------------------------------------------------------- #
@@ -606,215 +338,6 @@ def _fake_claude(monkeypatch, payload=None, record=None):
     monkeypatch.setattr(wb.subprocess, "run", fake_run)
 
 
-def test_run_claude_code_parses_the_json_result(monkeypatch, tmp_path):
-    _fake_claude(monkeypatch)
-
-    run = wb.run_claude_code("do the thing", workdir=tmp_path, model="sonnet")
-
-    assert run.text == "wrote workflow.py"
-    assert run.session_id == "sess-123"
-    assert run.cost_usd == 0.42
-    assert run.num_turns == 7
-    assert not run.is_error
-
-
-def test_run_claude_code_withholds_bash_and_passes_the_prompt_on_stdin(monkeypatch, tmp_path):
-    calls = []
-    _fake_claude(monkeypatch, record=calls)
-
-    wb.run_claude_code("prompt text", workdir=tmp_path, model="opus", resume="sess-abc")
-
-    cmd, kwargs = calls[0]
-    tools = cmd[cmd.index("--tools") + 1]
-    assert "Bash" not in tools, "the agent must not be able to run the workflow itself"
-    assert {"Read", "Write"} <= set(tools.split(","))
-    assert cmd[cmd.index("--model") + 1] == "opus"
-    assert cmd[cmd.index("--resume") + 1] == "sess-abc"
-    assert kwargs["input"] == "prompt text"
-    assert kwargs["cwd"] == str(tmp_path)
-
-
-def test_run_claude_code_reports_a_missing_cli(monkeypatch, tmp_path):
-    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(wb.shutil, "which", lambda _: None)
-    monkeypatch.setattr(wb, "discover_claude_bin", lambda: None)
-
-    run = wb.run_claude_code("x", workdir=tmp_path)
-
-    assert run.is_error and "not found" in run.error
-    # The message has to name the way out: this failure mode costs a whole run.
-    assert wb.CLAUDE_BIN_ENV in run.error
-
-
-def test_claude_bin_discovers_an_ide_binary_that_is_not_on_the_path(
-    monkeypatch, tmp_path
-):
-    """The IDE extension's binary is the only `claude` on some machines."""
-    installed = tmp_path / "extensions" / "anthropic.claude-code-2.1.9" / "claude"
-    installed.parent.mkdir(parents=True)
-    installed.write_text("#!/bin/sh\n")
-    installed.chmod(0o755)
-    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(wb.shutil, "which", lambda _: None)
-    monkeypatch.setattr(
-        wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "extensions" / "*" / "claude"),)
-    )
-
-    assert wb.claude_bin() == str(installed)
-
-
-def test_discover_claude_bin_prefers_the_newest_version(monkeypatch, tmp_path):
-    """Several extension versions coexist, and 2.1.10 is newer than 2.1.9."""
-    for version in ("2.1.9", "2.1.10"):
-        binary = tmp_path / f"anthropic.claude-code-{version}" / "claude"
-        binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\n")
-        binary.chmod(0o755)
-    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "*" / "claude"),))
-
-    assert "2.1.10" in wb.discover_claude_bin()
-
-
-def test_discover_claude_bin_ignores_a_non_executable_match(monkeypatch, tmp_path):
-    dud = tmp_path / "claude"
-    dud.write_text("not executable")
-    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(dud),))
-
-    assert wb.discover_claude_bin() is None
-
-
-def test_discover_claude_bin_returns_none_when_nothing_is_installed(
-    monkeypatch, tmp_path
-):
-    monkeypatch.setattr(wb, "CLAUDE_BIN_GLOBS", (str(tmp_path / "nowhere" / "*"),))
-
-    assert wb.discover_claude_bin() is None
-
-
-# --------------------------------------------------------------------------- #
-#  One connection, shared by the GUI assistant and the benchmark               #
-# --------------------------------------------------------------------------- #
-
-
-def test_agent_env_hands_over_a_keyring_key(monkeypatch, tmp_path):
-    """A key the settings panel stored is invisible to a child process."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(
-        "pyiron_ai.node_store.get_anthropic_api_key", lambda: "sk-from-keyring"
-    )
-
-    assert wb.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
-
-
-def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(monkeypatch, tmp_path):
-    """The subprocess inherits os.environ, so passing it again is noise."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-already-here")
-
-    assert wb.agent_env() is None
-
-
-def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch, tmp_path):
-    """The CLI's own subscription credentials need no help from us."""
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("pyiron_ai.node_store.get_anthropic_api_key", lambda: None)
-
-    assert wb.agent_env() is None
-
-
-def test_progress_listener_without_a_reporter_is_none():
-    """Load-bearing: a None on_event keeps run_claude_code off the stream path."""
-    assert wb.progress_listener(None) is None
-
-
-def test_progress_listener_narrates_a_tool_call():
-    seen = []
-    listen = wb.progress_listener(seen.append)
-
-    listen(
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {
-                        "type": "tool_use",
-                        "id": "t1",
-                        "name": "Read",
-                        "input": {"file_path": "NODE_INDEX.md"},
-                    }
-                ]
-            },
-        }
-    )
-
-    assert seen == ["Read(NODE_INDEX.md)"]
-
-
-def test_progress_listener_passes_the_extras_to_a_reporter_that_wants_them():
-    """The GUI chat colours tool lines; a plain print() must not see kwargs."""
-    seen = []
-
-    def chat(line, **extra):
-        seen.append((line, extra))
-
-    wb.progress_listener(chat)(
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {"type": "tool_use", "id": "t1", "name": "Write", "input": {}}
-                ]
-            },
-        }
-    )
-
-    assert seen == [("Write()", {"tool": "Write", "status": "running"})]
-
-
-def test_describe_stream_event_is_still_importable_from_the_assistant():
-    """It moved to workflow_bench; the assistant re-exports it for its importers."""
-    from pyiron_ai import workflow_assistant as wa
-
-    assert wa.describe_stream_event is wb.describe_stream_event
-
-
-def test_claude_bin_prefers_an_explicit_override_over_the_path(monkeypatch):
-    """A Jupyter kernel's PATH is not the user's PATH — the override is the fix."""
-    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
-    monkeypatch.setenv(wb.CLAUDE_BIN_ENV, sys.executable)
-
-    assert wb.claude_bin() == sys.executable
-
-
-def test_claude_bin_rejects_an_override_that_is_not_executable(monkeypatch, tmp_path):
-    """Silently falling back to PATH would hide the user's typo."""
-    dud = tmp_path / "claude"
-    dud.write_text("not executable")
-    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
-    monkeypatch.setenv(wb.CLAUDE_BIN_ENV, str(dud))
-
-    assert wb.claude_bin() is None
-
-
-def test_claude_bin_falls_back_to_the_path_when_unset(monkeypatch):
-    monkeypatch.delenv(wb.CLAUDE_BIN_ENV, raising=False)
-    monkeypatch.setattr(wb.shutil, "which", lambda _: "/on/the/path/claude")
-
-    assert wb.claude_bin() == "/on/the/path/claude"
-
-
-def test_run_claude_code_reports_unparsable_output(monkeypatch, tmp_path):
-    monkeypatch.setattr(wb.shutil, "which", lambda _: "/usr/bin/claude")
-    monkeypatch.setattr(
-        wb.subprocess, "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="not json", stderr="boom"),
-    )
-
-    run = wb.run_claude_code("x", workdir=tmp_path)
-
-    assert run.is_error and "unparsable" in run.error
 
 
 def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
@@ -889,7 +412,7 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     """``core`` is the framework this arm exists without; ``pyiron_ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
-    ``pyiron_ai/workflow_bench.py`` needs no import and hands over the
+    ``pyiron_ai_nodes/workflow_bench.py`` needs no import and hands over the
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
@@ -2571,119 +2094,6 @@ def test_plot_gains_the_comparison_panel_only_with_two_arms(bench_nodes):
 
 
 # --------------------------------------------------------------------------- #
-#  Streaming: the run reported while it happens                                #
-# --------------------------------------------------------------------------- #
-#
-#  These drive a real subprocess standing in for the CLI, because what is being
-#  checked — that events arrive before the process exits, and that a stop
-#  actually kills it — is exactly what a stubbed ``subprocess.run`` cannot show.
-
-
-def _fake_cli(tmp_path, body: str):
-    """A stand-in `claude` executable running *body*, with `sys` imported."""
-    script = tmp_path / "fake_claude.py"
-    script.write_text(f"import json, sys, time\n{body}\n")
-    launcher = tmp_path / "claude"
-    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
-    launcher.chmod(0o755)
-    return launcher
-
-
-def test_streaming_hands_over_each_event_as_it_lands(monkeypatch, tmp_path):
-    seen, timestamps = [], []
-    launcher = _fake_cli(
-        tmp_path,
-        'sys.stdin.read()\n'
-        'for i in range(3):\n'
-        '    print(json.dumps({"type": "assistant", "n": i}), flush=True)\n'
-        '    time.sleep(0.05)\n'
-        'print(json.dumps({"type": "result", "is_error": False, '
-        '"result": "done", "session_id": "s-9", "total_cost_usd": 0.5}), flush=True)\n',
-    )
-    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
-
-    def on_event(event):
-        seen.append(event)
-        timestamps.append(time.time())
-
-    run = wb.run_claude_code("prompt", workdir=tmp_path, on_event=on_event)
-    finished = time.time()
-
-    assert [e.get("n") for e in seen if e["type"] == "assistant"] == [0, 1, 2]
-    # The agent sleeps 0.1 s after its first event, so an arrival time that
-    # close to the end would mean the whole lot was delivered at once.
-    assert finished - timestamps[0] >= 0.1, "events were reported only at the end"
-    # The final event is still parsed exactly as the single-blob path does.
-    assert run.text == "done"
-    assert run.session_id == "s-9"
-    assert run.cost_usd == 0.5
-    assert not run.is_error
-
-
-def test_streaming_is_only_asked_for_when_someone_is_listening(monkeypatch, tmp_path):
-    calls = []
-    _fake_claude(monkeypatch, record=calls)
-
-    wb.run_claude_code("p", workdir=tmp_path)
-
-    cmd = calls[0][0]
-    assert cmd[cmd.index("--output-format") + 1] == "json"
-    assert "--verbose" not in cmd
-
-
-def test_a_listener_that_throws_does_not_take_the_agent_down(monkeypatch, tmp_path):
-    launcher = _fake_cli(
-        tmp_path,
-        'sys.stdin.read()\n'
-        'print(json.dumps({"type": "assistant"}), flush=True)\n'
-        'print(json.dumps({"type": "result", "is_error": False, '
-        '"result": "finished anyway"}), flush=True)\n',
-    )
-    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
-
-    def explode(event):
-        raise RuntimeError("the panel is gone")
-
-    run = wb.run_claude_code("p", workdir=tmp_path, on_event=explode)
-
-    assert run.text == "finished anyway"
-
-
-def test_a_stop_ends_the_run_without_waiting_for_the_agent(monkeypatch, tmp_path):
-    launcher = _fake_cli(
-        tmp_path,
-        'sys.stdin.read()\n'
-        'print(json.dumps({"type": "assistant"}), flush=True)\n'
-        'time.sleep(60)\n',
-    )
-    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
-    stop = {"now": False}
-
-    started = time.time()
-    run = wb.run_claude_code(
-        "p",
-        workdir=tmp_path,
-        timeout_s=60,
-        on_event=lambda event: stop.__setitem__("now", True),
-        should_stop=lambda: stop["now"],
-    )
-
-    assert run.is_error and "stopped" in run.error
-    assert time.time() - started < 20, "the sleeping agent was waited out"
-
-
-def test_a_streamed_run_still_honours_its_timeout(monkeypatch, tmp_path):
-    launcher = _fake_cli(tmp_path, 'sys.stdin.read()\ntime.sleep(60)\n')
-    monkeypatch.setattr(wb.shutil, "which", lambda _: str(launcher))
-
-    run = wb.run_claude_code(
-        "p", workdir=tmp_path, timeout_s=1, on_event=lambda event: None
-    )
-
-    assert run.is_error and "timed out" in run.error
-
-
-# --------------------------------------------------------------------------- #
 #  bench_stats                                                                 #
 # --------------------------------------------------------------------------- #
 
@@ -3871,19 +3281,6 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
 # --------------------------------------------------------------------------- #
 
 
-def test_return_labels_ignores_a_nested_helpers_return():
-    import ast
-
-    func = ast.parse(
-        "def node(x):\n"
-        "    def helper(v):\n"
-        "        return v.energy()\n"
-        "    a = helper(x)\n"
-        "    return a, x\n"
-    ).body[0]
-    assert wb._return_labels(func) == ["a", "x"]
-
-
 def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp_path):
     (tmp_path / "chat_gen.jsonl").write_text("{}\n")
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
@@ -3941,7 +3338,7 @@ def test_agent_env_hands_over_the_provider_from_the_users_settings(monkeypatch, 
     for var in ("CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_API_KEY",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr("pyiron_ai.node_store.get_anthropic_api_key", lambda: None)
+    monkeypatch.setattr("pyiron_ai.llm_settings.get_anthropic_api_key", lambda: None)
 
     assert wb.agent_env() == {
         "CLAUDE_CODE_USE_FOUNDRY": "1",
