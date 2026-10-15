@@ -24,7 +24,6 @@ pyironflow/node_modules
 pyironflow/src/pyironflow/static
 package-lock.json
 .DS_Store
-*.json
 *.csv
 pyiron_nodes_old/
 # scratch directories written by the agentic workflow-generation benchmark
@@ -32,3 +31,6 @@ bench_runs/
 # calphy simulation output (working_directory parameter in calphy nodes)
 calphy_workdir/
 calphy/
+site/
+.coverage
+.ruff_cache/
