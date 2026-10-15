@@ -162,16 +162,17 @@ Each notebook follows this structure:
 
 ## Data Files
 
-Some notebooks require data files:
+Some notebooks use a pandas DataFrame pickle (`mgca.pckl`). It is no longer stored in the
+repository (it was 40 MB and inflated every clone). Download it into `notebooks/data/` and load
+it with pandas:
 
-- `notebooks/data/mgca.pckl.tgz` - Compressed data for processing examples
-
-To use:
 ```python
-import tarfile
-with tarfile.open('data/mgca.pckl.tgz', 'r:gz') as tar:
-    tar.extractall('data/')
+import pandas as pd
+df = pd.read_pickle("data/mgca.pckl")
 ```
+
+!!! note
+    TODO: add the download URL once the file is published (e.g. as a release asset or on Zenodo).
 
 ## Customizing Notebooks
 
