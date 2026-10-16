@@ -12,6 +12,11 @@ control flow, atomistic structure building, DFT/MD engines, executors, and
 more.  Only write a new `@as_function_node` (or dataclass node) when a
 thorough search confirms that nothing equivalent exists.
 
+**Sweeps, control flow, executors and list helpers: use `core.stdlib`.**
+`IterToDataFrame`, `iterate`, `branch`, `loop_until`, the executors, `ListOf…`,
+`Range`, `Linspace` and friends exist in `pyiron_nodes` too, but the copies in
+`core.stdlib.controls` / `.executors` / `.utilities` are the ones to use.
+
 ### Package layout
 
 ```
@@ -255,10 +260,11 @@ grep -rn "Atoms\|pd.DataFrame\|np.ndarray" pyiron_nodes/ --include="*.py" -l
 
 ```python
 # Import by full module path — the node name is the class name (PascalCase)
-from pyiron_nodes.controls      import IterToDataFrame, loop_until
-from pyiron_nodes.math_utils    import Linspace, Add, Mean
+from core.stdlib.controls       import IterToDataFrame, loop_until
+from core.stdlib.executors      import ThreadPoolExecutor
+from core.stdlib.utilities      import Linspace
+from pyiron_nodes.math_utils    import Add, Mean
 from pyiron_nodes.plotting      import Plot, PlotDataFrame
-from pyiron_nodes.executors     import ThreadPoolExecutor
 from pyiron_nodes.dataframe     import ReadDataFrame, GetColumnFromDataFrame
 from pyiron_nodes.atomistic.structure.build     import Bulk
 from pyiron_nodes.atomistic.engine.ase          import EMT
