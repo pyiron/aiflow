@@ -14,14 +14,8 @@ license = { text = "BSD-3-Clause" }
 requires-python = ">=3.11"
 dependencies = [
     "numpy",
-    "pandas",
-    "ipython",
-    "pyironflow",
-    "pygments",
-    "ipywidgets",
-    "chromadb",
     "pyiron_database",
-    "black",
+    "executorlib",
 ]
 version = "0.1.0"
 classifiers = [
@@ -34,6 +28,11 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering",
 ]
+
+[project.optional-dependencies]
+# IterToDataFrame returns a pandas DataFrame; black formats exported workflow code.
+pandas = ["pandas"]
+format = ["black"]
 
 [project.urls]
 Homepage = "https://github.com/JNmpi/pyiron_aiflow"

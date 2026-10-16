@@ -24,11 +24,10 @@ from .graph_utils import expand_node, collapse_node
 from typing import Union, Any
 from dataclasses import dataclass, field
 import contextlib
-import pandas as pd
 import json
 import logging
 import warnings
-import numpy as np
+from ._html import html_table
 
 # Re-exported: GraphCancelled lives in cancellation.py so that run_external()
 # can raise it without importing the graph machinery.  Everything already
@@ -233,8 +232,8 @@ class EdgeCollection:
     Provides the full list interface (``len``, iteration, indexing, item
     assignment, deletion, etc.) while also implementing a custom HTML
     representation for Jupyter notebooks and other rich-display
-    environments.  The ``_repr_html_`` method converts the contained edges
-    into a :class:`pandas.DataFrame`, allowing users to view edge metadata
+    environments.  The ``_repr_html_`` method renders the contained edges
+    as an HTML table, allowing users to view edge metadata
     (``source``, ``sourceHandle``, ``target``, ``targetHandle``) in a
     tabular format.
 
@@ -261,8 +260,7 @@ class EdgeCollection:
         del self._list[index]
 
     def _repr_html_(self):
-        df = pd.DataFrame([e.asdict() for e in self._list])
-        return df._repr_html_()
+        return html_table([e.asdict() for e in self._list])
 
     def append(self, edge: Edge):
         self._list.append(edge)
@@ -295,7 +293,7 @@ class EdgeCollection:
 
 class NodesDict(dict):
     """
-    Dictionary subclass that displays nodes as a :class:`pandas.DataFrame`.
+    Dictionary subclass that displays nodes as an HTML table.
 
     .. note::
         Under the *single-residency* model adopted in this implementation,
@@ -320,8 +318,7 @@ class NodesDict(dict):
                 else:
                     parent_label = getattr(node.parent, "label", None)
             rows.append({"label": node.label, "parent": parent_label})
-        df = pd.DataFrame(rows)
-        return df._repr_html_()
+        return html_table(rows, columns=["label", "parent"])
 
     # __contains__ and __getitem__ are intentionally the plain dict
     # implementations.  No subgraph fallback is provided.
@@ -3658,7 +3655,7 @@ class Graph:
         """Save the graph to a JSON file at *path*."""
 
         def _json_converter(obj):
-            if isinstance(obj, np.ndarray):
+            if hasattr(obj, "tolist"):  # numpy arrays and scalars
                 return obj.tolist()
             if isinstance(obj, (Node, Port)):
                 return str(obj)
