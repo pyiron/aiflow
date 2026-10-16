@@ -28,7 +28,7 @@ import inspect
 import typing
 from typing import Any, Optional, TYPE_CHECKING
 
-import pandas as pd
+from ._html import html_table
 
 if TYPE_CHECKING:
     from .node import Node
@@ -1070,18 +1070,18 @@ class PortCollection:
     # ------------------------------------------------------------------ #
 
     def _repr_html_(self) -> str:
-        data = {
-            "label": [p.label for p in self.ports.values()],
-            "type": [
-                (
+        rows = [
+            {
+                "label": p.label,
+                "type": (
                     p.type.__name__
                     if isinstance(p.type, type)
                     else (str(p.type).replace("typing.", "") if p.type else None)
-                )
-                for p in self.ports.values()
-            ],
-            "value": [p.value for p in self.ports.values()],
-            "default": [p.default for p in self.ports.values()],
-            "ready": [p.ready for p in self.ports.values()],
-        }
-        return pd.DataFrame(data)._repr_html_()
+                ),
+                "value": p.value,
+                "default": p.default,
+                "ready": p.ready,
+            }
+            for p in self.ports.values()
+        ]
+        return html_table(rows, columns=["label", "type", "value", "default", "ready"])

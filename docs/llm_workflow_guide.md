@@ -7,6 +7,11 @@ from core import Workflow, as_function_node, group_node, PortList
 from core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
 from core.graph import Graph
 from core.edge import Edge
+
+# Standard library — ships with core, available whatever node library is installed
+from core.stdlib.controls import IterToDataFrame, iterate, branch, loop_until
+from core.stdlib.executors import ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor, SlurmExecutor
+from core.stdlib.utilities import ListOf, Linspace, Range, GetItem
 ```
 
 ---
@@ -26,6 +31,21 @@ node's source only once you intend to use it.
 
 A library may ship its own guide to its layout and idioms.  For `pyiron_nodes`
 that is `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md`.
+
+### The standard library — `core.stdlib`
+
+Control flow, sweeps, executors and small list helpers come with `core` itself,
+so they are there even when no node library is.  Take them from `core.stdlib`
+rather than from a library or a node of your own:
+
+| Module | Nodes |
+|---|---|
+| `core.stdlib.controls` | `IterToDataFrame`, `iterate` (sweeps, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
+| `core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SubgraphExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
+| `core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
+
+`IterToDataFrame` returns a pandas DataFrame, so it needs pandas installed;
+everything else needs nothing beyond `core`.
 
 ---
 
@@ -610,7 +630,7 @@ def Minimize(structure, engine, ...):
 
 - A node running on a **cluster executor** (`SlurmExecutor`,
   `FluxClusterExecutor`) is stopped by cancelling its job — `scancel` via pysqa
-  — which `pyiron_nodes/executors.py` registers with `core.attach_stopper()`.
+  — which `core.stdlib.executors` registers with `core.attach_stopper()`.
   Note that this cancels every job in that executor's cache directory.
 - On an executor that can neither be killed nor cancelled — a
   `ThreadPoolExecutor`, say — Stop cannot interrupt work already in progress.
@@ -815,9 +835,8 @@ wf.sweep = IterToDataFrame(
 
 A value may also be a dict keyed by label (`{"x": 1.0, "factor": 2.0}`); its
 keys must match `input_label` exactly.  `values` cannot be typed on the canvas,
-so wire it in.  For an ad-hoc grid use
-`InputVector(vec="[(1.0, 2.0), (2.0, 3.0)]")`; for a cartesian product, a node
-such as `benchmark.BenchmarkGrid`, which returns one dict per cell.  A tuple
+so wire it in: from a node that returns the list of tuples (or of dicts, one
+per cell — e.g. a cartesian product), or from `ListOf` collecting them.  A tuple
 of the wrong length, or a dict with the wrong keys, raises `ValueError` before
 the first iteration, which means before anything is queued.
 
@@ -838,7 +857,7 @@ By default `IterToDataFrame` runs iterations **sequentially**.  Pass a
 `concurrent.futures`-compatible executor to run them in parallel.
 
 ```python
-from pyiron_nodes.executors import ThreadPoolExecutor
+from core.stdlib.executors import ThreadPoolExecutor
 
 wf = Workflow("parallel_sweep")
 wf.scale_template = Scale(factor=3.0)
@@ -851,7 +870,7 @@ wf.sweep = IterToDataFrame(
 )
 ```
 
-Two practical choices from `pyiron_nodes/executors.py`:
+Two practical choices from `core.stdlib.executors`:
 
 | Executor | Best for |
 |----------|----------|
@@ -859,7 +878,7 @@ Two practical choices from `pyiron_nodes/executors.py`:
 | `ProcessPoolExecutor(max_workers=N)` | CPU-bound pure-Python work needing true parallelism.  Return values must be picklable; engines that hold unpicklable objects (GRACE, MACE) cannot use this executor. |
 
 For nodes that do long work **inside the interpreter** (ASE MD loops, calphy), wire
-in a `ForkExecutor` node (also in `executors.py`) or annotate the node with
+in a `ForkExecutor` node (also in `core.stdlib.executors`) or annotate the node with
 `isolate=True` — the run then becomes stoppable via the GUI Stop button.  See §6
 for details.
 
@@ -1000,22 +1019,27 @@ def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, v
 
 ### Built-in convergence loop — `loop_until`
 
-`controls.py` provides a ready-made `loop_until` node for simple convergence jobs.
+`core.stdlib.controls` provides a ready-made `loop_until` node for simple convergence jobs.
 
 **Contract**: the template node must return a **2-tuple `(value, done: bool)`**.
 `loop_until` repeats the call until `done` is `True` or `max_steps` is reached,
 then exposes the final `value` as its output.
 
 ```python
-from pyiron_nodes.controls import loop_until
+from core.stdlib.controls import loop_until
 # loop_until(recursive_function: Node, max_steps: int = 10)
 ```
 
-A self-contained example using the companion `recursive` node (also in
-`controls.py`), which returns `(x + 1, x + 1 >= stop_at)`:
+A self-contained example with a counter that returns `(x + 1, x + 1 >= stop_at)`:
 
 ```python
-from pyiron_nodes.controls import loop_until, recursive
+from core.stdlib.controls import loop_until
+
+@as_function_node
+def recursive(x: int = 0, stop_at: int = 10):
+    x_new = x + 1
+    done = x_new >= stop_at
+    return x_new, done
 
 wf = Workflow("counter_loop")
 wf.counter  = recursive(x=0, stop_at=5)          # template: returns (x+1, done)

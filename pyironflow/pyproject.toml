@@ -14,11 +14,13 @@ authors = [
 license = { text = "BSD-3-Clause" }
 requires-python = ">=3.11"
 dependencies = [
+    "pyiron-core[pandas,format]",
     "anywidget",
     "traitlets",
     "ipython",
     "ipywidgets",
     "ipytree",
+    "pygments",
     "sim-atlas==0.0.17",
     "sim-atlas-toolkit==0.0.17"
 ]

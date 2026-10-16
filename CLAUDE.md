@@ -61,6 +61,11 @@ important ways.
 - **Search `pyiron_nodes` first.** Never define a new node if an equivalent already
   exists. See `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md` for the
   package layout and search commands.
+- **Control flow, sweeps, executors and list helpers come from `core.stdlib`**
+  (`controls`, `executors`, `utilities`), not from `pyiron_nodes`.  The stdlib
+  must not add a dependency to `pyiron_core`: import anything beyond core's own
+  dependencies inside the node that needs it (as `IterToDataFrame` does pandas);
+  `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
 - **`pyiron_ai` must not depend on `pyiron_nodes`.** Anything that needs the node
   library (its plugin descriptor, the benchmark) belongs in `pyiron_ai_nodes`;
   `tests/unit/pyiron_ai/test_no_node_library_dependency.py` enforces this.
