@@ -1,10 +1,9 @@
 """The self-healing workflow assistant behind the GUI's AI panel.
 
-This is the benchmark's agent loop
-(``pyiron_nodes.Workflows.workflow_agent_benchmark.WorkflowAgent``) brought into
-the widget: generate → validate → repair until the workflow passes or the repair
-budget runs out.  What the benchmark writes to a results table, this writes to
-the chat as it happens.
+Generate → validate → repair until the workflow passes or the repair budget
+runs out — the same loop the agentic-workflow benchmark (``pyiron_ai_nodes``)
+measures, brought into the widget.  What a benchmark writes to a results table,
+this writes to the chat as it happens.
 
 Two things differ from the benchmark, both because there is a user present:
 
@@ -18,8 +17,13 @@ The module is GUI-agnostic: it takes a :class:`~pyiron_ai.graph_tools.GraphToolC
 and an ``emit`` callback, so it can be driven from a test with neither a widget
 nor an LLM.
 
-Prompts live here rather than in :mod:`pyiron_ai.workflow_bench`, so that
-changing what the assistant says can never move the published benchmark numbers.
+The assistant does not depend on any node library.  The one it composes from,
+if any, is a :class:`~pyiron_ai.node_library.NodeLibrary` resolved from the
+widget's ``nodes_path`` or an installed plugin; without one it writes every node
+itself.
+
+Prompts live here rather than next to any benchmark, so that changing what the
+assistant says can never move published benchmark numbers.
 """
 
 from __future__ import annotations
@@ -35,22 +39,29 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-from pyiron_ai.graph_tools import GraphToolContext, openai_tool_schema
-from pyiron_ai.workflow_bench import (
-    NODE_INDEX_NAME,
-    PYIRON_NODES_ROOT,
-    STAGE_HINTS,
-    WORKFLOW_GUIDE,
-    WORKFLOW_OPT_GUIDE,
+from pyiron_ai.claude_cli import (
     agent_env,
-    # Re-exported: these used to live here, and moved down to workflow_bench so
-    # that the benchmark can narrate a run without importing the assistant.
-    describe_stream_event,
-    normalise_error,
+    # Re-exported: these used to live here, and moved down to claude_cli so
+    # that a benchmark can narrate a run without importing the assistant.
+    describe_stream_event,  # noqa: F401
     progress_listener,
-    validate_workflow_source,
-    write_node_index,
 )
+from pyiron_ai.graph_tools import GraphToolContext, openai_tool_schema
+from pyiron_ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
+from pyiron_ai.validation import (
+    STAGE_HINTS,
+    normalise_error,
+    validate_workflow_source,
+)
+
+# --------------------------------------------------------------------------- #
+#  Repository locations                                                        #
+# --------------------------------------------------------------------------- #
+
+AIFLOW_ROOT = Path(__file__).resolve().parents[3]          # …/aiflow
+DOCS_DIR = AIFLOW_ROOT / "docs"
+WORKFLOW_GUIDE = DOCS_DIR / "llm_workflow_guide.md"
+WORKFLOW_OPT_GUIDE = DOCS_DIR / "workflow_optimization_guide.md"
 
 # --------------------------------------------------------------------------- #
 #  Configuration                                                               #
@@ -151,7 +162,7 @@ Hard requirements for the workflow module:
    import time. Anything at module scope other than imports, node definitions
    and the `wf = ...` wiring is a failure.
 3. No `input()`, no network access, no downloads.
-4. No `sys.path` manipulation — `core` and `pyiron_nodes` are installed.
+4. No `sys.path` manipulation — everything the workflow imports is installed.
 5. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
 6. Build a graph, not a script in disguise: every physically distinct step is
    its own node, wired through ports.
@@ -166,6 +177,12 @@ Hard requirements for the workflow module:
    node appears in `search_node_library` and can be imported in the workflow.
 """
 
+#: Replaces rule 8 of :data:`_RULES` when there is no library to reuse.
+_NO_LIBRARY_RULE = """\
+8. No node library is configured: write every node the workflow needs yourself
+   as an `@as_function_node` in the workflow module.
+"""
+
 ASSISTANT_GEN_PROMPT = """\
 You are building an **aiflow** workflow for a user working in a graphical
 workflow editor. What you write appears on their canvas.
@@ -176,15 +193,8 @@ REQUEST
 
 MANDATORY FIRST STEPS
 ---------------------
-1. Read `./{index}` — the complete catalogue of the node library, one line per
-   node with its input and output ports. Pick your nodes from it.
-2. Read `{guide}` in full. It is the authoritative reference for aiflow's API;
-   do not guess from general Python knowledge.
-
-The node library lives at `{nodes}` (importable as `pyiron_nodes`). Read a
-node's source once the index tells you it exists and you intend to use it — do
-not grep the tree blind, it is large.
-
+{gen_steps}
+{library}
 {rules}
 OUTPUT
 ------
@@ -216,11 +226,7 @@ invested in them, and a rewrite loses it.
 
 MANDATORY FIRST STEPS
 ---------------------
-1. Read `./{index}` — required before adding or changing ANY node, even if
-   you think you know its ports from the code above. Port names change.
-2. Read `{guide}` in full for any API question. The node library is at
-   `{nodes}`. Read a node's source once you intend to use it.
-
+{edit_steps}
 {rules}
 OUTPUT
 ------
@@ -242,14 +248,9 @@ Error
 
 Fix `workflow.py` in place. Every rule still applies — in particular the file
 must not run anything at import time, and it must end with a fully wired
-module-level `wf`. If the error points at a wrong port name or a missing node,
-re-check `./{index}` and then that node's source under `{nodes}`; consult
-`{guide}` for API questions.
-
-If the deepest frame of the traceback is inside `pyiron_nodes` rather than
-inside `workflow.py`, the library node itself is broken: use a different node
-that achieves the same thing rather than reimplementing its job by hand.
-
+module-level `wf`. {repair_hint}Consult `{guide}` for API
+questions.
+{traceback_hint}
 Reply with one sentence; the corrected file is the deliverable.
 """
 
@@ -265,8 +266,7 @@ strategies (group nodes, context bundles, passthrough ports,
 - no edge connects nodes more than one topological layer apart (C2).
 
 Do not change what the workflow computes — only its graph structure.  Every
-rule from the original prompt still applies.  Re-check `./{index}` for port
-names if you add, rename, or rewire nodes.
+rule from the original prompt still applies.{opt_hint}
 
 Reply with one sentence; the corrected file is the deliverable.
 """
@@ -275,8 +275,8 @@ Reply with one sentence; the corrected file is the deliverable.
 #: in the turn prompt instead, because it has no separate system channel here.
 OPENAI_SYSTEM_PROMPT = """\
 You are the workflow assistant inside aiflow, a graphical workflow editor for
-computational materials science. You help the user build and change workflows on
-their canvas.
+scientific computing. You help the user build and change workflows on their
+canvas.
 
 You have tools for inspecting and editing the canvas directly. Use them:
 - `search_node_library` before assuming any node exists — never invent one;
@@ -284,7 +284,7 @@ You have tools for inspecting and editing the canvas directly. Use them:
 - `validate_workflow` to check code before you deliver it;
 - `apply_workflow_code` to put a workflow you wrote onto the canvas;
 - `create_node_in_library` to save a brand-new @as_function_node permanently
-  to pyiron_nodes (it becomes importable immediately after).
+  to the node library (it becomes importable immediately after).
 
 When you write a workflow module:
 {rules}
@@ -293,13 +293,91 @@ chat panel beside a canvas.
 """
 
 
-def _fmt(template: str, **kwargs: Any) -> str:
+def _steps(*steps: str) -> str:
+    """Number the non-empty *steps*, one per line."""
+    return "\n".join(f"{i}. {s}" for i, s in enumerate(filter(None, steps), 1)) + "\n"
+
+
+def _library_parts(library: Optional[NodeLibrary]) -> dict[str, str]:
+    """The prompt fragments that depend on which node library is configured.
+
+    Without a library the prompts drop every step that would send the agent
+    looking for one — an index that is not there, a source tree that does not
+    exist — and tell it to write its own nodes instead.
+    """
+    guide_step = (
+        f"Read `{WORKFLOW_GUIDE}` in full. It is the authoritative reference "
+        "for aiflow's API;\n   do not guess from general Python knowledge."
+    )
+    if library is None:
+        return {
+            "gen_steps": _steps(guide_step),
+            "edit_steps": _steps(f"Read `{WORKFLOW_GUIDE}` in full for any API question."),
+            "library": (
+                "No node library is configured, so there is nothing to import "
+                "nodes from.\n"
+            ),
+            "rules": _RULES.split("8. ", 1)[0] + _NO_LIBRARY_RULE,
+            "repair_hint": "",
+            "traceback_hint": "",
+            "opt_hint": "",
+        }
+
+    index_step = (
+        f"Read `./{NODE_INDEX_NAME}` — the complete catalogue of the node "
+        "library, one line per\n   node with its input and output ports."
+    )
+    library_guide = (
+        f"Read `{library.guide}` — how this node library is laid out and how "
+        "to reuse its nodes."
+        if library.guide is not None
+        else ""
+    )
+    about = f", covering {library.description}" if library.description else ""
+    return {
+        "gen_steps": _steps(
+            index_step + " Pick your nodes from it.", guide_step, library_guide
+        ),
+        "edit_steps": _steps(
+            f"Read `./{NODE_INDEX_NAME}` — required before adding or changing "
+            "ANY node, even if\n   you think you know its ports from the code "
+            "above. Port names change.",
+            f"Read `{WORKFLOW_GUIDE}` in full for any API question. The node "
+            f"library is at\n   `{library.root}`. Read a node's source once you "
+            "intend to use it.",
+            library_guide,
+        ),
+        "library": (
+            f"The node library lives at `{library.root}` (importable as "
+            f"`{library.name}`{about}).\nRead a node's source once the index "
+            "tells you it exists and you intend to use it — do\nnot grep the "
+            "tree blind.\n"
+        ),
+        "rules": _RULES,
+        "repair_hint": (
+            "If the error points at a wrong port name or a missing node,\n"
+            f"re-check `./{NODE_INDEX_NAME}` and then that node's source under "
+            f"`{library.root}`. "
+        ),
+        "traceback_hint": (
+            f"\nIf the deepest frame of the traceback is inside `{library.name}` "
+            "rather than\ninside `workflow.py`, the library node itself is "
+            "broken: use a different node\nthat achieves the same thing rather "
+            "than reimplementing its job by hand.\n"
+        ),
+        "opt_hint": (
+            f"  Re-check `./{NODE_INDEX_NAME}` for port\nnames if you add, "
+            "rename, or rewire nodes."
+        ),
+    }
+
+
+def _fmt(template: str, library: Optional[NodeLibrary] = None, **kwargs: Any) -> str:
+    """Fill *template* with the guide paths and the library-dependent parts."""
     return template.format(
-        index=NODE_INDEX_NAME,
         guide=WORKFLOW_GUIDE,
         opt_guide=WORKFLOW_OPT_GUIDE,
-        nodes=PYIRON_NODES_ROOT,
-        rules=_RULES,
+        **_library_parts(library),
         **kwargs,
     )
 
@@ -383,11 +461,11 @@ def available_models(backend: str, *, refresh: bool = False) -> list[str]:
     if backend == "claude_code":
         return list(CLAUDE_MODELS)
 
-    from pyiron_ai.node_store import MODEL
+    from pyiron_ai.llm_settings import MODEL
 
     global _openai_models
     if refresh:
-        from pyiron_ai.node_store import _list_available_models
+        from pyiron_ai.llm_settings import _list_available_models
 
         # Deliberately unguarded: a failure here is the answer to a question the
         # user asked out loud, so the caller reports it rather than silently
@@ -404,7 +482,7 @@ def _model_for(config: AssistantConfig) -> str:
     is_claude = model.lower().startswith("claude") or model.lower() in CLAUDE_MODELS
     if config.backend == "openai":
         if not model or is_claude:
-            from pyiron_ai.node_store import MODEL
+            from pyiron_ai.llm_settings import MODEL
 
             return MODEL
         return model
@@ -455,9 +533,10 @@ def check_model(config: AssistantConfig) -> dict[str, str]:
 class ClaudeCodeBackend:
     """Headless Claude Code, driven exactly as the benchmark drives it.
 
-    The agent works in a scratch directory on a real ``workflow.py`` and gets
-    the node index seeded next to it.  In ``edit`` mode the current canvas is
-    written to that file first, so the agent edits rather than rewrites.
+    The agent works in a scratch directory on a real ``workflow.py`` and, when
+    a node library is configured, gets its index seeded next to it.  In
+    ``edit`` mode the current canvas is written to that file first, so the
+    agent edits rather than rewrites.
     """
 
     def __init__(
@@ -469,6 +548,7 @@ class ClaudeCodeBackend:
         env: Optional[dict[str, str]] = None,
         emit: Optional[Callable[..., None]] = None,
         cancel: Optional[threading.Event] = None,
+        library: Optional[NodeLibrary] = None,
     ):
         self.config = config
         self.workdir = Path(workdir)
@@ -479,11 +559,22 @@ class ClaudeCodeBackend:
         self.env = env
         self.emit = emit
         self.cancel = cancel
+        self.library = library
         self.session_id: Optional[str] = None
-        try:
-            write_node_index(PYIRON_NODES_ROOT, self.workdir)
-        except Exception:
-            pass                      # the prompt still names the library root
+        if library is not None:
+            try:
+                library.write_index(self.workdir)
+            except Exception:
+                pass                  # the prompt still names the library root
+
+    def _readable_dirs(self) -> tuple[str, ...]:
+        """What the agent may read besides its working directory."""
+        dirs = [str(DOCS_DIR)]
+        if self.library is not None:
+            dirs.insert(0, str(self.library.root))
+            if self.library.guide is not None:
+                dirs.append(str(self.library.guide.parent))
+        return tuple(dirs)
 
     def _listener(self) -> Optional[Callable[[dict], None]]:
         """A stream-json listener that reports into the chat, if anyone is there.
@@ -501,7 +592,7 @@ class ClaudeCodeBackend:
         return progress_listener(report)
 
     def _run(self, prompt: str, resume: Optional[str]) -> Reply:
-        from pyiron_ai.workflow_bench import run_claude_code
+        from pyiron_ai.claude_cli import run_claude_code
 
         t0 = time.time()
         run = run_claude_code(
@@ -511,6 +602,7 @@ class ClaudeCodeBackend:
             resume=resume,
             max_budget_usd=self.config.max_budget_usd,
             timeout_s=self.config.agent_timeout_s,
+            add_dirs=self._readable_dirs(),
             mcp_config=self.mcp_config,
             allowed_tools="mcp__aiflow" if self.mcp_config else None,
             env=self.env,
@@ -533,19 +625,24 @@ class ClaudeCodeBackend:
             self.artifact.write_text(self.current_code, encoding="utf-8")
             prompt = _fmt(
                 ASSISTANT_EDIT_PROMPT,
+                self.library,
                 task=task,
                 code=self.current_code,
                 timeout=self.config.exec_timeout_s,
             )
         else:
             prompt = _fmt(
-                ASSISTANT_GEN_PROMPT, task=task, timeout=self.config.exec_timeout_s
+                ASSISTANT_GEN_PROMPT,
+                self.library,
+                task=task,
+                timeout=self.config.exec_timeout_s,
             )
         return self._run(prompt, resume=None)
 
     def repair(self, stage: str, error: str) -> Reply:
         prompt = _fmt(
             ASSISTANT_REPAIR_PROMPT,
+            self.library,
             stage=stage,
             stage_hint=STAGE_HINTS.get(stage, ""),
             error=normalise_error(error),
@@ -555,6 +652,7 @@ class ClaudeCodeBackend:
     def optimize(self, c1: int, c2: int) -> Reply:
         prompt = _fmt(
             ASSISTANT_OPT_PROMPT,
+            self.library,
             violations=_violations_summary(c1, c2),
         )
         return self._run(prompt, resume=self.session_id)
@@ -578,11 +676,13 @@ class OpenAIBackend:
         ctx: Optional[GraphToolContext] = None,
         current_code: str = "",
         emit: Optional[Callable[..., None]] = None,
+        library: Optional[NodeLibrary] = None,
     ):
         self.config = config
         self.ctx = ctx
         self.current_code = current_code
         self.emit = emit or (lambda *a, **k: None)
+        self.library = library
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": OPENAI_SYSTEM_PROMPT.format(rules=_RULES)}
         ]
@@ -591,50 +691,33 @@ class OpenAIBackend:
     # -- prompt ------------------------------------------------------------ #
 
     def _task_prompt(self, task: str) -> str:
-        context = self._node_context(task)
         if self.config.mode == "edit" and self.current_code:
             body = _fmt(
                 ASSISTANT_EDIT_PROMPT,
+                self.library,
                 task=task,
                 code=self.current_code,
                 timeout=self.config.exec_timeout_s,
             )
         else:
             body = _fmt(
-                ASSISTANT_GEN_PROMPT, task=task, timeout=self.config.exec_timeout_s
+                ASSISTANT_GEN_PROMPT,
+                self.library,
+                task=task,
+                timeout=self.config.exec_timeout_s,
             )
         # This backend cannot read files, so replace the "go and read them"
         # steps with the content itself.
         body = body.replace("MANDATORY FIRST STEPS", "CANDIDATE NODES")
-        return f"{body}\n{context}\nReturn the module in one ```python block."
+        return f"{body}\n{self._node_context()}\nReturn the module in one ```python block."
 
-    def _node_context(self, task: str) -> str:
-        """Nodes worth looking at, retrieved for *task*.
-
-        Chroma retrieval is the existing path and stays first; when it is not
-        available the model still has ``search_node_library``, so a failure here
-        is a degradation, not an error.
-        """
-        try:
-            import chromadb
-
-            from pyiron_ai.node_store import (
-                get_node_catalog_collection,
-                get_nodes_for_task,
+    def _node_context(self) -> str:
+        """How to find nodes, given that this backend cannot read the index."""
+        if self.library is None:
+            return (
+                "No node library is configured; define every node the workflow "
+                "needs in the module itself."
             )
-
-            collection = get_node_catalog_collection(
-                "pyiron_node_catalog.json", chroma_client=chromadb.Client()
-            )
-            nodes = get_nodes_for_task(task, collection)
-            if nodes:
-                return (
-                    "These library nodes look relevant; check their ports before "
-                    "wiring them, and use `search_node_library` for anything "
-                    "else:\n" + json.dumps(nodes, indent=2, default=repr)[:12000]
-                )
-        except Exception:
-            pass
         return (
             "Use the `search_node_library` tool to find nodes; do not assume a "
             "node exists without checking."
@@ -652,6 +735,7 @@ class OpenAIBackend:
                 "role": "user",
                 "content": _fmt(
                     ASSISTANT_REPAIR_PROMPT,
+                    self.library,
                     stage=stage,
                     stage_hint=STAGE_HINTS.get(stage, ""),
                     error=normalise_error(error),
@@ -667,6 +751,7 @@ class OpenAIBackend:
                 "role": "user",
                 "content": _fmt(
                     ASSISTANT_OPT_PROMPT,
+                    self.library,
                     violations=_violations_summary(c1, c2),
                 ).replace("workflow.py", "the workflow")
                 + "\nReturn the full corrected module in one ```python block.",
@@ -726,7 +811,7 @@ class OpenAIBackend:
         """One chat-completions call, normalised to a plain message dict."""
         import openai
 
-        from pyiron_ai.node_store import get_api_base, get_api_key
+        from pyiron_ai.llm_settings import get_api_base, get_api_key
 
         # Resolved per call, not per import: the settings panel can change both
         # while this kernel is running.
@@ -780,10 +865,13 @@ def make_backend(
     mcp_config: Optional[Path] = None,
     env: Optional[dict[str, str]] = None,
     cancel: Optional[threading.Event] = None,
+    library: Optional[NodeLibrary] = None,
 ) -> Backend:
-    """The backend named by *config*."""
+    """The backend named by *config*, composing from *library* if there is one."""
     if config.backend == "openai":
-        return OpenAIBackend(config, ctx=ctx, current_code=current_code, emit=emit)
+        return OpenAIBackend(
+            config, ctx=ctx, current_code=current_code, emit=emit, library=library
+        )
     return ClaudeCodeBackend(
         config,
         workdir=workdir,
@@ -792,6 +880,7 @@ def make_backend(
         env=env,
         emit=emit,
         cancel=cancel,
+        library=library,
     )
 
 
@@ -1205,6 +1294,7 @@ def handle_ai_request(
             mcp_config=mcp_config,
             env=env,
             cancel=cancel,
+            library=resolve_library(getattr(widget, "nodes_path", None)),
         )
         return run_assistant(
             prompt,

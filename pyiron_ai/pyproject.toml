@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pyiron-ai"
-description = "AI-assisted node discovery and workflow generation for pyiron"
+description = "AI workflow assistant for aiflow, independent of any particular node library"
 authors = [
     { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
 ]
@@ -14,7 +14,6 @@ license = { text = "BSD-3-Clause" }
 requires-python = ">=3.11"
 dependencies = [
     "keyring",
-    "pyiron_nodes",
     "openai",
     "requests",
 ]
@@ -29,6 +28,9 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Topic :: Scientific/Engineering",
 ]
+
+[project.optional-dependencies]
+mcp = ["mcp"]
 
 [project.urls]
 Homepage = "https://github.com/JNmpi/pyiron_aiflow"

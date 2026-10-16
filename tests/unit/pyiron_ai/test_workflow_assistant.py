@@ -544,8 +544,8 @@ def test_config_is_saved_and_read_back_from_the_settings_file(monkeypatch, tmp_p
 @pytest.fixture
 def fake_claude(monkeypatch):
     """Stands in for the CLI and records how it was called."""
-    from pyiron_ai import workflow_bench
-    from pyiron_ai.workflow_bench import ClaudeRun
+    from pyiron_ai import claude_cli
+    from pyiron_ai.claude_cli import ClaudeRun
 
     calls = []
 
@@ -557,7 +557,7 @@ def fake_claude(monkeypatch):
         )
         return ClaudeRun(text="Built it.", session_id="s-1", cost_usd=0.12)
 
-    monkeypatch.setattr(workflow_bench, "run_claude_code", run_claude_code)
+    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
     return calls
 
 
@@ -599,13 +599,55 @@ def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_c
     assert (tmp_path / "workflow.py").read_text() != ""
 
 
-def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude):
+def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude, toy_library):
+    from pyiron_ai.node_library import NODE_INDEX_NAME, resolve_library
     from pyiron_ai.workflow_assistant import ClaudeCodeBackend
-    from pyiron_ai.workflow_bench import NODE_INDEX_NAME
 
-    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
+    library = resolve_library(toy_library)
+    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path / "w", library=library)
+    backend.generate("x")
 
-    assert (tmp_path / NODE_INDEX_NAME).is_file()
+    index = (tmp_path / "w" / NODE_INDEX_NAME).read_text()
+    assert "## toy_nodes.structure" in index and "Bulk(" in index
+    # The agent may read the library, and is pointed at it and at the index.
+    assert str(toy_library) in fake_claude[0]["add_dirs"]
+    assert NODE_INDEX_NAME in fake_claude[0]["prompt"]
+    assert "importable as `toy_nodes`" in fake_claude[0]["prompt"]
+
+
+def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_claude):
+    """No library is a supported setup: nothing is seeded or pointed at."""
+    from pyiron_ai.node_library import NODE_INDEX_NAME
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path, library=None)
+    backend.generate("x")
+    backend.repair("executes_fail", "boom")
+
+    assert not (tmp_path / NODE_INDEX_NAME).exists()
+    generate, repair = (call["prompt"] for call in fake_claude)
+    assert NODE_INDEX_NAME not in generate and NODE_INDEX_NAME not in repair
+    assert "No node library is configured" in generate
+    assert "write every node the workflow needs yourself" in generate
+    assert fake_claude[0]["add_dirs"] == (str(wa.DOCS_DIR),)
+
+
+def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_library):
+    from pyiron_ai.node_library import NodeLibrary
+    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+
+    guide = tmp_path / "guides" / "toy_guide.md"
+    guide.parent.mkdir()
+    guide.write_text("# toy nodes\n")
+    library = NodeLibrary(
+        name="toy_nodes", root=toy_library, guide=guide, description="toy physics"
+    )
+
+    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path / "w", library=library).generate("x")
+
+    assert str(guide) in fake_claude[0]["prompt"]
+    assert "toy physics" in fake_claude[0]["prompt"]
+    assert str(guide.parent) in fake_claude[0]["add_dirs"]
 
 
 def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_claude):
@@ -625,12 +667,12 @@ def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_c
 
 
 def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypatch):
-    from pyiron_ai import workflow_bench
+    from pyiron_ai import claude_cli
     from pyiron_ai.workflow_assistant import ClaudeCodeBackend
-    from pyiron_ai.workflow_bench import ClaudeRun
+    from pyiron_ai.claude_cli import ClaudeRun
 
     monkeypatch.setattr(
-        workflow_bench,
+        claude_cli,
         "run_claude_code",
         lambda *a, **k: ClaudeRun(is_error=True, error="`claude` CLI not found on PATH"),
     )
@@ -643,7 +685,7 @@ def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypat
 
 def test_a_claude_run_carries_every_field_the_backend_reads():
     """Guards the field names, which no amount of stubbing can check."""
-    from pyiron_ai.workflow_bench import ClaudeRun
+    from pyiron_ai.claude_cli import ClaudeRun
 
     run = ClaudeRun()
     for attribute in ("text", "session_id", "cost_usd", "is_error", "error"):
@@ -661,7 +703,7 @@ def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
     Sending "sonnet" to an OpenAI-compatible endpoint (or a GPT model name to
     Claude Code) is a 404 the user cannot do anything about.
     """
-    from pyiron_ai.node_store import MODEL
+    from pyiron_ai.llm_settings import MODEL
 
     assert wa._model_for(AssistantConfig(backend="openai", model="sonnet")) == MODEL
     assert (
@@ -682,7 +724,7 @@ def test_a_model_the_backend_can_use_is_passed_through_untouched():
 
 
 def test_an_empty_model_falls_back_to_the_backend_s_default():
-    from pyiron_ai.node_store import MODEL
+    from pyiron_ai.llm_settings import MODEL
 
     assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
     assert wa._model_for(AssistantConfig(backend="openai", model="")) == MODEL
@@ -690,10 +732,10 @@ def test_an_empty_model_falls_back_to_the_backend_s_default():
 
 def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
     """Opening the panel must not cost a network call."""
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     monkeypatch.setattr(
-        node_store,
+        llm_settings,
         "_list_available_models",
         lambda **kw: pytest.fail("the Claude list is fixed; nothing to fetch"),
     )
@@ -701,15 +743,15 @@ def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
 
 
 def test_the_openai_model_list_is_fetched_only_when_asked_for(monkeypatch):
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
-        node_store, "_list_available_models", lambda **kw: ["qwen3-32b", "a-model"]
+        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b", "a-model"]
     )
 
     # Without a refresh the panel gets the default, not the endpoint's list.
-    assert wa.available_models("openai") == [node_store.MODEL]
+    assert wa.available_models("openai") == [llm_settings.MODEL]
     assert wa.available_models("openai", refresh=True) == ["a-model", "qwen3-32b"]
     # Cached: the next open shows the fetched list without asking again.
     assert wa.available_models("openai") == ["a-model", "qwen3-32b"]
@@ -753,11 +795,11 @@ def test_a_full_claude_id_is_unchecked_rather_than_called_wrong(monkeypatch):
 
 def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatch):
     """Once the endpoint has enumerated what it serves, absence is an answer."""
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
-        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
     )
     config = AssistantConfig(backend="openai", model="gpt-4o-mini")
 
@@ -775,17 +817,17 @@ def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatc
 
 def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
     """The user clicked refresh, so they get to hear why it did not work."""
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     def boom(**kw):
         raise RuntimeError("no api key")
 
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(node_store, "_list_available_models", boom)
+    monkeypatch.setattr(llm_settings, "_list_available_models", boom)
 
     with pytest.raises(RuntimeError, match="no api key"):
         wa.available_models("openai", refresh=True)
-    assert wa.available_models("openai") == [node_store.MODEL]
+    assert wa.available_models("openai") == [llm_settings.MODEL]
 
 
 # --------------------------------------------------------------------------- #

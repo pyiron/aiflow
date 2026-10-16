@@ -37,8 +37,10 @@ pip install ./pyiron_database ./pyironflow ./pyiron_core
 # Install the node library (lives in a separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 
-# Optional: AI-assisted workflow generation
+# Optional: AI-assisted workflow generation (works with any node library)
 pip install ./pyiron_ai
+# ...and its pyiron_nodes support plus the agentic-workflow benchmark
+pip install ./pyiron_ai_nodes
 ```
 
 > **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `pyironflow` widget; install it via `conda install -c conda-forge nodejs` or your system package manager.
@@ -49,7 +51,7 @@ If you prefer to use the cloned source without installing, set `PYTHONPATH` so P
 
 ```bash
 # Run from inside the cloned pyiron_aiflow directory
-export PYTHONPATH="$(pwd)/pyiron_core/src:$(pwd)/pyironflow/src:$(pwd)/pyiron_database/src:$(pwd)/pyiron_ai/src"
+export PYTHONPATH="$(pwd)/pyiron_core/src:$(pwd)/pyironflow/src:$(pwd)/pyiron_database/src:$(pwd)/pyiron_ai/src:$(pwd)/pyiron_ai_nodes/src"
 # pyiron_nodes still needs pip:
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
@@ -241,13 +243,19 @@ The canvas shows nodes as cards, ports as coloured handles, and edges as draggab
 
 ### AI-assisted workflow generation
 
-`pyiron_ai` scans your node library, builds a semantic catalog, and uses an LLM to draft workflows from natural-language descriptions:
+The AI panel in `pyironflow` is backed by `pyiron_ai`: an agent (Claude Code or
+any OpenAI-compatible model) that writes a workflow from a natural-language
+request, validates it, and repairs it until it builds and runs. It composes
+workflows from whatever node library the editor is pointed at (`nodes_path`),
+and writes its own nodes when there is none. `pyiron_ai` itself does not depend
+on any node library; `pyiron_ai_nodes` registers `pyiron_nodes` with it and
+holds the agentic-workflow benchmark.
 
 ```python
-from pyiron_ai.node_store import generate_node_catalog, query_nodes
+from pyiron_ai.node_library import resolve_library
 
-catalog = generate_node_catalog(pyiron_nodes_path="./pyiron_nodes")
-result  = query_nodes("relaxation of an FCC iron bulk structure", catalog)
+library = resolve_library()          # the installed plugin's library, or None
+print(library.index()[:500])         # the catalogue the agent picks nodes from
 ```
 
 ---
@@ -260,7 +268,8 @@ result  = query_nodes("relaxation of an FCC iron bulk structure", catalog)
 | `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |
 | `pyiron_database` | `pyiron_database` | Hash-based result caching and persistent storage |
 | `pyironflow` | `pyironflow` | Jupyter visual editor (ReactFlow widget) |
-| `pyiron_ai` | `pyiron_ai` | AI-assisted node discovery and workflow generation |
+| `pyiron_ai` | `pyiron_ai` | AI workflow assistant, independent of any node library |
+| `pyiron_ai_nodes` | `pyiron_ai_nodes` | `pyiron_nodes` support for `pyiron_ai`, and the agentic-workflow benchmark |
 
 ---
 

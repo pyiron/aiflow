@@ -59,7 +59,11 @@ important ways.
 ## Key rules (summary — see the guide for details)
 
 - **Search `pyiron_nodes` first.** Never define a new node if an equivalent already
-  exists. See §0 of the guide for the package layout and search commands.
+  exists. See `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md` for the
+  package layout and search commands.
+- **`pyiron_ai` must not depend on `pyiron_nodes`.** Anything that needs the node
+  library (its plugin descriptor, the benchmark) belongs in `pyiron_ai_nodes`;
+  `tests/unit/pyiron_ai/test_no_node_library_dependency.py` enforces this.
 - **Output labels** on `@as_function_node` are inferred from the variable names
   in the `return` statement (`return a, b` → ports `"a"`, `"b"`).  Supply
   explicit labels in the decorator only when the return expression is not a valid

@@ -33,8 +33,11 @@ def ai_storage(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def widget(tmp_path, monkeypatch, ai_storage):
-    """A widget whose assistant settings live in a throwaway config file."""
+def widget(tmp_path, monkeypatch, ai_storage, toy_library):
+    """A widget whose assistant settings live in a throwaway config file.
+
+    Its node library is the toy one (``tests/unit/fixtures/toy_nodes``).
+    """
     import pyironflow.settings_manager as sm
     from pyironflow.flow_widget import PyironFlowWidget
     from pyironflow.reactflow import ReactFlowWidget
@@ -42,7 +45,7 @@ def widget(tmp_path, monkeypatch, ai_storage):
     monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
     created = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
+        nodes_path=str(toy_library),
         flow_widget=ReactFlowWidget(),
     )
     yield created
@@ -190,7 +193,7 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
         lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
     )
     # "edit" only survives over something to edit — see the canvas tests below.
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
+    widget.add_node("toy_nodes.structure.Bulk", "cu")
 
     widget.dispatch_command(
         "ai_request",
@@ -260,7 +263,7 @@ def test_an_empty_canvas_opens_the_panel_on_new_workflow(widget):
 def test_a_canvas_with_work_on_it_leaves_the_task_setting_alone(widget):
     """"New workflow" over an existing canvas is a real choice, not a mistake."""
     wa.save_config(AssistantConfig(mode="create"))
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
+    widget.add_node("toy_nodes.structure.Bulk", "cu")
 
     widget.dispatch_command("ai_get_config", "")
 
@@ -285,7 +288,7 @@ def test_a_request_on_an_empty_canvas_runs_as_a_new_workflow(widget, monkeypatch
 
 def test_once_a_workflow_has_been_built_the_next_request_edits_it(widget, monkeypatch):
     def fake(widget_, prompt, config, cancel):
-        widget_.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+        widget_.add_node("toy_nodes.structure.Bulk", "al")
         return AssistantResult(stage="complete")
 
     monkeypatch.setattr(wa, "handle_ai_request", fake)
@@ -324,11 +327,11 @@ def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
 def test_listing_models_asks_the_engine_and_publishes_what_it_says(
     widget, monkeypatch
 ):
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
-        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
     )
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
@@ -338,13 +341,13 @@ def test_listing_models_asks_the_engine_and_publishes_what_it_says(
 
 
 def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     def boom(**kw):
         raise RuntimeError("no api key")
 
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(node_store, "_list_available_models", boom)
+    monkeypatch.setattr(llm_settings, "_list_available_models", boom)
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
 
@@ -382,11 +385,11 @@ def test_a_model_the_engine_will_swap_out_is_flagged_as_it_is_set(widget):
 
 def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
     """An authoritative list turns "cannot be checked" into a real answer."""
-    from pyiron_ai import node_store
+    from pyiron_ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
-        node_store, "_list_available_models", lambda **kw: ["qwen3-32b"]
+        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
     )
     widget.dispatch_command(
         "ai_set_config", json.dumps({"backend": "openai", "model": "gpt-4o-mini"})
@@ -440,7 +443,7 @@ def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     def fake(widget_, prompt, config, cancel):
         ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
         widget_._ai_ctx = ctx
-        ctx.call("add_node", {"node_path": "pyiron_nodes.atomistic.structure.build.Bulk",
+        ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk",
                               "label": "al"})
         outcome["result"] = ctx.call("clear_workflow", {})
         return AssistantResult()
@@ -482,7 +485,7 @@ def _confirming_widget(widget, monkeypatch, tool, args):
 def test_a_destructive_tool_asks_in_the_chat_and_runs_once_approved(
     widget, monkeypatch
 ):
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+    widget.add_node("toy_nodes.structure.Bulk", "al")
     outcome = _confirming_widget(widget, monkeypatch, "delete_node", {"label": "al"})
 
     assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
@@ -504,7 +507,7 @@ def test_a_destructive_tool_asks_in_the_chat_and_runs_once_approved(
 
 
 def test_declining_leaves_the_graph_alone_and_tells_the_model_so(widget, monkeypatch):
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "al")
+    widget.add_node("toy_nodes.structure.Bulk", "al")
     outcome = _confirming_widget(widget, monkeypatch, "delete_node", {"label": "al"})
 
     assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
@@ -557,7 +560,7 @@ class ScriptedBackend:
 
 GOOD_WORKFLOW = (
     "from core import Workflow\n"
-    "from pyiron_nodes.atomistic.structure.build import Bulk\n"
+    "from toy_nodes.structure import Bulk\n"
     "\n"
     'wf = Workflow("demo")\n'
     'wf.al = Bulk(name="Al", cubic=True)\n'
@@ -586,8 +589,8 @@ def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
 
 def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
     """The default engine, end to end, with only the CLI replaced."""
-    from pyiron_ai import workflow_bench
-    from pyiron_ai.workflow_bench import ClaudeRun
+    from pyiron_ai import claude_cli
+    from pyiron_ai.claude_cli import ClaudeRun
 
     seen = {}
 
@@ -597,7 +600,7 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
         (pathlib.Path(workdir) / "workflow.py").write_text(GOOD_WORKFLOW)
         return ClaudeRun(text="Done.", session_id="s-1")
 
-    monkeypatch.setattr(workflow_bench, "run_claude_code", run_claude_code)
+    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
 
     widget.dispatch_command(
         "ai_request",
@@ -619,7 +622,7 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
 def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch):
     import pyiron_ai.workflow_assistant as assistant
 
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "cu")
+    widget.add_node("toy_nodes.structure.Bulk", "cu")
     backend = ScriptedBackend(GOOD_WORKFLOW)
     seen = {}
 
@@ -664,7 +667,7 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
         for i in range(15):
             ctx.call(
                 "add_node",
-                {"node_path": "pyiron_nodes.atomistic.structure.build.Bulk",
+                {"node_path": "toy_nodes.structure.Bulk",
                  "label": f"ai{i}"},
             )
         return AssistantResult()
@@ -673,7 +676,7 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
 
     for _ in range(15):
-        widget.dispatch_command("add_node", "pyiron_nodes.atomistic.structure.build.Bulk")
+        widget.dispatch_command("add_node", "toy_nodes.structure.Bulk")
 
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=60)
     labels = set(widget.graph.nodes)
@@ -776,7 +779,7 @@ def test_a_new_conversation_empties_the_panel_without_touching_the_saved_ones(
 
 WORKFLOW = (
     "from core import Workflow\n"
-    "from pyiron_nodes.atomistic.structure.build import Bulk\n"
+    "from toy_nodes.structure import Bulk\n"
     'wf = Workflow("demo")\n'
     'wf.al = Bulk(name="Al")\n'
 )
@@ -1138,7 +1141,7 @@ def test_a_workflow_from_the_chat_can_be_put_back_on_the_canvas(widget):
 
 
 def test_restoring_a_broken_version_says_so_and_leaves_the_canvas_alone(widget):
-    widget.add_node("pyiron_nodes.atomistic.structure.build.Bulk", "keep_me")
+    widget.add_node("toy_nodes.structure.Bulk", "keep_me")
 
     widget.dispatch_command("ai_apply_code", json.dumps({"code": "this is not python"}))
 

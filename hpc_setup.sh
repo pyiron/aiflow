@@ -100,7 +100,7 @@ success "Environment activated: $(which python)"
 
 # Step 7: Install packages in editable mode
 log "Step 6: Installing packages in editable mode..."
-for pkg in pyiron_core pyiron_database pyiron_nodes pyironflow pyiron_ai; do
+for pkg in pyiron_core pyiron_database pyiron_nodes pyironflow pyiron_ai pyiron_ai_nodes; do
     if [ -d "$pkg" ]; then
         log "Installing $pkg..."
         if pip install -e "./$pkg" 2>&1 | tee -a "$LOG_FILE"; then

@@ -51,37 +51,84 @@ spend cap (:data:`AGENT_BUDGET_USD`).  What the aiflow arm gets on top is
 (:func:`build_node_index`) seeded into its working directory: the arm is meant
 to be tested on composing a library, not on grepping 73 MB of it.
 
-This module holds everything that can be tested without an LLM.  The
-GUI-loadable workflow that wires it into aiflow nodes lives in
-``pyiron_nodes/Workflows/workflow_agent_benchmark.py``.
+This module holds everything benchmark-specific that can be tested without an
+LLM.  What it shares with the GUI assistant — driving ``claude -p``, the
+validation ladder, the node index — lives in :mod:`pyiron_ai` and is
+re-exported here.  The GUI-loadable workflow that wires it into aiflow nodes
+lives in ``pyiron_nodes/Workflows/workflow_agent_benchmark.py``.
 
 Command line
 ------------
-    python -m pyiron_ai.workflow_bench --validate FILE --out VERDICT.json
-    python -m pyiron_ai.workflow_bench --run --tier generic --limit 2
-    python -m pyiron_ai.workflow_bench --run --tier atomistic_hard --arms both
+    python -m pyiron_ai_nodes.workflow_bench --validate FILE --out VERDICT.json
+    python -m pyiron_ai_nodes.workflow_bench --run --tier generic --limit 2
+    python -m pyiron_ai_nodes.workflow_bench --run --tier atomistic_hard --arms both
 """
 
 from __future__ import annotations
 
 import ast
 import functools
-import glob
 import hashlib
-import inspect
 import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import sysconfig
 import tempfile
-import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
+
+from pyiron_ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
+    AGENT_BUDGET_USD,
+    AGENT_TIMEOUT_S,
+    AGENT_TOOLS,
+    CLAUDE_BIN_ENV,
+    CLAUDE_BIN_GLOBS,
+    ISOLATION_ARGS,
+    ClaudeRun,
+    _claude_version,
+    _clip,
+    _tool_line,
+    agent_env,
+    claude_bin,
+    describe_stream_event,
+    discover_claude_bin,
+    progress_listener,
+)
+from pyiron_ai.claude_cli import run_claude_code as _run_claude_code
+from pyiron_ai.node_library import (  # noqa: F401  (re-exported for the harness)
+    NODE_DECORATORS,
+    NODE_INDEX_NAME,
+    _decorator_name,
+    _module_nodes,
+)
+from pyiron_ai.node_library import build_node_index as _build_node_index
+from pyiron_ai.node_library import write_node_index as _write_node_index
+from pyiron_ai.validation import (  # noqa: F401  (re-exported for the harness)
+    STAGE_HINTS,
+    STAGES,
+    ValidationResult,
+    _import_workflow_module,
+    _jsonable,
+    _results_equal,
+    _short_traceback,
+    _validate_child,
+    add_child_arguments,
+    check_plausible,
+    check_syntax,
+    count_c1_violations,
+    count_c2_violations,
+    extract_named_results_aiflow,
+    failed_verdict,
+    normalise_error,
+    write_verdict,
+)
+from pyiron_ai.validation import validate_workflow_file as _validate_workflow_file
+
+from pyiron_ai_nodes import library
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
@@ -93,13 +140,8 @@ WORKFLOW_OPT_GUIDE = AIFLOW_ROOT / "docs" / "workflow_optimization_guide.md"
 
 
 def _pyiron_nodes_root() -> Path:
-    """Locate the ``pyiron_nodes`` source tree (a sibling repo, not vendored)."""
-    try:
-        import pyiron_nodes
-
-        return Path(pyiron_nodes.__file__).resolve().parent
-    except Exception:
-        return AIFLOW_ROOT.parent / "pyiron_nodes"
+    """Locate the ``pyiron_nodes`` source tree without importing it."""
+    return library.package_root() or AIFLOW_ROOT.parent / "pyiron_nodes"
 
 
 PYIRON_NODES_ROOT = _pyiron_nodes_root()
@@ -108,22 +150,12 @@ PYIRON_NODES_ROOT = _pyiron_nodes_root()
 #: read it, mirroring the aiflow arm's access to the node library.
 SITE_PACKAGES = Path(sysconfig.get_paths()["purelib"])
 
-#: Ladder tiers in order.  ``final_stage`` is ``"<tier>_fail"`` or ``"complete"``.
-STAGES = ("syntax", "constructs", "executes", "plausible", "roundtrip")
-
 #: The two arms of the benchmark.  ``aiflow`` composes a graph from
 #: ``pyiron_nodes``; ``scratch`` writes plain Python and is the control.
 ARMS = ("aiflow", "scratch")
 
 #: Filename the agent must produce, per arm.
 ARM_ARTIFACT = {"aiflow": "workflow.py", "scratch": "solution.py"}
-
-#: Ceilings for a single agent turn.  They apply to **both** arms — an
-#: asymmetric ceiling measures the harness, not the framework.  The 900 s / $2
-#: they replace bound only the aiflow arm in practice, which lost three of six
-#: hard tasks to the wall clock before writing a single line.
-AGENT_TIMEOUT_S = 1800
-AGENT_BUDGET_USD = 4.0
 
 
 # --------------------------------------------------------------------------- #
@@ -328,7 +360,7 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 
 #: Modules the from-scratch arm is not allowed to touch.  The point of that arm
 #: is to measure what the agent achieves *without* the framework.
-FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyironflow")
+FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyiron_ai_nodes", "pyironflow")
 
 #: Installed in the same ``site-packages`` the scratch arm reads from, and the
 #: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.
@@ -458,190 +490,17 @@ def scratch_lib_roots_text() -> str:
 #  Node index — the library as one readable page                               #
 # --------------------------------------------------------------------------- #
 
-#: Filename of the generated catalogue, dropped into the agent's working
-#: directory so it is readable without an extra ``--add-dir``.
-NODE_INDEX_NAME = "NODE_INDEX.md"
-
-#: Decorators that mark a callable as a node.  Same set the GUI's tree view
-#: recognises (``TreeView.list_pyiron_nodes``), plus ``group_node``.
-NODE_DECORATORS = (
-    "as_function_node",
-    "as_macro_node",
-    "as_inp_dataclass_node",
-    "as_out_dataclass_node",
-    "group_node",
-)
-
-#: ``lib_dir -> markdown``.  Building the index parses ~150 files; a benchmark
-#: run asks for it once per task and per repair turn.
-_NODE_INDEX_CACHE: dict[str, str] = {}
-
-
-def _decorator_name(deco: ast.expr) -> str:
-    """``@as_function_node`` / ``@as_function_node("x")`` / ``@mod.deco`` → name."""
-    if isinstance(deco, ast.Call):
-        deco = deco.func
-    if isinstance(deco, ast.Attribute):
-        return deco.attr
-    if isinstance(deco, ast.Name):
-        return deco.id
-    return ""
-
-
-def _decorator_labels(deco: ast.expr) -> list[str]:
-    """Output labels named in the decorator call, e.g. ``@as_function_node("a", "b")``."""
-    if not isinstance(deco, ast.Call):
-        return []
-    labels: list[str] = []
-    for arg in deco.args:
-        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-            labels.append(arg.value)
-        elif isinstance(arg, (ast.List, ast.Tuple)):
-            labels += [
-                e.value
-                for e in arg.elts
-                if isinstance(e, ast.Constant) and isinstance(e.value, str)
-            ]
-    return labels
-
-
-def _return_labels(func: ast.AST) -> list[str]:
-    """Output port names inferred from the ``return`` statement, as aiflow does.
-
-    ``return a, b`` → ``["a", "b"]``; anything that is not a plain identifier is
-    reported as ``?`` so the index never claims a name the engine would reject.
-    """
-    # Walk only the function's own body: a nested helper's ``return`` is not
-    # the node's output and would otherwise win as the "last" return.
-    returns: list[ast.Return] = []
-    stack = list(getattr(func, "body", []))
-    while stack:
-        node = stack.pop(0)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
-            continue
-        if isinstance(node, ast.Return) and node.value:
-            returns.append(node)
-        stack.extend(ast.iter_child_nodes(node))
-    if not returns:
-        return []
-    value = returns[-1].value
-    elements = value.elts if isinstance(value, ast.Tuple) else [value]
-    return [e.id if isinstance(e, ast.Name) else "?" for e in elements]
-
-
-#: A handful of nodes annotate a port with a 20-option ``Literal``, which would
-#: otherwise dominate the index.  Keep the first few options and elide the rest.
-_LONG_LITERAL = re.compile(r"Literal\[([^\]]{40,})\]")
-
-
-def _shorten_signature(signature: str, max_len: int = 240) -> str:
-    """Keep an index line readable without hiding the ports that matter."""
-    signature = _LONG_LITERAL.sub(
-        lambda m: "Literal[" + ", ".join(m.group(1).split(", ")[:3]) + ", …]",
-        signature,
-    )
-    return signature if len(signature) <= max_len else signature[: max_len - 1] + "…"
-
-
-def _first_doc_line(node: ast.AST, max_len: int = 100) -> str:
-    """First non-empty line of the docstring, squeezed onto one line."""
-    doc = ast.get_docstring(node) or ""
-    for line in doc.splitlines():
-        line = line.strip()
-        if line:
-            return line if len(line) <= max_len else line[: max_len - 1] + "…"
-    return ""
-
-
-def _module_nodes(path: Path) -> list[str]:
-    """One index line per node defined in *path*; ``[]`` if it holds none."""
-    try:
-        tree = ast.parse(path.read_text(encoding="utf-8", errors="replace"))
-    except (SyntaxError, OSError):
-        return []
-
-    lines = []
-    for item in tree.body:                       # top level only — nodes never nest
-        if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            continue
-        for deco in item.decorator_list:
-            name = _decorator_name(deco)
-            if name not in NODE_DECORATORS:
-                continue
-            if isinstance(item, ast.ClassDef):
-                signature, outputs = "", []
-            else:
-                signature = _shorten_signature(ast.unparse(item.args))
-                outputs = _decorator_labels(deco) or _return_labels(item)
-            kind = " [group]" if name == "group_node" else ""
-            if isinstance(item, ast.ClassDef):
-                kind = " [dataclass]"
-            out = f" -> {', '.join(outputs)}" if outputs else ""
-            doc = _first_doc_line(item)
-            lines.append(
-                f"- `{item.name}({signature})`{out}{kind}"
-                + (f" — {doc}" if doc else "")
-            )
-            break                                # one decorator is enough
-    return lines
-
 
 def build_node_index(lib_dir: str | Path) -> str:
-    """Render every node in *lib_dir* as a single markdown page.
+    """:func:`pyiron_ai.node_library.build_node_index` for the benchmark's library.
 
-    Parsing is pure :mod:`ast`: nothing in the library is imported, so a module
-    whose third-party dependency drifted (or is not installed at all) still
-    contributes its nodes instead of taking the index down with it.
-
-    The page exists because the alternative — telling the agent to ``Grep`` a
-    73 MB, ~150-file, ~500-node tree — is what made three of six aiflow tasks
-    run out of wall clock before they wrote anything.
+    Leaves out :data:`MIRROR_EXCLUDE`, so the index never advertises the
+    reference workflows or the harness, even when *lib_dir* is the live
+    repository (the ``allow_reference_workflows`` condition).
     """
-    lib_dir = Path(lib_dir).resolve()
-    key = str(lib_dir)
-    if key in _NODE_INDEX_CACHE:
-        return _NODE_INDEX_CACHE[key]
-
-    package = lib_dir.name
-    sections: list[tuple[str, list[str]]] = []
-    total = 0
-    for path in sorted(lib_dir.rglob("*.py")):
-        parts = path.relative_to(lib_dir).parts
-        if any(p in MIRROR_EXCLUDE for p in parts) or path.name == "__init__.py":
-            continue
-        entries = _module_nodes(path)
-        if not entries:
-            continue
-        module = ".".join((package, *parts[:-1], path.stem))
-        sections.append((module, entries))
-        total += len(entries)
-
-    body = "\n\n".join(
-        f"## {module}\n" + "\n".join(entries) for module, entries in sections
+    return _build_node_index(
+        lib_dir, exclude=MIRROR_EXCLUDE, example_import=library.EXAMPLE_IMPORT
     )
-    text = f"""\
-# pyiron_nodes node index
-
-Every node in the library — {total} nodes across {len(sections)} modules.
-This list is complete: if a node is not here, it does not exist.
-
-Each entry is `NodeName(input ports) -> output ports`. Import a node from the
-module heading above it, e.g.
-
-    from pyiron_nodes.atomistic.structure.build import Bulk
-
-The source of module `{package}.a.b` is the file `{lib_dir}/a/b.py`.
-
-`[group]` marks a `@group_node` factory, `[dataclass]` an input/output dataclass
-node. `?` as an output name means the label could not be read statically — open
-that node's source to check it.
-
-Read the source of a node only once you have decided to use it.
-
-{body}
-"""
-    _NODE_INDEX_CACHE[key] = text
-    return text
 
 
 def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
@@ -651,12 +510,9 @@ def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
     that the contaminated (``allow_reference_workflows``) condition, which points
     at the live repository, does not get a generated file written into it.
     """
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    target = workdir / NODE_INDEX_NAME
-    target.write_text(build_node_index(lib_dir), encoding="utf-8")
-    return target
-
+    return _write_node_index(
+        lib_dir, workdir, exclude=MIRROR_EXCLUDE, example_import=library.EXAMPLE_IMPORT
+    )
 
 POTENTIALS_NAME = "POTENTIALS.md"
 _POTENTIALS_CACHE: list[str] = []
@@ -738,6 +594,8 @@ MANDATORY FIRST STEPS
    node with its input and output ports. Pick the nodes your task needs from it.
 2. Read `{guide}` in full. It is the authoritative reference for aiflow's API;
    do not guess from general Python knowledge.
+3. Read `{node_guide}` — how this node library is laid out and how to reuse
+   its nodes.
 
 REUSE EXISTING NODES
 --------------------
@@ -820,7 +678,8 @@ Fix `workflow.py` in place. The same hard requirements still apply — in
 particular the file must not call `wf.run()` at import time, and it must end
 with a fully wired module-level `wf`. If the error suggests a wrong port name or
 a missing node, re-check `./{index}` (the complete node catalogue) and then the
-node's source under `{nodes}`; consult `{guide}` for API questions.
+node's source under `{nodes}`; consult `{guide}` for API questions and
+`{node_guide}` for how the library is organised.
 
 `./{index}` is the complete and authoritative list of what the library
 contains — and therefore of what it does not. It is generated from the library
@@ -845,57 +704,6 @@ stable): if a result is implausible, find what in the workflow produced it.
 
 Reply with a one-line summary only; the corrected file is the deliverable.
 """
-
-STAGE_HINTS = {
-    "syntax": "The file is not valid Python — it failed `ast.parse`.",
-    "constructs": (
-        "The file could not be imported, or it did not leave a module-level "
-        "`wf` bound to a `Workflow`. The most common cause is a **wrong "
-        "output-port name**: look at the `-> portname` in `./NODE_INDEX.md` "
-        "for every node you wired — the name there is exact, names like "
-        "`vector` or `result` that feel natural are often wrong. Other causes: "
-        "a wrong import path, or wiring a multi-output node without naming the "
-        "port."
-    ),
-    "executes": (
-        "The workflow imported fine but `wf.run()` raised. Typical causes: an "
-        "input port left without a value or edge, a shape/type mismatch "
-        "between connected ports, or a node called with the wrong argument."
-    ),
-    "plausible": (
-        "The workflow ran, but the physical result is outside the range any "
-        "reasonable calculation would give — or the node holding it was not "
-        "found. Check the units, check that the calculation actually converged, "
-        "check the reference energies and the sign, and make sure a node is "
-        "labelled exactly as the task asked."
-    ),
-    "roundtrip": (
-        "`wf.run()` worked, but saving the workflow with `wf.save()` and "
-        "reloading it with `Workflow.load()` did not reproduce it. Typical "
-        "causes: node inputs that cannot be serialised, or state captured from "
-        "the enclosing scope instead of passed through ports."
-    ),
-    "reload": (
-        "The workflow reached the canvas but did not survive being stored and "
-        "read back. The stored file is written from the graph — the node "
-        "definitions, their input values and the connections — so nothing that "
-        "merely stood beside them in your module is written with it. A "
-        "`NameError` for a module-level constant is the usual form. Put that "
-        "state where the graph carries it: a default argument on the node that "
-        "needs it, a literal inside the node body, or a node of its own wired "
-        "to the port that reads it."
-    ),
-    "timeout": "The workflow did not finish within the time limit — make it cheaper.",
-    "apply": (
-        "The workflow is valid as a file but the editor could not turn it into "
-        "a graph on the canvas. The canvas executes the module in one namespace "
-        "rather than importing it, so what it rejects is usually module-level "
-        "scaffolding rather than the workflow itself: an `if __name__` block, a "
-        "conditional or wrapped `wf`, or state built outside the nodes. Keep the "
-        "imports, the node definitions and a plainly assigned module-level `wf`, "
-        "and drop the rest."
-    ),
-}
 
 
 # ---- from-scratch control arm ---------------------------------------------- #
@@ -1037,301 +845,6 @@ SCRATCH_STAGE_HINTS = {
     ),
     "timeout": "The program did not finish within the time limit — make it cheaper.",
 }
-
-
-# --------------------------------------------------------------------------- #
-#  Claude Code driver                                                          #
-# --------------------------------------------------------------------------- #
-
-#: Read/search/write only.  Withholding Bash is deliberate: the agent cannot run
-#: the workflow, so every repair is driven by — and counted by — the harness.
-AGENT_TOOLS = "Read,Grep,Glob,Write,Edit"
-
-#: Isolation from the operator's machine.  Not ``--bare``: it sets
-#: CLAUDE_CODE_SIMPLE=1, which silently cuts the tools to Read and Edit whatever
-#: ``--tools`` says (CLI 2.1.287-2.1.295).  ``--setting-sources ""`` alone still
-#: loads auto-memory, hence the explicit ``autoMemoryEnabled: false``.
-ISOLATION_ARGS = [
-    "--setting-sources", "",
-    "--settings", '{"autoMemoryEnabled": false, "disableAllHooks": true}',
-]
-
-
-@dataclass
-class ClaudeRun:
-    """Outcome of one headless ``claude -p`` invocation."""
-
-    text: str = ""
-    session_id: str = ""
-    cost_usd: float = 0.0
-    num_turns: int = 0
-    #: ``usage.input_tokens`` — fresh (non-cached) input tokens for this turn
-    tokens_in: int = 0
-    #: ``usage.cache_creation_input_tokens`` — tokens written to the prompt cache
-    tokens_cache_created: int = 0
-    #: ``usage.cache_read_input_tokens`` — tokens read from the prompt cache
-    tokens_cache_read: int = 0
-    #: ``usage.output_tokens`` — output tokens generated
-    tokens_out: int = 0
-    seconds: float = 0.0
-    is_error: bool = False
-    error: str = ""
-    #: actual model identifier from the API response (e.g. ``claude-sonnet-4-5-20251022``)
-    model_id: str = ""
-
-
-#: Cached output of ``claude --version``, populated once on first use.
-_CLAUDE_VERSION_CACHE: Optional[str] = None
-
-#: Environment variable holding an explicit path to the ``claude`` binary.
-CLAUDE_BIN_ENV = "AIFLOW_CLAUDE_BIN"
-
-#: Globs for the usual install locations, searched when ``claude`` is not on
-#: ``PATH``.  The IDE extensions ship a version-stamped binary and keep several
-#: versions side by side, so those patterns are globbed and the newest wins.
-CLAUDE_BIN_GLOBS = (
-    "~/.claude/local/claude",
-    "~/.local/bin/claude",
-    "~/.npm-global/bin/claude",
-    "~/.vscode-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
-    "~/.vscode-server-insiders/extensions/anthropic.claude-code-*/resources/native-binary/claude",
-    "~/.cursor-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
-    "~/.windsurf-server/extensions/anthropic.claude-code-*/resources/native-binary/claude",
-)
-
-
-def _version_sort_key(path: str) -> tuple:
-    """Sort key ordering version-stamped paths numerically, so 2.1.9 < 2.1.10."""
-    return tuple(int(part) for part in re.findall(r"\d+", path))
-
-
-def discover_claude_bin() -> Optional[str]:
-    """Return the newest executable ``claude`` in :data:`CLAUDE_BIN_GLOBS`, if any."""
-    found = [
-        match
-        for pattern in CLAUDE_BIN_GLOBS
-        for match in glob.glob(os.path.expanduser(pattern))
-        if os.access(match, os.X_OK)
-    ]
-    if not found:
-        return None
-    return max(found, key=_version_sort_key)
-
-
-def claude_bin() -> Optional[str]:
-    """Locate the ``claude`` CLI: ``$AIFLOW_CLAUDE_BIN``, then ``PATH``, then disk.
-
-    A Jupyter kernel inherits the environment of whatever launched Jupyter, not
-    of the shell the user works in, so ``claude`` is routinely absent from a
-    kernel's ``PATH`` while being perfectly available in a terminal — and a
-    benchmark that cannot start the agent reports every task as a failure of the
-    agent.  Hence the fallback to :func:`discover_claude_bin`, which finds the
-    binary the IDE extension ships even when nothing is on ``PATH``.  Setting
-    ``AIFLOW_CLAUDE_BIN`` overrides both and pins a specific build.
-
-    Returns ``None`` when nothing executable can be found, which the callers
-    turn into an explicit harness error.
-    """
-    override = os.environ.get(CLAUDE_BIN_ENV, "").strip()
-    if override:
-        return override if os.access(override, os.X_OK) else None
-    return shutil.which("claude") or discover_claude_bin()
-
-
-def agent_env() -> Optional[dict[str, str]]:
-    """Extra environment the ``claude`` subprocess needs, or ``None``.
-
-    A key stored in the keyring by the settings panel is invisible to a child
-    process unless a caller hands it over.  A key already in ``os.environ`` is
-    inherited anyway and needs no help, and when the CLI has its own
-    subscription credentials there is nothing to pass at all — hence ``None``
-    in both of those cases rather than an empty dict.
-
-    Every caller that starts an agent should merge this in, so the GUI
-    assistant and the benchmark authenticate by the same rule.
-    """
-    extra = _settings_provider_env()
-    if os.environ.get("ANTHROPIC_API_KEY") or extra.get("ANTHROPIC_API_KEY"):
-        return extra or None
-    try:
-        from pyiron_ai.node_store import get_anthropic_api_key
-    except Exception:  # pragma: no cover - node_store is an optional import here
-        return extra or None
-    key = get_anthropic_api_key()
-    if key:
-        extra["ANTHROPIC_API_KEY"] = key
-    return extra or None
-
-
-#: Settings ``env`` entries that pick and authenticate the API provider and map
-#: model aliases.  Nothing else from the operator's settings may reach the agent.
-_PROVIDER_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_", "CLOUD_ML_", "VERTEX_")
-
-
-def _settings_provider_env() -> dict[str, str]:
-    """Provider variables from the user's Claude Code ``settings.json`` ``env`` block.
-
-    The isolated agent runs with ``--setting-sources ""``, which also drops this
-    block — and with it the credentials of a Foundry/Bedrock/Vertex setup, so the
-    CLI reports "Not logged in".  Values already in ``os.environ`` win.
-    """
-    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    try:
-        env = json.loads((root / "settings.json").read_text(encoding="utf-8")).get("env")
-    except (OSError, ValueError, AttributeError):
-        return {}
-    if not isinstance(env, dict):
-        return {}
-    return {
-        k: str(v)
-        for k, v in env.items()
-        if k.startswith(_PROVIDER_ENV_PREFIXES) and k not in os.environ
-    }
-
-
-#: Input fields worth showing next to a tool name, most telling first.  A
-#: `Read` is about its path, a `Bash` about its command; showing the whole
-#: input object instead would bury that in JSON.
-_TOOL_ARG_KEYS = (
-    "file_path", "path", "notebook_path", "command", "pattern", "query",
-    "label", "name", "node_path", "url", "description",
-)
-
-
-def _tool_line(name: str, args: Any) -> str:
-    """One line describing a tool call, e.g. ``Read(NODE_INDEX.md)``."""
-    name = str(name or "tool").replace("mcp__aiflow__", "")
-    if not isinstance(args, dict) or not args:
-        return f"{name}()"
-    detail = ""
-    used = None
-    for key in _TOOL_ARG_KEYS:
-        if args.get(key):
-            detail, used = str(args[key]), key
-            break
-    else:
-        detail = str(next(iter(args.values())))
-    detail = " ".join(detail.split())
-    if len(detail) > 70:
-        # Paths differ in their tail, everything else in its head.
-        if used in ("file_path", "path", "notebook_path"):
-            detail = "…" + detail[-69:]
-        else:
-            detail = detail[:69] + "…"
-    extra = ""
-    if args.get("offset") or args.get("limit"):
-        extra = f" @{args.get('offset') or 0}+{args.get('limit') or '…'}"
-    elif "old_string" in args or "new_string" in args:
-        old = len(str(args.get("old_string") or "").splitlines())
-        new = len(str(args.get("new_string") or "").splitlines())
-        extra = f" -{old}/+{new} lines"
-    elif name == "Write" and "content" in args:
-        extra = f" {len(str(args['content']).splitlines())} lines"
-    return f"{name}({detail}){extra}"
-
-
-def _clip(text: str, limit: int = 800) -> str:
-    """*text* trimmed to something a progress line can carry.
-
-    Every one of these is re-sent with the whole transcript on the next update,
-    so an agent that thinks in essays would otherwise make the chat slower the
-    longer it worked.
-    """
-    text = (text or "").strip()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
-
-
-def describe_stream_event(
-    event: dict, tool_names: Optional[dict[str, str]] = None, clip: int = 800
-) -> list[tuple[str, dict]]:
-    """``stream-json`` event → the chat lines it is worth showing, if any.
-
-    Claude Code emits one JSON object per step of its own reasoning.  Most of
-    them say nothing a waiting user can use — the interesting ones are what the
-    agent is thinking, which tool it just reached for, and which tool call came
-    back an error.  Everything else is dropped here rather than in the UI, so
-    the transcript that gets saved is already the readable version.
-    """
-    tool_names = {} if tool_names is None else tool_names
-    kind = event.get("type")
-    lines: list[tuple[str, dict]] = []
-
-    if kind == "system" and event.get("subtype") == "init":
-        model = event.get("model") or ""
-        return [(f"Session started{f' on {model}' if model else ''}.", {})]
-
-    if kind == "assistant":
-        for block in (event.get("message") or {}).get("content") or []:
-            btype = block.get("type")
-            if btype == "text" and block.get("text", "").strip():
-                lines.append((_clip(block["text"], clip), {}))
-            elif btype == "thinking" and block.get("thinking", "").strip():
-                lines.append((_clip(block["thinking"], clip), {}))
-            elif btype == "tool_use":
-                name = block.get("name", "tool")
-                tool_names[block.get("id", "")] = name
-                lines.append(
-                    (_tool_line(name, block.get("input")),
-                     {"tool": name, "status": "running"})
-                )
-        return lines
-
-    if kind == "user":
-        # Only failures: a successful tool result repeats what the tool line
-        # already said, at twenty times the length.
-        for block in (event.get("message") or {}).get("content") or []:
-            if block.get("type") == "tool_result" and block.get("is_error"):
-                name = tool_names.get(block.get("tool_use_id", ""), "tool")
-                body = block.get("content")
-                if isinstance(body, list):
-                    body = " ".join(
-                        p.get("text", "") for p in body if isinstance(p, dict)
-                    )
-                body = " ".join(str(body or "").split())[:200]
-                lines.append(
-                    (f"{name} failed: {body}", {"tool": name, "status": "error"})
-                )
-        return lines
-
-
-    return lines
-
-
-def progress_listener(emit) -> Optional[Any]:
-    """An ``on_event`` callback that narrates the run through *emit*.
-
-    Returns ``None`` when *emit* is falsy, which is load-bearing: a ``None``
-    ``on_event`` keeps :func:`run_claude_code` on its plain single-blob path.
-    Callers can therefore write ``on_event=progress_listener(say if verbose
-    else None)`` and get the quiet behaviour for free.
-
-    *emit* is called as ``emit(line)`` for a plain reporter such as ``print``,
-    or as ``emit(line, **extra)`` when it accepts the tool/status keywords the
-    GUI chat uses.
-    """
-    if not emit:
-        return None
-    names: dict[str, str] = {}
-
-    # Decided once, by signature: catching TypeError around the call instead
-    # would also swallow a TypeError raised *inside* emit and then call it a
-    # second time.
-    try:
-        params = list(inspect.signature(emit).parameters.values())
-        takes_extra = any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in params
-        ) or {"tool", "status"} <= {p.name for p in params}
-    except (TypeError, ValueError):  # builtins such as print have no signature
-        takes_extra = False
-
-    def listen(event: dict) -> None:
-        for content, extra in describe_stream_event(event, names):
-            if takes_extra:
-                emit(content, **extra)
-            else:
-                emit(content)
-
-    return listen
 
 
 def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
@@ -1685,29 +1198,11 @@ def _chat_log_order(path) -> tuple:
     return (rank, int(digits[0]) if digits else 0, stem)
 
 
-def _claude_version() -> str:
-    """Return the installed ``claude`` CLI version string (cached after first call)."""
-    global _CLAUDE_VERSION_CACHE
-    if _CLAUDE_VERSION_CACHE is not None:
-        return _CLAUDE_VERSION_CACHE
-    try:
-        claude = claude_bin()
-        if claude is None:
-            _CLAUDE_VERSION_CACHE = "unknown (claude not found)"
-        else:
-            _CLAUDE_VERSION_CACHE = subprocess.check_output(
-                [claude, "--version"], stderr=subprocess.DEVNULL, text=True
-            ).strip()
-    except Exception as exc:
-        _CLAUDE_VERSION_CACHE = f"unknown ({exc})"
-    return _CLAUDE_VERSION_CACHE
-
-
 def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple[str, ...]:
     """Directories an arm is allowed to read, beyond its own scratch directory.
 
     The two arms get deliberately symmetric access: the aiflow arm may read the
-    node library and the workflow guide, the scratch arm may read the
+    node library and the workflow guides, the scratch arm may read the
     third-party library sources it has to drive instead.  Neither may read the
     other's reference material.
 
@@ -1717,7 +1212,11 @@ def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple
     """
     if arm == "scratch":
         return scratch_lib_dirs()
-    return (str(lib_dir or PYIRON_NODES_ROOT), str(AIFLOW_ROOT / "docs"))
+    return (
+        str(lib_dir or PYIRON_NODES_ROOT),
+        str(AIFLOW_ROOT / "docs"),
+        str(library.GUIDES_DIR),
+    )
 
 
 def run_claude_code(
@@ -1730,347 +1229,55 @@ def run_claude_code(
     extra_dirs: tuple[str, ...] = (),
     arm: str = "aiflow",
     lib_dir: Optional[str | Path] = None,
-    mcp_config: Optional[str | Path] = None,
-    allowed_tools: Optional[str] = None,
-    env: Optional[dict[str, str]] = None,
-    on_event: Optional[Any] = None,
-    should_stop: Optional[Any] = None,
-    effort: Optional[str] = None,
-    chat_log_path: Optional[str | Path] = None,
-    bare: bool = False,
+    **kwargs: Any,
 ) -> ClaudeRun:
-    """Run one headless Claude Code turn in *workdir* and parse its JSON result.
+    """:func:`pyiron_ai.claude_cli.run_claude_code` for one benchmark arm.
 
-    Parameters
-    ----------
-    prompt :
-        The instruction, fed on stdin so its length is not bounded by ARG_MAX.
-    workdir :
-        Scratch directory that becomes the agent's cwd — it writes its artifact
-        (``workflow.py`` or ``solution.py``) here.
-    model :
-        ``"haiku"``, ``"sonnet"``, ``"opus"`` or a full model id.
-    resume :
-        Session id of a previous run; continues that conversation (used for
-        repair turns, so the agent still remembers what it wrote and why).
-    max_budget_usd :
-        Hard spend cap for this single call.
-    arm :
-        ``"aiflow"`` or ``"scratch"`` — selects which directories are readable.
-    lib_dir :
-        Node-library root for the aiflow arm; normally the mirror produced by
-        :func:`build_node_library_mirror`, which omits the reference workflows.
-    mcp_config :
-        Path to an MCP server config.  Passed with ``--strict-mcp-config`` so
-        only these servers are loaded, never the user's own.  Used by the GUI
-        assistant to hand the agent live graph tools; the benchmark leaves it
-        unset, so its measurements are unaffected.
-    allowed_tools :
-        Comma-separated ``--allowedTools`` list, e.g. ``"mcp__aiflow"`` to
-        pre-approve every tool of the ``aiflow`` MCP server.
-    env :
-        Extra environment variables for the agent process (merged over
-        ``os.environ``) — the tool bridge passes its socket path and token here.
-    on_event :
-        ``callable(event: dict)`` invoked for every event the agent emits while
-        it works.  Passing it switches the CLI to ``--output-format stream-json``
-        so the caller can show progress instead of a blank wait; the parsed
-        result is identical either way.  The benchmark leaves it unset and keeps
-        the single-blob path, so its timings are unaffected.
-    should_stop :
-        ``callable() -> bool``, polled while streaming.  When it returns true
-        the agent's process group is killed and the run comes back as an error.
-        Only consulted together with *on_event*.
-    bare :
-        Run with :data:`ISOLATION_ARGS`, so the agent sees none of this
-        machine's own CLAUDE.md, auto-memory or settings-defined hooks.  The benchmark sets it on
-        both arms, which is what makes a score independent of the operator's
-        setup; the GUI assistant leaves it off, because there the user's own
-        configuration is the point.  The scratch arm is always bare regardless.
+    *arm* selects the readable directories (:func:`arm_dirs`, then
+    *extra_dirs*); every other keyword is passed through.
+
+    Keeping the agent out of this machine's own configuration (``bare``) is a
+    correctness requirement for the scratch arm — the aiflow CLAUDE.md,
+    reachable by walking up from bench_runs/ inside the repo, describes
+    ``@as_function_node``, ``@group_node`` and the whole API surface — so that
+    arm is always bare, whatever the caller asks for.  For the aiflow arm it is
+    a reproducibility requirement the benchmark sets itself.
+
+    The scratch arm also runs in a fresh OS temp dir that has no connection to
+    the aiflow or node-library repos, so the agent cannot browse its way to API
+    hints through its initial working directory; the artifact is copied in for
+    a repair turn and back out afterwards.
     """
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
+    if arm == "scratch":
+        kwargs["bare"] = True
+    add_dirs = (*arm_dirs(arm, lib_dir), *(str(d) for d in extra_dirs))
 
-    claude = claude_bin()
-    if claude is None:
-        return ClaudeRun(
-            is_error=True,
-            error=(
-                "`claude` CLI not found — it is not on this process's PATH, "
-                f"${CLAUDE_BIN_ENV} is unset or does not point at an "
-                "executable, and none of the usual install locations "
-                f"({', '.join(CLAUDE_BIN_GLOBS)}) hold one. Install the CLI, or "
-                f"set os.environ['{CLAUDE_BIN_ENV}'] to the binary before running."
-            ),
+    if arm != "scratch":
+        return _run_claude_code(
+            prompt, workdir, model=model, resume=resume,
+            max_budget_usd=max_budget_usd, timeout_s=timeout_s,
+            add_dirs=add_dirs, **kwargs,
         )
 
-    # When a chat log is requested we need streaming events; combine with any
-    # caller-supplied on_event so neither callback is lost.
-    _log_fh = None
-    if chat_log_path is not None:
-        _log_fh = open(chat_log_path, "w", encoding="utf-8")
-
-        def _log_event(event: dict) -> None:
-            import json as _json
-            _log_fh.write(_json.dumps(event) + "\n")
-            _log_fh.flush()
-
-        if on_event is not None:
-            _orig_on_event = on_event
-
-            def _combined_on_event(event: dict) -> None:
-                _log_event(event)
-                _orig_on_event(event)
-
-            on_event = _combined_on_event
-        else:
-            on_event = _log_event
-
-    cmd = [
-        claude,
-        "-p",
-        # Streaming costs an extra flag and gives one JSON object per event;
-        # without a listener there is nobody to read them, so stay on the
-        # single-blob format the benchmark has always used.
-        *(["--output-format", "stream-json", "--verbose"] if on_event
-          else ["--output-format", "json"]),
-        "--model", model,
-        "--tools", AGENT_TOOLS,
-        "--permission-mode", "acceptEdits",
-        "--max-budget-usd", str(max_budget_usd),
-    ]
-    # Keep the agent out of this machine's own configuration: no CLAUDE.md
-    # auto-discovery, no auto-memory, no hooks or plugins.  For the scratch arm
-    # that is a correctness requirement — the aiflow CLAUDE.md, reachable by
-    # walking up from bench_runs/ inside the repo, describes @as_function_node,
-    # @group_node and the whole API surface.  For the aiflow arm it is a
-    # reproducibility requirement: without it the arm's score depends on which
-    # directory the kernel happened to start in, and on whose memory files are
-    # on the machine.  The benchmark asks for it on both arms; scratch gets it
-    # unconditionally so no caller can switch it off there.
-    if bare or arm == "scratch":
-        cmd += ISOLATION_ARGS
-    for d in arm_dirs(arm, lib_dir):
-        cmd += ["--add-dir", d]
-    for d in extra_dirs:
-        cmd += ["--add-dir", str(d)]
-    if mcp_config:
-        cmd += ["--mcp-config", str(mcp_config), "--strict-mcp-config"]
-    if allowed_tools:
-        cmd += ["--allowedTools", allowed_tools]
-    if resume:
-        cmd += ["--resume", resume]
-    if effort:
-        cmd += ["--effort", effort]
-
-    # Scratch arm: run in a fresh OS temp dir that has no connection to the aiflow
-    # or pyiron_nodes repos, so the agent cannot browse its way to API hints.
-    # ISOLATION_ARGS (added above) prevent auto-loading CLAUDE.md; this prevents any
-    # filesystem tool from reaching repo files via the initial working directory.
-    scratch_cwd: Path | None = None
-    if arm == "scratch":
-        scratch_cwd = Path(tempfile.mkdtemp(prefix="bench_scratch_"))
-        # Repair sessions need to see the file the agent wrote previously.
-        if resume is not None:
-            _a = ARM_ARTIFACT["scratch"]
-            _s = workdir / _a
-            if _s.is_file():
-                shutil.copy2(_s, scratch_cwd / _a)
-        effective_cwd = scratch_cwd
-    else:
-        effective_cwd = workdir
-
-    timed_out = False
-    stopped = False
-    t0 = time.time()
+    artifact = ARM_ARTIFACT["scratch"]
+    scratch_cwd = Path(tempfile.mkdtemp(prefix="bench_scratch_"))
+    # Repair sessions need to see the file the agent wrote previously.
+    if resume is not None and (workdir / artifact).is_file():
+        shutil.copy2(workdir / artifact, scratch_cwd / artifact)
     try:
-        if on_event is not None:
-            proc, timed_out, stopped = _stream_claude(
-                cmd,
-                cwd=effective_cwd,
-                prompt=prompt,
-                timeout_s=timeout_s,
-                env={**os.environ, **env} if env else None,
-                on_event=on_event,
-                should_stop=should_stop,
-            )
-        else:
-            proc = subprocess.run(
-                cmd,
-                cwd=str(effective_cwd),
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=timeout_s,
-                env={**os.environ, **env} if env else None,
-            )
-    except subprocess.TimeoutExpired:
-        timed_out = True
+        return _run_claude_code(
+            prompt, workdir, model=model, resume=resume,
+            max_budget_usd=max_budget_usd, timeout_s=timeout_s,
+            add_dirs=add_dirs, cwd=scratch_cwd, **kwargs,
+        )
     finally:
         # Copy the artifact back to workdir (where the rest of the pipeline
         # expects it) and discard the isolated temp dir.
-        if scratch_cwd is not None:
-            _artifact = ARM_ARTIFACT["scratch"]
-            _written = scratch_cwd / _artifact
-            if _written.is_file():
-                shutil.copy2(_written, workdir / _artifact)
-            shutil.rmtree(scratch_cwd, ignore_errors=True)
-        if _log_fh is not None:
-            _log_fh.close()
-
-    if timed_out:
-        return ClaudeRun(
-            seconds=round(time.time() - t0, 1),
-            is_error=True,
-            error=f"claude timed out after {timeout_s}s",
-        )
-    if stopped:
-        return ClaudeRun(
-            seconds=round(time.time() - t0, 1),
-            is_error=True,
-            error="stopped at the user's request",
-        )
-
-    seconds = round(time.time() - t0, 1)
-
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return ClaudeRun(
-            text=proc.stdout[-2000:],
-            seconds=seconds,
-            is_error=True,
-            error=f"unparsable claude output (rc={proc.returncode}): "
-            f"{(proc.stderr or proc.stdout)[-500:]}",
-        )
-
-    usage = payload.get("usage") or {}
-    # `model` field absent in Claude Code ≥2.1; the resolved model identifier is
-    # the first key of `modelUsage` (a dict keyed by canonical model name).
-    model_usage = payload.get("modelUsage") or {}
-    model_id = next(iter(model_usage), "") or str(payload.get("model", ""))
-    return ClaudeRun(
-        text=str(payload.get("result", "")),
-        session_id=str(payload.get("session_id", "")),
-        cost_usd=float(payload.get("total_cost_usd") or 0.0),
-        num_turns=int(payload.get("num_turns") or 0),
-        tokens_in=int(usage.get("input_tokens") or 0),
-        tokens_cache_created=int(usage.get("cache_creation_input_tokens") or 0),
-        tokens_cache_read=int(usage.get("cache_read_input_tokens") or 0),
-        tokens_out=int(usage.get("output_tokens") or 0),
-        seconds=seconds,
-        is_error=bool(payload.get("is_error")),
-        # A CLI-level failure ("Not logged in") has no api_error_status; its
-        # message is the result text.  Leaving it empty blamed the agent.
-        error=str(
-            payload.get("api_error_status")
-            or (payload.get("result") if payload.get("is_error") else "")
-            or ""
-        ),
-        model_id=model_id,
-    )
-
-
-@dataclass
-class _StreamedProcess:
-    """What the rest of ``run_claude_code`` needs from a streamed run.
-
-    Shaped like ``subprocess.CompletedProcess`` so both paths can be parsed by
-    the same code below.
-    """
-
-    stdout: str
-    stderr: str
-    returncode: int
-
-
-def _stream_claude(
-    cmd: list[str],
-    cwd: str | Path,
-    prompt: str,
-    timeout_s: int,
-    env: Optional[dict[str, str]],
-    on_event,
-    should_stop=None,
-) -> tuple[_StreamedProcess, bool, bool]:
-    """Run *cmd*, handing each ``stream-json`` event to *on_event* as it lands.
-
-    Returns ``(process, timed_out, stopped)``.  ``stdout`` on the returned
-    object is only the final ``result`` event, so the caller's JSON parsing is
-    unchanged; the events in between have already been delivered.
-
-    A watchdog thread does the killing rather than the read loop, because a run
-    that produces no output at all would otherwise never reach a timeout check.
-    """
-    import threading
-
-    # A pipe would deadlock if the agent wrote more diagnostics than fit in the
-    # buffer while we are busy reading stdout.
-    stderr_file = tempfile.TemporaryFile(mode="w+")
-    proc = subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=stderr_file,
-        text=True,
-        bufsize=1,
-        env=env,
-        start_new_session=True,     # so the whole group can be killed at once
-    )
-
-    state = {"timed_out": False, "stopped": False}
-
-    def watchdog() -> None:
-        deadline = time.time() + timeout_s
-        while proc.poll() is None:
-            if time.time() >= deadline:
-                state["timed_out"] = True
-                _kill_group(proc)
-                return
-            if should_stop is not None and should_stop():
-                state["stopped"] = True
-                _kill_group(proc)
-                return
-            time.sleep(0.25)
-
-    guard = threading.Thread(target=watchdog, name="claude-watchdog", daemon=True)
-    guard.start()
-
-    final = ""
-    try:
-        if proc.stdin is not None:
-            proc.stdin.write(prompt)
-            proc.stdin.close()
-        for line in proc.stdout:                      # type: ignore[union-attr]
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "result":
-                final = line
-            try:
-                on_event(event)
-            except Exception:
-                pass          # a listener that throws must not kill the agent
-    except (BrokenPipeError, ValueError):
-        pass                  # the watchdog killed it mid-write
-    finally:
-        proc.wait()
-        guard.join(timeout=6)
-        stderr_file.seek(0)
-        stderr = stderr_file.read()
-        stderr_file.close()
-
-    return (
-        _StreamedProcess(stdout=final, stderr=stderr, returncode=proc.returncode),
-        state["timed_out"],
-        state["stopped"],
-    )
-
+        if (scratch_cwd / artifact).is_file():
+            shutil.copy2(scratch_cwd / artifact, workdir / artifact)
+        shutil.rmtree(scratch_cwd, ignore_errors=True)
 
 def _quoted_names(names) -> str:
     """``['a', 'b']`` → ``` `a` and `b` ```, for prose inside a prompt."""
@@ -2109,41 +1316,13 @@ def generation_prompt(
     return GEN_PROMPT.format(
         task=task.strip(),
         guide=WORKFLOW_GUIDE,
+        node_guide=library.NODE_GUIDE,
         nodes=lib_dir or PYIRON_NODES_ROOT,
         index=NODE_INDEX_NAME,
         potentials=POTENTIALS_NAME,
         timeout=exec_timeout_s,
         result_contract=contract,
     )
-
-
-def normalise_error(error: str, max_chars: int = 4000, max_line: int = 400) -> str:
-    """Squeeze a failure message down to something a repair turn can act on.
-
-    A generated workflow once emitted an absolute path repeated between every
-    character of a filename; the resulting multi-kilobyte line filled the whole
-    error budget and the repair turn saw no signal at all.  Collapsing repeats
-    and capping single lines keeps the useful traceback frames in view.
-    """
-    error = (error or "").strip()
-    if not error:
-        return ""
-    # An absolute path repeated many times keeps its first occurrence only, so
-    # whatever was interleaved with it survives.
-    for path in set(re.findall(r"/(?:[\w.\-+]+/){2,}[\w.\-+]*", error)):
-        if error.count(path) < 3:
-            continue
-        cut = error.index(path) + len(path)
-        error = error[:cut] + error[cut:].replace(path, "")
-    lines = []
-    for line in error.splitlines():
-        lines.append(line if len(line) <= max_line else line[: max_line - 1] + "…")
-    error = "\n".join(lines)
-    if len(error) <= max_chars:
-        return error
-    # Keep both ends: the head names the failing stage, the tail the exception.
-    head, tail = max_chars // 3, max_chars - max_chars // 3
-    return f"{error[:head]}\n…[truncated]…\n{error[-tail:]}"
 
 
 def repair_prompt(
@@ -2166,6 +1345,7 @@ def repair_prompt(
         stage_hint=STAGE_HINTS.get(stage, ""),
         error=error,
         guide=WORKFLOW_GUIDE,
+        node_guide=library.NODE_GUIDE,
         nodes=lib_dir or PYIRON_NODES_ROOT,
         index=NODE_INDEX_NAME,
         potentials=POTENTIALS_NAME,
@@ -2274,51 +1454,6 @@ def variant_prompt(
 # --------------------------------------------------------------------------- #
 
 
-@dataclass
-class ValidationResult:
-    """Verdict of the five-tier ladder for one generated file."""
-
-    syntax_ok: bool = False
-    constructs_ok: bool = False
-    executes_ok: bool = False
-    plausible_ok: bool = False
-    roundtrip_ok: bool = False
-    stage: str = "syntax_fail"
-    error: str = ""
-    n_nodes: int = 0
-    n_edges: int = 0
-    wf_name: str = ""
-    stdout_tail: str = ""
-    #: Named results extracted for the ``plausible`` tier, ``{}`` when unscored.
-    measured: dict[str, Any] = field(default_factory=dict)
-    #: Graph-quality metrics; -1 when not checked (e.g. executes tier was not reached).
-    c1_violations: int = -1   # terminal nodes with more than one output port
-    c2_violations: int = -1   # edges that skip at least one topological layer
-
-    @property
-    def complete(self) -> bool:
-        return self.stage == "complete"
-
-    def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def _stage_from_flags(*flags: bool) -> str:
-    for name, ok in zip(STAGES, flags):
-        if not ok:
-            return f"{name}_fail"
-    return "complete"
-
-
-def check_syntax(source: str) -> tuple[bool, str]:
-    """Tier 1 — pure parse, no execution."""
-    try:
-        ast.parse(source)
-        return True, ""
-    except SyntaxError as exc:
-        return False, f"SyntaxError: {exc.msg} (line {exc.lineno}, offset {exc.offset})"
-
-
 def check_no_framework_imports(source: str) -> tuple[bool, str]:
     """Scratch-arm tier-2 gate: reject any import of the aiflow stack.
 
@@ -2352,44 +1487,6 @@ def check_no_framework_imports(source: str) -> tuple[bool, str]:
     return True, ""
 
 
-def check_plausible(
-    values: dict[str, Any], expect: dict[str, Any]
-) -> tuple[bool, str]:
-    """Tier 4 — are the named results physically sensible?
-
-    *expect* maps a result name to an inclusive ``(low, high)`` range.  A missing
-    name, a non-numeric value and an out-of-range value all fail, each with a
-    message aimed at the repair turn.  An empty *expect* passes: unscored tasks
-    are not penalised.
-    """
-    if not expect:
-        return True, ""
-
-    problems = []
-    for name, bounds in expect.items():
-        low, high = float(bounds[0]), float(bounds[1])
-        if name not in values or values[name] is None:
-            problems.append(
-                f"`{name}` was not found — expected it in the range "
-                f"[{low:g}, {high:g}]."
-            )
-            continue
-        try:
-            value = float(values[name])
-        except (TypeError, ValueError):
-            problems.append(f"`{name}` is {values[name]!r}, which is not a number.")
-            continue
-        if not (low <= value <= high):
-            problems.append(
-                f"`{name}` = {value:g} lies outside the physically expected range "
-                f"[{low:g}, {high:g}]."
-            )
-
-    if problems:
-        return False, "Implausible result:\n  " + "\n  ".join(problems)
-    return True, ""
-
-
 def validate_workflow_file(
     path: str | Path,
     timeout_s: int = 300,
@@ -2397,104 +1494,22 @@ def validate_workflow_file(
     expect: Optional[dict] = None,
     stop_after: str = "roundtrip",
 ) -> ValidationResult:
-    """Run the ladder on *path*, up to and including *stop_after*.
+    """Run the ladder for *arm* on *path*, up to and including *stop_after*.
 
-    Tier 1 runs here; tiers 2–5 run in a fresh child process so a hanging or
-    process-killing artifact cannot take the benchmark down with it.
-
-    Parameters
-    ----------
-    arm :
-        ``"aiflow"`` validates a workflow module, ``"scratch"`` a plain-Python
-        ``main()`` program.
-    expect :
-        Acceptance ranges for the ``plausible`` tier; empty or ``None`` makes
-        that tier pass.
-    stop_after :
-        Highest tier to check, one of :data:`STAGES`.  The default runs all
-        five, which is what the benchmark measures.  The GUI assistant passes
-        ``"constructs"`` when the user asked for a check that must never execute
-        generated code.  Tiers above the requested one are left ``False`` and
-        the verdict is ``"complete"`` once the requested tier passes.
+    ``"aiflow"`` validates a workflow module, ``"scratch"`` a plain-Python
+    ``main()`` program; see :func:`pyiron_ai.validation.validate_workflow_file`.
+    Tiers 2–5 run in a child started from this module, whose ``--validate``
+    entry point knows both arms.
     """
-    if stop_after not in STAGES:
-        raise ValueError(f"stop_after must be one of {STAGES}, got {stop_after!r}")
-    # Absolute: the child runs with cwd=path.parent, so a relative path would
-    # be re-resolved against the wrong directory.
-    path = Path(path).resolve()
-    if not path.is_file():
-        return ValidationResult(stage="constructs_fail", error=f"no such file: {path}")
-
-    source = path.read_text(encoding="utf-8", errors="replace")
-    syntax_ok, syntax_err = check_syntax(source)
-    if not syntax_ok:
-        return ValidationResult(stage="syntax_fail", error=syntax_err)
-
-    if stop_after == "syntax":
-        return ValidationResult(syntax_ok=True, stage="complete")
-
-    # Cheap static gate, before paying for a child process.
-    if arm == "scratch":
-        clean, why = check_no_framework_imports(source)
-        if not clean:
-            return ValidationResult(syntax_ok=True, stage="constructs_fail", error=why)
-
-    with tempfile.NamedTemporaryFile("r", suffix=".json", delete=False) as fh:
-        verdict_path = Path(fh.name)
-
-    env = dict(os.environ)
-    env["MPLBACKEND"] = "Agg"
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-
-    cmd = [
-        sys.executable, "-m", "pyiron_ai.workflow_bench",
-        "--validate", str(path),
-        "--out", str(verdict_path),
-        "--arm", arm,
-        "--stop-after", stop_after,
-    ]
-    if expect:
-        cmd += ["--expect", json.dumps({k: list(v) for k, v in expect.items()})]
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-        cwd=str(path.parent),
-        start_new_session=True,      # own process group → we can kill grandchildren
+    return _validate_workflow_file(
+        path,
+        timeout_s=timeout_s,
+        expect=expect,
+        stop_after=stop_after,
+        child_module=__name__ if __name__ != "__main__" else "pyiron_ai_nodes.workflow_bench",
+        child_args=("--arm", arm),
+        static_check=check_no_framework_imports if arm == "scratch" else None,
     )
-    try:
-        out, _ = proc.communicate(timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        out, _ = proc.communicate()
-        verdict_path.unlink(missing_ok=True)
-        return ValidationResult(
-            syntax_ok=True,
-            # With stop_after="constructs" nothing was ever run, so blaming the
-            # executes tier would be wrong.
-            stage="constructs_fail" if stop_after == "constructs" else "executes_fail",
-            error=f"TimeoutError: it did not finish within {timeout_s}s",
-            stdout_tail=(out or "")[-1500:],
-        )
-
-    try:
-        data = json.loads(verdict_path.read_text())
-    except Exception:
-        verdict_path.unlink(missing_ok=True)
-        return ValidationResult(
-            syntax_ok=True,
-            stage="constructs_fail",
-            error="validator child produced no verdict:\n" + (out or "")[-2000:],
-            stdout_tail=(out or "")[-1500:],
-        )
-    verdict_path.unlink(missing_ok=True)
-
-    data["syntax_ok"] = True
-    data.setdefault("stdout_tail", (out or "")[-1500:])
-    return ValidationResult(**{k: v for k, v in data.items() if k in ValidationResult.__annotations__})
 
 
 def validate_workflow_source(
@@ -2505,278 +1520,18 @@ def validate_workflow_source(
     stop_after: str = "roundtrip",
     workdir: str | Path | None = None,
 ) -> ValidationResult:
-    """Run the ladder on workflow *code* held in memory.
-
-    The GUI assistant validates what the model just wrote, which never lives on
-    disk as a benchmark artifact.  The code is written to ``workflow.py`` in
-    *workdir* (a fresh temporary directory when omitted, kept for the caller to
-    inspect when given) and handed to :func:`validate_workflow_file`, so both
-    callers are scored by exactly the same ladder.
-    """
+    """Run the ladder for *arm* on *code* held in memory, written to ``workflow.py``."""
     if workdir is None:
-        tmp = tempfile.mkdtemp(prefix="aiflow_validate_")
-        target = Path(tmp) / "workflow.py"
+        target = Path(tempfile.mkdtemp(prefix="aiflow_validate_")) / "workflow.py"
     else:
         target = Path(workdir) / "workflow.py"
         target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(code, encoding="utf-8")
     return validate_workflow_file(
-        target,
-        timeout_s=timeout_s,
-        arm=arm,
-        expect=expect,
-        stop_after=stop_after,
+        target, timeout_s=timeout_s, arm=arm, expect=expect, stop_after=stop_after
     )
 
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    """Terminate the child *and* anything it spawned."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(os.getpgid(proc.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            proc.wait(timeout=5)
-            return
-        except subprocess.TimeoutExpired:
-            continue
-
-
 # ---- child-process side ---------------------------------------------------- #
-
-
-def _short_traceback(limit: int = 3000) -> str:
-    """The current traceback within *limit* chars, cut between whole lines.
-
-    Keeps the header and outermost frame plus as many innermost frames as fit;
-    a plain tail cut started mid-line and dropped the frame that failed.
-    """
-    import traceback
-
-    tb = traceback.format_exc()
-    if len(tb) <= limit:
-        return tb
-    lines = tb.splitlines()
-    head, marker = lines[:3], "  … [middle frames omitted] …"
-    size = sum(len(line) + 1 for line in head) + len(marker) + 1
-    tail: list[str] = []
-    for line in reversed(lines[3:]):
-        if size + len(line) + 1 > limit:
-            break
-        tail.append(line)
-        size += len(line) + 1
-    return "\n".join([*head, marker, *reversed(tail)])
-
-
-def _results_equal(a: Any, b: Any) -> Optional[bool]:
-    """Compare two ``wf.run()`` results; ``None`` when they are not comparable."""
-    try:
-        import numpy as np
-        import pandas as pd
-
-        if isinstance(a, pd.DataFrame) and isinstance(b, pd.DataFrame):
-            return a.shape == b.shape and list(a.columns) == list(b.columns)
-        if isinstance(a, (np.ndarray, list, tuple)) and isinstance(b, (np.ndarray, list, tuple)):
-            aa, bb = np.asarray(a, dtype=object), np.asarray(b, dtype=object)
-            if aa.shape != bb.shape:
-                return False
-            try:
-                return bool(np.allclose(np.asarray(a, float), np.asarray(b, float)))
-            except (TypeError, ValueError):
-                return None
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-            return abs(float(a) - float(b)) <= 1e-8 * max(1.0, abs(float(a)))
-        if a is None and b is None:
-            return True
-        if type(a) is not type(b):
-            return False
-        return None
-    except Exception:
-        return None
-
-
-def _import_workflow_module(path: Path):
-    """Import *path* under its own stem so ``wf.save()`` emits resolvable imports.
-
-    ``Graph.save_as_code`` writes ``from <module> import <NodeClass>`` for nodes
-    defined in the workflow file itself.  Importing the file as ``workflow``
-    (its stem) with its directory on ``sys.path`` is what makes the tier-4
-    reload find those classes again.
-    """
-    import importlib.util
-
-    parent = str(path.parent)
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
-
-    name = path.stem
-    spec = importlib.util.spec_from_file_location(name, str(path))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def extract_named_results_aiflow(wf, names) -> dict[str, Any]:
-    """Read the outputs of the nodes whose *labels* are *names*.
-
-    The generation prompt tells the agent to put each scored result on its own
-    node labelled exactly as the task named it, so a label lookup in the graph is
-    all that is needed.  A node with several outputs contributes its first port;
-    a name with no matching node is simply absent from the result, which
-    :func:`check_plausible` reports as a missing value.
-    """
-    found: dict[str, Any] = {}
-    try:
-        nodes = wf._graph.nodes
-    except Exception:
-        return found
-
-    for name in names:
-        node = nodes.get(name) if hasattr(nodes, "get") else None
-        if node is None:
-            continue
-        try:
-            ports = list(node.outputs.keys())
-            # Prefer a port named like the request, else the node's only/first one.
-            port = name if name in ports else (ports[0] if ports else None)
-            if port is not None:
-                found[name] = node.outputs[port].value
-        except Exception:
-            continue
-    return found
-
-
-def _validate_child(
-    path: Path,
-    expect: Optional[dict] = None,
-    stop_after: str = "roundtrip",
-) -> dict[str, Any]:
-    """Tiers 2–5 for the **aiflow** arm, inside the throwaway child process.
-
-    *stop_after* names the highest tier to check; once it passes the verdict is
-    ``"complete"`` and the remaining tiers are left ``False``.
-    """
-    import io
-    import contextlib
-
-    from core import Workflow
-
-    expect = expect or {}
-    result: dict[str, Any] = {
-        "syntax_ok": True,
-        "constructs_ok": False,
-        "executes_ok": False,
-        "plausible_ok": False,
-        "roundtrip_ok": False,
-        "stage": "constructs_fail",
-        "error": "",
-        "n_nodes": 0,
-        "n_edges": 0,
-        "wf_name": "",
-        "measured": {},
-        "c1_violations": -1,
-        "c2_violations": -1,
-    }
-
-    buf = io.StringIO()
-
-    # ── tier 2 — import and find a wired Workflow ────────────────────────────
-    try:
-        with contextlib.redirect_stdout(buf):
-            module = _import_workflow_module(path)
-        wf = getattr(module, "wf", None)
-        if not isinstance(wf, Workflow):
-            result["error"] = (
-                "The module imported but left no module-level `wf` bound to a "
-                f"core.Workflow (found {type(wf).__name__})."
-            )
-            return result
-    except BaseException:
-        result["error"] = _short_traceback()
-        return result
-
-    result["constructs_ok"] = True
-    result["stage"] = "executes_fail"
-    result["wf_name"] = wf.name
-    try:
-        result["n_nodes"] = len(wf._graph.nodes)
-        result["n_edges"] = len(wf._graph.edges)
-    except Exception:
-        pass
-    result["c1_violations"] = count_c1_violations(wf)
-    result["c2_violations"] = count_c2_violations(wf)
-
-    if stop_after == "constructs":
-        result["stage"] = "complete"
-        return result
-
-    # ── tier 3 — execute ─────────────────────────────────────────────────────
-    try:
-        with contextlib.redirect_stdout(buf):
-            first = wf.run()
-    except BaseException:
-        result["error"] = _short_traceback()
-        return result
-
-    result["executes_ok"] = True
-    result["stage"] = "plausible_fail"
-    result["c1_violations"] = count_c1_violations(wf)
-    result["c2_violations"] = count_c2_violations(wf)
-
-    # ── tier 4 — is the answer physically sensible? ──────────────────────────
-    measured = extract_named_results_aiflow(wf, list(expect)) if expect else {}
-    result["measured"] = _jsonable(measured)
-
-    if stop_after == "executes":
-        result["stage"] = "complete"
-        return result
-
-    ok, why = check_plausible(measured, expect)
-    if not ok:
-        result["error"] = why
-        return result
-
-    result["plausible_ok"] = True
-    result["stage"] = "roundtrip_fail"
-
-    if stop_after == "plausible":
-        result["stage"] = "complete"
-        return result
-
-    # ── tier 5 — save / load / re-run ────────────────────────────────────────
-    try:
-        with contextlib.redirect_stdout(buf):
-            tmpdir = tempfile.mkdtemp(prefix="aiflow_roundtrip_")
-            saved = wf.save(tmpdir)
-            reloaded = Workflow.load(saved)
-            second = reloaded.run()
-        same = _results_equal(first, second)
-        if same is False:
-            result["error"] = (
-                "Round-trip mismatch: the reloaded workflow produced a different "
-                f"result.\n  before: {first!r:.400}\n  after:  {second!r:.400}"
-            )
-            return result
-    except BaseException:
-        result["error"] = _short_traceback()
-        return result
-
-    result["roundtrip_ok"] = True
-    result["stage"] = "complete"
-    return result
-
-
-def _jsonable(values: dict[str, Any]) -> dict[str, Any]:
-    """Coerce extracted results to something ``json.dumps`` will accept."""
-    out: dict[str, Any] = {}
-    for key, value in values.items():
-        try:
-            out[key] = float(value)
-        except (TypeError, ValueError):
-            out[key] = repr(value)[:200]
-    return out
 
 
 def _validate_child_scratch(
@@ -3039,73 +1794,6 @@ def count_edit(before: str, after: str) -> int:
     )
 
 
-# --------------------------------------------------------------------------- #
-#  Graph-quality metrics — C1/C2 violation counters                           #
-# --------------------------------------------------------------------------- #
-
-
-def count_c1_violations(wf) -> int:
-    """Count terminal (sink) nodes that expose more than one output port.
-
-    C1 from ``workflow_optimization_guide.md``: every terminal node must expose
-    exactly ONE output.  Counted *structurally* — number of output ports, not
-    whether each port has a value — to stay meaningful before and after a run.
-    Returns -1 on any graph-access error.
-    """
-    try:
-        graph = wf._graph
-        sources = {e.source for e in graph.edges}
-        violations = 0
-        for label, node in graph.nodes.items():
-            if label in sources:
-                continue
-            try:
-                if len(list(node.outputs.keys())) > 1:
-                    violations += 1
-            except Exception:
-                continue
-        return violations
-    except Exception:
-        return -1
-
-
-def _topological_layers(graph) -> dict:
-    """Map each node label to its BFS depth from all source nodes."""
-    in_degree: dict[str, int] = {label: 0 for label in graph.nodes}
-    children: dict[str, list[str]] = {label: [] for label in graph.nodes}
-    for edge in graph.edges:
-        in_degree[edge.target] = in_degree.get(edge.target, 0) + 1
-        children[edge.source].append(edge.target)
-    queue = [label for label, deg in in_degree.items() if deg == 0]
-    layer: dict[str, int] = {label: 0 for label in queue}
-    while queue:
-        nxt: list[str] = []
-        for node in queue:
-            for child in children[node]:
-                layer[child] = max(layer.get(child, 0), layer[node] + 1)
-                in_degree[child] -= 1
-                if in_degree[child] == 0:
-                    nxt.append(child)
-        queue = nxt
-    return layer
-
-
-def count_c2_violations(wf) -> int:
-    """Count edges that skip at least one topological layer (N to N+2 or beyond).
-
-    C2 from ``workflow_optimization_guide.md``: no edge may connect nodes more
-    than one layer apart.  Returns -1 on any graph-access error.
-    """
-    try:
-        layers = _topological_layers(wf._graph)
-        return sum(
-            1 for e in wf._graph.edges
-            if layers.get(e.target, 0) - layers.get(e.source, 0) > 1
-        )
-    except Exception:
-        return -1
-
-
 _TB_FRAME = re.compile(r'^\s*File "([^"]+)", line \d+', re.MULTILINE)
 
 
@@ -3126,7 +1814,11 @@ def blame_error(error: str, artifact_path: str | Path = "") -> str:
 
     artifact = str(artifact_path or "")
     lib_root = str(PYIRON_NODES_ROOT)
-    harness = str(Path(__file__).resolve())
+    # The ladder runs partly here and partly in pyiron_ai's validation module.
+    import pyiron_ai.validation as _ladder
+
+    harness = {str(Path(__file__).resolve()), str(Path(_ladder.__file__).resolve())}
+    harness_names = {Path(h).name for h in harness}
     frames = _TB_FRAME.findall(error)
 
     for frame in reversed(frames):
@@ -3135,7 +1827,7 @@ def blame_error(error: str, artifact_path: str | Path = "") -> str:
             return "agent"
         if Path(path).name in ARM_ARTIFACT.values():
             return "agent"
-        if path == harness or Path(path).name == Path(harness).name:
+        if path in harness or Path(path).name in harness_names:
             return "harness"
         if path.startswith(lib_root) or f"/{PYIRON_NODES_ROOT.name}/" in path:
             return "library"
@@ -3551,6 +2243,7 @@ def write_freeze_manifest(
         "summary_prompt_sha256": _sha256_str(SUMMARY_PROMPT),
         "stage_hints_sha256": _sha256_str(repr(STAGE_HINTS)),
         "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
+        "node_guide_sha256": _sha256_file(library.NODE_GUIDE),
         "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
     }
 
@@ -3561,15 +2254,16 @@ def write_freeze_manifest(
         lambda tmp: tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8"),
     )
 
-    # Snapshot the workflow guide alongside the manifest so the run is
-    # self-contained even if the file is later edited.
+    # Snapshot the workflow guides alongside the manifest so the run is
+    # self-contained even if the files are later edited.
     frozen_dir = run_dir / "frozen_inputs"
     frozen_dir.mkdir(exist_ok=True)
-    if WORKFLOW_GUIDE.is_file():
-        _replace_atomically(
-            frozen_dir / WORKFLOW_GUIDE.name,
-            lambda tmp: shutil.copy2(WORKFLOW_GUIDE, tmp),
-        )
+    for guide in (WORKFLOW_GUIDE, library.NODE_GUIDE):
+        if guide.is_file():
+            _replace_atomically(
+                frozen_dir / guide.name,
+                lambda tmp, guide=guide: shutil.copy2(guide, tmp),
+            )
 
     return manifest
 
@@ -3925,7 +2619,7 @@ def format_summary(stats, df=None) -> str:
 
     # Per-arm repair curve (first-attempt → after each repair)
     if df is not None and {"arm", "executes_ok", "repair_cycles"} <= set(df.columns):
-        from pyiron_ai.bench_stats import repair_curve
+        from pyiron_ai_nodes.bench_stats import repair_curve
         arm_vals = sorted(df["arm"].dropna().unique())
         if len(arm_vals) > 1:
             lines += ["", "Cumulative completion vs. repair budget by arm:"]
@@ -4204,24 +2898,12 @@ def _main(argv: list[str]) -> int:
             child = _validate_child_scratch if args.arm == "scratch" else _validate_child
             verdict = child(Path(args.validate), expect, args.stop_after)
         except BaseException:
-            verdict = {
-                "syntax_ok": True,
-                "constructs_ok": False,
-                "executes_ok": False,
-                "plausible_ok": False,
-                "roundtrip_ok": False,
-                "stage": "constructs_fail",
-                "error": _short_traceback(),
-            }
-        payload = json.dumps(verdict)
-        if args.out:
-            Path(args.out).write_text(payload)
-        else:
-            print(payload)
+            verdict = failed_verdict(_short_traceback())
+        write_verdict(verdict, args.out)
         return 0
 
     if args.aggregate:
-        from pyiron_ai.bench_stats import aggregate_repeats
+        from pyiron_ai_nodes.bench_stats import aggregate_repeats
         agg_dir = Path(args.aggregate).resolve()
         print(f"aggregating repetitions under {agg_dir} …")
         stats = aggregate_repeats(agg_dir)
@@ -4343,10 +3025,10 @@ def _main(argv: list[str]) -> int:
             print(
                 f"\nrepetition {args.rep_index} written to {rep_dir}\n"
                 f"aggregate the array with:\n"
-                f"  python -m pyiron_ai.workflow_bench --aggregate {root}"
+                f"  python -m pyiron_ai_nodes.workflow_bench --aggregate {root}"
             )
         elif n_reps > 1:
-            from pyiron_ai.bench_stats import aggregate_repeats
+            from pyiron_ai_nodes.bench_stats import aggregate_repeats
             print(f"\n{'=' * 70}")
             print(f"  AGGREGATING {n_reps} REPETITIONS")
             print(f"{'=' * 70}\n")

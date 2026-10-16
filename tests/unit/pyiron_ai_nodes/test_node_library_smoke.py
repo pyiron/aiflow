@@ -26,7 +26,8 @@ import re
 
 import pytest
 
-from pyiron_ai.workflow_bench import (
+from pyiron_ai_nodes.library import NODE_GUIDE
+from pyiron_ai_nodes.workflow_bench import (
     AIFLOW_ROOT,
     MIRROR_EXCLUDE,
     NODE_DECORATORS,
@@ -55,6 +56,7 @@ FIRST_PARTY = frozenset(
         "pyiron_workflow",
         "pyironflow",
         "pyiron_ai",
+        "pyiron_ai_nodes",
         "pyiron_database",
     }
 )
@@ -326,7 +328,7 @@ def _referenced_node_paths():
     py_sources = sorted((PYIRON_NODES_ROOT / "Workflows").glob("*.py"))
     doc_sources = [
         AIFLOW_ROOT / "docs" / "llm_workflow_guide.md",
-        AIFLOW_ROOT / "pyiron_ai" / "src" / "pyiron_ai" / "generate_workflow_prompt.md",
+        NODE_GUIDE,
     ]
     for path in py_sources + doc_sources:
         if not path.is_file():

@@ -17,17 +17,18 @@ from pyiron_ai.graph_tools import GraphToolContext
 from pyiron_ai.tool_bridge import call_over_bridge, start_tool_bridge
 
 
-BULK = "pyiron_nodes.atomistic.structure.build.Bulk"
+#: A node of the toy library (``tests/unit/fixtures/toy_nodes``).
+BULK = "toy_nodes.structure.Bulk"
 
 
 @pytest.fixture
-def bridge(tmp_path):
+def bridge(tmp_path, toy_library):
     from pyironflow.flow_widget import PyironFlowWidget
     from pyironflow.reactflow import ReactFlowWidget
 
     widget = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
+        nodes_path=str(toy_library),
         flow_widget=ReactFlowWidget(),
     )
     ctx = GraphToolContext(widget, auto_approve=True)

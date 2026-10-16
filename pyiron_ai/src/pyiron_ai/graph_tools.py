@@ -26,6 +26,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from pyiron_ai.node_library import NodeLibrary, resolve_library
+
+#: What the library tools answer when no node library is configured.
+_NO_LIBRARY = (
+    "Error: no node library is configured, so there is nothing to search or "
+    "extend. Define the nodes the workflow needs in the workflow module itself."
+)
+
 # --------------------------------------------------------------------------- #
 #  Registry                                                                    #
 # --------------------------------------------------------------------------- #
@@ -91,7 +99,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "search_node_library",
-        "Search the pyiron_nodes library for available node types. Returns "
+        "Search the configured node library for available node types. Returns "
         "matching entries as 'module.NodeName(inputs) -> outputs'. Always search "
         "before assuming a node exists.",
         _schema(
@@ -135,7 +143,7 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                 "node_path": {
                     **_STR,
                     "description": "Full import path, e.g. "
-                    "'pyiron_nodes.atomistic.structure.build.Bulk'",
+                    "'my_nodes.structure.build.Bulk'",
                 },
                 "label": {**_STR, "description": "Label for the new node on the canvas"},
             }
@@ -230,11 +238,11 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "create_node_in_library",
-        "Write a new @as_function_node permanently to the pyiron_nodes library. "
+        "Write a new @as_function_node permanently to the configured node library. "
         "The code must be a complete Python function decorated with "
         "@as_function_node, with ALL imports inside the function body "
         "(never at module scope). "
-        "module is a dot-separated path relative to pyiron_nodes "
+        "module is a dot-separated path relative to the library package "
         "(e.g. 'math_utils' or 'atomistic.structure.custom'). "
         "After writing, NODE_INDEX.md is refreshed so the node appears in "
         "search_node_library immediately.",
@@ -332,6 +340,7 @@ class GraphToolContext:
         auto_apply_code: bool = False,
         session_dir: Optional[Path] = None,
         verify: str = "executes",
+        library: Optional[NodeLibrary] = None,
     ):
         """
         Parameters
@@ -358,8 +367,13 @@ class GraphToolContext:
             How deep ``validate_workflow`` checks when the model does not say —
             the user's Verify setting, so a model checking its own work runs it
             exactly when the user asked for it to be run.
+        library :
+            The node library ``search_node_library`` and
+            ``create_node_in_library`` work on.  Resolved from the widget's
+            ``nodes_path`` (or an installed plugin) when not given.
         """
         self.widget = widget
+        self._library = library
         self._confirm = confirm
         self.auto_approve = auto_approve
         self.auto_apply_code = auto_apply_code
@@ -377,6 +391,13 @@ class GraphToolContext:
         self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
 
     # -- helpers ----------------------------------------------------------- #
+
+    @property
+    def library(self) -> Optional[NodeLibrary]:
+        """The node library the library tools act on, or ``None``."""
+        if self._library is not None:
+            return self._library
+        return resolve_library(getattr(self.widget, "nodes_path", None))
 
     @property
     def graph(self):
@@ -606,13 +627,14 @@ class GraphToolContext:
         return f"Error: the source of {label!r} is not available."
 
     def _tool_search_node_library(self, query: str) -> str:
-        from pyiron_ai.workflow_bench import PYIRON_NODES_ROOT, build_node_index
-
         needle = query.lower().strip()
         if not needle:
             return "Error: give a non-empty search query."
+        library = self.library
+        if library is None:
+            return _NO_LIBRARY
         try:
-            index = build_node_index(PYIRON_NODES_ROOT)
+            index = library.index()
         except Exception as exc:
             return f"Error: the node index could not be built ({exc})."
 
@@ -649,7 +671,7 @@ class GraphToolContext:
         return "\n".join(unique) if unique else "No saved workflows found."
 
     def _tool_validate_workflow(self, code: str, stop_after: str = "") -> str:
-        from pyiron_ai.workflow_bench import validate_workflow_source
+        from pyiron_ai.validation import validate_workflow_source
 
         # No answer from the model means the user's Verify setting decides: with
         # "Run it" chosen, a self-check that stopped at "constructs" would be
@@ -791,7 +813,11 @@ class GraphToolContext:
         return f"Ran '{label}'. Outputs: {rendered}"
 
     def _tool_create_node_in_library(self, module: str, code: str) -> str:
-        from pyiron_ai.workflow_bench import PYIRON_NODES_ROOT, write_node_index
+        library = self.library
+        if library is None:
+            return _NO_LIBRARY
+        if not library.writable:
+            return f"Error: the node library {library.name!r} is read-only."
 
         # Validate syntax before touching the filesystem.
         try:
@@ -808,13 +834,13 @@ class GraphToolContext:
         rel = module.strip().replace(".", "/")
         if not rel:
             return "Error: module must be a non-empty dot-separated path."
-        target = Path(PYIRON_NODES_ROOT) / f"{rel}.py"
+        target = library.root / f"{rel}.py"
         if target.suffix != ".py":
             target = target.with_suffix(".py")
 
         # Safety: do not escape the library root.
         try:
-            target.resolve().relative_to(Path(PYIRON_NODES_ROOT).resolve())
+            target.resolve().relative_to(library.root.resolve())
         except ValueError:
             return f"Error: module path {module!r} escapes the node library root."
 
@@ -826,7 +852,7 @@ class GraphToolContext:
         # Refresh NODE_INDEX.md so the model can discover the new node immediately.
         if self.session_dir is not None:
             try:
-                write_node_index(PYIRON_NODES_ROOT, self.session_dir)
+                library.write_index(self.session_dir)
             except Exception as exc:
                 return (
                     f"Node written to {target}, but NODE_INDEX.md could not be "

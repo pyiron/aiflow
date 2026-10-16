@@ -1,0 +1,254 @@
+"""The validation ladder every generated workflow is scored by.
+
+Exercised for real — child process, timeout and all — because that is what
+turns a generated file into a verdict, for the GUI assistant and for any
+benchmark harness alike.
+"""
+
+import pathlib
+import subprocess
+
+import pytest
+
+from pyiron_ai import validation as v
+
+
+FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
+
+
+# --------------------------------------------------------------------------- #
+#  Validation ladder                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def test_syntax_tier_rejects_unparsable_file():
+    result = v.validate_workflow_file(FIXTURES / "bad_syntax.py", timeout_s=120)
+
+    assert result.stage == "syntax_fail"
+    assert not result.syntax_ok
+    assert "SyntaxError" in result.error
+
+
+def test_constructs_tier_catches_bad_import():
+    result = v.validate_workflow_file(FIXTURES / "bad_import.py", timeout_s=120)
+
+    assert result.syntax_ok
+    assert result.stage == "constructs_fail"
+    assert not result.constructs_ok
+    assert "ThisNodeDoesNotExist" in result.error
+
+
+def test_constructs_tier_requires_module_level_wf():
+    result = v.validate_workflow_file(FIXTURES / "no_wf.py", timeout_s=120)
+
+    assert result.stage == "constructs_fail"
+    assert "no module-level `wf`" in result.error
+
+
+def test_executes_tier_catches_runtime_error():
+    result = v.validate_workflow_file(FIXTURES / "runtime_error.py", timeout_s=120)
+
+    assert result.constructs_ok
+    assert result.stage == "executes_fail"
+    assert not result.executes_ok
+    assert "deliberate failure inside the node body" in result.error
+    # The graph was still built, so its size is measurable even though it fails.
+    assert result.n_nodes == 2
+    assert result.n_edges == 1
+
+
+def test_full_ladder_passes_including_roundtrip():
+    result = v.validate_workflow_file(FIXTURES / "good.py", timeout_s=120)
+
+    assert result.stage == "complete"
+    assert (result.syntax_ok, result.constructs_ok, result.executes_ok, result.roundtrip_ok) == (
+        True, True, True, True,
+    )
+    assert result.error == ""
+    assert result.wf_name == "bench_good"
+    assert result.n_nodes == 2
+
+
+def test_timeout_kills_the_validator_child():
+    result = v.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=5)
+
+    assert result.stage == "executes_fail"
+    assert "TimeoutError" in result.error
+    # Nothing of the child survives the kill.
+    assert subprocess.run(
+        ["pgrep", "-f", str(FIXTURES / "hangs.py")], capture_output=True
+    ).returncode != 0
+
+
+# --------------------------------------------------------------------------- #
+#  stop_after — the GUI assistant's "check only, never run it" switch           #
+# --------------------------------------------------------------------------- #
+
+
+def test_stop_after_constructs_accepts_a_workflow_that_would_fail_at_runtime():
+    # runtime_error.py builds fine and blows up in wf.run(); with the ladder
+    # stopped at `constructs` it never runs, so the verdict is complete.
+    result = v.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="constructs"
+    )
+
+    assert result.stage == "complete"
+    assert result.constructs_ok
+    assert not result.executes_ok       # the tier was skipped, not passed
+    assert result.error == ""
+    assert result.n_nodes == 2
+
+
+def test_stop_after_constructs_still_rejects_a_broken_module():
+    result = v.validate_workflow_file(
+        FIXTURES / "no_wf.py", timeout_s=120, stop_after="constructs"
+    )
+
+    assert result.stage == "constructs_fail"
+    assert "no module-level `wf`" in result.error
+
+
+def test_stop_after_executes_still_fails_a_runtime_error():
+    result = v.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="executes"
+    )
+
+    assert result.stage == "executes_fail"
+    assert "deliberate failure inside the node body" in result.error
+
+
+def test_stop_after_executes_skips_the_plausible_check():
+    # implausible.py runs but reports a nonsense number; `executes` stops before
+    # the physics check, so it passes.
+    result = v.validate_workflow_file(
+        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER, stop_after="executes"
+    )
+
+    assert result.stage == "complete"
+    assert result.executes_ok
+    assert not result.plausible_ok
+
+
+def test_stop_after_syntax_never_starts_a_child_process():
+    result = v.validate_workflow_file(
+        FIXTURES / "runtime_error.py", timeout_s=120, stop_after="syntax"
+    )
+
+    assert result.stage == "complete"
+    assert result.syntax_ok
+    assert not result.constructs_ok
+
+
+def test_stop_after_rejects_an_unknown_tier():
+    with pytest.raises(ValueError, match="stop_after"):
+        v.validate_workflow_file(FIXTURES / "good.py", stop_after="nonsense")
+
+
+def test_stop_after_defaults_to_the_full_five_tier_ladder():
+    # The benchmark's numbers must not move: the default is still roundtrip.
+    assert v.validate_workflow_file(FIXTURES / "good.py", timeout_s=120).roundtrip_ok
+
+
+def test_validate_workflow_source_runs_the_ladder_on_in_memory_code(tmp_path):
+    code = (FIXTURES / "good.py").read_text()
+    result = v.validate_workflow_source(code, timeout_s=120, workdir=tmp_path)
+
+    assert result.stage == "complete"
+    assert result.wf_name == "bench_good"
+    # The code is left behind under the caller's workdir so it can be inspected.
+    assert (tmp_path / "workflow.py").read_text() == code
+
+
+def test_validate_workflow_source_reports_a_syntax_error_without_a_workdir():
+    result = v.validate_workflow_source("wf = Workflow(", stop_after="constructs")
+
+    assert result.stage == "syntax_fail"
+
+
+def test_missing_file_is_a_construct_failure(tmp_path):
+    result = v.validate_workflow_file(tmp_path / "nope.py", timeout_s=5)
+
+    assert result.stage == "constructs_fail"
+    assert "no such file" in result.error
+
+
+def test_check_syntax_is_pure():
+    assert v.check_syntax("a = 1\n") == (True, "")
+    ok, err = v.check_syntax("def f(:\n")
+    assert not ok and "SyntaxError" in err
+
+
+# --------------------------------------------------------------------------- #
+#  Plausibility tier                                                           #
+# --------------------------------------------------------------------------- #
+
+
+BARRIER = {"barrier_eV": (0.1, 1.2)}
+
+
+def test_check_plausible_accepts_the_closed_interval():
+    assert v.check_plausible({"x": 0.5}, {"x": (0.1, 1.2)}) == (True, "")
+    assert v.check_plausible({"x": 0.1}, {"x": (0.1, 1.2)})[0]      # inclusive lower
+    assert v.check_plausible({"x": 1.2}, {"x": (0.1, 1.2)})[0]      # inclusive upper
+
+
+def test_check_plausible_rejects_out_of_range_missing_and_non_numeric():
+    ok, why = v.check_plausible({"x": 4000.0}, {"x": (0.1, 1.2)})
+    assert not ok and "outside" in why and "4000" in why
+
+    ok, why = v.check_plausible({}, {"x": (0.1, 1.2)})
+    assert not ok and "not found" in why
+
+    ok, why = v.check_plausible({"x": None}, {"x": (0.1, 1.2)})
+    assert not ok and "not found" in why
+
+    ok, why = v.check_plausible({"x": "quite low"}, {"x": (0.1, 1.2)})
+    assert not ok and "not a number" in why
+
+
+def test_check_plausible_passes_unscored_tasks():
+    """No acceptance range means nothing to judge — it must not fail the tier."""
+    assert v.check_plausible({}, {}) == (True, "")
+    assert v.check_plausible({"anything": 1e30}, {}) == (True, "")
+
+
+def test_plausible_tier_rejects_a_workflow_that_runs_but_lies():
+    result = v.validate_workflow_file(
+        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER
+    )
+
+    assert result.executes_ok, "it does run — that is exactly the point"
+    assert result.stage == "plausible_fail"
+    assert not result.plausible_ok
+    assert result.measured == {"barrier_eV": 4000.0}
+    assert "outside the physically expected range" in result.error
+
+
+def test_plausible_tier_is_skipped_without_an_expectation():
+    result = v.validate_workflow_file(FIXTURES / "implausible.py", timeout_s=120)
+
+    assert result.stage == "complete"
+    assert result.plausible_ok
+
+
+def test_extract_named_results_reads_the_node_labelled_like_the_result():
+    core = pytest.importorskip("core")
+    module = _load_fixture_module("implausible.py")
+    module.wf.run()
+
+    found = v.extract_named_results_aiflow(module.wf, ["barrier_eV"])
+    assert found == {"barrier_eV": 4000.0}
+    assert isinstance(module.wf, core.Workflow)
+
+    # A name no node carries is simply absent, which check_plausible reports.
+    assert v.extract_named_results_aiflow(module.wf, ["not_a_node"]) == {}
+
+
+def _load_fixture_module(name):
+    import importlib.util
+
+    path = FIXTURES / name
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
