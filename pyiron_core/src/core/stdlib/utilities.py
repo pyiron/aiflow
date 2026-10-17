@@ -175,3 +175,12 @@ def Sleep(seconds: float = 1.0, a: float = 0) -> None:
     time.sleep(seconds)
     status = None
     return status
+
+
+@as_function_node
+def InputVector(vec: str = ""):
+    try:
+        vector = eval(vec)
+    except Exception:
+        vector = None
+    return vector

@@ -258,6 +258,17 @@ def loop_until(recursive_function: Node, max_steps: int = 10):
 
 
 @as_function_node
+def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
+    """Toy example for a recursive function."""
+    x_new = x + 1
+
+    break_condition = False
+    if x_new > stop_at:
+        break_condition = True
+    return x_new, break_condition
+
+
+@as_function_node
 def branch(condition: bool, then_node: Node, else_node: Node):
     """Lazy conditional: execute exactly one of two template nodes.
 
