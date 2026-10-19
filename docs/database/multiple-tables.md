@@ -54,7 +54,7 @@ All existing CRUD methods (`create()`, `read()`, `update()`, `delete()`) automat
 ### Production vs Testing
 
 ```python
-from pyiron_database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
+from aiflow.database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
 
 connection_string = "postgresql://user:password@localhost:5432/mydb"
 
@@ -83,7 +83,7 @@ test_db.cleanup_storage()  # Remove all test HDF5 files
 
 ```python
 import pytest
-from pyiron_database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
+from aiflow.database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
 
 @pytest.fixture
 def test_db():
@@ -161,7 +161,7 @@ db = PostgreSQLInstanceDatabase(
 storage_dir = db.storage_path  # e.g., ~/pyiron_core_data/.storage/my_table
 
 # Use it with workflows
-from core import Workflow
+from aiflow.core import Workflow
 wf = Workflow("my_workflow", db=db, storage_path=db.storage_path)
 ```
 
@@ -199,5 +199,5 @@ test_db.init()  # Creates separate "nodes_test" table
 
 ## See Also
 
-- `examples/multiple_tables_example.py` for more detailed examples
-- `pyiron_database/instance_database/InstanceDatabase.py` for the base class documentation
+- [multiple_tables_example.py](multiple_tables_example.py) for more detailed examples
+- `src/aiflow/database/instance_database/InstanceDatabase.py` for the base class documentation

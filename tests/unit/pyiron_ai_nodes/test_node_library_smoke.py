@@ -56,6 +56,11 @@ FIRST_PARTY = frozenset(
         "pyiron_workflow",
         "pyiron_ai_nodes",
         "aiflow",
+        # Now aiflow.database / aiflow.ai / aiflow.gui: an import of the old
+        # name is stale, not an optional dependency.
+        "pyiron_database",
+        "pyiron_ai",
+        "pyironflow",
     }
 )
 

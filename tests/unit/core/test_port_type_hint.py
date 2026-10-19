@@ -1,5 +1,5 @@
 """
-Unit tests for the ``Port.type_hint`` method added to ``src/core/node.py``.
+Unit tests for the ``Port.type_hint`` method added to ``src/aiflow/core/node.py``.
 """
 
 import pytest

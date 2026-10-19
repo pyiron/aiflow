@@ -145,7 +145,7 @@ wf.executor = SubgraphExecutorNode(
 Equivalent to creating a SubgraphExecutor directly:
 
 ```python
-from core.subgraph_executor import SubgraphExecutor
+from aiflow.core.subgraph_executor import SubgraphExecutor
 
 executor = SubgraphExecutor(
     executor_type="database",
@@ -272,7 +272,7 @@ for temp in temperatures:
 ### Core Dependencies
 
 ```bash
-pip install pyiron-core pyiron-nodes
+pip install aiflow pyiron-core pyiron-nodes   # pyiron-core: the temporary core alias
 ```
 
 ### Optional Dependencies
@@ -354,7 +354,7 @@ assert Path("/shared/storage").is_dir()
 
 ```bash
 # On worker machines
-pip install pyiron-core pyiron-nodes
+pip install aiflow pyiron-core pyiron-nodes   # pyiron-core: the temporary core alias
 export PYTHONPATH=/path/to/pyiron:$PYTHONPATH
 ```
 
@@ -387,8 +387,8 @@ export PYTHONPATH=/path/to/pyiron:$PYTHONPATH
 ## References
 
 - executorlib documentation: https://executorlib.readthedocs.io
-- Graph serialization: `pyiron_core/src/core/graph.py`
-- Remote worker script: `pyiron_core/src/core/subgraph_executor.py`
+- Graph serialization: `src/aiflow/core/graph.py`
+- Remote worker script: `src/aiflow/core/subgraph_executor.py`
 - Example notebook: `notebooks/atomistic_executor_demo.ipynb`
 
 ## Contributing

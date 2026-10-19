@@ -1,5 +1,5 @@
 """
-tests/pyiron_database/test_storage_path_fixes.py
+tests/unit/database/test_storage_path_fixes.py
 ──────────────────────────────────────────────
 Unit tests for storage path functionality.
 

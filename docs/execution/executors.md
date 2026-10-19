@@ -27,7 +27,7 @@ The default execution mode where nodes run one at a time in topological order.
 ### Usage
 
 ```python
-from core import Graph, Node
+from aiflow.core import Graph, Node
 
 graph = Graph("my_workflow")
 # ... add nodes and edges ...
@@ -58,7 +58,7 @@ Execute independent nodes in parallel using threads. Best for I/O-bound tasks.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
-from core import Graph
+from aiflow.core import Graph
 
 graph = Graph("parallel_workflow")
 # ... add nodes ...
@@ -95,7 +95,7 @@ Execute independent nodes in parallel using processes. Best for CPU-bound tasks.
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
-from core import Graph
+from aiflow.core import Graph
 
 graph = Graph("cpu_intensive_workflow")
 # ... add nodes ...
@@ -123,7 +123,7 @@ my_workflow/
 
 ```python
 # custom_nodes.py
-from core import Node
+from aiflow.core import Node
 
 class MyNode(Node):
     def execute(self):
@@ -172,7 +172,7 @@ Execute workflows on remote machines and HPC clusters using executorlib backends
 
 ```python
 from pyiron_nodes.executors import SubgraphExecutorNode
-from core import Workflow
+from aiflow.core import Workflow
 
 workflow = Workflow("remote_workflow")
 
@@ -249,7 +249,7 @@ graph TD
 ### Accessing Execution Levels
 
 ```python
-from core.executor import GraphExecutor
+from aiflow.core.executor import GraphExecutor
 
 executor = GraphExecutor(graph)
 levels = executor._get_execution_levels()
@@ -262,7 +262,7 @@ Returns a list where each element is a list of nodes that can run in parallel.
 Enable automatic caching for resumable workflows:
 
 ```python
-from core.executor import run_graph
+from aiflow.core.executor import run_graph
 
 # Enable storage for expensive nodes
 expensive_node.inputs.store.value = True
@@ -287,7 +287,7 @@ results2 = run_graph(graph, verbose=True)
 Track execution metrics:
 
 ```python
-from core.executor import GraphExecutor, execution_stats
+from aiflow.core.executor import GraphExecutor, execution_stats
 
 executor = GraphExecutor(graph)
 results = executor.run(verbose=True)

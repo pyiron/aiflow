@@ -16,7 +16,7 @@ echo ""
 echo "============================================"
 echo "Running JavaScript Tests"
 echo "============================================"
-cd pyironflow
+cd frontend
 npm test
 if [ $? -ne 0 ]; then
     echo "JavaScript tests failed!"

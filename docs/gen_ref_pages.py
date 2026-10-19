@@ -11,11 +11,8 @@ from pathlib import Path
 import mkdocs_gen_files
 
 SOURCE_ROOTS = [
-    "pyiron_core/src",
-    "pyiron_database/src",
-    "pyiron_ai/src",
+    "src",
     "pyiron_ai_nodes/src",
-    "pyironflow/src",
 ]
 
 nav = mkdocs_gen_files.Nav()

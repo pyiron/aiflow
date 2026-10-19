@@ -1,5 +1,5 @@
 """
-tests/unit/pyiron_database/test_graph_edge_storage.py
+tests/unit/database/test_graph_edge_storage.py
 ──────────────────────────────────────────────────────
 Tests for graph-edge–based storage of pre-resolved inputs.
 

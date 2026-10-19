@@ -4,7 +4,7 @@ These cover the boundary between the GUI and the assistant: that a request runs
 off the kernel's main thread, that Stop reaches it, that a destructive tool's
 confirmation makes it into the chat and back, and that the settings the control
 bar sends are the ones the run uses.  The assistant itself is stubbed — its loop
-is tested in ``tests/unit/pyiron_ai/test_workflow_assistant.py``.
+is tested in ``tests/unit/ai/test_workflow_assistant.py``.
 """
 
 import json

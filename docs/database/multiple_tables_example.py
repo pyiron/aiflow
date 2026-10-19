@@ -10,7 +10,7 @@ The key features:
 - Ability to drop/cleanup without affecting other environments
 """
 
-from pyiron_database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
+from aiflow.database.instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
 
 def example_usage():
     """

@@ -101,7 +101,7 @@ Insert as a new paragraph in `### Empirical validation` (or extend
 ### Markdown
 
 > **Agentic benchmark.** Workflow generation was benchmarked with
-> `pyiron_ai.workflow_bench` using two model tiers (mid-tier Sonnet and frontier
+> `aiflow.ai.workflow_bench` using two model tiers (mid-tier Sonnet and frontier
 > Opus). For each task a headless Claude Code session (`claude -p`) writes exactly
 > one file, which the harness — not the agent — validates through five tiers:
 > `ast.parse`; a module-level `Workflow` (aiflow) or a callable `main` returning a
@@ -217,7 +217,7 @@ Both arms are scored on the same five questions; only the mechanism differs.
 | Tier | Name | aiflow criterion | scratch criterion |
 |---|---|---|---|
 | 1 | `syntax` | `ast.parse(source)` succeeds | identical |
-| 2 | `constructs` | module-level `wf` is a `core.Workflow` | `main` is callable; no framework import |
+| 2 | `constructs` | module-level `wf` is a `aiflow.core.Workflow` | `main` is callable; no framework import |
 | 3 | `executes` | `wf.run()` completes | `main()` returns a `dict` |
 | 4 | `plausible` | node labelled as the task asked holds a value in range | dict key holds a value in range |
 | 5 | `roundtrip` | `Workflow.load(wf.save())` re-runs to the same result | re-execution in a fresh interpreter gives the same result |
@@ -622,7 +622,7 @@ PY
 ```
 
 Protocol constants quoted in Part 2 come from
-`pyiron_ai/src/pyiron_ai/workflow_bench.py`: `STAGES`, `ARMS`, `ARM_ARTIFACT`,
+`pyiron_ai_nodes/src/pyiron_ai_nodes/workflow_bench.py`: `STAGES`, `ARMS`, `ARM_ARTIFACT`,
 `AGENT_TIMEOUT_S = 1800`, `AGENT_BUDGET_USD = 4.0`, `AGENT_TOOLS`,
 `MIRROR_EXCLUDE`, `arm_dirs`, `check_plausible`, `count_edit`, `blame_error`, and
 the module docstring. Task specs are the `atomistic_hard` entries of `TASK_SPECS`

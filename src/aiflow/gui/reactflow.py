@@ -1,4 +1,4 @@
-# pyironflow/reactflow.py
+# aiflow/gui/reactflow.py
 
 import anywidget
 import traitlets

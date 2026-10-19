@@ -19,7 +19,7 @@
  *     alongside `updateSettings` as a field the settings object itself never
  *     carries — so it cannot reach the CONTROL_SETTINGS the config file holds.
  *     (Where Python puts it instead depends on the machine; see
- *     `pyironflow/credentials.py`.)
+ *     `aiflow/gui/credentials.py`.)
  *   • Those commands are in App.tsx's SECRET_CMDS, or are logged redacted, so
  *     the Log panel shows the command name and a mask instead of the payload.
  */
@@ -638,7 +638,7 @@ export default function SettingsPanelInline({
             Include the version prefix — every endpoint is formed relative to
             this, so <code>/api/v1</code> has to be part of it. Saved here
             instead of exporting <code>SIM_ATLAS_API_URL</code> before
-            importing pyironflow; it takes effect on the next search, with no
+            importing aiflow.gui; it takes effect on the next search, with no
             kernel restart. Leave empty to search local nodes only.
           </div>
         </Section>

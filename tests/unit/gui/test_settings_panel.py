@@ -1,5 +1,5 @@
 """
-tests/unit/pyironflow/test_settings_panel.py
+tests/unit/gui/test_settings_panel.py
 ============================================
 Covers the settings panel's backend half: the expanded ``ControlSettings`` /
 ``DatabaseConfig``, the keyring-with-env-fallback credential store, the

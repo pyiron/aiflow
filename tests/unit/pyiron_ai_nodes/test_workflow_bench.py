@@ -57,7 +57,7 @@ def test_scratch_constructs_tier_rejects_the_framework_statically():
     )
 
     assert result.stage == "constructs_fail"
-    assert "Forbidden import `core`" in result.error
+    assert "Forbidden import `aiflow.core`" in result.error
     # Caught by AST, so the file is never imported and never gets to run.
     assert not result.stdout_tail
 
@@ -1468,7 +1468,7 @@ def test_variant_prompt_is_the_same_shape_in_both_arms():
     assert "Now do the same for copper." in aiflow
     assert "in place" in aiflow and "in place" in scratch
     assert wb.NODE_INDEX_NAME in aiflow
-    assert "pyiron_nodes" not in scratch.replace("`core` / `pyiron_nodes` remain", "")
+    assert "pyiron_nodes" not in scratch.replace("`aiflow` / `pyiron_nodes` remain", "")
     assert abs(len(aiflow) - len(scratch)) < 400, (
         "what is timed is the edit; a lopsided prompt would be measured instead"
     )

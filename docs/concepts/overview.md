@@ -34,7 +34,7 @@ graph LR
 ### Creating a Graph
 
 ```python
-from core import Graph
+from aiflow.core import Graph
 
 graph = Graph("my_workflow")
 ```
@@ -78,7 +78,7 @@ graph TD
 
 **Simple Node**:
 ```python
-from core import Node
+from aiflow.core import Node
 
 node = Node("my_node")
 node.add_input("param1", value=10)
@@ -119,7 +119,7 @@ An **Edge** defines a data connection between two nodes, specifying which output
 ### Creating Edges
 
 ```python
-from core import Edge
+from aiflow.core import Edge
 
 edge = Edge("source_node", "output_port", "target_node", "input_port")
 graph.add_edge(edge)

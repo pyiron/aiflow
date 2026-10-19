@@ -567,7 +567,7 @@ export interface AppState {
  * Typed interface for the anywidget model object passed to App.tsx.
  *
  * Each overload of get() / set() corresponds to one traitlet defined
- * in pyironflow/reactflow.py :: ReactFlowWidget.
+ * in aiflow/gui/reactflow.py :: ReactFlowWidget.
  *
  * Using overloaded signatures gives precise return types at call sites
  * instead of a generic `string`.

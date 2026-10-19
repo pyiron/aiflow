@@ -1,14 +1,14 @@
-# Development install: the aiflow packages (editable) plus test tooling.
-# Used by .github/workflows/pipeline.yml as well.
+# Development install: aiflow (editable, all extras), the temporary core shim
+# and test tooling.  Used by .github/workflows/pipeline.yml as well.
 #
 #   python -m venv .venv && . .venv/bin/activate
 #   pip install -r requirements-dev.txt
 #
-# pyironflow's build compiles its widget with npm, so Node.js must be on PATH.
--e ./pyiron_database[sqlalchemy]
--e ./pyiron_core
--e ./pyiron_ai[mcp]
--e ./pyironflow
+# Building aiflow compiles the GUI widget (frontend/) with npm, so Node.js must
+# be on PATH.  The shim keeps `import core` working for sim-atlas-toolkit,
+# which the GUI imports, and for pyiron_nodes.
+-e .[all]
+-e ./core_shim
 pytest
-lxml        # pandas.read_html in tests/unit/pyironflow/test_output_links.py
+lxml        # pandas.read_html in tests/unit/gui/test_output_links.py
 pre-commit

@@ -7,7 +7,7 @@ This guide will help you get up and running with PyIron AI Flow in just a few mi
 Let's create a simple workflow that calculates the result of a mathematical expression.
 
 ```python
-from core import Workflow
+from aiflow.core import Workflow
 from pyiron_nodes.math import Add, Multiply
 
 # Create a workflow
@@ -51,7 +51,7 @@ from pyiron_nodes.math import Add
 workflow.addition = Add(x=10, y=5)
 
 # Using custom node classes with @as_function_node
-from core import as_function_node
+from aiflow.core import as_function_node
 
 # Option 1: Explicitly specify output label
 @as_function_node("result")
@@ -117,7 +117,7 @@ All outputs are available through the `outputs` attribute of each node.
 Let's create a workflow that processes a list of numbers:
 
 ```python
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 import numpy as np
 
 # Define operations with explicit output labels
@@ -167,7 +167,7 @@ Execute independent operations in parallel:
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 
 @as_function_node("result")
 def process_task(task_id, delay=1):
@@ -195,7 +195,7 @@ Operations with no dependencies execute in parallel automatically.
 PyIron AI Flow includes many pre-built nodes:
 
 ```python
-from core import Workflow
+from aiflow.core import Workflow
 from pyiron_nodes.math import Add, Multiply, Sum
 
 # Create workflow
@@ -223,7 +223,7 @@ print(f"Total: {workflow.total.outputs.result.value}")  # 22
 Use the built-in GUI to visualize and interact with your workflow:
 
 ```python
-from pyironflow import PyironFlow
+from aiflow.gui import PyironFlow
 
 # Create GUI with your workflow
 flow = PyironFlow()
@@ -238,7 +238,7 @@ flow.workflow_name = "my_workflow"
 You can customize workflow behavior through settings:
 
 ```python
-from pyironflow import PyironFlow
+from aiflow.gui import PyironFlow
 
 # Create GUI with custom settings
 flow = PyironFlow(
@@ -319,7 +319,7 @@ You've learned the basics! Now explore:
 ### Conditional Operations
 
 ```python
-from core import as_function_node
+from aiflow.core import as_function_node
 
 @as_function_node("output")
 def conditional_output(condition, if_true, if_false):

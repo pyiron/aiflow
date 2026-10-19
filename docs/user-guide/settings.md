@@ -99,7 +99,7 @@ When enabled:
 ### Workflow Path
 
 **Type**: `string` (path)  
-**Default**: `None` (uses `core.config.paths.WORKFLOW_STORAGE`)
+**Default**: `None` (uses `aiflow.core.config.paths.WORKFLOW_STORAGE`)
 
 Directory where workflow JSON files are stored.
 
@@ -332,7 +332,7 @@ rm ~/.pyiron_aiflow_config.json
 Pass settings during initialization:
 
 ```python
-from pyironflow import PyironFlow
+from aiflow.gui import PyironFlow
 
 flow = PyironFlow(
     debug=True,
@@ -361,7 +361,7 @@ print(f"Workflow path: {settings.workflow_path}")
 Update settings after initialization:
 
 ```python
-from pyironflow.settings_manager import ControlSettings
+from aiflow.gui.settings_manager import ControlSettings
 
 # Create new settings object
 new_settings = ControlSettings(
@@ -524,7 +524,7 @@ print("/path/to/nodes" in sys.path)
 - **[Building Graphs](../llm_workflow_guide.md)** - Create and organize workflows
 - **[Execution Strategies](../execution/executors.md)** - Choose execution methods
 - **[Module Reloading Guide](../MODULE_RELOADING.md)** - Deep dive into module reloading
-- **[API Reference](../reference/core/index.md)** - Settings API documentation
+- **[API Reference](../reference/aiflow/gui/settings_manager.md)** - Settings API documentation
 
 ## Related Topics
 

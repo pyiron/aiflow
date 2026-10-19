@@ -1,5 +1,5 @@
 """
-tests/unit/pyiron_database/test_executor_db.py
+tests/unit/database/test_executor_db.py
 ───────────────────────────────────────────────
 Tests for executor port record/recover functionality in store_node_in_database
 and restore_node_from_database.

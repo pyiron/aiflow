@@ -21,41 +21,39 @@ Clone the repository and install all components:
 git clone https://github.com/pyiron/aiflow.git
 cd aiflow
 
-# Install all components (pyironflow requires Node.js for its JS build)
-pip install ./pyiron_database ./pyironflow ./pyiron_core
+# Install aiflow with all extras (the GUI build needs Node.js), plus the
+# temporary `core` alias that pyiron_nodes and the GUI still import
+pip install ".[all]" ./core_shim
 
 # Install the node library (separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
-### Option 2: Install Individual Components
+### Option 2: Install Only What You Need
 
-You can also install components separately based on your needs:
+aiflow is one distribution; its extras select the optional parts:
 
 ```bash
-# Core functionality (required)
-pip install ./pyiron_database ./pyiron_core
+# Headless engine and storage only (aiflow.core, aiflow.database)
+pip install .
 
 # Pre-built nodes (required for most examples; external repo)
-pip install git+https://github.com/pyiron/pyiron_nodes.git
+pip install ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
 
-# GUI and visualization (optional, requires Node.js)
-pip install ./pyironflow
+# GUI and visualization (requires Node.js); the AI assistant
+pip install ".[gui]" ./core_shim
+pip install ".[ai]"
 ```
 
 ### Option 3: Development Installation
 
-For development, install in editable mode with development dependencies:
+For development, install in editable mode with the test tooling:
 
 ```bash
-# Install all components in editable mode
-pip install -e ./pyiron_database
-pip install -e ./pyironflow
-pip install -e ./pyiron_core
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt     # -e .[all], -e ./core_shim, pytest, ...
 pip install git+https://github.com/pyiron/pyiron_nodes.git
-
-# Install development dependencies (if available)
-# pip install -e ./pyiron_core[dev]
+pre-commit install
 ```
 
   ## Verification
@@ -63,7 +61,7 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
   Verify your installation by running a simple test:
 
   ```python
-  from core import Workflow, as_function_node
+  from aiflow.core import Workflow, as_function_node
 
   # Create a simple workflow
   @as_function_node("output")
@@ -118,30 +116,25 @@ After installation, you'll have access to the following main components:
 
 ```
 aiflow/
-├── pyiron_core/           # Core graph and execution engine
-│   └── src/core/
-│       ├── graph.py       # Graph container
-│       ├── node.py        # Node implementation
-│       ├── edge.py        # Edge implementation
-│       ├── executor.py    # Local executors
-│       └── workflow.py    # Workflow interface
-├── pyiron_nodes/          # Pre-built node types
-│   └── src/pyiron_nodes/
-│       ├── math.py        # Mathematical nodes
-│       ├── dataframe.py   # Data processing nodes
-│       ├── atomistic/     # Atomistic simulation nodes
-│       └── executors.py   # Executor nodes
-├── pyiron_database/       # Storage and persistence
-│   └── src/pyiron_database/
-│       └── generic_storage/
-├── pyironflow/            # GUI and visualization
-│   └── src/pyironflow/
-│   └── js/                # ReactFlow components
-└── notebooks/             # Example notebooks
-    ├── graph_demo.ipynb
-    ├── executor_demo.ipynb
-    └── ...
+├── src/aiflow/
+│   ├── core/              # Graph and execution engine
+│   │   ├── graph.py       # Graph container
+│   │   ├── node.py        # Node implementation
+│   │   ├── edge.py        # Edge implementation
+│   │   ├── executor.py    # Local executors
+│   │   ├── workflow.py    # Workflow interface
+│   │   └── stdlib/        # Control flow, sweeps, executors, list helpers
+│   ├── database/          # Storage and persistence
+│   ├── ai/                # AI workflow assistant
+│   └── gui/               # Jupyter widget (Python side)
+├── frontend/js/           # ReactFlow components (TypeScript)
+├── pyiron_ai_nodes/       # pyiron_nodes support for the assistant, benchmark
+├── core_shim/             # Temporary `core` alias of aiflow.core
+└── docs/notebooks/        # Example notebooks
 ```
+
+The pre-built nodes live in the separate
+[pyiron_nodes](https://github.com/pyiron/pyiron_nodes) repository.
 
   ## Configuration
 
@@ -163,7 +156,7 @@ aiflow/
   ### Quick Configuration Example
 
   ```python
-  from pyironflow import PyironFlow
+  from aiflow.gui import PyironFlow
 
   # Create workflow with custom settings
   flow = PyironFlow(
@@ -182,7 +175,7 @@ aiflow/
 Let's create a simple workflow to get familiar with the system:
 
 ```python
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 
 # 1. Define simple operations as nodes with explicit output labels
 @as_function_node("result")
@@ -259,7 +252,7 @@ source aiflow_env/bin/activate
 aiflow_env\Scripts\activate
 
 # Install packages
-pip install ./pyiron_core ./pyiron_nodes ./pyiron_database ./pyironflow
+pip install ".[all]" ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 ### Missing Dependencies
@@ -271,7 +264,7 @@ If you see errors about missing dependencies:
 pip install <package_name>
 
 # Or install all optional dependencies
-pip install ./pyiron_core[all]
+pip install ".[all]"
 ```
 
 ## Getting Help
@@ -288,7 +281,9 @@ If you run into issues:
 To uninstall PyIron AI Flow components:
 
 ```bash
-pip uninstall pyiron-core pyiron_database pyironflow pyiron_ai pyiron_nodes
+pip uninstall aiflow pyiron-core pyiron-ai-nodes pyiron_nodes
+# installs from before aiflow became one package also have:
+pip uninstall pyiron-database pyiron-ai pyironflow
 ```
 
 ---
