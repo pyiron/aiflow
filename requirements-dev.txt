@@ -1,0 +1,14 @@
+# Development install: the aiflow packages (editable) plus test tooling.
+# Used by .github/workflows/pipeline.yml as well.
+#
+#   python -m venv .venv && . .venv/bin/activate
+#   pip install -r requirements-dev.txt
+#
+# pyironflow's build compiles its widget with npm, so Node.js must be on PATH.
+-e ./pyiron_database[sqlalchemy]
+-e ./pyiron_core
+-e ./pyiron_ai[mcp]
+-e ./pyironflow
+pytest
+lxml        # pandas.read_html in tests/unit/pyironflow/test_output_links.py
+pre-commit

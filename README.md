@@ -25,7 +25,7 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 
 ## Installation
 
-aiflow is not yet published on PyPI or conda-forge. Install directly from GitHub:
+aiflow is not yet published on PyPI. Install directly from GitHub with pip:
 
 ```bash
 git clone https://github.com/JNmpi/pyiron_aiflow.git
@@ -43,7 +43,19 @@ pip install ./pyiron_ai
 pip install ./pyiron_ai_nodes
 ```
 
-> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `pyironflow` widget; install it via `conda install -c conda-forge nodejs` or your system package manager.
+> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `pyironflow` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org).
+
+The simulation codes some `pyiron_nodes` nodes drive (LAMMPS and others) are not pip packages; see the `pyiron_nodes` repository for setting them up.
+
+### Development install
+
+For working on aiflow itself, install the packages in editable mode together with the test tooling, then the pre-push hook that runs the fast unit tests:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+pre-commit install
+```
 
 ### Working directly from source (without pip install)
 
@@ -280,7 +292,6 @@ Full documentation lives in [docs/](docs/):
 - [Getting Started](docs/getting-started.md)
 - [Concepts Overview](docs/concepts/overview.md) — graphs, nodes, edges, grouping, data flow
 - [LLM Workflow Guide](docs/llm_workflow_guide.md) — complete API reference for node and workflow construction
-- [HPC Setup](docs/HPC_SETUP.md) — SLURM and VS Code Remote SSH integration
 - [Execution Strategies](docs/execution/executors.md)
 
 ---

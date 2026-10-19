@@ -37,7 +37,6 @@ nav:
   - Execution:
     - Executors: execution/executors.md
     - Remote Execution: execution/remote-execution.md
-    - HPC Setup: HPC_SETUP.md
   - Examples:
     - Overview: examples/overview.md
   - Benchmarks: benchmark_report.md
