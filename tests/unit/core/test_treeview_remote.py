@@ -17,6 +17,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # Make the modules importable without the full conda environment.
 # We import treeview.py and node_catalog_client.py directly, bypassing
@@ -385,6 +387,7 @@ class TestLocalSearchRegression(unittest.TestCase):
 class TestDebounce(unittest.TestCase):
     """Check that remote searches are debounced."""
 
+    @pytest.mark.slow
     def test_debounce_timer_is_cancelled_on_rapid_input(self):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d), catalog_url="http://catalog.example.com")

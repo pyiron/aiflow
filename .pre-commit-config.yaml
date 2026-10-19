@@ -1,0 +1,20 @@
+# Git hooks, managed by https://pre-commit.com
+#
+#   pre-commit install     # once per clone: installs the pre-push hook
+#   git push --no-verify   # skip it for one push
+#
+# The hook runs the unit tests CI runs, minus those marked `slow` (child
+# processes, real timeouts); CI still runs all of them.  It uses the active
+# Python environment, so activate `aiflow` before pushing.
+default_install_hook_types: [pre-push]
+
+repos:
+  - repo: local
+    hooks:
+      - id: unit-tests
+        name: unit tests (not slow)
+        entry: python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/pyiron_ai tests/unit/pyiron_database tests/unit/pyironflow
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

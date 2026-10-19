@@ -25,12 +25,24 @@ sys.path.insert(0, "/Users/jorgneugebauer/git_libs/pyiron_nodes") # node library
 ### Running tests
 
 ```bash
-# Full unit test suite (~367 tests, ~1.5 s)
+# Full unit test suite
 mamba run -n aiflow python -m pytest tests/unit/ -x -q
+
+# Skip the tests marked `slow` (child processes, real timeouts)
+mamba run -n aiflow python -m pytest tests/unit/ -x -q -m "not slow"
 
 # Single file
 mamba run -n aiflow python -m pytest tests/unit/core/test_execution.py -v
 ```
+
+The directories CI runs (`core`, `pyiron_ai`, `pyiron_database`, `pyironflow`;
+the others need `pyiron_nodes`) hold ~1,775 tests: ~40 s in full, ~15 s
+without the `slow` ones.  Mark a new test `@pytest.mark.slow` when it takes
+more than ~0.3 s.
+
+A pre-push hook runs that fast subset.  Install it once per clone with
+`pre-commit install` (with `aiflow` active, since the hook uses the active
+Python); skip it for one push with `git push --no-verify`.
 
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 

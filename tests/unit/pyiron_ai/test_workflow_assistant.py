@@ -75,6 +75,7 @@ EXECUTES = AssistantConfig(verify="executes", max_repairs=3)
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_a_workflow_that_passes_first_time_costs_no_repairs():
     backend = ScriptedBackend(fixture("good.py"))
     emit = Recorder()
@@ -87,6 +88,7 @@ def test_a_workflow_that_passes_first_time_costs_no_repairs():
     assert "Attempt 0: passed." in emit.text()
 
 
+@pytest.mark.slow
 def test_broken_code_is_repaired_and_the_second_attempt_is_accepted():
     backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
     emit = Recorder()
@@ -101,6 +103,7 @@ def test_broken_code_is_repaired_and_the_second_attempt_is_accepted():
     assert "Repair 1/3" in emit.text()
 
 
+@pytest.mark.slow
 def test_the_repair_turn_is_told_the_tier_that_actually_failed():
     backend = ScriptedBackend(fixture("runtime_error.py"), fixture("good.py"))
 
@@ -167,6 +170,7 @@ def test_verify_constructs_accepts_a_workflow_it_never_runs():
     assert "will not be run" in emit.text()
 
 
+@pytest.mark.slow
 def test_verify_executes_rejects_the_same_workflow():
     backend = ScriptedBackend(fixture("runtime_error.py"))
     config = AssistantConfig(verify="executes", max_repairs=0)
@@ -229,6 +233,7 @@ def test_a_cancelled_run_does_not_touch_the_canvas():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_a_passing_workflow_is_applied_to_the_canvas():
     class Canvas:
         def __init__(self):
@@ -249,6 +254,7 @@ def test_a_passing_workflow_is_applied_to_the_canvas():
     assert canvas.applied == fixture("good.py")
 
 
+@pytest.mark.slow
 def test_a_canvas_that_turns_the_workflow_down_gets_a_repair_turn():
     """The canvas is the last rung of the ladder, not an epilogue to it.
 
@@ -310,6 +316,7 @@ class ReloadCanvas:
         return ""
 
 
+@pytest.mark.slow
 def test_a_workflow_that_does_not_survive_being_stored_gets_a_repair_turn():
     """Storing loses whatever the graph does not carry, so the loop checks.
 
@@ -330,6 +337,7 @@ def test_a_workflow_that_does_not_survive_being_stored_gets_a_repair_turn():
     assert "failed at reload" in emit.text()
 
 
+@pytest.mark.slow
 def test_a_workflow_that_survives_being_stored_says_so():
     canvas = ReloadCanvas()
     emit = Recorder()
@@ -343,6 +351,7 @@ def test_a_workflow_that_survives_being_stored_says_so():
     assert "Stored and read back" in emit.text()
 
 
+@pytest.mark.slow
 def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
     """The round trip belongs to the code that was just applied, nothing else.
 
@@ -361,6 +370,7 @@ def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
     assert canvas.roundtrips == 1
 
 
+@pytest.mark.slow
 def test_a_declined_apply_is_not_reported_as_applied():
     class Canvas:
         def call(self, name, args=None):
@@ -394,6 +404,7 @@ class ToolCanvas:
         return "Applied. The canvas now holds 2 nodes and 1 connections."
 
 
+@pytest.mark.slow
 def test_a_workflow_handed_over_by_tool_is_still_put_through_the_ladder():
     """The tool route is the one that skips the checks, so the loop reclaims it."""
     canvas = ToolCanvas()
@@ -416,6 +427,7 @@ def test_a_workflow_handed_over_by_tool_is_still_put_through_the_ladder():
     assert result.code == fixture("good.py")
 
 
+@pytest.mark.slow
 def test_a_turn_that_delivers_nothing_is_not_credited_with_the_one_before():
     canvas = ToolCanvas()
 
@@ -441,6 +453,7 @@ def test_a_turn_that_delivers_nothing_is_not_credited_with_the_one_before():
     assert "The repair turn produced no code." in emit.text()
 
 
+@pytest.mark.slow
 def test_the_canvas_is_not_called_untouched_when_a_tool_has_already_filled_it():
     canvas = ToolCanvas()
 
@@ -471,6 +484,7 @@ def test_a_backend_that_produces_nothing_is_reported_not_raised():
     assert "No workflow was produced" in emit.text()
 
 
+@pytest.mark.slow
 def test_each_attempt_is_snapshotted_for_later_inspection(tmp_path):
     backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
 

@@ -170,6 +170,7 @@ def test_concurrent_calls_are_all_served(bridge):
     assert len(bridge.ctx.graph.nodes) == 4
 
 
+@pytest.mark.slow
 def test_the_mcp_server_advertises_exactly_the_shared_tool_registry():
     pytest.importorskip("mcp")
     from pyiron_ai.graph_tools import TOOL_SPECS

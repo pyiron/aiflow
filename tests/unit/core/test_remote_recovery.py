@@ -571,6 +571,7 @@ def test_a_remote_result_is_written_onto_the_local_ports():
     assert node.outputs.total.value == 9
 
 
+@pytest.mark.slow
 def test_outputs_reach_downstream_nodes_through_a_process_pool():
     """The end-to-end shape of defect 2, which nothing exercised before."""
     wf = Workflow("parallel")

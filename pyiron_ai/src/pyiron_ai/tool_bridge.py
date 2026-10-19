@@ -147,8 +147,12 @@ def start_tool_bridge(ctx: GraphToolContext, session_dir: str | Path) -> ToolBri
         address = "127.0.0.1:%d" % server.server_address[1]
 
     server.token = token
+    # A short poll interval keeps stop() quick: shutdown() waits out one poll.
     thread = threading.Thread(
-        target=server.serve_forever, name="aiflow-tool-bridge", daemon=True
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.05},
+        name="aiflow-tool-bridge",
+        daemon=True,
     )
     thread.start()
 

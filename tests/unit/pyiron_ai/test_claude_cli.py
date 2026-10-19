@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 
+import pytest
+
 from pyiron_ai import claude_cli as cc
 
 
@@ -353,6 +355,7 @@ def test_a_stop_ends_the_run_without_waiting_for_the_agent(monkeypatch, tmp_path
     assert time.time() - started < 20, "the sleeping agent was waited out"
 
 
+@pytest.mark.slow
 def test_a_streamed_run_still_honours_its_timeout(monkeypatch, tmp_path):
     launcher = _fake_cli(tmp_path, 'sys.stdin.read()\ntime.sleep(60)\n')
     monkeypatch.setattr(cc.shutil, "which", lambda _: str(launcher))

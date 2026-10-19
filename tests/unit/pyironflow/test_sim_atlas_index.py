@@ -10,6 +10,8 @@ import json
 import os
 import textwrap
 
+import pytest
+
 from pyironflow.sim_atlas_index import NodeIndex
 
 # --------------------------------------------------------------------------- #
@@ -197,6 +199,7 @@ def test_both_modes_forget_a_node_deleted_from_its_module(index, package, ops_so
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_querying_while_a_build_runs_does_not_blow_up(package):
     """``FileSystemStorage`` keeps its nodes in a plain dict and does no
     locking, so a query iterating it while the build thread writes would raise

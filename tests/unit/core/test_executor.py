@@ -188,6 +188,7 @@ class TestGraphExecutor:
         # The final node should have a result (0 or higher is acceptable)
         assert results["final"]["result"] >= 0
     
+    @pytest.mark.slow
     def test_run_parallel_speedup(self, parallel_graph):
         """Test that parallel execution provides speedup."""
         executor = GraphExecutor(parallel_graph)

@@ -316,6 +316,7 @@ def test_no_cells_are_stored_when_recording_is_off():
         assert _cells(g._db) == []
 
 
+@pytest.mark.slow
 def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted():
     import pyiron_database as pdb
 
@@ -354,6 +355,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         assert list(g2.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
 
 
+@pytest.mark.slow
 def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
     import time
 
