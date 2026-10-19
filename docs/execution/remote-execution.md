@@ -145,7 +145,7 @@ wf.executor = SubgraphExecutorNode(
 Equivalent to creating a SubgraphExecutor directly:
 
 ```python
-from pyiron_core.subgraph_executor import SubgraphExecutor
+from core.subgraph_executor import SubgraphExecutor
 
 executor = SubgraphExecutor(
     executor_type="database",
@@ -387,8 +387,8 @@ export PYTHONPATH=/path/to/pyiron:$PYTHONPATH
 ## References
 
 - executorlib documentation: https://executorlib.readthedocs.io
-- Graph serialization: `pyiron_core/graph.py`
-- Remote worker script: `pyiron_core/subgraph_executor.py`
+- Graph serialization: `pyiron_core/src/core/graph.py`
+- Remote worker script: `pyiron_core/src/core/subgraph_executor.py`
 - Example notebook: `notebooks/atomistic_executor_demo.ipynb`
 
 ## Contributing

@@ -54,8 +54,8 @@ SSH into your HPC cluster and clone the repository:
 ```bash
 ssh your-username@hpc-cluster
 cd $HOME  # or /cmmc/ptmp/neugebau
-git clone -b joerg git@github.com:JNmpi/pyiron_aiflow.git
-cd pyiron_aiflow
+git clone git@github.com:pyiron/aiflow.git
+cd aiflow
 ```
 
 ### Step 2: Run the Automated Setup Script
@@ -106,7 +106,7 @@ aiflowenv
 aiflow
 
 # Test imports
-python -c "import pyiron_core; print(pyiron_core.__file__)"
+python -c "import core; print(core.__file__)"
 python -c "import pyironflow; print(pyironflow.__file__)"
 
 # Run unit tests
@@ -328,7 +328,7 @@ scancel <jobid>
   ```bash
   # 1. Create your workflow script
   cat > my_simulation.py <<'EOF'
-  from pyiron_core import Workflow, as_function_node
+  from core import Workflow, as_function_node
   # Your workflow code here
   EOF
 

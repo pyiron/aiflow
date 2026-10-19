@@ -113,7 +113,7 @@ class InstanceDatabase(abc.ABC):
 
         Args:
             hash (str): The hash of the node to be updated.
-            **kwargs: The key-value pairs to update the node with.
+            **kwargs (Any): The key-value pairs to update the node with.
         """
         pass
 

@@ -13,13 +13,13 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 
 ### Core Functionality
 
-**[Basic Graph Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/graph_demo.ipynb)**
+**[Basic Graph Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/graph_demo.ipynb)**
 - Creating graphs
 - Adding nodes and edges
 - Basic execution
 - Accessing results
 
-**[Executor Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/executor_demo.ipynb)**
+**[Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/executor_demo.ipynb)**
 - Sequential execution
 - Parallel execution with ThreadPoolExecutor
 - ProcessPoolExecutor for CPU-bound tasks
@@ -27,7 +27,7 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 - Execution statistics
 - Resumable workflows
 
-**[Grouping Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/grouping_ungrouping_demo.ipynb)**
+**[Grouping Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/grouping_ungrouping_demo.ipynb)**
 - Node grouping
 - Expanding and collapsing groups
 - Nested grouping
@@ -35,12 +35,12 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 
 ### Advanced Features
 
-**[Node Store Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/nodestore_demo.ipynb)**
+**[Node Store Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/nodestore_demo.ipynb)**
 - Using the node store
 - Saving and loading nodes
 - Node serialization
 
-**[Atomistic Executor Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/atomistic_executor_demo.ipynb)**
+**[Atomistic Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/atomistic_executor_demo.ipynb)**
 - Atomistic simulation workflows
 - Remote execution for atomistic calculations
 - HPC integration examples
@@ -49,12 +49,12 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 
 ### GUI and Visualization
 
-**[PyIron Flow Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/pyiron_flow.ipynb)**
+**[PyIron Flow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/pyiron_flow.ipynb)**
 - Using the visual workflow editor
 - Interactive graph manipulation
 - GUI features and controls
 
-**[AI Flow Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/aiflow_demo.ipynb)**
+**[AI Flow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/aiflow_demo.ipynb)**
 - AI-powered workflow generation
 - LLM integration
 - Dynamic node creation
@@ -266,14 +266,13 @@ If you encounter issues running examples:
 
 1. Check your installation
 2. Verify all dependencies are installed
-3. Review the [Troubleshooting](../user-guide/troubleshooting.md) guide
-4. Ask questions on [GitHub Issues](https://github.com/JNmpi/pyiron_aiflow/issues)
+3. Review the [Troubleshooting](../getting-started.md#troubleshooting) guide
+4. Ask questions on [GitHub Issues](https://github.com/pyiron/aiflow/issues)
 
 ## Next Steps
 
 - **[Jupyter Notebooks](notebooks.md)** - Detailed notebook examples
-- **[Tutorials](../tutorials/overview.md)** - Step-by-step tutorials
-- **[API Reference](../api/core.md)** - Complete API documentation
+- **[API Reference](../reference/core/index.md)** - Complete API documentation
 
 ---
 

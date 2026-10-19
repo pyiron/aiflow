@@ -1,7 +1,7 @@
 # PyIron AI Flow
 
-[![GitHub stars](https://img.shields.io/github/stars/JNmpi/pyiron_aiflow?style=social)](https://github.com/JNmpi/pyiron_aiflow)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/JNmpi/pyiron_aiflow/blob/main/LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/pyiron/aiflow?style=social)](https://github.com/pyiron/aiflow)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/pyiron/aiflow/blob/main/LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9+-green.svg)](https://www.python.org/downloads/)
 
 **PyIron AI Flow** is a powerful graph-based workflow system designed for scientific computing and complex data processing pipelines. It provides a flexible, scalable framework for building, executing, and managing computational workflows with support for parallel execution, remote processing, and HPC integration.
@@ -20,7 +20,7 @@
   ## 🚀 Quick Start
 
   ```python
-  from pyiron_core import Workflow, as_function_node
+  from core import Workflow, as_function_node
 
   # Define simple operations
   @as_function_node
@@ -63,10 +63,9 @@ PyIron AI Flow is designed for a wide range of scientific and engineering applic
 
 - [Getting Started](getting-started.md) - Installation and quick start guide
 - [Concepts](concepts/overview.md) - Understanding graphs, nodes, and workflows
-- [User Guide](user-guide/building-graphs.md) - Practical how-to guides
+- [User Guide](llm_workflow_guide.md) - Practical how-to guides
 - [Execution](execution/executors.md) - Local, parallel, and remote execution
-- [API Reference](api/core.md) - Complete API documentation
-- [Tutorials](tutorials/basic-workflow.md) - Step-by-step tutorials
+- [API Reference](reference/core/index.md) - Complete API documentation
 - [Examples](examples/overview.md) - Example workflows and notebooks
 
 ## 🏗️ Architecture
@@ -140,24 +139,20 @@ graph.executor = SubgraphExecutorNode(
 
 Explore our example notebooks to see PyIron AI Flow in action:
 
-- [Basic Workflow Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/graph_demo.ipynb) - Simple graph creation and execution
-- [Executor Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/executor_demo.ipynb) - Parallel execution and storage
-- [Grouping Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/grouping_ungrouping_demo.ipynb) - Node grouping and hierarchy
-- [Atomistic Executor Demo](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/atomistic_executor_demo.ipynb) - Remote execution for atomistic workflows
-
-## 🤝 Contributing
-
-We welcome contributions! Please see the [Contributing Guide](contributing/development.md) for details.
+- [Basic Workflow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/graph_demo.ipynb) - Simple graph creation and execution
+- [Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/executor_demo.ipynb) - Parallel execution and storage
+- [Grouping Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/grouping_ungrouping_demo.ipynb) - Node grouping and hierarchy
+- [Atomistic Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/atomistic_executor_demo.ipynb) - Remote execution for atomistic workflows
 
 ## 📄 License
 
-This project is part of the PyIron ecosystem and is licensed under the MIT License. See the [LICENSE](../LICENSE) file for details.
+This project is part of the PyIron ecosystem and is licensed under the MIT License. See the [LICENSE](https://github.com/pyiron/aiflow/blob/main/LICENSE) file for details.
 
 ## 🔗 Links
 
-- **GitHub Repository**: [https://github.com/JNmpi/pyiron_aiflow](https://github.com/JNmpi/pyiron_aiflow)
+- **GitHub Repository**: [https://github.com/pyiron/aiflow](https://github.com/pyiron/aiflow)
 - **PyIron Home**: [https://pyiron.org](https://pyiron.org)
-- **Issues**: [GitHub Issues](https://github.com/JNmpi/pyiron_aiflow/issues)
+- **Issues**: [GitHub Issues](https://github.com/pyiron/aiflow/issues)
 
 ## 🙏 Acknowledgments
 

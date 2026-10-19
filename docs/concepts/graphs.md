@@ -9,7 +9,7 @@ A `Graph` is the fundamental container for workflows in PyIron AI Flow. It repre
 ## Creating a Graph
 
 ```python
-from pyiron_core import Graph
+from core import Graph
 
 graph = Graph("my_workflow")
 ```
@@ -19,7 +19,7 @@ graph = Graph("my_workflow")
 ### Adding Nodes
 
 ```python
-from pyiron_core import Node
+from core import Node
 
 node = Node("my_node")
 graph.add_node(node)
@@ -28,7 +28,7 @@ graph.add_node(node)
 ### Adding Edges
 
 ```python
-from pyiron_core import Edge
+from core import Edge
 
 edge = Edge("source_node", "output_port", "target_node", "input_port")
 graph.add_edge(edge)
@@ -61,9 +61,9 @@ graph = Graph.from_json(json_data)
 
 ## See Also
 
-- [Nodes](nodes.md) - Understanding nodes
+- [Nodes](../llm_workflow_guide.md) - Understanding nodes
 - [Grouping](grouping.md) - Organizing nodes into groups
-- [User Guide: Building Graphs](../user-guide/building-graphs.md) - Practical examples
+- [User Guide: Building Graphs](../llm_workflow_guide.md) - Practical examples
 
 ---
 

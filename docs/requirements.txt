@@ -1,40 +1,11 @@
-# Documentation Build Requirements
-
-# Core MkDocs
-mkdocs>=1.5.0
-
-# Material Theme
-mkdocs-material>=9.0.0
-
-# Plugin: Search (included in mkdocs-material)
-
-# Plugin: mkdocstrings for API documentation
-mkdocstrings[python]>=0.22.0
-
-# Plugin: Mermaid diagrams
-mkdocs-mermaid2-plugin>=1.1.1
-
-# Plugin: Markdown extension for Altair Vega charts
-mkdocs-redirects>=1.2.0
-
-# Plugin: Table reader
-mkdocs-table-reader-plugin>=2.0.3
-
-# Plugin: GLightbox for image galleries
-mkdocs-glightbox>=0.3.7
-
-# Plugin: Pygments for syntax highlighting
+# Documentation build requirements (used by .github/workflows/docs.yml)
+#
+# Stay below MkDocs 2.0: it drops the plugin system that everything below needs.
+mkdocs>=1.6,<2
+mkdocs-material>=9.7,<10
 pymdown-extensions>=10.0
-
-# Plugin: Bibtex for references
-mkdocs-bibtex>=2.10.0
-
-# Optional: Jupyter notebook support
-# Uncomment if you want to embed notebooks directly
-# mkdocs-jupyter>=0.24.0
-# nbformat>=5.7.0
-# jupyter>=1.0.0
-
-# For testing the documentation
-# pytest>=7.0.0
-# beautifulsoup4>=4.11.0
+mkdocs-glightbox>=0.5
+mkdocstrings[python]>=1.0,<2
+mkdocs-gen-files>=0.5
+mkdocs-literate-nav>=0.6
+mkdocs-section-index>=0.3

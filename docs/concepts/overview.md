@@ -34,7 +34,7 @@ graph LR
 ### Creating a Graph
 
 ```python
-from pyiron_core import Graph
+from core import Graph
 
 graph = Graph("my_workflow")
 ```
@@ -78,7 +78,7 @@ graph TD
 
 **Simple Node**:
 ```python
-from pyiron_core import Node
+from core import Node
 
 node = Node("my_node")
 node.add_input("param1", value=10)
@@ -103,7 +103,7 @@ node = MyNode("my_node", param1=5, param2=3)
 3. **Execution**: Node's execute() method is called with input values
 4. **Output**: Results are written to output ports
 
-See [Nodes](nodes.md) for more details.
+See [Nodes](../llm_workflow_guide.md) for more details.
 
 ## Edges
 
@@ -119,7 +119,7 @@ An **Edge** defines a data connection between two nodes, specifying which output
 ### Creating Edges
 
 ```python
-from pyiron_core import Edge
+from core import Edge
 
 edge = Edge("source_node", "output_port", "target_node", "input_port")
 graph.add_edge(edge)
@@ -166,7 +166,7 @@ results = graph.run()
 # }
 ```
 
-See [Workflows](workflows.md) for more details.
+See [Workflows](../llm_workflow_guide.md) for more details.
 
 ## Execution
 
@@ -210,7 +210,7 @@ graph.executor = SubgraphExecutorNode(
 results = graph.run()
 ```
 
-See [Execution Strategies](../user-guide/execution-strategies.md) for more details.
+See [Execution Strategies](../execution/executors.md) for more details.
 
 ## Grouping
 
@@ -306,8 +306,6 @@ graph TD
     style D fill:#e1ffe1
 ```
 
-See [Data Flow](../user-guide/data-flow.md) for more details.
-
 ## Summary
 
 PyIron AI Flow's core concepts work together to provide a powerful workflow system:
@@ -325,10 +323,10 @@ Understanding these concepts will help you design effective workflows for your s
 ## Next Steps
 
 - **[Graphs](graphs.md)** - Learn about graph structure and operations
-- **[Nodes](nodes.md)** - Understand node types and creation
-- **[Workflows](workflows.md)** - Explore workflow design patterns
-- **[User Guide](../user-guide/building-graphs.md)** - Practical how-to guides
+- **[Nodes](../llm_workflow_guide.md)** - Understand node types and creation
+- **[Workflows](../llm_workflow_guide.md)** - Explore workflow design patterns
+- **[User Guide](../llm_workflow_guide.md)** - Practical how-to guides
 
 ---
 
-**Ready to build workflows?** → [User Guide](../user-guide/building-graphs.md)
+**Ready to build workflows?** → [User Guide](../llm_workflow_guide.md)

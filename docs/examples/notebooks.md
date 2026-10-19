@@ -6,7 +6,7 @@ This section provides detailed information about the Jupyter notebooks included 
 
 ### Core Functionality
 
-#### [graph_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/graph_demo.ipynb)
+#### [graph_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/graph_demo.ipynb)
 **Basic graph operations and workflow creation**
 
 Demonstrates:
@@ -22,7 +22,7 @@ Demonstrates:
 
 ---
 
-#### [executor_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/executor_demo.ipynb)
+#### [executor_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/executor_demo.ipynb)
 **Executor patterns and execution strategies**
 
 Demonstrates:
@@ -39,7 +39,7 @@ Demonstrates:
 
 ---
 
-#### [grouping_ungrouping_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/grouping_ungrouping_demo.ipynb)
+#### [grouping_ungrouping_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/grouping_ungrouping_demo.ipynb)
 **Node grouping and workflow organization**
 
 Demonstrates:
@@ -55,7 +55,7 @@ Demonstrates:
 
 ---
 
-#### [nodestore_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/nodestore_demo.ipynb)
+#### [nodestore_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/nodestore_demo.ipynb)
 **Node storage and serialization**
 
 Demonstrates:
@@ -73,7 +73,7 @@ Demonstrates:
 
 ### Advanced Features
 
-#### [atomistic_executor_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/atomistic_executor_demo.ipynb)
+#### [atomistic_executor_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/atomistic_executor_demo.ipynb)
 **Atomistic simulation workflows with remote execution**
 
 Demonstrates:
@@ -89,7 +89,7 @@ Demonstrates:
 
 ---
 
-#### [pyiron_flow.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/pyiron_flow.ipynb)
+#### [pyiron_flow.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/pyiron_flow.ipynb)
 **Visual workflow editor usage**
 
 Demonstrates:
@@ -105,7 +105,7 @@ Demonstrates:
 
 ---
 
-#### [aiflow_demo.ipynb](https://github.com/JNmpi/pyiron_aiflow/blob/main/notebooks/aiflow_demo.ipynb)
+#### [aiflow_demo.ipynb](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/aiflow_demo.ipynb)
 **AI-powered workflow generation**
 
 Demonstrates:
@@ -243,7 +243,7 @@ We welcome contributions! If you create a useful notebook:
 If you encounter issues with notebooks:
 
 1. Check the troubleshooting section above
-2. Search [GitHub Issues](https://github.com/JNmpi/pyiron_aiflow/issues)
+2. Search [GitHub Issues](https://github.com/pyiron/aiflow/issues)
 3. Ask questions in the [PyIron Discord](https://discord.gg/pyiron)
 4. Check the [PyIron Forum](https://pyiron.org/forum)
 
