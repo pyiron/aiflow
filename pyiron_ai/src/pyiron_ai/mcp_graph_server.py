@@ -57,7 +57,7 @@ def main() -> int:
     except ImportError:
         print(
             "The `mcp` package is required to give Claude Code access to the "
-            "canvas; install it with `mamba install mcp`.",
+            "canvas; install it with `pip install \"pyiron_ai[mcp]\"`.",
             file=sys.stderr,
         )
         return 1

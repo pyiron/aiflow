@@ -19,9 +19,7 @@ jobs:
         node-version: "20"
     - name: Install
       timeout-minutes: 10
-      run: |
-        pip install "./pyiron_database[sqlalchemy]" ./pyiron_core "./pyiron_ai[mcp]" ./pyironflow
-        pip install pytest lxml
+      run: pip install -r requirements-dev.txt
     # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
     - name: Test
       run: |

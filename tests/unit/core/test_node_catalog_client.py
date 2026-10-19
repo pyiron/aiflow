@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 # ---------------------------------------------------------------------------
-# Make the pyironflow package importable without a full conda environment.
+# Make the pyironflow package importable without installing it.
 # We import node_catalog_client directly (not via the package __init__, which
 # eagerly pulls in flow_widget → core → many heavy dependencies).
 # ---------------------------------------------------------------------------

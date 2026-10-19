@@ -5,7 +5,7 @@
 #
 # The hook runs the unit tests CI runs, minus those marked `slow` (child
 # processes, real timeouts); CI still runs all of them.  It uses the active
-# Python environment, so activate `aiflow` before pushing.
+# Python environment, so activate your venv before pushing.
 default_install_hook_types: [pre-push]
 
 repos:

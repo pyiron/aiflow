@@ -20,7 +20,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # ---------------------------------------------------------------------------
-# Make the modules importable without the full conda environment.
+# Make the modules importable without installing the packages.
 # We import treeview.py and node_catalog_client.py directly, bypassing
 # pyironflow/__init__.py which eagerly imports flow_widget → core → heavy deps.
 # ---------------------------------------------------------------------------

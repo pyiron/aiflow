@@ -90,9 +90,9 @@ def _make_stoppable(executor, cache_directory, config_directory, backend):
         return
 
     # executorlib renamed this parameter from ``config_directory`` to
-    # ``pysqa_config_directory`` (it is the latter in 1.9.x, the former in the
-    # 1.8.1 that environment.yml still pins).  Passing the wrong one raises
-    # TypeError at the moment Stop is pressed — the one moment the user cannot
+    # ``pysqa_config_directory`` (it is the latter in 1.9.x, the former in
+    # 1.8.x and older).  Passing the wrong one raises TypeError at the moment
+    # Stop is pressed — the one moment the user cannot
     # afford it — so bind the name the installed version actually accepts.
     import inspect
 

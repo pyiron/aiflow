@@ -2,37 +2,31 @@
 
 ## Environment
 
-The project uses a **mamba/conda environment named `aiflow`**.
+The project is pip-only.  Develop in a virtual environment with the packages
+installed in editable mode (pyironflow's build needs Node.js on `PATH`):
 
 ```bash
-# Activate (interactive shell)
-mamba activate aiflow
-
-# Run a single command without activating
-mamba run -n aiflow python -m pytest tests/unit/ -x -q
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
 ```
 
-The `pyiron_nodes` package lives in a sibling repository and is not installed as
-a package — it is on the Python path at runtime.  When running scripts or tests
-directly, add both source roots:
-
-```python
-import sys
-sys.path.insert(0, "pyiron_core/src")                            # core engine
-sys.path.insert(0, "/Users/jorgneugebauer/git_libs/pyiron_nodes") # node library
-```
+The `pyiron_nodes` node library lives in a separate repository; install it
+(`pip install git+https://github.com/pyiron/pyiron_nodes.git`, or `-e` a local
+clone) only for `tests/unit/nodes`, `pyiron_ai_nodes` and real workflows.  The
+simulation codes its nodes drive (LAMMPS and others) are set up per that
+repository, not here.
 
 ### Running tests
 
 ```bash
 # Full unit test suite
-mamba run -n aiflow python -m pytest tests/unit/ -x -q
+python -m pytest tests/unit/ -x -q
 
 # Skip the tests marked `slow` (child processes, real timeouts)
-mamba run -n aiflow python -m pytest tests/unit/ -x -q -m "not slow"
+python -m pytest tests/unit/ -x -q -m "not slow"
 
 # Single file
-mamba run -n aiflow python -m pytest tests/unit/core/test_execution.py -v
+python -m pytest tests/unit/core/test_execution.py -v
 ```
 
 The directories CI runs (`core`, `pyiron_ai`, `pyiron_database`, `pyironflow`;
@@ -41,7 +35,7 @@ without the `slow` ones.  Mark a new test `@pytest.mark.slow` when it takes
 more than ~0.3 s.
 
 A pre-push hook runs that fast subset.  Install it once per clone with
-`pre-commit install` (with `aiflow` active, since the hook uses the active
+`pre-commit install` (with the venv active, since the hook uses the active
 Python); skip it for one push with `git push --no-verify`.
 
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
