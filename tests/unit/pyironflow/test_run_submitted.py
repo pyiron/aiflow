@@ -11,29 +11,13 @@ import json
 
 import pytest
 
-from core import NodeStatus, Workflow
+from core import NodeStatus
 from core.remote_cache import NodeSubmitted
-
-from fixtures.nodes import Add, Mul
 
 
 @pytest.fixture
-def widget(tmp_path):
-    """A widget over ``a -> b -> c``, a straight three-node chain."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
-
-    wf = Workflow("chain")
-    wf.a = Add(x=1, y=2)
-    wf.b = Mul(x=wf.a, y=10)
-    wf.c = Add(x=wf.b, y=1)
-
-    return PyironFlowWidget(
-        workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
-        wf=wf,
-        flow_widget=ReactFlowWidget(),
-    )
+def widget(chain_widget):
+    return chain_widget
 
 
 def join_run(widget, timeout: float = 30.0):

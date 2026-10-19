@@ -16,6 +16,12 @@ from pyiron_ai import validation as v
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 
+@pytest.fixture(scope="module")
+def good_result():
+    """The full ladder on ``good.py``, run once: each run is a child process."""
+    return v.validate_workflow_file(FIXTURES / "good.py", timeout_s=120)
+
+
 # --------------------------------------------------------------------------- #
 #  Validation ladder                                                           #
 # --------------------------------------------------------------------------- #
@@ -45,6 +51,7 @@ def test_constructs_tier_requires_module_level_wf():
     assert "no module-level `wf`" in result.error
 
 
+@pytest.mark.slow
 def test_executes_tier_catches_runtime_error():
     result = v.validate_workflow_file(FIXTURES / "runtime_error.py", timeout_s=120)
 
@@ -57,8 +64,9 @@ def test_executes_tier_catches_runtime_error():
     assert result.n_edges == 1
 
 
-def test_full_ladder_passes_including_roundtrip():
-    result = v.validate_workflow_file(FIXTURES / "good.py", timeout_s=120)
+@pytest.mark.slow
+def test_full_ladder_passes_including_roundtrip(good_result):
+    result = good_result
 
     assert result.stage == "complete"
     assert (result.syntax_ok, result.constructs_ok, result.executes_ok, result.roundtrip_ok) == (
@@ -69,8 +77,9 @@ def test_full_ladder_passes_including_roundtrip():
     assert result.n_nodes == 2
 
 
+@pytest.mark.slow
 def test_timeout_kills_the_validator_child():
-    result = v.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=5)
+    result = v.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=2)
 
     assert result.stage == "executes_fail"
     assert "TimeoutError" in result.error
@@ -108,6 +117,7 @@ def test_stop_after_constructs_still_rejects_a_broken_module():
     assert "no module-level `wf`" in result.error
 
 
+@pytest.mark.slow
 def test_stop_after_executes_still_fails_a_runtime_error():
     result = v.validate_workflow_file(
         FIXTURES / "runtime_error.py", timeout_s=120, stop_after="executes"
@@ -117,6 +127,7 @@ def test_stop_after_executes_still_fails_a_runtime_error():
     assert "deliberate failure inside the node body" in result.error
 
 
+@pytest.mark.slow
 def test_stop_after_executes_skips_the_plausible_check():
     # implausible.py runs but reports a nonsense number; `executes` stops before
     # the physics check, so it passes.
@@ -144,11 +155,13 @@ def test_stop_after_rejects_an_unknown_tier():
         v.validate_workflow_file(FIXTURES / "good.py", stop_after="nonsense")
 
 
-def test_stop_after_defaults_to_the_full_five_tier_ladder():
+@pytest.mark.slow
+def test_stop_after_defaults_to_the_full_five_tier_ladder(good_result):
     # The benchmark's numbers must not move: the default is still roundtrip.
-    assert v.validate_workflow_file(FIXTURES / "good.py", timeout_s=120).roundtrip_ok
+    assert good_result.roundtrip_ok
 
 
+@pytest.mark.slow
 def test_validate_workflow_source_runs_the_ladder_on_in_memory_code(tmp_path):
     code = (FIXTURES / "good.py").read_text()
     result = v.validate_workflow_source(code, timeout_s=120, workdir=tmp_path)
@@ -212,6 +225,7 @@ def test_check_plausible_passes_unscored_tasks():
     assert v.check_plausible({"anything": 1e30}, {}) == (True, "")
 
 
+@pytest.mark.slow
 def test_plausible_tier_rejects_a_workflow_that_runs_but_lies():
     result = v.validate_workflow_file(
         FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER
@@ -224,6 +238,7 @@ def test_plausible_tier_rejects_a_workflow_that_runs_but_lies():
     assert "outside the physically expected range" in result.error
 
 
+@pytest.mark.slow
 def test_plausible_tier_is_skipped_without_an_expectation():
     result = v.validate_workflow_file(FIXTURES / "implausible.py", timeout_s=120)
 

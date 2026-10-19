@@ -406,6 +406,7 @@ def test_validate_workflow_reports_the_tier_that_failed(ctx):
     assert "Failed at syntax_fail" in out
 
 
+@pytest.mark.slow
 def test_a_self_check_with_no_depth_given_goes_as_deep_as_the_user_asked(widget):
     """The model omitting ``stop_after`` must not quietly downgrade "Run it"."""
     ctx = GraphToolContext(widget, auto_approve=True, verify="executes")
@@ -474,6 +475,7 @@ def test_a_safe_call_never_asks(widget):
     assert asked == []
 
 
+@pytest.mark.slow
 def test_saving_a_new_name_is_not_destructive_but_overwriting_is(widget, tmp_path):
     asked = []
 

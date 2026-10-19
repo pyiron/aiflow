@@ -1095,6 +1095,7 @@ def test_code_emitted_directly_is_formatted_too(widget):
     assert messages(widget)[-1]["code"] == "x = 1\n"
 
 
+@pytest.mark.slow
 def test_a_long_workflow_is_not_cut_off(widget):
     long_workflow = WORKFLOW + "".join(
         f'wf.n{i} = Bulk(name="Al")\n' for i in range(400)

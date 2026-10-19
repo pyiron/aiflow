@@ -13,7 +13,7 @@ import pytest
 
 from core import Workflow
 
-from fixtures.nodes import Add
+from fixtures.nodes import Add, Mul
 
 from pyironflow import node_catalog_client
 from pyironflow.sim_atlas_index import NodeIndex
@@ -124,3 +124,22 @@ def widget(tmp_path, package, monkeypatch):
     w._refresh_tree_data()
     w._node_index()._build_thread.join()
     return w
+
+
+@pytest.fixture
+def chain_widget(tmp_path):
+    """A widget over ``a -> b -> c``, a straight three-node chain."""
+    from pyironflow.flow_widget import PyironFlowWidget
+    from pyironflow.reactflow import ReactFlowWidget
+
+    wf = Workflow("chain")
+    wf.a = Add(x=1, y=2)
+    wf.b = Mul(x=wf.a, y=10)
+    wf.c = Add(x=wf.b, y=1)
+
+    return PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path="pyiron_nodes",
+        wf=wf,
+        flow_widget=ReactFlowWidget(),
+    )

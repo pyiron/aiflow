@@ -50,3 +50,7 @@ dependencies:
 # Lets the GUI assistant expose its graph tools to headless Claude Code
 # (pyiron_ai.mcp_graph_server); the assistant degrades to code-only without it.
 - mcp >=2
+# Development: the unit tests and the pre-push hook that runs them
+# (`pre-commit install`, see CLAUDE.md).
+- pytest
+- pre-commit

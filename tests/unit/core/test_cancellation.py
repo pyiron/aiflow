@@ -368,6 +368,7 @@ def test_sigterm_is_tried_before_sigkill():
     assert proc.returncode == 7, "the process was SIGKILLed instead of SIGTERMed"
 
 
+@pytest.mark.slow
 def test_a_process_ignoring_sigterm_is_killed_anyway():
     """A wedged job must not hold the Stop button hostage."""
     script = (
@@ -549,6 +550,7 @@ def test_an_unpicklable_exception_still_reports_its_traceback():
     assert "cannot be pickled back to the parent" in str(excinfo.value)
 
 
+@pytest.mark.slow
 def test_stopping_the_run_kills_the_child():
     event = threading.Event()
     future = ForkExecutor(poll_interval=0.05, cancel=event).submit(_sleep_forever)
@@ -596,6 +598,7 @@ def test_a_child_that_dies_without_a_result_is_reported_not_silently_none():
         future.result()
 
 
+@pytest.mark.slow
 def test_it_picks_up_the_run_event_without_being_configured():
     """Wired into a node's ``executor`` port, it is constructed long before the
     run starts and cannot be handed the event; it reads it from the thread."""
@@ -608,6 +611,7 @@ def test_it_picks_up_the_run_event_without_being_configured():
             future.result()
 
 
+@pytest.mark.slow
 def test_a_node_using_it_is_stopped_mid_call(monkeypatch):
     """End to end: the RunASEMD case, with the uninterruptible call stubbed.
 

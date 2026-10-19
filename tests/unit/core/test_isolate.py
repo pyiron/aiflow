@@ -212,6 +212,7 @@ def test_an_explicit_executor_wins_over_the_flag():
     assert wf.p.outputs.pid.value == os.getpid()
 
 
+@pytest.mark.slow
 def test_stopping_an_isolated_node_cancels_it():
     """The failure this feature exists for: a node in a long in-process call.
 
@@ -241,11 +242,13 @@ def test_stopping_an_isolated_node_cancels_it():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_without_a_cancel_event_it_is_a_plain_submit():
     with ThreadPoolExecutor(max_workers=1) as pool:
         assert submit_and_wait(pool, _slow_but_finite, {}, label="n") == "done"
 
 
+@pytest.mark.slow
 def test_queued_work_is_dropped_without_needing_a_stopper():
     """``Future.cancel()`` is the one lever every executor has, and the only
     thing that can stop a SLURM job that has not started yet."""
@@ -259,6 +262,7 @@ def test_queued_work_is_dropped_without_needing_a_stopper():
         blocker.result()
 
 
+@pytest.mark.slow
 def test_an_uninterruptible_executor_is_waited_out_not_abandoned(caplog):
     """A ThreadPoolExecutor cannot be interrupted.
 
@@ -367,6 +371,7 @@ def test_a_detached_stop_leaves_the_submitted_job_alone():
         executor.shutdown()
 
 
+@pytest.mark.slow
 def test_a_detached_stop_does_not_drop_work_that_is_merely_queued():
     """The ``Future.cancel()`` half, which needs no stopper to bite."""
     event = threading.Event()
