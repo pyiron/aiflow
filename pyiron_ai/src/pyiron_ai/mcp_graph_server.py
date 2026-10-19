@@ -13,39 +13,42 @@ Claude Code backend and the OpenAI backend cannot drift apart.
 from __future__ import annotations
 
 import sys
-from typing import Any
-
 from pyiron_ai.graph_tools import TOOL_SPECS
 from pyiron_ai.tool_bridge import call_over_bridge
+
+
+async def _list_tools(ctx, params):
+    """``tools/list``: one MCP ``Tool`` per :data:`TOOL_SPECS` entry."""
+    from mcp.types import ListToolsResult, Tool
+
+    return ListToolsResult(
+        tools=[
+            Tool(
+                name=spec.name,
+                description=spec.description,
+                input_schema=spec.parameters,
+            )
+            for spec in TOOL_SPECS
+        ]
+    )
+
+
+async def _call_tool(ctx, params):
+    """``tools/call``: forward the call to the kernel over the bridge."""
+    from mcp.types import CallToolResult, TextContent
+
+    # Blocking socket I/O on the event loop is fine here: this process
+    # serves one agent, one call at a time, and a call that waits is a call
+    # waiting for the user to approve it.
+    result = call_over_bridge(params.name, params.arguments or {})
+    return CallToolResult(content=[TextContent(type="text", text=result)])
 
 
 def build_server():
     """A low-level MCP ``Server`` with one tool per :data:`TOOL_SPECS` entry."""
     from mcp.server import Server
-    from mcp.types import TextContent, Tool
 
-    server = Server("aiflow")
-
-    @server.list_tools()
-    async def list_tools() -> list[Tool]:
-        return [
-            Tool(
-                name=spec.name,
-                description=spec.description,
-                inputSchema=spec.parameters,
-            )
-            for spec in TOOL_SPECS
-        ]
-
-    @server.call_tool()
-    async def call_tool(name: str, arguments: dict[str, Any] | None) -> list[TextContent]:
-        # Blocking socket I/O on the event loop is fine here: this process
-        # serves one agent, one call at a time, and a call that waits is a call
-        # waiting for the user to approve it.
-        result = call_over_bridge(name, arguments or {})
-        return [TextContent(type="text", text=result)]
-
-    return server
+    return Server("aiflow", on_list_tools=_list_tools, on_call_tool=_call_tool)
 
 
 def main() -> int:

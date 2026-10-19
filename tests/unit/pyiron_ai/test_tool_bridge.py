@@ -1,11 +1,13 @@
 """The socket that lets a Claude Code subprocess act on the live canvas.
 
-The MCP proxy is not exercised here — it needs the optional ``mcp`` package and
-a real agent.  What is tested is the part that carries the risk: that a call
-crosses the process boundary intact, that a caller without the token is refused,
-and that a malformed request cannot take the kernel's server down.
+What is tested is the part that carries the risk: that a call crosses the
+process boundary intact, that a caller without the token is refused, and that a
+malformed request cannot take the kernel's server down.  The MCP proxy's
+handlers are tested on their own when the optional ``mcp`` package is installed;
+running it against a real agent is not.
 """
 
+import asyncio
 import json
 import os
 import socket
@@ -170,9 +172,32 @@ def test_concurrent_calls_are_all_served(bridge):
 
 def test_the_mcp_server_advertises_exactly_the_shared_tool_registry():
     pytest.importorskip("mcp")
-    from pyiron_ai.graph_tools import TOOLS_BY_NAME
-    from pyiron_ai.mcp_graph_server import build_server
+    from pyiron_ai.graph_tools import TOOL_SPECS
+    from pyiron_ai.mcp_graph_server import _list_tools, build_server
 
-    # Building the server is enough to prove the specs translate into MCP Tools.
     assert build_server() is not None
-    assert TOOLS_BY_NAME       # and that there is something to translate
+    listed = asyncio.run(_list_tools(None, None)).tools
+    assert TOOL_SPECS
+    assert [t.name for t in listed] == [s.name for s in TOOL_SPECS]
+    assert [t.input_schema for t in listed] == [s.parameters for s in TOOL_SPECS]
+
+
+def test_the_mcp_server_forwards_a_call_over_the_bridge(monkeypatch):
+    pytest.importorskip("mcp")
+    from mcp.types import CallToolRequestParams
+
+    from pyiron_ai import mcp_graph_server
+
+    calls = []
+
+    def fake_bridge(name, arguments):
+        calls.append((name, arguments))
+        return "Added bulk"
+
+    monkeypatch.setattr(mcp_graph_server, "call_over_bridge", fake_bridge)
+    params = CallToolRequestParams(name="add_node", arguments={"label": "bulk"})
+    result = asyncio.run(mcp_graph_server._call_tool(None, params))
+
+    assert calls == [("add_node", {"label": "bulk"})]
+    assert [c.text for c in result.content] == ["Added bulk"]
+    assert not result.is_error
