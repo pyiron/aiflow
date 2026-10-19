@@ -22,8 +22,8 @@ input_file.yaml
 metadata.yaml
 report.yaml
 data.json
-pyironflow/node_modules
-pyironflow/src/pyironflow/static
+frontend/node_modules
+src/aiflow/gui/static
 package-lock.json
 .DS_Store
 *.csv
