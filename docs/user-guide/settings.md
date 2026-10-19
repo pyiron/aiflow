@@ -521,10 +521,10 @@ print("/path/to/nodes" in sys.path)
 
 ## Next Steps
 
-- **[Building Graphs](building-graphs.md)** - Create and organize workflows
-- **[Execution Strategies](execution-strategies.md)** - Choose execution methods
+- **[Building Graphs](../llm_workflow_guide.md)** - Create and organize workflows
+- **[Execution Strategies](../execution/executors.md)** - Choose execution methods
 - **[Module Reloading Guide](../MODULE_RELOADING.md)** - Deep dive into module reloading
-- **[API Reference](../api/core.md)** - Settings API documentation
+- **[API Reference](../reference/core/index.md)** - Settings API documentation
 
 ## Related Topics
 

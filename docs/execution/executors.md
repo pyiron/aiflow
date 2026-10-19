@@ -27,7 +27,7 @@ The default execution mode where nodes run one at a time in topological order.
 ### Usage
 
 ```python
-from pyiron_core import Graph, Node
+from core import Graph, Node
 
 graph = Graph("my_workflow")
 # ... add nodes and edges ...
@@ -58,7 +58,7 @@ Execute independent nodes in parallel using threads. Best for I/O-bound tasks.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
-from pyiron_core import Graph
+from core import Graph
 
 graph = Graph("parallel_workflow")
 # ... add nodes ...
@@ -95,7 +95,7 @@ Execute independent nodes in parallel using processes. Best for CPU-bound tasks.
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
-from pyiron_core import Graph
+from core import Graph
 
 graph = Graph("cpu_intensive_workflow")
 # ... add nodes ...
@@ -123,7 +123,7 @@ my_workflow/
 
 ```python
 # custom_nodes.py
-from pyiron_core import Node
+from core import Node
 
 class MyNode(Node):
     def execute(self):
@@ -172,7 +172,7 @@ Execute workflows on remote machines and HPC clusters using executorlib backends
 
 ```python
 from pyiron_nodes.executors import SubgraphExecutorNode
-from pyiron_core import Workflow
+from core import Workflow
 
 workflow = Workflow("remote_workflow")
 
@@ -249,7 +249,7 @@ graph TD
 ### Accessing Execution Levels
 
 ```python
-from pyiron_core.executor import GraphExecutor
+from core.executor import GraphExecutor
 
 executor = GraphExecutor(graph)
 levels = executor._get_execution_levels()
@@ -262,7 +262,7 @@ Returns a list where each element is a list of nodes that can run in parallel.
 Enable automatic caching for resumable workflows:
 
 ```python
-from pyiron_core.executor import run_graph
+from core.executor import run_graph
 
 # Enable storage for expensive nodes
 expensive_node.inputs.store.value = True
@@ -281,14 +281,13 @@ results2 = run_graph(graph, verbose=True)
 - **Reproducible**: Same inputs always produce same cached outputs
 - **Debugging**: Focus on failing parts
 
-See [Storage Management](../user-guide/storage-management.md) for details.
 
 ## Execution Statistics
 
 Track execution metrics:
 
 ```python
-from pyiron_core.executor import GraphExecutor, execution_stats
+from core.executor import GraphExecutor, execution_stats
 
 executor = GraphExecutor(graph)
 results = executor.run(verbose=True)
@@ -361,10 +360,9 @@ graph TD
 
 ## See Also
 
-- [Local Execution](local-execution.md) - Detailed local execution guide
 - [Remote Execution](remote-execution.md) - Comprehensive remote execution documentation
-- [HPC Integration](hpc-integration.md) - HPC-specific best practices
+- [HPC Integration](../HPC_SETUP.md) - HPC-specific best practices
 
 ---
 
-**Ready to execute workflows?** → [Local Execution](local-execution.md)
+**Ready to execute workflows?** → [Remote Execution](remote-execution.md)

@@ -1,13 +1,23 @@
 site_name: PyIron AI Flow
+site_url: https://pyiron.github.io/aiflow/
 site_description: A graph-based workflow system for scientific computing
 site_author: Jörg Neugebauer
 copyright: Copyright © 2025 Jörg Neugebauer
-repo_url: https://github.com/JNmpi/pyiron_aiflow
-repo_name: pyiron_aiflow
+repo_url: https://github.com/pyiron/aiflow
+repo_name: pyiron/aiflow
 
 # Directory configuration
 docs_dir: docs
 site_dir: site
+
+# Files in docs/ that are not pages
+exclude_docs: |
+  gen_ref_pages.py
+  requirements.txt
+  grouping_concepts.md
+  notebooks/
+  examples/notebooks.md
+  benchmark_exec_vs_repairs.pdf
 
 # Navigation structure
 nav:
@@ -18,38 +28,20 @@ nav:
   - Concepts:
     - Overview: concepts/overview.md
     - Graphs: concepts/graphs.md
-    - Nodes: concepts/nodes.md
-    - Workflows: concepts/workflows.md
     - Grouping: concepts/grouping.md
   - User Guide:
+    - Workflow & Node Guide: llm_workflow_guide.md
+    - Workflow Optimization: workflow_optimization_guide.md
     - Settings: user-guide/settings.md
-    - Building Graphs: user-guide/building-graphs.md
-    - Execution Strategies: user-guide/execution-strategies.md
-    - Storage Management: user-guide/storage-management.md
-    - Data Flow: user-guide/data-flow.md
+    - Module Reloading: MODULE_RELOADING.md
   - Execution:
     - Executors: execution/executors.md
-    - Local Execution: execution/local-execution.md
     - Remote Execution: execution/remote-execution.md
-    - HPC Integration: execution/hpc-integration.md
-  - API Reference:
-    - Core API: api/core.md
-    - Node API: api/nodes.md
-    - Executor API: api/executors.md
-  - Tutorials:
-    - Basic Workflow: tutorials/basic-workflow.md
-    - Grouping Tutorial: tutorials/grouping-tutorial.md
-    - Storage Tutorial: tutorials/storage-tutorial.md
-    - Parallel Execution: tutorials/parallel-tutorial.md
+    - HPC Setup: HPC_SETUP.md
   - Examples:
     - Overview: examples/overview.md
-    - Jupyter Notebooks: examples/notebooks.md
-  - Contributing:
-    - Development: contributing/development.md
-    - Testing: contributing/testing.md
-    - Documentation: contributing/documentation.md
-    - Bug Fixes:
-      - TreeView Search Fix: SEARCH_FIX_SUMMARY.md
+  - Benchmarks: benchmark_report.md
+  - API Reference: reference/
 
 # Theme configuration
 theme:
@@ -70,7 +62,6 @@ theme:
   features:
     - navigation.tabs
     - navigation.sections
-    - navigation.expand
     - navigation.top
     - search.suggest
     - search.highlight
@@ -83,23 +74,32 @@ theme:
 plugins:
   - search:
       separator: '[\s\-\.]+'
-  # - mkdocstrings:
-  #     handlers:
-  #       python:
-  #         paths:
-  #           - pyiron_core/src/core
-  #           - pyiron_nodes/src/pyiron_nodes
-  #           - pyiron_database/src/pyiron_database
-  #           - pyiron_ai/src/pyiron_ai
-  #         options:
-  #           docstring_style: google
-  #           show_source: false
-  #           show_root_heading: true
-  #           show_root_toc_entry: false
-  #           show_if_no_docstring: false
-  #           merge_init_into_class: true
-  # - bibtex:
-  #     bib_file: references.bib
+  - gen-files:
+      scripts:
+        - docs/gen_ref_pages.py
+  - literate-nav:
+      nav_file: SUMMARY.md
+  - section-index
+  - mkdocstrings:
+      handlers:
+        python:
+          paths:
+            - pyiron_core/src
+            - pyiron_database/src
+            - pyiron_ai/src
+            - pyiron_ai_nodes/src
+            - pyironflow/src
+          options:
+            docstring_style: google
+            docstring_options:
+              warn_unknown_params: false
+            show_source: false
+            show_root_heading: true
+            show_root_toc_entry: false
+            show_if_no_docstring: false
+            merge_init_into_class: true
+            members_order: source
+            filters: ["!^_"]
   - glightbox
 
 # Extensions
@@ -123,13 +123,8 @@ markdown_extensions:
   - toc:
       permalink: true
 
-# Extra directories
+# Extra
 extra:
-  version:
-    provider: mike
   social:
     - icon: fontawesome/brands/github
-      link: https://github.com/JNmpi/pyiron_aiflow
-
-# Python interpreter for code execution (removed - not a standard mkdocs configuration)
-# Python packages should be installed from requirements.txt in the parent directory
+      link: https://github.com/pyiron/aiflow

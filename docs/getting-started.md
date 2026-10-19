@@ -18,8 +18,8 @@ Clone the repository and install all components:
 
 ```bash
 # Clone the repository
-git clone https://github.com/JNmpi/pyiron_aiflow.git
-cd pyiron_aiflow
+git clone https://github.com/pyiron/aiflow.git
+cd aiflow
 
 # Install all components (pyironflow requires Node.js for its JS build)
 pip install ./pyiron_database ./pyironflow ./pyiron_core
@@ -226,7 +226,7 @@ Now that you have PyIron AI Flow installed, explore these resources:
 
 - **[Quick Start Guide](quick-start.md)** - Learn the basics with more examples
 - **[Concepts Overview](concepts/overview.md)** - Understand graphs, nodes, and workflows
-- **[Building Graphs](user-guide/building-graphs.md)** - Learn how to create complex workflows
+- **[Building Graphs](llm_workflow_guide.md)** - Learn how to create complex workflows
 - **[Example Notebooks](examples/overview.md)** - Explore practical examples
 
 ## Troubleshooting
@@ -279,9 +279,9 @@ pip install ./pyiron_core[all]
 If you run into issues:
 
 1. Check the [Documentation](index.md) for more detailed guides
-2. Look at the [Example Notebooks](../notebooks/) for working examples
-3. Search [GitHub Issues](https://github.com/JNmpi/pyiron_aiflow/issues) for similar problems
-4. Create a [new issue](https://github.com/JNmpi/pyiron_aiflow/issues/new) if your problem isn't addressed
+2. Look at the [Example Notebooks](https://github.com/pyiron/aiflow/tree/develop/docs/notebooks) for working examples
+3. Search [GitHub Issues](https://github.com/pyiron/aiflow/issues) for similar problems
+4. Create a [new issue](https://github.com/pyiron/aiflow/issues/new) if your problem isn't addressed
 
 ## Uninstallation
 
