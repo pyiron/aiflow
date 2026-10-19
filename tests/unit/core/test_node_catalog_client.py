@@ -45,10 +45,10 @@ def _load_submodule(name: str, filename: str):
     other, and the patch silently does nothing.
     """
     dotted = f"pyironflow.{name}"
+    # Reuse it wherever it was loaded from: an installed pyironflow lives in
+    # site-packages, not in the source tree this file points at.
     existing = getattr(sys.modules["pyironflow"], name, None)
-    if existing is not None and getattr(existing, "__file__", None) == str(
-        _PYIRONFLOW_SRC / "pyironflow" / filename
-    ):
+    if existing is not None:
         sys.modules[dotted] = existing
         return existing
     spec = importlib.util.spec_from_file_location(

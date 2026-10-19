@@ -10,21 +10,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
-    - uses: actions/checkout@v4
-      with:
-        repository: pyiron/pyiron_nodes
-        path: pyiron_nodes
-    - uses: conda-incubator/setup-miniconda@v3
+    - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-        miniforge-version: latest
-        channels: conda-forge
-        conda-remove-defaults: "true"
-        environment-file: environment.yml
+    # pyironflow's build hook compiles the widget with npm (widget.js is not checked in).
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "20"
     - name: Install
-      shell: bash -l {0}
-      timeout-minutes: 5
+      timeout-minutes: 10
       run: |
-        pip install ./pyiron_ai ./pyiron_ai_nodes ./pyiron_core ./pyiron_database ./pyironflow --no-deps --no-build-isolation
-        cd tests/unit/core
-    
+        pip install "./pyiron_database[sqlalchemy]" ./pyiron_core "./pyiron_ai[mcp]" ./pyironflow
+        pip install pytest lxml
+    # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
+    - name: Test
+      run: |
+        python -m pytest -q tests/unit/core tests/unit/pyiron_ai tests/unit/pyiron_database tests/unit/pyironflow
