@@ -49,4 +49,4 @@ dependencies:
 - openai
 # Lets the GUI assistant expose its graph tools to headless Claude Code
 # (pyiron_ai.mcp_graph_server); the assistant degrades to code-only without it.
-- mcp
+- mcp >=2

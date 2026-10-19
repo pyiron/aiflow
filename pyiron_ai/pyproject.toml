@@ -30,7 +30,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp"]
+# mcp_graph_server registers its handlers the mcp 2.x way (Server(on_*=...)).
+mcp = ["mcp>=2"]
 
 [project.urls]
 Homepage = "https://github.com/JNmpi/pyiron_aiflow"

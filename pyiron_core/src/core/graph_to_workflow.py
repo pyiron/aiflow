@@ -107,6 +107,8 @@ def _is_local_node(node: Node) -> bool:
 
 def _is_local_group_node(group_node: GroupNode) -> bool:
     """Return True when the group node's factory was defined in a non-importable context."""
+    if getattr(group_node, "_factory_nested", False):
+        return True
     module = getattr(group_node, "_factory_module", None)
     if not module:
         return True

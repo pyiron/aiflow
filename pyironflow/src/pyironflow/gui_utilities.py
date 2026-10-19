@@ -1716,7 +1716,8 @@ def _dataframe_html_with_links(obj) -> Optional[dict]:
         # applies to the whole table, so everything that is *not* an anchor has
         # to be escaped here, or a cell holding markup would be rendered as HTML.
         for column in linked.columns:
-            if str(linked[column].dtype) == "object":
+            # pandas 3 stores strings as ``str``, not ``object``.
+            if str(linked[column].dtype) in ("object", "str", "string"):
                 linked[column] = _escape_labels(linked[column])
         linked.columns = _escape_labels([str(c) for c in linked.columns])
         linked.index = _escape_labels(list(linked.index))

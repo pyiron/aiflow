@@ -53,6 +53,16 @@ def regenerate(graph, **kwargs):
     return code, ns
 
 
+def _local(group):
+    """Make *group* look notebook-defined, so the exporter writes it out inline.
+
+    The fixture groups live in an importable module, so on their own they are
+    exported as ``from fixtures.nodes import ...`` rather than as a function.
+    """
+    group._factory_module = "__main__"
+    return group
+
+
 # =========================================================================== #
 #  1. Compile + exec sanity                                                     #
 # =========================================================================== #
@@ -128,7 +138,7 @@ class TestRoundtripEquivalence(unittest.TestCase):
         unqualified ``return inner_wf.node`` makes the regenerated code
         unloadable for any group whose alias names one port of several."""
         wf = Workflow("bound_demo")
-        wf.grp = UpperBoundGroup(x=10.0, width=2.0)
+        wf.grp = _local(UpperBoundGroup(x=10.0, width=2.0))
         wf.run()
 
         code, ns = regenerate(
@@ -204,7 +214,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         # Add is used only inside AddGroup. It must NOT appear at file level
         # and MUST appear inside the AddGroup function body.
         wf = Workflow("grp_only")
-        wf.grp = AddGroup(x=1.0, y=2.0)
+        wf.grp = _local(AddGroup(x=1.0, y=2.0))
 
         code = graph_to_workflow_code(
             wf._graph, workflow_name="grp_only", group_style="decorator"
@@ -229,19 +239,58 @@ class TestDecoratorModeImports(unittest.TestCase):
 
     def test_file_header_uses_core_import_for_group_node(self):
         wf = Workflow("hdr")
-        wf.grp = AddGroup(x=1.0, y=2.0)
+        wf.grp = _local(AddGroup(x=1.0, y=2.0))
         code = graph_to_workflow_code(
             wf._graph, workflow_name="hdr", group_style="decorator"
         )
         self.assertIn("from core import group_node", code)
         self.assertNotIn("from core.groups import group_node", code)
 
+    def test_importable_group_is_imported_not_inlined(self):
+        wf = Workflow("imp")
+        wf.grp = AddGroup(x=3.0, y=4.0)
+        wf.run()
+
+        code, ns = regenerate(
+            wf._graph, workflow_name="imp", group_style="decorator"
+        )
+        self.assertIn("from fixtures.nodes import AddGroup", code)
+        self.assertNotIn("def AddGroup(", code)
+
+        regenerated = ns["wf"]
+        regenerated.run()
+        self.assertEqual(
+            regenerated.grp.outputs["sum"].value, wf.grp.outputs["sum"].value
+        )
+
+    def test_group_defined_in_a_function_is_inlined(self):
+        # Its module is importable, but the factory itself is not.
+        from core import group_node
+
+        @group_node("result")
+        def nested_group(x: float = 1.0, y: float = 2.0):
+            wf = Workflow("inner")
+            wf.add = Add(x=x, y=y)
+            return wf.add
+
+        wf = Workflow("nested")
+        # Both set: an unset parameter is exported with the inner node's
+        # default rather than the factory's (a separate, known issue).
+        wf.grp = nested_group(x=3.0, y=4.0)
+        code, ns = regenerate(
+            wf._graph, workflow_name="nested", group_style="decorator"
+        )
+        self.assertIn("def nested_group(", code)
+        self.assertNotIn("import nested_group", code)
+        ns["wf"].run()
+        self.assertEqual(ns["wf"].grp.outputs["result"].value, 7.0)
+
     def test_leaf_used_both_top_level_and_in_group_appears_in_both(self):
         # Add is used at top level AND inside AddGroup → expect imports
         # at both scopes (intentional duplication for portability).
         wf = Workflow("dual")
         wf.top_add = Add(x=10.0, y=20.0)
-        wf.grp = AddGroup(x=1.0, y=2.0)
+        wf.grp = _local(AddGroup(x=1.0, y=2.0))
 
         code = graph_to_workflow_code(
             wf._graph, workflow_name="dual", group_style="decorator"
@@ -267,7 +316,7 @@ class TestDecoratorModeImports(unittest.TestCase):
 
     def test_multi_output_group_emits_body_imports(self):
         wf = Workflow("multi")
-        wf.grp = MulAddGroup(x=2.0, y=3.0, z=1.0)
+        wf.grp = _local(MulAddGroup(x=2.0, y=3.0, z=1.0))
         code = graph_to_workflow_code(
             wf._graph, workflow_name="multi", group_style="decorator"
         )
@@ -310,7 +359,7 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
 
     def test_extracted_group_function_runs_in_empty_namespace(self):
         wf = Workflow("portable")
-        wf.grp = AddGroup(x=5.0, y=6.0)
+        wf.grp = _local(AddGroup(x=5.0, y=6.0))
 
         code = graph_to_workflow_code(
             wf._graph, workflow_name="portable", group_style="decorator"
@@ -490,7 +539,7 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
 
         # x=7: shifted = 7+1 = 8, scaled = 7*2 = 14, combined = 8+14 = 22
         wf = Workflow("fanout_rt")
-        wf.grp = BroadcastGroup(x=7.0)
+        wf.grp = _local(BroadcastGroup(x=7.0))
         wf.run()
         original = wf.grp.outputs["result"].value
         self.assertAlmostEqual(original, 22.0)
@@ -616,7 +665,7 @@ class TestReservedPortPersistence(unittest.TestCase):
         import tempfile
 
         wf = Workflow("rp_group")
-        wf.grp = AddGroup(x=3.0, y=4.0)
+        wf.grp = _local(AddGroup(x=3.0, y=4.0))
         # Add store to the 'add' child inside the group's subgraph
         child = wf.grp.subgraph.nodes.get("add")
         if child is None:
@@ -949,7 +998,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
         from pyironflow.gui_utilities import gui_data
 
         wf = Workflow("pl_typed_group")
-        wf.g = SumIntsGroup(a=1, b=2)
+        wf.g = _local(SumIntsGroup(a=1, b=2))
         wf._graph.add_port_list_port("g", "values")
         wf.g.inputs["values_1"].value = 3
 
