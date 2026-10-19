@@ -399,6 +399,8 @@ class WorkflowGroupFactory:
 
         wg._factory_name = self.group_name
         wg._factory_module = self._fn.__module__
+        # A factory defined inside a function cannot be imported from its module.
+        wg._factory_nested = "<locals>" in self._fn.__qualname__
         # exec()'d factory functions have __module__=None; normalise so that
         # the stored _module_path is consistent with notebook-defined groups.
         _fn_module = self._fn.__module__ or "__main__"

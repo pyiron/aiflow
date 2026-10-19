@@ -231,6 +231,8 @@ class TestGroupPortListPersistence:
         assert _surface(restored.nodes["g"]) == ["inputs_list", "a", "b"]
 
     def test_decorator_style_code_round_trip(self, wf):
+        # As if notebook-defined, so the group is written out rather than imported.
+        wf.g._factory_module = "__main__"
         g = wf._graph
         g.add_port_list_port("g", "inputs_list")
         wf.g.inputs["inputs_list_1"].value = 9

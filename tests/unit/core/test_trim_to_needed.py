@@ -383,9 +383,10 @@ class TestTerminalNodeStorage(unittest.TestCase):
 
     # ── _handle_node_storage skips execution for metadata-only entries ────────
 
-    def test_handle_node_storage_returns_true_for_metadata_only_entry(self):
-        """Before execution, _handle_node_storage must return True (skip node)
-        when the DB has a metadata-only entry (output_path=None)."""
+    def test_handle_node_storage_reruns_a_terminal_node_with_no_stored_output(self):
+        """A metadata-only row (output_path=None) on a terminal store=True node
+        must not skip it: the output was never written, so the node re-runs
+        and this time persists its result."""
         g = Graph("handle_meta_test")
         n = Add(store=True)
         g.add_node(n)
@@ -395,6 +396,8 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db_result.status = None  # a finished run, not a check-point
 
         mock_db = MagicMock()
+        # No file-based fallback: only the DB row is under test.
+        del mock_db.storage_path
         mock_db.read.return_value = mock_db_result
 
         with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
@@ -402,9 +405,9 @@ class TestTerminalNodeStorage(unittest.TestCase):
                 n, db=mock_db, before_execution=True, is_terminal=True
             )
 
-        self.assertTrue(
+        self.assertFalse(
             restored,
-            "_handle_node_storage must return True for a metadata-only DB entry",
+            "a store=True node whose row has no stored output must re-run",
         )
 
     def test_handle_node_storage_runs_a_metadata_only_node_that_feeds_others(self):

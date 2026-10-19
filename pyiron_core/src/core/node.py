@@ -1122,6 +1122,7 @@ class GroupNode(Node):
         # Factory metadata
         self._factory_name: str | None = None
         self._factory_module: str | None = None
+        self._factory_nested: bool = False
         self._factory_source: str | None = None
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
@@ -2026,6 +2027,7 @@ class GroupNode(Node):
             # Factory metadata
             "factory_name": self._factory_name,
             "factory_module": self._factory_module,
+            "factory_nested": self._factory_nested,
             "factory_source": self._factory_source,
             "factory_version": self._factory_version,
             "factory_inputs": self._factory_inputs,
@@ -2114,6 +2116,7 @@ class GroupNode(Node):
         # Factory metadata
         self._factory_name = state.get("factory_name")
         self._factory_module = state.get("factory_module")
+        self._factory_nested = state.get("factory_nested", False)
         self._factory_source = state.get("factory_source")
         self._factory_version = state.get("factory_version")
         self._factory_inputs = state.get("factory_inputs", {})
