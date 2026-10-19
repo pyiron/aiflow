@@ -1,7 +1,7 @@
 import typing
 
 if typing.TYPE_CHECKING:
-    from core.node import Node
+    from aiflow.core.node import Node
 
 
 def get_color(node: "Node", theme: typing.Literal["light"]):

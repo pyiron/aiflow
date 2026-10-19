@@ -38,20 +38,20 @@ def edge_count(widget) -> int:
 
 
 def test_a_bare_payload_is_a_batch_of_one():
-    from pyironflow.flow_widget import PyironFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
 
     assert PyironFlowWidget._payload_batch("a") == ["a"]
 
 
 def test_a_json_array_is_unpacked():
-    from pyironflow.flow_widget import PyironFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
 
     assert PyironFlowWidget._payload_batch('["a", "b"]') == ["a", "b"]
 
 
 def test_a_payload_that_only_looks_like_json_is_left_alone():
     """A label must never be lost to a parse error."""
-    from pyironflow.flow_widget import PyironFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
 
     assert PyironFlowWidget._payload_batch("[not json") == ["[not json"]
 

@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from core import NodeStatus, Workflow
+from aiflow.core import NodeStatus, Workflow
 
 
 # --------------------------------------------------------------------------- #
@@ -271,7 +271,7 @@ def test_reading_commands_still_work_while_a_run_is_in_flight(widget):
 
 
 def test_the_blocked_set_covers_the_prefix_commands():
-    from pyironflow.flow_widget import _is_blocked_during_run
+    from aiflow.gui.flow_widget import _is_blocked_during_run
 
     assert _is_blocked_during_run("add_node")
     assert _is_blocked_during_run("toggle_reserved_port:store")
@@ -290,7 +290,7 @@ def test_the_blocked_set_covers_the_prefix_commands():
 def test_an_assistant_tool_call_is_refused_while_a_run_is_in_flight(widget):
     """``GraphToolContext`` takes ``_cmd_lock`` directly, bypassing
     ``dispatch_command`` — so it needs a guard of its own."""
-    from pyiron_ai.graph_tools import GraphToolContext
+    from aiflow.ai.graph_tools import GraphToolContext
 
     entered, release = block_node(widget, "b")
     widget._dispatch_node_command("run", "c")
@@ -386,7 +386,7 @@ def test_the_toggle_reaches_the_frontend(widget):
 def test_the_toggle_is_refused_while_a_run_is_in_flight(widget):
     """Isolation is decided when the node starts, so flipping it mid-run would
     show the user a state the run is not honouring."""
-    from pyironflow.flow_widget import _is_blocked_during_run
+    from aiflow.gui.flow_widget import _is_blocked_during_run
 
     assert _is_blocked_during_run("toggle_isolate")
 
@@ -404,8 +404,8 @@ def test_the_toggle_is_refused_while_a_run_is_in_flight(widget):
 def test_a_group_says_why_it_cannot_be_isolated(tmp_path):
     """Stop already reaches a group between its children, and forking the whole
     subgraph would take the database handle with it."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     from fixtures.nodes import AddGroup
 

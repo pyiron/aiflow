@@ -10,7 +10,7 @@ This module supplies both halves of the way back, keyed on one string:
 
 ``executorlib_submit_kwargs``
     Hands executorlib an explicit ``cache_key`` instead of letting it hash the
-    cloudpickled function.  The key is ``pyiron_database.get_hash(node)``, which
+    cloudpickled function.  The key is ``aiflow.database.get_hash(node)``, which
     is stable across sessions and — because the hash deliberately ignores the
     ``store``/``executor``/``debug`` ports — identical whether or not an executor
     is wired.  Re-running the node therefore lands on the same cache entry, and
@@ -41,7 +41,7 @@ This module supplies both halves of the way back, keyed on one string:
     ``run_on_executor`` refuses to submit over a job that left no result —
     re-running it unchanged would fail the same way and overwrite the evidence.
 
-The executor is duck-typed, the same way :mod:`core.cancellation` keeps
+The executor is duck-typed, the same way :mod:`aiflow.core.cancellation` keeps
 schedulers out of ``core``, and nothing here imports executorlib at module
 level.  The two reporting functions above do import it — and ``pysqa`` —
 *inside* the call, degrading to empty answers when neither is installed: they
@@ -121,7 +121,7 @@ def is_outstanding_submission(node_data) -> bool:
     if node_data is None:
         return False
     try:
-        from pyiron_database import STATUS_SUBMITTED
+        from aiflow.database import STATUS_SUBMITTED
     except ImportError:
         STATUS_SUBMITTED = "Submitted"
     return getattr(node_data, "status", None) == STATUS_SUBMITTED
@@ -138,7 +138,7 @@ def is_checkpoint_row(node_data) -> bool:
     if node_data is None:
         return False
     try:
-        from pyiron_database import STATUS_INCOMPLETE
+        from aiflow.database import STATUS_INCOMPLETE
     except ImportError:
         STATUS_INCOMPLETE = frozenset({"Submitted", "Pending"})
     return getattr(node_data, "status", None) in STATUS_INCOMPLETE
@@ -150,7 +150,7 @@ def is_recoverable_executor(executor) -> bool:
     Probed rather than ``isinstance``-checked so that ``core`` never imports
     executorlib.  ``info`` and ``future_queue`` are the two properties every
     ``executorlib.executor.base.BaseExecutor`` exposes and that no
-    ``concurrent.futures`` executor — nor :class:`core.ForkExecutor`, nor
+    ``concurrent.futures`` executor — nor :class:`aiflow.core.ForkExecutor`, nor
     ``RemoteGraphExecutor`` — has.
     """
     if executor is None:
@@ -173,9 +173,9 @@ def recovery_hash(node, node_hash: str | None = None) -> str | None:
     if pinned is not None:
         return pinned
     try:
-        import pyiron_database
+        from aiflow import database
 
-        return pyiron_database.get_hash(node)
+        return database.get_hash(node)
     except Exception:
         logger.debug(
             "No recovery hash for '%s'; falling back to executorlib's own "
@@ -227,7 +227,7 @@ def resolve_cache_directory(cache_directory: str) -> str:
     if path.is_absolute():
         return str(path)
     try:
-        from core.config import paths
+        from aiflow.core.config import paths
 
         base = pathlib.Path(paths.DATA_STORAGE)
     except (ImportError, AttributeError):
@@ -1112,15 +1112,15 @@ def record_submission(
     if master_hash is not None:
         node._hash_parent = master_hash
     try:
-        import pyiron_database
+        from aiflow import database
 
-        pyiron_database.store_node_in_database(
+        database.store_node_in_database(
             db,
             node,
             store_outputs=False,
             store_input_nodes_recursively=True,
             node_hash=node_hash,
-            status=pyiron_database.STATUS_SUBMITTED,
+            status=database.STATUS_SUBMITTED,
             executor_hash=executor_hash,
         )
     except Exception:
@@ -1165,7 +1165,7 @@ def record_submission(
 class NodeSubmitted(Exception):
     """*node* is in the queue and this run is not waiting for it.
 
-    A signal, not a failure — the role :class:`core.cancellation.GraphCancelled`
+    A signal, not a failure — the role :class:`aiflow.core.cancellation.GraphCancelled`
     plays for Stop.  :meth:`Graph._execute_nodes` catches it, leaves the node
     ``Submitted``, skips the nodes downstream of it and carries on with the
     rest of the graph, so a ``for`` loop submitting one workflow per parameter
@@ -1267,7 +1267,7 @@ def mark_non_modal(executor) -> None:
     """Remember that *executor* was built to submit without waiting.
 
     Registered from the node library rather than passed through ``core`` for
-    the same reason as :func:`core.cancellation.attach_stopper`: the flag is a
+    the same reason as :func:`aiflow.core.cancellation.attach_stopper`: the flag is a
     property of the executor the user configured, and ``core`` must not import
     executorlib to find it out.
     """
@@ -1369,9 +1369,9 @@ class RunNode:
             path = getattr(self.graph, "_storage_path", None)
         if path is None:
             try:
-                import pyiron_database
+                from aiflow import database
 
-                path = getattr(pyiron_database, "DATA_STORAGE", None)
+                path = getattr(database, "DATA_STORAGE", None)
             except ImportError:  # pragma: no cover
                 path = None
         return path
@@ -1569,7 +1569,7 @@ def run_on_executor(node, executor, fn, kwargs, *, label: str, node_hash=None):
     work the same for both.
 
     Modal (the default) is unchanged: check-point the node, then block in
-    :func:`core.cancellation.submit_and_wait` so Stop still reaches the job.
+    :func:`aiflow.core.cancellation.submit_and_wait` so Stop still reaches the job.
 
     Non-modal — ``SlurmExecutor(non_modal=True)`` or ``wf.run(wait=False)`` —
     never blocks:

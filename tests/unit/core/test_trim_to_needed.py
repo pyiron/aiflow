@@ -26,7 +26,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch, MagicMock
 
-from core import Graph, Node, Edge
+from aiflow.core import Graph, Node, Edge
 from fixtures.nodes import Add
 
 
@@ -58,11 +58,11 @@ class TestCanRestoreNode(unittest.TestCase):
         self.assertFalse(self.g._can_restore_node(n))
 
     def test_exception_in_hash_computation_returns_false(self):
-        # If pyiron_database.get_hash raises, the method must return False
+        # If aiflow.database.get_hash raises, the method must return False
         # conservatively rather than propagating the exception.
         n = Add(store=True)
         self.g.add_node(n)
-        with patch("pyiron_database.get_hash", side_effect=RuntimeError("boom")):
+        with patch("aiflow.database.get_hash", side_effect=RuntimeError("boom")):
             self.assertFalse(self.g._can_restore_node(n))
 
 
@@ -273,7 +273,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
     def test_store_node_in_database_creates_db_entry_when_output_unpicklable(self):
         """When store_node_outputs raises StorageSkippedWarning, db.create()
         must still be called with output_path=None."""
-        from pyiron_database.instance_database.node import (
+        from aiflow.database.instance_database.node import (
             store_node_in_database,
             StorageSkippedWarning,
         )
@@ -287,10 +287,10 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.create = MagicMock()
 
         with patch(
-            "pyiron_database.instance_database.node.store_node_outputs",
+            "aiflow.database.instance_database.node.store_node_outputs",
             side_effect=StorageSkippedWarning("cannot pickle"),
         ), patch(
-            "pyiron_database.instance_database.node.get_hash",
+            "aiflow.database.instance_database.node.get_hash",
             return_value="deadbeef" * 8,
         ):
             import warnings
@@ -321,7 +321,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(n)
 
         self.assertTrue(
@@ -353,14 +353,14 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(a)
 
         self.assertFalse(result)
 
     def test_can_restore_node_is_false_for_a_check_point_row(self):
         """A row written before the node finished carries no outputs."""
-        import pyiron_database
+        from aiflow import database
 
         g = Graph("checkpoint_test")
         n = Add(store=True)
@@ -372,11 +372,11 @@ class TestTerminalNodeStorage(unittest.TestCase):
         del mock_db.storage_path
         mock_db_result = MagicMock()
         mock_db_result.output_path = None
-        mock_db_result.status = pyiron_database.STATUS_SUBMITTED
+        mock_db_result.status = database.STATUS_SUBMITTED
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(n)
 
         self.assertFalse(result)
@@ -400,7 +400,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         del mock_db.storage_path
         mock_db.read.return_value = mock_db_result
 
-        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
             restored = g._handle_node_storage(
                 n, db=mock_db, before_execution=True, is_terminal=True
             )
@@ -428,7 +428,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db = MagicMock()
         mock_db.read.return_value = mock_db_result
 
-        with patch("pyiron_database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
             restored = g._handle_node_storage(
                 n, db=mock_db, before_execution=True, is_terminal=False
             )

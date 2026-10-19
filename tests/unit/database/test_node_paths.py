@@ -11,8 +11,8 @@ def reload_modules():
     This forces the configuration loading logic to run.
     """
     for mod in [
-        "core.config",
-        "pyiron_database.instance_database.node",
+        "aiflow.core.config",
+        "aiflow.database.instance_database.node",
     ]:
         if mod in sys.modules:
             del sys.modules[mod]
@@ -33,8 +33,8 @@ def test_storage_directories_created(monkeypatch, tmp_path):
 
     # Reload the modules to trigger configuration loading.
     reload_modules()
-    import core.config  # noqa: F401  (triggers creation of the config file)
-    import pyiron_database.instance_database.node as node_mod  # noqa: F401
+    import aiflow.core.config  # noqa: F401  (triggers creation of the config file)
+    import aiflow.database.instance_database.node as node_mod  # noqa: F401
 
     # Expected paths based on the configuration (or defaults).
     expected_root = pathlib.Path(tmp_path) / "pyiron_core_data"

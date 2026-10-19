@@ -25,10 +25,10 @@ from typing import Literal, get_type_hints
 
 import pytest
 
-from core import PortList, Workflow
-from core.graph import Graph
-from core.node import Node, as_function_node
-from core.ports import (
+from aiflow.core import PortList, Workflow
+from aiflow.core.graph import Graph
+from aiflow.core.node import Node, as_function_node
+from aiflow.core.ports import (
     PortCollection,
     NotData,
     _item_type_to_str,
@@ -172,14 +172,14 @@ class TestItemTypeString:
         assert _item_type_to_str(item_type) == expected
 
     def test_a_non_builtin_class_becomes_a_dotted_path(self):
-        assert _item_type_to_str(Graph) == "core.graph.Graph"
+        assert _item_type_to_str(Graph) == "aiflow.core.graph.Graph"
 
     @pytest.mark.parametrize(
         "spec, expected",
         [
             ("int", int),
             ("Literal['a', 'b']", Literal["a", "b"]),
-            ("core.graph.Graph", Graph),
+            ("aiflow.core.graph.Graph", Graph),
         ],
     )
     def test_a_string_spec_is_resolved_on_construction(self, spec, expected):
@@ -264,7 +264,7 @@ class TestItemTypeInTheGui:
     """The reason item types exist: they decide which editor a port gets."""
 
     def _types(self, node):
-        from pyironflow.gui_utilities import gui_data
+        from aiflow.gui.gui_utilities import gui_data
 
         return gui_data(node).target_types
 
@@ -634,7 +634,7 @@ class TestGraphOperations:
         wf.up = JoinValues(items={"x": 1})
         wf.down = JoinValues(items=["a"])
 
-        from core.edge import Edge
+        from aiflow.core.edge import Edge
 
         with pytest.raises(ValueError, match="PortList declaration"):
             wf._graph.add_edge(
@@ -786,7 +786,7 @@ class TestGraphSerialisation:
         assert "items" not in handles
         assert handles  # redirected to a fresh child, not dropped
 
-        from pyironflow.gui_utilities import validate_gui_consistency
+        from aiflow.gui.gui_utilities import validate_gui_consistency
 
         assert validate_gui_consistency(g) == []
 
@@ -795,7 +795,7 @@ class TestItemTypeSurvivesEveryRoundTrip:
     """A lost item type is a lost input box, so assert on what the GUI sees."""
 
     def _types(self, node):
-        from pyironflow.gui_utilities import gui_data
+        from aiflow.gui.gui_utilities import gui_data
 
         return gui_data(node).target_types
 

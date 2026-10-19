@@ -2,10 +2,10 @@
 
 Claude Code runs as its own process, and the graph the user is looking at lives
 in the Jupyter kernel.  The agent therefore cannot call
-:class:`~pyiron_ai.graph_tools.GraphToolContext` directly.
+:class:`~aiflow.ai.graph_tools.GraphToolContext` directly.
 
 This module opens a small server in the kernel — one line-delimited JSON request
-per call — and :mod:`pyiron_ai.mcp_graph_server`, launched by the agent as an
+per call — and :mod:`aiflow.ai.mcp_graph_server`, launched by the agent as an
 MCP stdio server, forwards tool calls to it.  The whole path is:
 
     claude → (stdio, MCP) → mcp_graph_server → (unix socket) → GraphToolContext
@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from pyiron_ai.graph_tools import GraphToolContext
+from aiflow.ai.graph_tools import GraphToolContext
 
 #: Nothing legitimate sends more than a workflow module; anything larger is a
 #: runaway or a probe, and reading it in full would be the bug.
@@ -83,7 +83,7 @@ def _handler_for(ctx: GraphToolContext, kernel_context: list):
             # the canvas, and on ipykernel 7 a widget update from a context
             # without the cell's ``shell_parent`` raises LookupError — so put
             # the kernel's context back first.  See
-            # ``pyironflow.gui_utilities.capture_kernel_context``.
+            # ``aiflow.gui.gui_utilities.capture_kernel_context``.
             for var, value in kernel_context:
                 var.set(value)
 
@@ -195,7 +195,7 @@ def _write_mcp_config(session_dir: Path, env: dict[str, str]) -> Path:
 
     ``sys.executable`` is named explicitly: the agent inherits the kernel's
     environment variables but not its interpreter, and the proxy has to import
-    the same ``pyiron_ai``.
+    the same ``aiflow.ai``.
     """
     import sys
 
@@ -203,7 +203,7 @@ def _write_mcp_config(session_dir: Path, env: dict[str, str]) -> Path:
         "mcpServers": {
             "aiflow": {
                 "command": sys.executable,
-                "args": ["-m", "pyiron_ai.mcp_graph_server"],
+                "args": ["-m", "aiflow.ai.mcp_graph_server"],
                 "env": {**env, "PYTHONPATH": os.environ.get("PYTHONPATH", "")},
             }
         }

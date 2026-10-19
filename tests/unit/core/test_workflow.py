@@ -1,6 +1,6 @@
 import unittest
-from core import Node, GroupNode, as_function_node, FunctionNode
-from core import Graph
+from aiflow.core import Node, GroupNode, as_function_node, FunctionNode
+from aiflow.core import Graph
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +123,7 @@ def dynamic(x):
         input_node_inst = input_node(name="input")
         graph.add_node(input_node_inst)
 
-        from core import Edge
+        from aiflow.core import Edge
         graph.add_edge(Edge("input", "value", "square", "x"))
 
         graph.run()

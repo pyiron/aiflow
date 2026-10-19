@@ -7,8 +7,8 @@ def test_group_node_order_and_edge_preservation():
     - Internal edges are *not* duplicated in the GUI edge list after grouping.
     """
     # Import the core modules through the re-exported package
-    from core.graph import Graph, Node, Edge
-    from pyironflow.gui_utilities import _nodes_to_gui, _edges_to_gui
+    from aiflow.core.graph import Graph, Node, Edge
+    from aiflow.gui.gui_utilities import _nodes_to_gui, _edges_to_gui
 
     # Create a simple graph with two nodes and two edges connecting them
     graph = Graph()

@@ -12,7 +12,7 @@ import textwrap
 
 import pytest
 
-from pyironflow.sim_atlas_index import NodeIndex
+from aiflow.gui.sim_atlas_index import NodeIndex
 
 # --------------------------------------------------------------------------- #
 #  Listing                                                                      #

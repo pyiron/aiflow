@@ -17,8 +17,8 @@ import dataclasses
 
 import pytest
 
-from core import Workflow, as_function_node
-from core.remote_cache import (
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.remote_cache import (
     executorlib_submit_kwargs,
     is_outstanding_submission,
     is_recoverable_executor,
@@ -94,10 +94,10 @@ def test_an_executorlib_executor_gets_a_cache_key():
 
 
 def test_the_cache_key_is_the_node_hash():
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     node = Add(a=3, b=4)
     kwargs = executorlib_submit_kwargs(node, FakeExecutorlibExecutor())
-    assert kwargs["resource_dict"]["cache_key"] == pyiron_database.get_hash(node)
+    assert kwargs["resource_dict"]["cache_key"] == database.get_hash(node)
 
 
 def test_wiring_an_executor_does_not_change_the_cache_key():
@@ -108,7 +108,7 @@ def test_wiring_an_executor_does_not_change_the_cache_key():
     If this ever stops being true, a recovered run silently recomputes instead
     of collecting what the queue already produced.
     """
-    pytest.importorskip("pyiron_database")
+    pytest.importorskip("aiflow.database")
     plain = Add(a=3, b=4)
     with_executor = Add(a=3, b=4, executor=FakeExecutorlibExecutor())
 
@@ -130,12 +130,12 @@ def test_a_pinned_pre_execution_hash_wins():
 
 def test_an_unhashable_node_still_runs_without_a_cache_key(monkeypatch):
     """Recovery is a bonus, never a precondition for running."""
-    import pyiron_database
+    from aiflow import database
 
     def boom(*args, **kwargs):
         raise TypeError("cannot hash this")
 
-    monkeypatch.setattr(pyiron_database, "get_hash", boom)
+    monkeypatch.setattr(database, "get_hash", boom)
     node = Add()
     assert recovery_hash(node) is None
     assert executorlib_submit_kwargs(node, FakeExecutorlibExecutor()) == {}
@@ -168,7 +168,7 @@ def test_executor_level_settings_are_not_clobbered():
 
 
 def test_a_colliding_submit_kwarg_does_not_shadow_a_node_argument():
-    from core.cancellation import submit_and_wait
+    from aiflow.core.cancellation import submit_and_wait
 
     executor = FakeExecutorlibExecutor()
     result = submit_and_wait(
@@ -214,19 +214,19 @@ def test_no_database_means_no_checkpoint_and_no_error():
 
 
 def test_a_checkpoint_records_the_node_as_submitted():
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add(a=1, b=1)
 
     written = record_submission(node, db=db)
 
-    assert written == pyiron_database.get_hash(node)
-    assert db.rows[written].status == pyiron_database.STATUS_SUBMITTED
+    assert written == database.get_hash(node)
+    assert db.rows[written].status == database.STATUS_SUBMITTED
     assert db.rows[written].output_path is None
 
 
 def test_a_checkpoint_is_recognised_as_outstanding():
-    pytest.importorskip("pyiron_database")
+    pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add()
     written = record_submission(node, db=db)
@@ -234,10 +234,10 @@ def test_a_checkpoint_is_recognised_as_outstanding():
 
 
 def test_a_finished_row_is_not_outstanding():
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add()
-    written = pyiron_database.store_node_in_database(db, node)
+    written = database.store_node_in_database(db, node)
     assert not is_outstanding_submission(db.read(written))
     assert not is_outstanding_submission(None)
 
@@ -250,7 +250,7 @@ def test_a_database_without_a_status_column_is_not_checkpointed():
     layer reads as "already ran, nothing to restore", so the next run would skip
     the node and hand NotData downstream.
     """
-    pytest.importorskip("pyiron_database")
+    pytest.importorskip("aiflow.database")
 
     class OldSchemaDB(FakeDB):
         def has_column(self, name):
@@ -262,7 +262,7 @@ def test_a_database_without_a_status_column_is_not_checkpointed():
 
 
 def test_a_backend_that_does_not_advertise_its_columns_is_trusted():
-    pytest.importorskip("pyiron_database")
+    pytest.importorskip("aiflow.database")
     db = FakeDB()  # no has_column at all, like Neo4j
     assert record_submission(Add(a=1, b=1), db=db) is not None
 
@@ -275,13 +275,13 @@ def test_completion_overwrites_the_checkpoint_rather_than_being_dropped():
     and losing it would leave the node "submitted" forever with its results on
     disk and nothing pointing at them.
     """
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add(a=6, b=7)
 
     written = record_submission(node, db=db)
     node.run()
-    pyiron_database.store_node_in_database(db, node, node_hash=written)
+    database.store_node_in_database(db, node, node_hash=written)
 
     assert len(db.rows) == 1
     assert db.rows[written].status is None
@@ -290,18 +290,18 @@ def test_completion_overwrites_the_checkpoint_rather_than_being_dropped():
 
 def test_a_second_finished_write_still_does_not_overwrite():
     """Unchanged behaviour where there is no check-point involved."""
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add(a=6, b=7)
-    written = pyiron_database.store_node_in_database(db, node)
-    pyiron_database.store_node_in_database(db, node)
+    written = database.store_node_in_database(db, node)
+    database.store_node_in_database(db, node)
     assert [w[0] for w in db.writes] == ["create", "create"]
     assert written in db.rows
 
 
 def test_a_backend_without_update_falls_back_to_create():
     """Neo4j raises NotImplementedError; it must not take the run down with it."""
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
 
     class NoUpdateDB(FakeDB):
         def update(self, hash, **kwargs):
@@ -310,7 +310,7 @@ def test_a_backend_without_update_falls_back_to_create():
     db = NoUpdateDB()
     node = Add()
     written = record_submission(node, db=db)
-    pyiron_database.store_node_in_database(db, node, node_hash=written)
+    database.store_node_in_database(db, node, node_hash=written)
     assert written in db.rows
 
 
@@ -328,7 +328,7 @@ def test_an_outstanding_submission_does_not_skip_execution(tmp_path):
     downstream.  ``store=True`` because that is what puts the node on the DB
     restore path at all, and it is what a node you want to recover would have.
     """
-    pytest.importorskip("pyiron_database")
+    pytest.importorskip("aiflow.database")
     db = FakeDB()
 
     wf = Workflow("resume", db=db, storage_path=str(tmp_path))
@@ -344,12 +344,12 @@ def test_an_outstanding_submission_does_not_skip_execution(tmp_path):
 
 def test_a_metadata_only_row_still_skips_execution():
     """The behaviour the check-point marker had to be careful not to break."""
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
 
     node = Add(a=10, b=11)
     node.run()
-    node_hash = pyiron_database.store_node_in_database(db, node)
+    node_hash = database.store_node_in_database(db, node)
     assert db.rows[node_hash].output_path is None
     assert not is_outstanding_submission(db.read(node_hash))
 
@@ -367,7 +367,7 @@ def test_a_metadata_only_row_does_not_starve_a_downstream_node(tmp_path):
     fails a long way from the cause.  Only a node nothing consumes may be
     skipped this way.
     """
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
 
     wf = Workflow("starved", db=db, storage_path=str(tmp_path))
@@ -376,7 +376,7 @@ def test_a_metadata_only_row_does_not_starve_a_downstream_node(tmp_path):
 
     # A row for `first` that records the run but holds no outputs — what is
     # left behind when the output cannot be written to HDF5.
-    first_hash = pyiron_database.store_node_in_database(db, wf.first)
+    first_hash = database.store_node_in_database(db, wf.first)
     assert db.rows[first_hash].output_path is None
 
     wf.run()
@@ -392,7 +392,7 @@ def test_upstream_rows_of_a_checkpoint_are_marked_pending():
     show — which skips them on the next run — and, because ``create()`` is
     first-write-wins, they could never be completed afterwards either.
     """
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
 
     wf = Workflow("pending")
@@ -403,8 +403,8 @@ def test_upstream_rows_of_a_checkpoint_are_marked_pending():
 
     upstream = [h for h in db.rows if h != written]
     assert upstream, "the upstream graph was not recorded"
-    assert db.rows[written].status == pyiron_database.STATUS_SUBMITTED
-    assert all(db.rows[h].status == pyiron_database.STATUS_PENDING for h in upstream)
+    assert db.rows[written].status == database.STATUS_SUBMITTED
+    assert all(db.rows[h].status == database.STATUS_PENDING for h in upstream)
     # Only the node that really is in the queue counts as outstanding.
     assert not any(is_outstanding_submission(db.rows[h]) for h in upstream)
 
@@ -416,7 +416,7 @@ def test_a_pending_upstream_row_is_completed_later_rather_than_dropped():
     later write hits ``on_conflict_do_nothing`` and its stored output is never
     recorded.
     """
-    pyiron_database = pytest.importorskip("pyiron_database")
+    database = pytest.importorskip("aiflow.database")
     db = FakeDB()
 
     wf = Workflow("complete_pending")
@@ -424,11 +424,11 @@ def test_a_pending_upstream_row_is_completed_later_rather_than_dropped():
     wf.second = Add(a=wf.first.outputs.total, b=10)
 
     record_submission(wf.second, db=db)
-    first_hash = pyiron_database.get_hash(wf.first)
-    assert db.rows[first_hash].status == pyiron_database.STATUS_PENDING
+    first_hash = database.get_hash(wf.first)
+    assert db.rows[first_hash].status == database.STATUS_PENDING
 
     wf.first.run()
-    pyiron_database.store_node_in_database(db, wf.first, node_hash=first_hash)
+    database.store_node_in_database(db, wf.first, node_hash=first_hash)
 
     assert db.rows[first_hash].status is None
     assert ("update", first_hash, None) in db.writes
@@ -456,7 +456,7 @@ def _write_cache_entry(cache_directory, cache_key, *, output=None, queue_id=None
 
 def test_a_result_the_compute_job_wrote_is_read_back(tmp_path):
     """The half of recovery that needs no executor and no queue."""
-    from core.remote_cache import collect_from_cache
+    from aiflow.core.remote_cache import collect_from_cache
 
     _write_cache_entry(tmp_path, "abc123", output=42, queue_id=7)
     assert collect_from_cache(str(tmp_path), "abc123") == (True, 42)
@@ -464,7 +464,7 @@ def test_a_result_the_compute_job_wrote_is_read_back(tmp_path):
 
 def test_a_job_that_has_not_written_yet_is_not_ready(tmp_path):
     """An input file with no output: submitted, still running."""
-    from core.remote_cache import collect_from_cache
+    from aiflow.core.remote_cache import collect_from_cache
 
     _write_cache_entry(tmp_path, "abc123", queue_id=7)
     assert collect_from_cache(str(tmp_path), "abc123") == (False, None)
@@ -472,7 +472,7 @@ def test_a_job_that_has_not_written_yet_is_not_ready(tmp_path):
 
 def test_an_unknown_cache_key_reports_rather_than_raises(tmp_path):
     """executorlib raises FileNotFoundError; a report has nothing to report."""
-    from core.remote_cache import collect_from_cache
+    from aiflow.core.remote_cache import collect_from_cache
 
     assert collect_from_cache(str(tmp_path), "nothing_here") == (False, None)
     assert collect_from_cache("", "abc123") == (False, None)
@@ -480,7 +480,7 @@ def test_an_unknown_cache_key_reports_rather_than_raises(tmp_path):
 
 def test_the_queue_report_says_what_is_on_disk(tmp_path):
     """pysqa may be absent or know nothing; the file half still answers."""
-    from core.remote_cache import queue_status_for
+    from aiflow.core.remote_cache import queue_status_for
 
     _write_cache_entry(tmp_path, "abc123", queue_id=7)
     report = queue_status_for(str(tmp_path), "abc123")
@@ -493,7 +493,7 @@ def test_the_queue_report_says_what_is_on_disk(tmp_path):
 
 def test_the_queue_report_is_shaped_the_same_when_it_knows_nothing():
     """Callers render a table off these keys; they are always there."""
-    from core.remote_cache import queue_status_for
+    from aiflow.core.remote_cache import queue_status_for
 
     assert set(queue_status_for("", "")) == {
         "queue_id",
@@ -509,8 +509,8 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
     Refusing to run because of one would strand the node for good, so a
     submission only counts as live while the queue or the cache says so.
     """
-    pytest.importorskip("pyiron_database")
-    from core.remote_cache import live_submission
+    pytest.importorskip("aiflow.database")
+    from aiflow.core.remote_cache import live_submission
 
     db = FakeDB()
     node = Add(a=1, b=1)
@@ -521,8 +521,8 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
 
 def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path):
     """The whole point of A4: hours of queue time must not be thrown away."""
-    pyiron_database = pytest.importorskip("pyiron_database")
-    from core.remote_cache import live_submission
+    database = pytest.importorskip("aiflow.database")
+    from aiflow.core.remote_cache import live_submission
 
     db = FakeDB()
     # In a workflow, because that is where the node finds its database — the
@@ -564,7 +564,7 @@ def test_a_remote_result_is_written_onto_the_local_ports():
     ports empty and every downstream node reading NotData, while the run still
     reports success.
     """
-    from core.executor import _apply_remote_outputs
+    from aiflow.core.executor import _apply_remote_outputs
 
     node = Add(a=4, b=5)
     _apply_remote_outputs(node, 9)
@@ -587,7 +587,7 @@ def test_outputs_reach_downstream_nodes_through_a_process_pool():
 
 def test_a_single_output_node_can_return_a_tuple():
     """One port, one value — even when that value happens to be a tuple."""
-    from core.executor import _apply_remote_outputs
+    from aiflow.core.executor import _apply_remote_outputs
 
     node = Add(a=4, b=5)
     _apply_remote_outputs(node, (1, 2, 3))
@@ -596,7 +596,7 @@ def test_a_single_output_node_can_return_a_tuple():
 
 def test_a_mismatched_result_leaves_the_ports_alone():
     """Better the node's own ports than a guess at which value went where."""
-    from core.executor import _apply_remote_outputs
+    from aiflow.core.executor import _apply_remote_outputs
 
     node = Split(value=5)
     node.run()

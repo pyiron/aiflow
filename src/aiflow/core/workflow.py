@@ -453,7 +453,7 @@ class Workflow:
         retry : bool
             ``True`` submits a node again whose last queue job died.  Without
             it such a node raises (or, in a non-modal run, is reported as)
-            :class:`~core.remote_cache.QueueJobFailed` and nothing is
+            :class:`~aiflow.core.remote_cache.QueueJobFailed` and nothing is
             submitted: an out-of-memory job re-run unchanged only wastes the
             same hours again.  Read ``wf.<node>.job_report()`` first; if the
             cause was a resource limit, raise it on the executor node — those
@@ -533,7 +533,7 @@ class Workflow:
         """The queue jobs the last run found dead — see ``run(retry=...)``.
 
         Empty after an ordinary run.  Each entry is a
-        :class:`~core.remote_cache.QueueJobFailed`; ``failure.details()`` prints
+        :class:`~aiflow.core.remote_cache.QueueJobFailed`; ``failure.details()`` prints
         the full post-mortem, including the tail of what the job wrote.
         """
         return self._graph.last_job_failures

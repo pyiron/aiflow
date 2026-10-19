@@ -11,15 +11,15 @@ import uuid
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add, Mul
 
-from pyironflow import node_catalog_client
-from pyironflow.sim_atlas_index import NodeIndex
+from aiflow.gui import node_catalog_client
+from aiflow.gui.sim_atlas_index import NodeIndex
 
 OPS = '''
-from core import as_function_node, as_inp_dataclass_node
+from aiflow.core import as_function_node, as_inp_dataclass_node
 
 
 @as_function_node
@@ -47,7 +47,7 @@ def not_a_node(x):
 #: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
 #: single token — which is exactly where ``filter`` and ``search`` part ways.
 STRUCTURE = '''
-from core import as_function_node
+from aiflow.core import as_function_node
 
 
 @as_function_node
@@ -105,8 +105,8 @@ def index(package):
 @pytest.fixture
 def widget(tmp_path, package, monkeypatch):
     """A widget over *package*, with its index already built."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     monkeypatch.delenv(node_catalog_client.ENV_VAR, raising=False)
     wf_root = tmp_path / "wf"
@@ -129,8 +129,8 @@ def widget(tmp_path, package, monkeypatch):
 @pytest.fixture
 def chain_widget(tmp_path):
     """A widget over ``a -> b -> c``, a straight three-node chain."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)

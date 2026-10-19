@@ -125,7 +125,7 @@ class GraphExecutor:
         executor : concurrent.futures.Executor, optional
             Executor for parallel execution (ThreadPoolExecutor, ProcessPoolExecutor, etc.)
         store_path : pathlib.Path or str, optional
-            Path to stored outputs (defaults to pyiron_database.DATA_STORAGE)
+            Path to stored outputs (defaults to aiflow.database.DATA_STORAGE)
         global_store : bool, optional
             Global store flag that overrides individual node settings if provided
         verbose : bool
@@ -152,18 +152,18 @@ class GraphExecutor:
         """
         start_time = time.time()
         
-        # Import pyiron_database lazily
-        pyiron_database = self._get_pyiron_database()
+        # Import aiflow.database lazily
+        database = self._get_pyiron_database()
         
         # Set default store path
-        if store_path is None and pyiron_database is not None:
-            store_path = pyiron_database.DATA_STORAGE
+        if store_path is None and database is not None:
+            store_path = database.DATA_STORAGE
         elif isinstance(store_path, str):
             store_path = Path(store_path)
         
         # Step 1: Create execution plan
         execution_plan = self._create_execution_plan(
-            pyiron_database, store_path, global_store, verbose
+            database, store_path, global_store, verbose
         )
 
         # Step 2: Execute according to plan
@@ -199,34 +199,23 @@ class GraphExecutor:
         return self._collect_outputs()
     
     def _get_pyiron_database(self):
-        """Import pyiron_database lazily with fallback."""
+        """Import aiflow.database lazily; None when it cannot be imported."""
         try:
-            import pyiron_database
-            # Add DATA_STORAGE if not present
-            if not hasattr(pyiron_database, 'DATA_STORAGE'):
-                try:
-                    from .config import paths
-                    pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
-                except (ImportError, AttributeError):
-                    pass
-            return pyiron_database
+            from aiflow import database
         except ImportError:
+            return None
+        # Add DATA_STORAGE if not present
+        if not hasattr(database, 'DATA_STORAGE'):
             try:
-                import pyiron_core.pyiron_database.api as pyiron_database
-                # Add DATA_STORAGE if not present
-                if not hasattr(pyiron_database, 'DATA_STORAGE'):
-                    try:
-                        from .config import paths
-                        pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
-                    except (ImportError, AttributeError):
-                        pass
-                return pyiron_database
-            except ImportError:
-                return None
+                from .config import paths
+                database.DATA_STORAGE = paths.DATA_STORAGE
+            except (ImportError, AttributeError):
+                pass
+        return database
     
     def _create_execution_plan(
         self,
-        pyiron_database,
+        database,
         store_path: Optional[Path],
         global_store: Optional[bool],
         verbose: bool
@@ -263,16 +252,16 @@ class GraphExecutor:
                 
                 should_execute = True
                 
-                if should_store and pyiron_database is not None:
+                if should_store and database is not None:
                     # Check if outputs already exist
-                    node_hash = pyiron_database.get_hash(node)
+                    node_hash = database.get_hash(node)
                     output_path = store_path / f"{node_hash}.hdf5"
                     
                     if output_path.exists():
                         # Restore outputs instead of executing
                         if verbose:
                             print(f"✓ Restoring: {node.label} (hash: {node_hash[:8]}...)")
-                        pyiron_database.restore_node_outputs(node, store_path)
+                        database.restore_node_outputs(node, store_path)
                         should_execute = False
                         self.stats.nodes_restored += 1
                     elif verbose:
@@ -353,16 +342,16 @@ class GraphExecutor:
 
             # Store outputs if needed
             if plan["store"] and getattr(self.graph, "_recording_enabled", True):
-                pyiron_database = self._get_pyiron_database()
-                if pyiron_database is not None:
-                    pyiron_database.store_node_outputs(node, verbose=verbose)
+                database = self._get_pyiron_database()
+                if database is not None:
+                    database.store_node_outputs(node, verbose=verbose)
 
             # Store node metadata in database if provided
             if db is not None and getattr(self.graph, "_recording_enabled", True):
-                pyiron_database = self._get_pyiron_database()
-                if pyiron_database is not None:
+                database = self._get_pyiron_database()
+                if database is not None:
                     try:
-                        node_hash = pyiron_database.store_node_in_database(
+                        node_hash = database.store_node_in_database(
                             db, node, 
                             store_outputs=plan["store"],
                             store_input_nodes_recursively=True
@@ -422,9 +411,9 @@ class GraphExecutor:
                 try:
                     _apply_remote_outputs(node, future.result())
                     if plan["store"] and getattr(self.graph, "_recording_enabled", True):
-                        pyiron_database = self._get_pyiron_database()
-                        if pyiron_database is not None:
-                            pyiron_database.store_node_outputs(node, verbose=verbose)
+                        database = self._get_pyiron_database()
+                        if database is not None:
+                            database.store_node_outputs(node, verbose=verbose)
                 except Exception as e:
                     self.logger.error(f"Node {node.label} failed: {e}")
                     raise RuntimeError(
@@ -441,11 +430,11 @@ class GraphExecutor:
                     and plan["should_execute"]
                     and getattr(self.graph, "_recording_enabled", True)
                 ):
-                    pyiron_database = self._get_pyiron_database()
-                    if pyiron_database is not None:
+                    database = self._get_pyiron_database()
+                    if database is not None:
                         try:
                             node = plan["node"]
-                            node_hash = pyiron_database.store_node_in_database(
+                            node_hash = database.store_node_in_database(
                                 db, node, 
                                 store_outputs=plan["store"],
                                 store_input_nodes_recursively=True
@@ -477,7 +466,7 @@ class GraphExecutor:
         if not REMOTE_GRAPH_EXECUTOR_AVAILABLE:
             raise ImportError(
                 "RemoteGraphExecutor support not available. "
-                "Ensure pyiron_core.remote_graph_executor module is importable."
+                "Ensure aiflow.core.remote_graph_executor is importable."
             )
         
         if verbose:
@@ -670,7 +659,7 @@ def run_graph(
     
     Examples
     --------
-    >>> from core.executor import run_graph
+    >>> from aiflow.core.executor import run_graph
     >>> 
     >>> # Sequential with hash-based storage
     >>> results = run_graph(graph, verbose=True)

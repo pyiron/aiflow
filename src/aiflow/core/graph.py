@@ -964,7 +964,7 @@ class Graph:
             _src_node = None
             if group_port.connected and hasattr(group_port, "connections") and group_port.connections:
                 try:
-                    import pyiron_database as _pyd
+                    import aiflow.database as _pyd
                     conn = group_port.connections[0]
                     _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
                     _src_node = conn.owner
@@ -2044,7 +2044,7 @@ class Graph:
             target's in-degree from ever reaching zero, which looks exactly
             like a cycle to Kahn's algorithm but has a different cause and a
             different fix (the node was deleted or renamed, see
-            :func:`~core.graph_utils.collapse_node`).
+            :func:`~aiflow.core.graph_utils.collapse_node`).
         """
         from collections import deque
 
@@ -2236,7 +2236,7 @@ class Graph:
         This method manages both restoration (before execution) and storage
         (after execution) of node outputs using two mechanisms:
         1. Database storage (when db parameter is provided)
-        2. File-based storage (HDF5 files in pyiron_database.DATA_STORAGE)
+        2. File-based storage (HDF5 files in aiflow.database.DATA_STORAGE)
 
         Parameters
         ----------
@@ -2284,7 +2284,7 @@ class Graph:
             return False
 
         # Only import when actually needed
-        import pyiron_database
+        from aiflow import database
 
         log("info", f"Node: {node.label}")
         log("info", f"  Has 'store' input: {has_store_port}")
@@ -2303,14 +2303,14 @@ class Graph:
             log("info", f"  Store path (from graph): {store_path}")
         else:
             # Fallback to global DATA_STORAGE
-            if not hasattr(pyiron_database, "DATA_STORAGE"):
+            if not hasattr(database, "DATA_STORAGE"):
                 try:
                     from .config import paths
 
-                    pyiron_database.DATA_STORAGE = paths.DATA_STORAGE
+                    database.DATA_STORAGE = paths.DATA_STORAGE
                 except (ImportError, AttributeError):
                     pass
-            store_path = getattr(pyiron_database, "DATA_STORAGE", None)
+            store_path = getattr(database, "DATA_STORAGE", None)
             log("info", f"  Store path (global): {store_path}")
 
         if before_execution:
@@ -2321,7 +2321,7 @@ class Graph:
             if db is not None:
                 log("info", f"Trying database restoration (db={db is not None})")
                 try:
-                    node_hash = pyiron_database.get_hash(
+                    node_hash = database.get_hash(
                         node, debug=verbose, ext_logger=logger
                     )
                     log("info", f"Node hash({node.label}): {node_hash[:16]}...")
@@ -2354,7 +2354,7 @@ class Graph:
                             # recomputes the filename from the node hash itself.
                             import pathlib as _pl
                             _output_dir = _pl.Path(db_result.output_path).parent
-                            restored = pyiron_database.restore_node_outputs(
+                            restored = database.restore_node_outputs(
                                 node, _output_dir, verbose=verbose
                             )
                             if restored:
@@ -2403,14 +2403,14 @@ class Graph:
             if store_path is not None:
                 log("info", "Trying file-based restoration")
                 try:
-                    node_hash = pyiron_database.get_hash(node)
+                    node_hash = database.get_hash(node)
                     output_path = store_path / f"{node_hash}.hdf5"
                     log("info", f"Output path: {output_path}")
                     log("info", f"File exists: {output_path.exists()}")
 
                     if output_path.exists():
                         log("info", "Restoring from file...")
-                        pyiron_database.restore_node_outputs(
+                        database.restore_node_outputs(
                             node, store_path, verbose=True
                         )
                         log("info", f"✓ ✓ Restored from FILE: {node.label}")
@@ -2444,7 +2444,7 @@ class Graph:
             if db is not None:
                 log("info", f"Trying database storage (db={db is not None})")
                 try:
-                    node_hash = pyiron_database.store_node_in_database(
+                    node_hash = database.store_node_in_database(
                         db,
                         node,
                         store_outputs=True,
@@ -2469,11 +2469,11 @@ class Graph:
                 if store_path is not None:
                     log("info", "Trying file-based storage")
                     try:
-                        node_hash = pyiron_database.get_hash(node)
+                        node_hash = database.get_hash(node)
                         output_path = store_path / f"{node_hash}.hdf5"
                         log("info", f"Output path: {output_path}")
                         log("info", "Storing to file...")
-                        pyiron_database.store_node_outputs(
+                        database.store_node_outputs(
                             node, store_path, verbose=True
                         )
                         log(
@@ -2501,9 +2501,9 @@ class Graph:
         if not getattr(node.inputs.ports.get("store"), "value", False):
             return False
         try:
-            import pyiron_database
+            from aiflow import database
 
-            node_hash = pyiron_database.get_hash(node)
+            node_hash = database.get_hash(node)
 
             # File-based check — mirrors priority order in _handle_node_storage
             if self._db is not None and hasattr(self._db, "storage_path"):
@@ -2512,7 +2512,7 @@ class Graph:
             if self._storage_path is not None:
                 if (self._storage_path / f"{node_hash}.hdf5").exists():
                     return True
-            sp = getattr(pyiron_database, "DATA_STORAGE", None)
+            sp = getattr(database, "DATA_STORAGE", None)
             if sp is not None and (sp / f"{node_hash}.hdf5").exists():
                 return True
 
@@ -2619,7 +2619,7 @@ class Graph:
         """
         # Executors submitted to without waiting are released when the work
         # list is done — around the whole run, not per node, because several
-        # nodes may share one.  See core.remote_cache.collect_executors for why
+        # nodes may share one.  See aiflow.core.remote_cache.collect_executors for why
         # letting go is required rather than merely tidy.
         self._last_submissions = []
         self._last_job_failures = []
@@ -2631,7 +2631,7 @@ class Graph:
         """The queue jobs the last run found dead, in the order they were met.
 
         Empty unless a node's previous job left the queue without writing a
-        result.  Each entry is a :class:`~core.remote_cache.QueueJobFailed`
+        result.  Each entry is a :class:`~aiflow.core.remote_cache.QueueJobFailed`
         carrying the post-mortem — what the scheduler said, where the job ran,
         and the tail of its output.  Only a non-modal run collects them;
         a modal run raises the first one, as it does any node failure.
@@ -2643,7 +2643,7 @@ class Graph:
         """The queue jobs the last run walked away from, in submission order.
 
         Empty after an ordinary run.  Each entry is a
-        :class:`~core.remote_cache.NodeSubmitted` carrying the node's label,
+        :class:`~aiflow.core.remote_cache.NodeSubmitted` carrying the node's label,
         its cache key, the job id and the labels that were skipped because they
         needed its output — enough for a caller to report what is now out in
         the queue and for the GUI to say so instead of rendering empty outputs.
@@ -2731,7 +2731,7 @@ class Graph:
                 and getattr(node.inputs.ports.get("store"), "value", False)
             ) or getattr(node.inputs.ports.get("executor"), "connected", False):
                 try:
-                    import pyiron_database as _pyd
+                    import aiflow.database as _pyd
                     _pre_exec_hash = _pyd.get_hash(node)
                 except Exception:
                     pass
@@ -2871,7 +2871,7 @@ class Graph:
             except GraphCancelled:
                 # Either a GroupNode whose subgraph stopped part-way, or a node
                 # that killed its own external process through
-                # core.cancellation.run_external().  Nothing failed, so mark it
+                # aiflow.core.cancellation.run_external().  Nothing failed, so mark it
                 # Cancelled like the nodes that never started, do the same for
                 # everything still behind it, and let it travel up to the caller.
                 self._set_status(node, NodeStatus.CANCELLED)
@@ -2969,7 +2969,7 @@ class Graph:
                 and getattr(self, "_recording_enabled", True)
             ):
                 try:
-                    import pyiron_database as _pyd
+                    import aiflow.database as _pyd
                     _pyd.store_node_in_database(
                         self._db,
                         node,
@@ -3055,7 +3055,7 @@ class Graph:
         alone rather than clearing it.
 
         The event is also published on the running thread — see
-        :func:`~core.cancellation.publish_cancel` — so that code *inside* a node
+        :func:`~aiflow.core.cancellation.publish_cancel` — so that code *inside* a node
         can reach it.  That is what lets a node shelling out to LAMMPS or VASP
         kill its child process instead of running to completion: the check in
         :meth:`_execute_nodes` only ever fires between nodes.
@@ -3088,7 +3088,7 @@ class Graph:
         back into a blocking one.
 
         ``retry=True`` allows this run to submit again over a queue job that
-        died — see :class:`~core.remote_cache.QueueJobFailed`, which is raised
+        died — see :class:`~aiflow.core.remote_cache.QueueJobFailed`, which is raised
         instead whenever it is False.  The dead job's working directory is kept
         beside the cache entry, so retrying never destroys the evidence of the
         attempt it replaces.
@@ -3146,7 +3146,7 @@ class Graph:
             Passed to _execute_nodes for GUI integration.
         status_cb : optional
             A callback function for run-status changes: status_cb(label, status)
-            where status is a :class:`~core.node.NodeStatus` value.  Installed
+            where status is a :class:`~aiflow.core.node.NodeStatus` value.  Installed
             for the duration of this call only.
         cancel : optional
             A ``threading.Event``.  Setting it stops the run at the next node

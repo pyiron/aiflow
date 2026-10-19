@@ -1,11 +1,11 @@
-"""Turn a :class:`~pyironflow.settings_manager.DatabaseConfig` into a live db.
+"""Turn a :class:`~aiflow.gui.settings_manager.DatabaseConfig` into a live db.
 
 Until now the only way to attach an instance database to the GUI was to build
 one in a notebook cell and pass it as ``PyironFlow(db=...)`` — see the setup
 cell of ``notebooks/calphad.ipynb``, which this module reproduces from saved
 settings instead of hand-written code.
 
-``pyiron_database`` is imported lazily on purpose: an environment without it
+``aiflow.database`` is imported lazily on purpose: an environment without it
 must still be able to open the settings panel and read what is configured, it
 just cannot connect.
 """
@@ -75,10 +75,10 @@ def connect(cfg: "DatabaseConfig", password: Optional[str]) -> object:
         )
 
     try:
-        from pyiron_database import PostgreSQLInstanceDatabase
+        from aiflow.database import PostgreSQLInstanceDatabase
     except ImportError as exc:
         raise DatabaseConnectError(
-            f"pyiron_database is not importable here ({exc}); "
+            f"aiflow.database is not importable here ({exc}); "
             "cannot connect to a database."
         ) from exc
 

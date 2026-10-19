@@ -1,7 +1,7 @@
 """
-Utilities to convert a :class:`~pyiron_aiflow.core.graph.Graph` instance back
+Utilities to convert a :class:`~aiflow.core.graph.Graph` instance back
 into executable Python code that recreates the original
-:class:`~pyiron_aiflow.core.workflow.Workflow`.
+:class:`~aiflow.core.workflow.Workflow`.
 
 The public function :func:`graph_to_workflow_code` walks a graph, generates
 compact import statements (grouping nodes that originate from the same module)
@@ -47,8 +47,8 @@ module can be inlined as ``@as_function_node`` definitions when
 Typical usage
 -------------
 ```python
-from pyiron_aiflow.core.graph import Graph
-from pyiron_aiflow.core.graph_to_workflow import graph_to_workflow_code
+from aiflow.core.graph import Graph
+from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
 graph = Graph.load("some_graph.json")
 
@@ -76,7 +76,7 @@ from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 from .graph import Graph, GroupNode, BoundaryPort
 from .node import Node, NotData
 from .ports import PortList, _item_type_to_str, get_port_list
-from core import Workflow, Port
+from aiflow.core import Workflow, Port
 
 # =========================================================================== #
 #  Node classification                                                          #
@@ -482,7 +482,7 @@ _SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})
 # the standard scientific-Python aliases (pd, np, plt) that appear in function
 # bodies but are often absent from the exec namespace used for code generation.
 _KNOWN_IMPORT_FALLBACKS: dict = {
-    "Node": "from core import Node",
+    "Node": "from aiflow.core import Node",
     "pd": "import pandas as pd",
     "np": "import numpy as np",
     "plt": "import matplotlib.pyplot as plt",
@@ -945,13 +945,13 @@ def _group_node_decorator_fn_only(
     for module in sorted(sub_module_to_names):
         names = sorted(sub_module_to_names[module])
         body.append(f"from {module} import {', '.join(names)}")
-    body.append("from core import Workflow")
+    body.append("from aiflow.core import Workflow")
 
     sub_local_sources: Dict[str, str] = {}
     if inline_local:
         sub_local_sources = _collect_local_node_sources(group_node.subgraph)
     if sub_local_sources:
-        body.append("from core import as_function_node")
+        body.append("from aiflow.core import as_function_node")
         for _class_name, src in sub_local_sources.items():
             body.append("")
             for sline in src.splitlines():
@@ -1021,9 +1021,9 @@ def group_node_definition_code(
     fn_lines = _group_node_decorator_fn_only(
         group_node, label, wf_var=wf_var, inline_local=inline_local_nodes
     )
-    header = ["from core import group_node"]
+    header = ["from aiflow.core import group_node"]
     if inline_local_nodes and _collect_local_node_sources(group_node.subgraph):
-        header.append("from core import as_function_node")
+        header.append("from aiflow.core import as_function_node")
     header.append("")
     return "\n".join(header + fn_lines)
 
@@ -1130,13 +1130,13 @@ def graph_to_workflow_code(
     for imp_line in annotation_imports:
         lines.append(imp_line)
 
-    lines.append("from core import Workflow")
+    lines.append("from aiflow.core import Workflow")
 
     if group_style == "decorator" and has_local_groups:
-        lines.append("from core import group_node")
+        lines.append("from aiflow.core import group_node")
 
     if local_sources:
-        lines.append("from core import as_function_node")
+        lines.append("from aiflow.core import as_function_node")
 
     # Placeholder: `PortList` is needed only when the generated source actually
     # names it (a @group_node signature default or a recovered stub), which is
@@ -1246,7 +1246,7 @@ def graph_to_workflow_code(
             lines.append("")
 
     if any("PortList(" in line for line in lines):
-        lines.insert(port_list_import_at, "from core import PortList")
+        lines.insert(port_list_import_at, "from aiflow.core import PortList")
 
     return "\n".join(lines)
 

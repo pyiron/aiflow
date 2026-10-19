@@ -1,6 +1,6 @@
 """The node library the assistant composes workflows from — whichever it is.
 
-``pyiron_ai`` does not depend on any particular node library.  A library is
+``aiflow.ai`` does not depend on any particular node library.  A library is
 described by a :class:`NodeLibrary`: where its source tree is, what it is
 imported as, and optionally a guide and a few words for the prompts.  It is
 found by :func:`resolve_library`, from
@@ -9,7 +9,7 @@ found by :func:`resolve_library`, from
 2. a plugin registered under the :data:`ENTRY_POINT_GROUP` entry point, e.g.
    in a plugin's ``pyproject.toml``::
 
-       [project.entry-points."pyiron_ai.node_libraries"]
+       [project.entry-points."aiflow.node_libraries"]
        my_nodes = "my_plugin.library:library"
 
    where ``library`` is a :class:`NodeLibrary` or a zero-argument callable
@@ -31,7 +31,11 @@ from pathlib import Path
 from typing import Optional
 
 #: Entry-point group under which node-library plugins register themselves.
-ENTRY_POINT_GROUP = "pyiron_ai.node_libraries"
+ENTRY_POINT_GROUP = "aiflow.node_libraries"
+
+#: The group's name before pyiron_ai became aiflow.ai; still read so that plugins
+#: registered under it keep working.  legacy core shim: drop with the shim.
+LEGACY_ENTRY_POINT_GROUP = "pyiron_ai.node_libraries"
 
 #: Directories never worth indexing, in any library.
 DEFAULT_EXCLUDE = ("__pycache__", ".git", ".ipynb_checkpoints", "tests")
@@ -104,7 +108,8 @@ def registered_libraries() -> list[NodeLibrary]:
     from importlib.metadata import entry_points
 
     libraries: list[NodeLibrary] = []
-    for ep in entry_points(group=ENTRY_POINT_GROUP):
+    eps = [*entry_points(group=ENTRY_POINT_GROUP), *entry_points(group=LEGACY_ENTRY_POINT_GROUP)]
+    for ep in eps:
         try:
             obj = ep.load()
             library = obj if isinstance(obj, NodeLibrary) else obj()

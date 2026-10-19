@@ -11,7 +11,7 @@
     ==== ============ ==============================================
 
 Tier 1 runs in-process; tiers 2–5 run in an isolated child process with a hard
-timeout (``python -m pyiron_ai.validation``), because LLM-generated code may
+timeout (``python -m aiflow.ai.validation``), because LLM-generated code may
 hang, call ``sys.exit`` or spawn an external engine.
 
 The GUI assistant and any benchmark harness score code with the same ladder.
@@ -32,7 +32,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from pyiron_ai.claude_cli import _kill_group
+from aiflow.ai.claude_cli import _kill_group
 
 #: Ladder tiers in order.  ``final_stage`` is ``"<tier>_fail"`` or ``"complete"``.
 STAGES = ("syntax", "constructs", "executes", "plausible", "roundtrip")
@@ -202,7 +202,7 @@ def check_plausible(
 
 
 #: Module run as ``python -m <module> --validate FILE --out JSON …`` for tiers 2–5.
-CHILD_MODULE = "pyiron_ai.validation"
+CHILD_MODULE = "aiflow.ai.validation"
 
 
 def validate_workflow_file(
@@ -471,7 +471,7 @@ def _validate_child(
     import io
     import contextlib
 
-    from core import Workflow
+    from aiflow.core import Workflow
 
     expect = expect or {}
     result: dict[str, Any] = {
@@ -500,7 +500,7 @@ def _validate_child(
         if not isinstance(wf, Workflow):
             result["error"] = (
                 "The module imported but left no module-level `wf` bound to a "
-                f"core.Workflow (found {type(wf).__name__})."
+                f"aiflow.core.Workflow (found {type(wf).__name__})."
             )
             return result
     except BaseException:

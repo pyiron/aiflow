@@ -16,8 +16,8 @@ from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
 
-from core import Graph, Node, Edge
-from core.executor import GraphExecutor, run_graph, execution_stats
+from aiflow.core import Graph, Node, Edge
+from aiflow.core.executor import GraphExecutor, run_graph, execution_stats
 
 
 class SimpleNode(Node):

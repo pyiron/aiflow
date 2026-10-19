@@ -2,7 +2,7 @@
 
 import pathlib
 
-from pyiron_ai import node_library as nl
+from aiflow.ai import node_library as nl
 
 
 # --------------------------------------------------------------------------- #
@@ -15,7 +15,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     (lib / "atomistic").mkdir(parents=True)
     (lib / "Workflows").mkdir()
     (lib / "atomistic" / "engine.py").write_text(
-        "from core import as_function_node, group_node\n"
+        "from aiflow.core import as_function_node, group_node\n"
         "@as_function_node('engine')\n"
         "def Emt(fix: bool = True):\n"
         "    '''The ASE EMT potential. Second line is not indexed.'''\n"
@@ -31,13 +31,13 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     )
     (lib / "broken.py").write_text(
         "import a_package_that_is_not_installed\n"
-        "from core import as_function_node\n"
+        "from aiflow.core import as_function_node\n"
         "@as_function_node('y')\n"
         "def Survivor(x: int = 0):\n"
         "    return x\n"
     )
     (lib / "Workflows" / "solved.py").write_text(
-        "from core import as_function_node\n"
+        "from aiflow.core import as_function_node\n"
         "@as_function_node('answer')\n"
         "def TheAnswer():\n"
         "    return 42\n"
@@ -124,7 +124,7 @@ def test_node_index_sees_a_node_added_after_it_was_built(tmp_path):
     assert "Fresh" not in nl.build_node_index(lib)
 
     (lib / "fresh.py").write_text(
-        "from core import as_function_node\n"
+        "from aiflow.core import as_function_node\n"
         "@as_function_node\n"
         "def Fresh(x: int = 0):\n"
         "    return x\n"
@@ -148,15 +148,25 @@ class _EntryPoint:
         return self._obj
 
 
-def _plugins(monkeypatch, *objects):
-    """Pretend these objects are registered under the entry-point group."""
+def _plugins(monkeypatch, *objects, legacy=()):
+    """Pretend these objects are registered under the entry-point group
+    (and *legacy* under the group's pre-aiflow name)."""
     import importlib.metadata
 
     def entry_points(group=None):
+        if group == nl.LEGACY_ENTRY_POINT_GROUP:
+            return [_EntryPoint(o) for o in legacy]
         assert group == nl.ENTRY_POINT_GROUP
         return [_EntryPoint(o) for o in objects]
 
     monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+
+def test_a_plugin_under_the_legacy_group_is_still_found(monkeypatch, tmp_path):
+    lib = _toy_library(tmp_path)
+    _plugins(monkeypatch, legacy=[nl.NodeLibrary(name="old_nodes", root=lib)])
+
+    assert [l.name for l in nl.registered_libraries()] == ["old_nodes"]
 
 
 def test_without_a_path_or_a_plugin_there_is_no_library(monkeypatch):

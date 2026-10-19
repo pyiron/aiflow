@@ -2,7 +2,7 @@
 
 ``node_sources`` must stay importable where sim-atlas is not installed — the
 HTTP catalog is stdlib-only and the local index lives in
-``pyironflow.sim_atlas_index`` for exactly that reason.  The first test pins
+``aiflow.gui.sim_atlas_index`` for exactly that reason.  The first test pins
 that boundary; the rest cover the pure logic the sidebar depends on.
 """
 
@@ -11,9 +11,9 @@ import time
 
 import pytest
 
-from pyironflow import node_catalog_client, node_sources
-from pyironflow.node_catalog_client import CatalogError, RemoteFunctionArtifact
-from pyironflow.node_sources import (
+from aiflow.gui import node_catalog_client, node_sources
+from aiflow.gui.node_catalog_client import CatalogError, RemoteFunctionArtifact
+from aiflow.gui.node_sources import (
     CatalogHit,
     HttpAtlasSource,
     NodeSource,

@@ -47,8 +47,8 @@ logger = logging.getLogger(__name__)
 # Slots
 # ---------------------------------------------------------------------------
 # A "slot" is the (service, username, env-var) triple identifying one secret.
-# The AI slots deliberately reuse the keyring coordinates pyiron_ai already
-# reads (``keyring.get_password("openai", "api_key")`` in pyiron_ai.llm_settings), so a
+# The AI slots deliberately reuse the keyring coordinates aiflow.ai already
+# reads (``keyring.get_password("openai", "api_key")`` in aiflow.ai.llm_settings), so a
 # user who set their key up before this panel existed does not have to do it
 # again.
 

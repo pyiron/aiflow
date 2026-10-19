@@ -11,8 +11,8 @@ import json
 
 import pytest
 
-from core import NodeStatus
-from core.remote_cache import NodeSubmitted
+from aiflow.core import NodeStatus
+from aiflow.core.remote_cache import NodeSubmitted
 
 
 @pytest.fixture

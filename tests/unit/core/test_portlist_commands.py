@@ -20,10 +20,10 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
-from core import Workflow
-from core.ports import get_port_list
-from pyironflow.flow_widget import PyironFlowWidget
-from pyironflow.gui_utilities import gui_data, _get_node_height
+from aiflow.core import Workflow
+from aiflow.core.ports import get_port_list
+from aiflow.gui.flow_widget import PyironFlowWidget
+from aiflow.gui.gui_utilities import gui_data, _get_node_height
 
 from fixtures.nodes import Combine, JoinValues
 
@@ -289,7 +289,7 @@ class TestGuiData(unittest.TestCase):
         self.assertEqual(_get_node_height(node), 32 + 24 * 2 + 8)
 
     def test_validation_stays_green_for_a_fully_wired_portlist_node(self):
-        from pyironflow.gui_utilities import validate_gui_consistency
+        from aiflow.gui.gui_utilities import validate_gui_consistency
 
         wf = Workflow("wf")
         wf.up = JoinValues(items={"x": 1})

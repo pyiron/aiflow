@@ -16,7 +16,7 @@ import pathlib
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add
 
@@ -24,8 +24,8 @@ from fixtures.nodes import Add
 @pytest.fixture
 def widget(tmp_path):
     """A widget whose workflow root is ``tmp_path/wf`` plus one extra root."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     wf_root = tmp_path / "wf"
     wf_root.mkdir()
@@ -260,8 +260,8 @@ def test_tree_sections_are_marked_for_the_sidebar(widget):
 
 def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     """Removing a root from the settings must not leave Save pointed into it."""
-    from pyironflow.gui import PyironFlow
-    from pyironflow.settings_manager import ControlSettings
+    from aiflow.gui.gui import PyironFlow
+    from aiflow.gui.settings_manager import ControlSettings
     from unittest.mock import patch
 
     _, extra, _ = _roots(widget)
@@ -283,7 +283,7 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     gui.wf_widgets = [widget]
     gui.active_tab_index = 0
 
-    with patch("pyironflow.gui.save_settings"):
+    with patch("aiflow.gui.gui.save_settings"):
         gui.update_settings(
             ControlSettings(
                 workflow_path=str(widget.workflow_path),
@@ -296,8 +296,8 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
 
 
 def test_a_save_root_still_inside_the_roots_is_kept(widget):
-    from pyironflow.gui import PyironFlow
-    from pyironflow.settings_manager import ControlSettings
+    from aiflow.gui.gui import PyironFlow
+    from aiflow.gui.settings_manager import ControlSettings
     from unittest.mock import patch
 
     wf_root, extra, _ = _roots(widget)
@@ -321,7 +321,7 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
     gui.wf_widgets = [widget]
     gui.active_tab_index = 0
 
-    with patch("pyironflow.gui.save_settings"):
+    with patch("aiflow.gui.gui.save_settings"):
         gui.update_settings(
             ControlSettings(
                 workflow_path=str(wf_root),

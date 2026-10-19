@@ -1,6 +1,6 @@
 """The database storage switch travels with the workflow file.
 
-``Graph._recording_enabled`` is what ``core.executor`` consults before writing a
+``Graph._recording_enabled`` is what ``aiflow.core.executor`` consults before writing a
 result, and the GUI exposes it per graph.  It used to live only in memory, so
 switching storage off, saving and reopening quietly turned it back on.
 
@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import json
 
-from core import Workflow
-from core.graph import Graph
-from core.graph_to_workflow import graph_to_workflow_code
-from core.workflow_to_graph import workflow_code_to_graph
+from aiflow.core import Workflow
+from aiflow.core.graph import Graph
+from aiflow.core.graph_to_workflow import graph_to_workflow_code
+from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
 from fixtures.nodes import Add
 

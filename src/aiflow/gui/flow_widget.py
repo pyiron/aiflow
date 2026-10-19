@@ -24,7 +24,7 @@ import pygments
 import pygments.lexers
 import pygments.formatters
 
-from core import (
+from aiflow.core import (
     Edge,
     GroupNode,
     GraphCancelled,
@@ -34,10 +34,10 @@ from core import (
     Graph,
     Workflow,
 )
-from core.config import paths
-from pyironflow.reactflow import ReactFlowWidget
-from pyironflow import backend_api
-from pyironflow.gui_config import GUILayout
+from aiflow.core.config import paths
+from aiflow.gui.reactflow import ReactFlowWidget
+from aiflow.gui import backend_api
+from aiflow.gui.gui_config import GUILayout
 
 from .gui_utilities import (
     NotData,
@@ -111,9 +111,9 @@ def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
 
 
 def _default_openai_base_url() -> str:
-    """The endpoint pyiron_ai falls back to when nothing is configured."""
+    """The endpoint aiflow.ai falls back to when nothing is configured."""
     try:
-        from pyiron_ai.llm_settings import DEFAULT_API_BASE
+        from aiflow.ai.llm_settings import DEFAULT_API_BASE
 
         return DEFAULT_API_BASE
     except Exception:
@@ -802,7 +802,7 @@ class PyironFlowWidget:
         # there — points at the wrong node.  A GroupNode reports Running for
         # itself and again for each child, so the innermost node wins, which is
         # the one the user can see working.
-        from core.node import NodeStatus
+        from aiflow.core.node import NodeStatus
 
         # SUBMITTED counts as executing: a node blocking on a cluster job is
         # precisely the one worth offering Stop on, and it never reports
@@ -827,7 +827,7 @@ class PyironFlowWidget:
         ``Node.last_run_status`` is reset alongside the mirror so that the next
         full ``mydata`` push agrees with what is already on the canvas.
         """
-        from core.node import NodeStatus
+        from aiflow.core.node import NodeStatus
 
         try:
             stale = self.graph._collect_dependents(label)
@@ -852,7 +852,7 @@ class PyironFlowWidget:
         structural edit) so the incremental ``node_status`` channel and the
         ``status`` field inside ``mydata`` can never disagree.
         """
-        from core.node import NodeStatus
+        from aiflow.core.node import NodeStatus
 
         self._mark_outstanding_submissions()
         self._node_status = {
@@ -881,13 +881,13 @@ class PyironFlowWidget:
         if self.db is None:
             return
         try:
-            import pyiron_database
+            from aiflow import database
 
-            from core.node import NodeStatus
+            from aiflow.core.node import NodeStatus
             # is_outstanding_submission, not is_checkpoint_row: the badge
             # claims there is a job in the queue, which is true only of the
             # node that was actually submitted.
-            from core.remote_cache import is_outstanding_submission
+            from aiflow.core.remote_cache import is_outstanding_submission
 
             for node in self.graph.nodes.values():
                 port = node.inputs.ports.get("executor") if hasattr(node, "inputs") else None
@@ -897,7 +897,7 @@ class PyironFlowWidget:
                     # This session ran it; what it saw beats what the row says.
                     continue
                 try:
-                    node_hash = pyiron_database.get_hash(node)
+                    node_hash = database.get_hash(node)
                     if is_outstanding_submission(self.db.read(node_hash)):
                         node.last_run_status = NodeStatus.SUBMITTED
                 except Exception:
@@ -913,10 +913,10 @@ class PyironFlowWidget:
         Everything is best-effort — any exception is silently swallowed so
         the input-change path is never blocked.
         """
-        from core.node import NodeStatus
+        from aiflow.core.node import NodeStatus
 
         try:
-            import pyiron_database
+            from aiflow import database
         except ImportError:
             return
 
@@ -933,11 +933,11 @@ class PyironFlowWidget:
             if not (has_store_port and store_value):
                 return
 
-            node_hash = pyiron_database.get_hash(node)
+            node_hash = database.get_hash(node)
             has_cache = False
 
             if self.db is not None:
-                from core.remote_cache import is_checkpoint_row
+                from aiflow.core.remote_cache import is_checkpoint_row
 
                 db_row = self.db.read(node_hash)
                 if (
@@ -954,7 +954,7 @@ class PyironFlowWidget:
                 elif getattr(self.graph, "_storage_path", None) is not None:
                     store_path = self.graph._storage_path
                 else:
-                    store_path = getattr(pyiron_database, "DATA_STORAGE", None)
+                    store_path = getattr(database, "DATA_STORAGE", None)
                 if store_path is not None:
                     import pathlib
 
@@ -1017,7 +1017,7 @@ class PyironFlowWidget:
                 return False
             if getattr(port, "connected", False):
                 return True
-            from core.ports import NotData
+            from aiflow.core.ports import NotData
 
             value = getattr(port, "value", None)
             # `NotData` is the sentinel string an untouched port carries, so
@@ -1062,7 +1062,7 @@ class PyironFlowWidget:
         arrived look exactly the same.
 
         *detach* ends the local run but leaves work already submitted to a
-        queue alone — see :func:`core.cancellation.request_detach`.  It is for
+        queue alone — see :func:`aiflow.core.cancellation.request_detach`.  It is for
         closing a tab, never for the Stop button: a user pressing Stop is
         saying they want the work to end, wherever it is running.
         """
@@ -1076,7 +1076,7 @@ class PyironFlowWidget:
             )
             return
 
-        from core.cancellation import fork_unsafe_reason, request_detach
+        from aiflow.core.cancellation import fork_unsafe_reason, request_detach
 
         executing = self._run_executing or self._run_label
         if detach:
@@ -1297,7 +1297,7 @@ class PyironFlowWidget:
         """One tab as the frontend needs it, including its storage state.
 
         ``recording`` is read off the graph rather than off the main widget's
-        setting because the graph is what ``core.executor`` actually consults,
+        setting because the graph is what ``aiflow.core.executor`` actually consults,
         and it is per-graph: two tabs can differ.
 
         ``running``/``queued`` are what let the tab bar mark a workflow that is
@@ -1609,13 +1609,13 @@ class PyironFlowWidget:
         """The shared sim-atlas index of ``nodes_path``; ``None`` without one.
 
         The Nodes section lists, and the sidebar search finds, what this index
-        holds — see :mod:`pyironflow.sim_atlas_index`.
+        holds — see :mod:`aiflow.gui.sim_atlas_index`.
         """
         np_ = pathlib.Path(self.nodes_path) if self.nodes_path else None
         if np_ is None or not np_.is_dir():
             return None
         try:
-            from pyironflow import sim_atlas_index
+            from aiflow.gui import sim_atlas_index
         except ImportError as e:
             if not getattr(self, "_node_index_import_logged", False):
                 self._node_index_import_logged = True
@@ -1983,7 +1983,7 @@ class PyironFlowWidget:
         ``pyiron_admin`` may ``ALTER``, needs no new ones.
         """
         try:
-            from core.remote_cache import resources_for
+            from aiflow.core.remote_cache import resources_for
 
             return resources_for(self.db, executor_hash)
         except Exception:
@@ -2003,7 +2003,7 @@ class PyironFlowWidget:
         memory — and being readable is the whole point of the column.
         """
         try:
-            from core.remote_cache import (
+            from aiflow.core.remote_cache import (
                 cache_directory_for,
                 job_history,
                 queue_status_for,
@@ -2160,7 +2160,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_open_workflow: no database connected.")
             return
         try:
-            import pyiron_database
+            from aiflow import database
 
             node_index = int(node_index_str)
             df = self._db_table_dataframe()
@@ -2173,7 +2173,7 @@ class PyironFlowWidget:
                 return
 
             node_hash = df["hash"].iloc[node_index]
-            _, graph = pyiron_database.restore_node_from_database(
+            _, graph = database.restore_node_from_database(
                 db=self.db, node_hash=node_hash
             )
             if not graph.label:
@@ -2202,9 +2202,9 @@ class PyironFlowWidget:
             self._push_db_data(**getattr(self, "_db_filters", {}))
             return
         try:
-            import pyiron_database
-            from core.node import NodeStatus
-            from core.remote_cache import cache_directory_for
+            from aiflow import database
+            from aiflow.core.node import NodeStatus
+            from aiflow.core.remote_cache import cache_directory_for
 
             node_index = int(node_index_str)
             df = self._db_table_dataframe()
@@ -2217,7 +2217,7 @@ class PyironFlowWidget:
                 return
 
             node_hash = str(df["hash"].iloc[node_index])
-            node, graph = pyiron_database.restore_node_from_database(
+            node, graph = database.restore_node_from_database(
                 db=self.db, node_hash=node_hash
             )
             label = node.label
@@ -2268,7 +2268,7 @@ class PyironFlowWidget:
         and a sweep cell its ``master_hash``.
 
         ``store_node_in_database`` reads these off the node object
-        (``pyiron_database.instance_database.node``), and a node rebuilt from
+        (``aiflow.database.instance_database.node``), and a node rebuilt from
         the database has none of them — it never went through ``Node.run``.
         So completing a queue row would otherwise blank the three columns that
         the check-point row had already filled in, which is the opposite of
@@ -2279,7 +2279,7 @@ class PyironFlowWidget:
         belongs to whoever submitted it.  ``cpu_time`` is the only one the row
         cannot have had, and it is the one the output file knows.
         """
-        from core.remote_cache import queue_runtime
+        from aiflow.core.remote_cache import queue_runtime
 
         try:
             previous = self.db.read(node_hash)
@@ -2320,8 +2320,8 @@ class PyironFlowWidget:
         canvases.  False — and nothing changed — when the job has not written a
         result; the caller decides what to say about that.
         """
-        from core.node import NodeStatus, set_node_outputs, set_reserved_port
-        from core.remote_cache import collect_from_cache
+        from aiflow.core.node import NodeStatus, set_node_outputs, set_reserved_port
+        from aiflow.core.remote_cache import collect_from_cache
 
         ready, result = collect_from_cache(cache_dir, node_hash)
         if not ready:
@@ -2357,7 +2357,7 @@ class PyironFlowWidget:
         a job that finished this morning and for one that was killed, and the
         difference is the only thing the reader cares about.
         """
-        from core.remote_cache import job_report
+        from aiflow.core.remote_cache import job_report
 
         report = job_report(cache_dir, node_hash, label=label)
         job = f"job {report['queue_id']}" if report["queue_id"] else "no job id"
@@ -2383,8 +2383,8 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_collect_ready: no database connected.")
             return
         try:
-            import pyiron_database
-            from core.remote_cache import cache_directory_for, collect_from_cache
+            from aiflow import database
+            from aiflow.core.remote_cache import cache_directory_for, collect_from_cache
 
             df = self._db_table_dataframe()
             if "status" not in df.columns:
@@ -2406,7 +2406,7 @@ class PyironFlowWidget:
                     if not ready:
                         waiting += 1
                         continue
-                    node, graph = pyiron_database.restore_node_from_database(
+                    node, graph = database.restore_node_from_database(
                         db=self.db, node_hash=node_hash
                     )
                     if self._collect_into(node, graph, node_hash, cache_dir):
@@ -2437,7 +2437,7 @@ class PyironFlowWidget:
 
     def _row_cache_location(self, node_index_str: str):
         """``(node_hash, cache_directory, label)`` for a Database-panel row."""
-        from core.remote_cache import cache_directory_for
+        from aiflow.core.remote_cache import cache_directory_for
 
         node_index = int(node_index_str)
         df = self._db_table_dataframe()
@@ -2469,7 +2469,7 @@ class PyironFlowWidget:
 
     def _show_job_report(self, cache_dir: str, node_hash: str, label: str):
         """Write a job's post-mortem into the output panel, and log its verdict."""
-        from core.remote_cache import format_job_report, job_report
+        from aiflow.core.remote_cache import format_job_report, job_report
 
         if not cache_dir:
             self._add_log_entry(
@@ -2546,7 +2546,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_job_refresh: no database connected.")
             return
         try:
-            from core.remote_cache import cache_directory_for
+            from aiflow.core.remote_cache import cache_directory_for
 
             record = self.db.read(node_hash)
             self._show_job_report(
@@ -2562,13 +2562,13 @@ class PyironFlowWidget:
 
         ``payload`` is ``<row index>:<file name>`` — the names come from the
         listing in the job report, and only plain names of that directory are
-        accepted (:func:`core.remote_cache.read_working_file`).
+        accepted (:func:`aiflow.core.remote_cache.read_working_file`).
         """
         if self.db is None:
             self._add_log_entry("error", "db_job_file: no database connected.")
             return
         try:
-            from core.remote_cache import read_working_file
+            from aiflow.core.remote_cache import read_working_file
 
             index, _, name = payload.partition(":")
             node_hash, cache_dir, label = self._row_cache_location(index)
@@ -2592,7 +2592,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"db_job_file: {e}")
 
     def _deletion_context(self):
-        """Everything :func:`core.db_prune.plan_deletion` needs about the table.
+        """Everything :func:`aiflow.core.db_prune.plan_deletion` needs about the table.
 
         The whole table, because reference counting over a subset would happily
         delete a node some workflow outside the selection still depends on.
@@ -2620,7 +2620,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_delete_node: no database connected.")
             return
         try:
-            from core.db_prune import (
+            from aiflow.core.db_prune import (
                 format_deletion_plan,
                 human_bytes,
                 plan_deletion,
@@ -2705,7 +2705,7 @@ class PyironFlowWidget:
             return
         self._pending_deletion = None
         try:
-            from core.db_prune import (
+            from aiflow.core.db_prune import (
                 execute_deletion,
                 format_deletion_result,
                 plan_deletion,
@@ -2740,7 +2740,7 @@ class PyironFlowWidget:
             )
 
             if result["deleted"]:
-                from core.db_prune import human_bytes
+                from aiflow.core.db_prune import human_bytes
 
                 self._add_log_entry(
                     "info",
@@ -2778,7 +2778,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_retry: no database connected.")
             return
         try:
-            from core.remote_cache import clear_submission, job_report
+            from aiflow.core.remote_cache import clear_submission, job_report
 
             node_hash, cache_dir, label = self._row_cache_location(node_index_str)
             report = job_report(cache_dir, node_hash, label=label)
@@ -2815,7 +2815,7 @@ class PyironFlowWidget:
             self._add_log_entry("error", "db_add_as_group: no database connected.")
             return
         try:
-            import pyiron_database
+            from aiflow import database
 
             node_index = int(node_index_str)
             df = self._db_table_dataframe()
@@ -2828,7 +2828,7 @@ class PyironFlowWidget:
                 return
 
             node_hash = df["hash"].iloc[node_index]
-            _, upstream_graph = pyiron_database.restore_node_from_database(
+            _, upstream_graph = database.restore_node_from_database(
                 db=self.db, node_hash=node_hash
             )
             group_label = upstream_graph.label or f"Upstream_{node_index}"
@@ -3069,7 +3069,7 @@ class PyironFlowWidget:
         md = f"{back}**`{path.name}`**\n{body}"
         self._hide_ipy_output()
         self._set_mime_output([{"mime_type": "text/markdown", "data": md, "metadata": {}}])
-        from core.db_prune import human_bytes
+        from aiflow.core.db_prune import human_bytes
 
         self._add_log_entry(
             "info", f"open_job_file: showing {path.name} ({human_bytes(size)})."
@@ -3094,11 +3094,11 @@ class PyironFlowWidget:
         sources: list = []
         index = self._node_index()
         if index is not None:
-            from pyironflow.sim_atlas_index import LocalIndexSource
+            from aiflow.gui.sim_atlas_index import LocalIndexSource
 
             sources.append(LocalIndexSource(index))
         try:
-            from pyironflow.node_sources import HttpAtlasSource
+            from aiflow.gui.node_sources import HttpAtlasSource
         except ImportError:
             return sources
         remote = HttpAtlasSource()
@@ -3188,7 +3188,7 @@ class PyironFlowWidget:
         regroups per module and the sidebar sorts each module alphabetically —
         so merging costs nothing here beyond the refs it hands back.
         """
-        from pyironflow.node_sources import filter_all
+        from aiflow.gui.node_sources import filter_all
 
         outcome = filter_all(
             self._sources(),
@@ -3213,7 +3213,7 @@ class PyironFlowWidget:
         ``artifact_id`` and still resolves to a file.  Reorder ``_sources()``
         and every shared node silently vanishes from the filtered tree.
         """
-        from pyironflow.node_sources import availability_fields, hit_kind
+        from aiflow.gui.node_sources import availability_fields, hit_kind
 
         index = self._node_index()
         if index is None:
@@ -3244,7 +3244,7 @@ class PyironFlowWidget:
         order the tree cannot express, and a hit need not contain the query at
         all, so hiding the rest of the tree behind it would be misleading.
         """
-        from pyironflow.node_sources import (
+        from aiflow.gui.node_sources import (
             availability_fields,
             hit_kind,
             search_all,
@@ -3308,7 +3308,7 @@ class PyironFlowWidget:
         """Route commands to handlers, one at a time.
 
         The AI assistant runs on a background thread and edits the same graph
-        through :class:`~pyiron_ai.graph_tools.GraphToolContext`, which takes
+        through :class:`~aiflow.ai.graph_tools.GraphToolContext`, which takes
         this same lock.  Serialising the two keeps a user's drag from
         interleaving with an assistant's ``add_edge`` inside the graph's
         bookkeeping.  It is an ``RLock``, so a handler that dispatches another
@@ -3583,7 +3583,7 @@ class PyironFlowWidget:
                 if payload in self.graph.nodes:
                     self._dispatch_node_command("source", payload)
                 else:
-                    from core.graph_utils import _find_node_and_graph
+                    from aiflow.core.graph_utils import _find_node_and_graph
 
                     found, _ = _find_node_and_graph(self.graph, payload)
                     if found:
@@ -3747,7 +3747,7 @@ class PyironFlowWidget:
                 self._cmd_save_workflow_description(payload)
 
             else:
-                from core.graph_utils import _find_node_and_graph
+                from aiflow.core.graph_utils import _find_node_and_graph
 
                 found_node, _ = _find_node_and_graph(self.graph, payload)
                 if found_node is not None:
@@ -3789,7 +3789,7 @@ class PyironFlowWidget:
         shape can still run — it simply won't be undoable.
         """
         try:
-            from core.graph_to_workflow import graph_to_workflow_code
+            from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             return graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
         except Exception as e:
@@ -3888,7 +3888,7 @@ class PyironFlowWidget:
         self._redo_stack.clear()
 
     def _restore_graph_from_code(self, code: str) -> None:
-        from core.workflow_to_graph import workflow_code_to_graph
+        from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
         new_graph = workflow_code_to_graph(code, force_module_reload=self._force_reload())
         new_graph.label = self.graph.label
@@ -4206,7 +4206,7 @@ class PyironFlowWidget:
         try:
             from . import credentials
             from .settings_manager import load_section
-            from pyiron_ai.claude_cli import claude_bin
+            from aiflow.ai.claude_cli import claude_bin
 
             endpoint = load_section("AI_CREDENTIALS")
             self.flow_widget.settings_status = json.dumps(
@@ -4386,7 +4386,7 @@ class PyironFlowWidget:
 
     def _cmd_apply_workflow_code(self, code: str):
         try:
-            from core.workflow_to_graph import workflow_code_to_graph
+            from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
             new_graph = workflow_code_to_graph(
                 code,
@@ -4470,7 +4470,7 @@ class PyironFlowWidget:
                 return
 
             if mode == "graph":
-                from core.workflow_to_graph import (
+                from aiflow.core.workflow_to_graph import (
                     workflow_code_to_graph,
                     workflow_code_to_graph_and_run,
                 )
@@ -4724,7 +4724,7 @@ class PyironFlowWidget:
 
     def _cmd_validate_code(self, code: str):
         try:
-            from core.workflow_to_graph import workflow_code_to_graph
+            from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
             workflow_code_to_graph(code)
             result = {"valid": True, "error": None}
@@ -4856,7 +4856,7 @@ class PyironFlowWidget:
             file_path = opts.get("file_path", "")
 
             template = (
-                "from core import as_function_node\n"
+                "from aiflow.core import as_function_node\n"
                 "\n"
                 "\n"
                 "@as_function_node\n"
@@ -4905,11 +4905,11 @@ class PyironFlowWidget:
             )
 
             if not existing_code.strip():
-                full_code = "from core import as_function_node\n" + new_func_template
+                full_code = "from aiflow.core import as_function_node\n" + new_func_template
             elif "as_function_node" not in existing_code:
                 full_code = (
                     existing_code.rstrip()
-                    + "\nfrom core import as_function_node\n"
+                    + "\nfrom aiflow.core import as_function_node\n"
                     + new_func_template
                 )
             else:
@@ -5107,7 +5107,7 @@ class PyironFlowWidget:
                 return
             file_path.write_text(
                 f'"""\n{name} — node functions.\n"""\n'
-                f"from core import as_function_node\n",
+                f"from aiflow.core import as_function_node\n",
                 encoding="utf-8",
             )
             self._add_log_entry("info", f"Created module: {file_path}")
@@ -5155,7 +5155,7 @@ class PyironFlowWidget:
             node_from_source = None
             src_err = None
             if source and allow_remote_exec:
-                from core.node import create_node_from_source
+                from aiflow.core.node import create_node_from_source
                 # `name` may arrive as a fully dotted path (e.g. some catalog
                 # entries return "nodes.math.Adder" as-is); exec()'d source
                 # only ever defines the bare identifier, so reduce to that.
@@ -5222,7 +5222,7 @@ class PyironFlowWidget:
         if isinstance(node, GroupNode):
             return node.copy(name=node.label)
 
-        from core.ports import PortCollection
+        from aiflow.core.ports import PortCollection
 
         cls = node.__class__
         clone = cls.__new__(cls)
@@ -5543,7 +5543,7 @@ class PyironFlowWidget:
     # -----------------------------------------------------------------------
 
     def _dispatch_node_command(self, command: str, node_name: str):
-        from core.graph_utils import _find_node_and_graph
+        from aiflow.core.graph_utils import _find_node_and_graph
 
         target_node, _ = _find_node_and_graph(self.graph, node_name)
 
@@ -5559,7 +5559,7 @@ class PyironFlowWidget:
         if command == "source":
             if isinstance(node, GroupNode):
                 try:
-                    from core.graph_to_workflow import group_node_definition_code
+                    from aiflow.core.graph_to_workflow import group_node_definition_code
 
                     code = group_node_definition_code(node, group_label=node.label)
                     module_path = getattr(node, "_module_path", None)
@@ -5636,7 +5636,7 @@ class PyironFlowWidget:
             # The canvas half of the Database panel's 🔍 and ↻ buttons: a node
             # left ``Submitted`` or ``Failed`` is where the user is looking, so
             # the job behind it has to be reachable from there too.
-            from core.remote_cache import clear_submission, job_report, recovery_hash
+            from aiflow.core.remote_cache import clear_submission, job_report, recovery_hash
 
             node_hash = recovery_hash(node) or ""
             cache_dir = node._queue_cache_directory()
@@ -6241,7 +6241,7 @@ class PyironFlowWidget:
 
     def _cmd_toggle_reserved_port(self, command: str, node_label: str):
         try:
-            from core.node import RESERVED_PORTS
+            from aiflow.core.node import RESERVED_PORTS
         except ImportError:
             RESERVED_PORTS = frozenset({"store", "executor", "debug"})
 
@@ -6323,7 +6323,7 @@ class PyironFlowWidget:
         nodes inside (possibly nested) groups are reachable — the reserved-port
         handler uses the plain lookup and therefore silently fails for those.
         """
-        from core.graph_utils import _find_node_and_graph
+        from aiflow.core.graph_utils import _find_node_and_graph
 
         node, host = _find_node_and_graph(self.graph, node_label)
         if node is None:
@@ -6388,7 +6388,7 @@ class PyironFlowWidget:
             "targets": [...] | null, "dry_run": false }
         """
         try:
-            from core.migration import rename_node_type, rename_port
+            from aiflow.core.migration import rename_node_type, rename_port
 
             d = json.loads(payload)
             kind = d.get("kind", "node_type")
@@ -6449,7 +6449,7 @@ class PyironFlowWidget:
 
     def _cmd_convert_to_code(self):
         try:
-            from core.graph_to_workflow import graph_to_workflow_code
+            from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             code = graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
             highlighted = pygments.highlight(
@@ -6481,7 +6481,7 @@ class PyironFlowWidget:
 
     def _cmd_regenerate_code_with_options(self, payload: str):
         try:
-            from core.graph_to_workflow import graph_to_workflow_code
+            from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             options = json.loads(payload)
             group_style = options.get("groupStyle", "decorator")
@@ -6583,7 +6583,7 @@ class PyironFlowWidget:
         kernel meanwhile: blocking here would freeze the notebook, the canvas
         and the Stop button along with it.
         """
-        from pyiron_ai.workflow_assistant import (
+        from aiflow.ai.workflow_assistant import (
             AssistantConfig,
             handle_ai_request,
             load_config,
@@ -6743,7 +6743,7 @@ class PyironFlowWidget:
         The changed config is saved here so the panel and the next run agree
         with what is returned.
         """
-        from pyiron_ai.workflow_assistant import AssistantConfig, save_config
+        from aiflow.ai.workflow_assistant import AssistantConfig, save_config
 
         if not getattr(self.graph, "nodes", None):
             wanted = "create"
@@ -6758,7 +6758,7 @@ class PyironFlowWidget:
         return config
 
     def _cmd_ai_get_config(self):
-        from pyiron_ai.workflow_assistant import check_model, load_config
+        from aiflow.ai.workflow_assistant import check_model, load_config
 
         config = self._ai_canvas_mode(load_config())
         running = self._ai_thread is not None and self._ai_thread.is_alive()
@@ -6779,7 +6779,7 @@ class PyironFlowWidget:
         *refresh* names the one backend worth asking over the network; the
         others answer from what they already know.
         """
-        from pyiron_ai.workflow_assistant import BACKENDS, available_models
+        from aiflow.ai.workflow_assistant import BACKENDS, available_models
 
         models = {}
         for backend in BACKENDS:
@@ -6811,7 +6811,7 @@ class PyironFlowWidget:
             return
 
         def work():
-            from pyiron_ai.workflow_assistant import check_model, load_config
+            from aiflow.ai.workflow_assistant import check_model, load_config
 
             models = self._ai_models(refresh=backend)
             if models:
@@ -6830,7 +6830,7 @@ class PyironFlowWidget:
         kernel_thread(work, name="aiflow-list-models").start()
 
     def _ai_conversations(self) -> list:
-        from pyiron_ai.workflow_assistant import list_conversations
+        from aiflow.ai.workflow_assistant import list_conversations
 
         try:
             return list_conversations()
@@ -6850,7 +6850,7 @@ class PyironFlowWidget:
         return [m for m in self._ai_messages() if not m.get("ephemeral")]
 
     def _ai_history(self) -> list:
-        from pyiron_ai.workflow_assistant import conversation_entries
+        from aiflow.ai.workflow_assistant import conversation_entries
 
         try:
             return conversation_entries()
@@ -6877,7 +6877,7 @@ class PyironFlowWidget:
         Anything that goes wrong is logged and swallowed: an autosave is a side
         effect of finishing a run, and must not be able to fail the run.
         """
-        from pyiron_ai.workflow_assistant import (
+        from aiflow.ai.workflow_assistant import (
             auto_conversation_name,
             load_config,
             save_conversation,
@@ -6932,7 +6932,7 @@ class PyironFlowWidget:
 
     def _cmd_ai_delete_conversation(self, payload: str):
         """Delete saved chats, and the scratch directories they ran in."""
-        from pyiron_ai.workflow_assistant import delete_conversation
+        from aiflow.ai.workflow_assistant import delete_conversation
 
         names = self._ai_payload_names(payload)
         if not names:
@@ -6988,8 +6988,8 @@ class PyironFlowWidget:
         into an old session is usually to compare it with what is on screen
         now, and overwriting that would defeat it.
         """
-        from core.workflow_to_graph import workflow_code_to_graph
-        from pyiron_ai.workflow_assistant import conversation_workflows
+        from aiflow.core.workflow_to_graph import workflow_code_to_graph
+        from aiflow.ai.workflow_assistant import conversation_workflows
 
         try:
             data = json.loads(payload or "{}")
@@ -7039,7 +7039,7 @@ class PyironFlowWidget:
 
     def _cmd_ai_save_conversation(self, payload: str):
         """Write the chat to ``AI_STORAGE/conversations/<name>.json``."""
-        from pyiron_ai.workflow_assistant import load_config, save_conversation
+        from aiflow.ai.workflow_assistant import load_config, save_conversation
 
         name = self._ai_payload_name(payload)
         messages = self._ai_persistable()
@@ -7082,7 +7082,7 @@ class PyironFlowWidget:
         Only ever called with a name this widget made up itself — never with
         one a user typed, which is theirs to delete from the History tab.
         """
-        from pyiron_ai.workflow_assistant import delete_conversation
+        from aiflow.ai.workflow_assistant import delete_conversation
 
         try:
             # The scratch directory belongs to the renamed chat, which still
@@ -7100,7 +7100,7 @@ class PyironFlowWidget:
         thread of one conversation, and splicing two of them together would
         leave the assistant answering questions it never saw asked.
         """
-        from pyiron_ai.workflow_assistant import (
+        from aiflow.ai.workflow_assistant import (
             AssistantConfig,
             conversation_name,
             load_conversation,
@@ -7162,7 +7162,7 @@ class PyironFlowWidget:
         return text
 
     def _cmd_ai_set_config(self, payload: str):
-        from pyiron_ai.workflow_assistant import (
+        from aiflow.ai.workflow_assistant import (
             AssistantConfig,
             check_model,
             load_config,

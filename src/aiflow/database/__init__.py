@@ -1,4 +1,4 @@
-# API as used in pyiron_core outside the pyiron_database submodule
+# API as used in pyiron_core outside the aiflow.database submodule
 from .instance_database.node import (
     get_hash,
     restore_node_from_database,

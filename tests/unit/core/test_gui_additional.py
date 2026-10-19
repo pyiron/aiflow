@@ -1,10 +1,10 @@
 # import json
 # import pytest
 
-# from core.graph import Graph
-# from core.node import Node, Port, GroupNode
-# from core.edge import Edge
-# from pyironflow.gui import (
+# from aiflow.core.graph import Graph
+# from aiflow.core.node import Node, Port, GroupNode
+# from aiflow.core.edge import Edge
+# from aiflow.gui.gui import (
 #     gui_data,
 #     _nodes_to_gui,
 #     _edges_to_gui,

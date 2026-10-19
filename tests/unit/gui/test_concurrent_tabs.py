@@ -21,9 +21,9 @@ import threading
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
-from pyironflow.gui import PyironFlow
+from aiflow.gui.gui import PyironFlow
 
 from fixtures.nodes import Add, Mul
 
@@ -34,7 +34,7 @@ from fixtures.nodes import Add, Mul
 
 
 class FakeGUI:
-    """Stands in for :class:`~pyironflow.gui.PyironFlow`.
+    """Stands in for :class:`~aiflow.gui.gui.PyironFlow`.
 
     Borrows the real tab-management methods rather than reimplementing them —
     they are what is under test — but builds no ipywidgets ``VBox`` and reads
@@ -68,8 +68,8 @@ class FakeGUI:
 @pytest.fixture
 def gui(tmp_path):
     """Two tabs over ``a -> b -> c``, sharing one ReactFlowWidget as the GUI does."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     shared = ReactFlowWidget()
     widgets = []
@@ -262,7 +262,7 @@ def test_closing_a_tab_stops_its_local_run(gui):
     gui.delete_tab(0)
 
     assert first._run_cancel.is_set(), "the run was left going with no tab"
-    from core.cancellation import is_detached
+    from aiflow.core.cancellation import is_detached
 
     assert not is_detached(first._run_cancel), "a local run must not be detached"
     # Reported where it can still be read: the tab that survives.
@@ -279,7 +279,7 @@ def test_closing_a_tab_waiting_on_a_queue_lets_the_job_run_on(gui):
     """Tidying up a tab must not cancel somebody's cluster allocation."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from core.cancellation import is_detached
+    from aiflow.core.cancellation import is_detached
 
     first, second = gui.wf_widgets
     entered, release = block_node(first, "b")

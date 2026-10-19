@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from pyironflow.gui_utilities import capture_kernel_context, kernel_thread
+from aiflow.gui.gui_utilities import capture_kernel_context, kernel_thread
 
 
 #: Stands in for ipykernel's ``shell_parent``: no default, so ``get()`` raises.
@@ -127,9 +127,9 @@ def test_the_run_worker_can_reach_the_parent_header(tmp_path):
     thread, and on ipykernel 7 each one publishes a comm message that looks up
     ``shell_parent``.
     """
-    from core import Workflow
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.core import Workflow
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     from fixtures.nodes import Add
 

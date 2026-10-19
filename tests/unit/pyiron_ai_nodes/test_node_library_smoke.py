@@ -54,10 +54,8 @@ FIRST_PARTY = frozenset(
         "core",
         "pyiron_core",
         "pyiron_workflow",
-        "pyironflow",
-        "pyiron_ai",
         "pyiron_ai_nodes",
-        "pyiron_database",
+        "aiflow",
     }
 )
 

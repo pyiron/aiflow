@@ -10,14 +10,14 @@ import dataclasses
 
 import pytest
 
-from core.node import (
+from aiflow.core.node import (
     Node,
     as_function_node,
     as_out_dataclass_node,
     as_inp_dataclass_node,
     _is_plain_node_type,
 )
-from core.workflow import Workflow
+from aiflow.core.workflow import Workflow
 
 
 @dataclasses.dataclass

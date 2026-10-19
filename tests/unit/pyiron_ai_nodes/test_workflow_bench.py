@@ -80,8 +80,8 @@ def test_check_no_framework_imports_names_the_offender():
     ok, why = wb.check_no_framework_imports("import pyiron_nodes.atomistic")
     assert not ok and "pyiron_nodes" in why
 
-    ok, why = wb.check_no_framework_imports("from core import Workflow")
-    assert not ok and "core" in why
+    ok, why = wb.check_no_framework_imports("from aiflow.core import Workflow")
+    assert not ok and "aiflow" in why
 
     # A module whose name merely starts with a forbidden one is fine.
     assert wb.check_no_framework_imports("import corefoundation")[0]
@@ -195,7 +195,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     (lib / "atomistic").mkdir(parents=True)
     (lib / "Workflows").mkdir()
     (lib / "atomistic" / "engine.py").write_text(
-        "from core import as_function_node, group_node\n"
+        "from aiflow.core import as_function_node, group_node\n"
         "@as_function_node('engine')\n"
         "def Emt(fix: bool = True):\n"
         "    '''The ASE EMT potential. Second line is not indexed.'''\n"
@@ -211,13 +211,13 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     )
     (lib / "broken.py").write_text(
         "import a_package_that_is_not_installed\n"
-        "from core import as_function_node\n"
+        "from aiflow.core import as_function_node\n"
         "@as_function_node('y')\n"
         "def Survivor(x: int = 0):\n"
         "    return x\n"
     )
     (lib / "Workflows" / "solved.py").write_text(
-        "from core import as_function_node\n"
+        "from aiflow.core import as_function_node\n"
         "@as_function_node('answer')\n"
         "def TheAnswer():\n"
         "    return 42\n"
@@ -286,7 +286,7 @@ def test_count_node_reuse_separates_imported_from_defined():
     source = (
         "from pyiron_nodes.math_utils import Linspace, Arange\n"
         "from pyiron_nodes.plotting import Plot\n"
-        "from core import as_function_node, group_node, Workflow\n"
+        "from aiflow.core import as_function_node, group_node, Workflow\n"
         "@as_function_node('y')\n"
         "def Mine(x=1.0):\n"
         "    return x\n"
@@ -360,7 +360,7 @@ def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
 
     assert task in gen
     assert "main()" in gen
-    assert "pyiron_nodes" in gen and "core" in gen      # named, in order to be banned
+    assert "pyiron_nodes" in gen and "aiflow" in gen      # named, in order to be banned
     assert "llm_workflow_guide.md" not in gen, "the scratch arm gets no aiflow guide"
     assert "wf.run()" not in gen
 
@@ -409,7 +409,7 @@ def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
 
 
 def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
-    """``core`` is the framework this arm exists without; ``pyiron_ai`` is the key.
+    """``core`` is the framework this arm exists without; ``aiflow.ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
     ``pyiron_ai_nodes/workflow_bench.py`` needs no import and hands over the
@@ -443,7 +443,7 @@ def test_the_scratch_arm_can_still_read_the_stack_it_has_to_drive():
 def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
     """A package the prompt offers but the grant omits is wasted wall clock."""
     offered = set(re.findall(r"`([a-z_]+)`", wb.SCRATCH_GEN_PROMPT.split("3. Use ONLY")[1].split("\n4.")[0]))
-    offered -= {"main", "core", "pyiron_nodes"}
+    offered -= {"main", "aiflow", "core", "pyiron_nodes"}
     assert offered, "the prompt should still name the stack"
     assert offered <= set(wb.SCRATCH_PACKAGES), (
         f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
@@ -1429,7 +1429,7 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
 ):
     """A lone ``@as_function_node`` is a script wearing a decorator."""
     monolith = (
-        "from core import Workflow, as_function_node\n"
+        "from aiflow.core import Workflow, as_function_node\n"
         "@as_function_node('answer')\n"
         "def Everything(x: float = 1.0):\n"
         "    return x * 2\n"
@@ -2910,7 +2910,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
 
 def test_the_results_table_links_both_the_solution_and_the_variant():
     """Both files have to be reachable, or one of them is effectively lost."""
-    from pyironflow import gui_utilities as gu
+    from aiflow.gui import gui_utilities as gu
 
     linked = dict(gu.LINK_COLUMNS)
     assert linked["workflow_path"] == "workflow"
@@ -3118,7 +3118,7 @@ def test_the_stop_button_uses_the_name_the_installed_executorlib_accepts():
     accepted = inspect.signature(spawner.terminate_tasks_in_cache).parameters
 
     stoppers = []
-    core = pytest.importorskip("core")
+    core = pytest.importorskip("aiflow.core")
 
     class _Dummy:
         pass
@@ -3338,7 +3338,7 @@ def test_agent_env_hands_over_the_provider_from_the_users_settings(monkeypatch, 
     for var in ("CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_API_KEY",
                 "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_API_KEY"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr("pyiron_ai.llm_settings.get_anthropic_api_key", lambda: None)
+    monkeypatch.setattr("aiflow.ai.llm_settings.get_anthropic_api_key", lambda: None)
 
     assert wb.agent_env() == {
         "CLAUDE_CODE_USE_FOUNDRY": "1",
@@ -3605,7 +3605,7 @@ def test_single_model_frames_get_no_model_groups():
 
 def test_sweep_demo_renders_on_the_canvas(bench_nodes):
     """The canvas hides the ports the sweep sets; everything else stays editable."""
-    gui = pytest.importorskip("pyironflow.gui_utilities")
+    gui = pytest.importorskip("aiflow.gui.gui_utilities")
     import runpy
 
     demo = pathlib.Path(__file__).resolve().parents[3] / "demos" / "MultipleBenchmarkExecutor.py"
@@ -3633,8 +3633,8 @@ def test_sweep_demo_renders_on_the_canvas(bench_nodes):
 
 def test_a_wired_input_label_hides_nothing(bench_nodes):
     """Labels from an edge are unknown until the source runs: show every port."""
-    gui = pytest.importorskip("pyironflow.gui_utilities")
-    from core import Workflow, as_function_node
+    gui = pytest.importorskip("aiflow.gui.gui_utilities")
+    from aiflow.core import Workflow, as_function_node
 
     from pyiron_nodes.controls import IterToDataFrame
 

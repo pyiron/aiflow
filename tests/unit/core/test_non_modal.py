@@ -18,7 +18,7 @@ These tests pin the promises that make such a loop safe:
   walking away from one loses the work rather than parking it.
 
 The executor is a stand-in that writes the files executorlib's would write.
-The queue itself is faked at :func:`core.remote_cache.queue_status_for`: these
+The queue itself is faked at :func:`aiflow.core.remote_cache.queue_status_for`: these
 tests are about aiflow's decisions, not about pysqa's ability to reach a
 scheduler that is not there.
 """
@@ -28,8 +28,8 @@ import dataclasses
 
 import pytest
 
-from core import Workflow, as_function_node
-from core.remote_cache import NodeSubmitted, mark_non_modal
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.remote_cache import NodeSubmitted, mark_non_modal
 
 
 @as_function_node("total")
@@ -139,7 +139,7 @@ def fake_queue(monkeypatch):
     Only the scheduler's verdict is substituted, defaulting to "the job this
     run submitted is running".
     """
-    from core import remote_cache
+    from aiflow.core import remote_cache
 
     state = {"status": "running", "history": {}}
     original = remote_cache.queue_status_for
@@ -178,7 +178,7 @@ def _write_result(cache_directory, cache_key, output):
 
 
 pytest.importorskip("executorlib.standalone.hdf")
-pytest.importorskip("pyiron_database")
+pytest.importorskip("aiflow.database")
 
 
 # --------------------------------------------------------------------------
@@ -240,7 +240,7 @@ def test_only_the_nodes_that_need_the_result_are_skipped(cache):
 
 def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache):
     """Without the row, the one node worth finding again is the one lost."""
-    import pyiron_database
+    from aiflow import database
 
     db = FakeDB()
     executor = FakeClusterExecutor(cache)
@@ -252,7 +252,7 @@ def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache):
     wf.run()
 
     node_hash = wf.last_submissions[0].node_hash
-    assert db.rows[node_hash].status == pyiron_database.STATUS_SUBMITTED
+    assert db.rows[node_hash].status == database.STATUS_SUBMITTED
     assert db.rows[node_hash].output_path is None
 
 

@@ -10,9 +10,9 @@ from typing import Any, Union, List, Optional, get_origin, get_args
 import ipywidgets as ipyw
 import numpy as np
 
-from core import Node, Port, Graph
-from core import GroupNode
-from core.ports import get_port_list, is_port_list_port
+from aiflow.core import Node, Port, Graph
+from aiflow.core import GroupNode
+from aiflow.core.ports import get_port_list, is_port_list_port
 
 NotData = "NotData"
 
@@ -58,7 +58,7 @@ class GuiData:
     target_portlist: list = field(default_factory=list)
     # Ordered PortList declaration names on this node — drives the "+" button.
     portlist_names: list = field(default_factory=list)
-    # Execution state of the last run (a core.node.NodeStatus value).  Carried
+    # Execution state of the last run (a aiflow.core.node.NodeStatus value).  Carried
     # here so a full mydata refresh — tab switch, graph reload — restores the
     # canvas indicators; live updates during a run arrive via the dedicated
     # `node_status` traitlet instead.
@@ -329,7 +329,7 @@ def gui_data(
     status = getattr(node, "last_run_status", "NotRun")
     is_group = hasattr(node, "subgraph")
     try:
-        from core.node import RESERVED_PORTS
+        from aiflow.core.node import RESERVED_PORTS
         reserved_ports_active = [p for p in RESERVED_PORTS if p in node.inputs.keys()]
     except ImportError:
         reserved_ports_active = []
@@ -374,7 +374,7 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
     """
     status = getattr(node, "last_run_status", "NotRun")
     try:
-        from core.node import RESERVED_PORTS
+        from aiflow.core.node import RESERVED_PORTS
         reserved_active = [
             (name, node.inputs.ports[name])
             for name in RESERVED_PORTS
@@ -542,7 +542,7 @@ def _make_boundary_proxy_edges(
     }
 
     try:
-        from core import GroupNode as _GN
+        from aiflow.core import GroupNode as _GN
     except Exception:
         _GN = None
 
@@ -671,7 +671,7 @@ def _make_exposed_port_edges(
     }
 
     try:
-        from core import GroupNode as _GN
+        from aiflow.core import GroupNode as _GN
     except Exception:
         return synthetic
 
@@ -801,7 +801,7 @@ def _resolve_parent_label(node, graph: "Graph", _GN) -> Optional[str]:
 
 def _nodes_to_gui(graph: Graph, remove_none=True):
     try:
-        from core import GroupNode as _GN
+        from aiflow.core import GroupNode as _GN
     except ImportError:
         _GN = None
 
@@ -986,7 +986,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
     edges = []
     collapsed = set()
     try:
-        from core import GroupNode as _GN
+        from aiflow.core import GroupNode as _GN
     except Exception:
         _GN = None
 
@@ -1259,7 +1259,7 @@ def validate_gui_consistency(graph: Graph) -> List[str]:
     # ── Build the collapsed set ───────────────────────────────────────────
     collapsed = set()
     try:
-        from core import GroupNode as _GN
+        from aiflow.core import GroupNode as _GN
     except Exception:
         _GN = None
 
@@ -1387,9 +1387,11 @@ def _get_ngl_js() -> str | None:
         return _NGL_JS_SOURCE
     import os
 
-    # pyironflow/node_modules/ngl/dist/ngl.js  (installed via npm install ngl@2.2.2)
+    # frontend/node_modules/ngl/dist/ngl.js in a source checkout (npm install ngl@2.2.2)
     candidate = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "../..", "node_modules", "ngl", "dist", "ngl.js")
+        os.path.join(
+            os.path.dirname(__file__), "../../..", "frontend", "node_modules", "ngl", "dist", "ngl.js"
+        )
     )
     if os.path.isfile(candidate):
         with open(candidate, encoding="utf-8") as fh:
@@ -1421,7 +1423,7 @@ def _nglview_to_html(widget) -> tuple:
 
         ngl_js = _get_ngl_js()
         if not ngl_js:
-            return None, "ngl.js not found — run: cd pyironflow && npm install ngl@2.2.2"
+            return None, "ngl.js not found — run: cd aiflow.gui && npm install ngl@2.2.2"
 
         archive = list(getattr(widget, "_ngl_msg_archive", []))
         if not archive:
@@ -1951,7 +1953,7 @@ class GuiGraph:
         time.sleep(self._sleep)
 
     def _repr_html_(self):
-        from pyironflow.reactflow import ReactFlowWidget
+        from aiflow.gui.reactflow import ReactFlowWidget
         from IPython.display import display
 
         w = ReactFlowWidget(

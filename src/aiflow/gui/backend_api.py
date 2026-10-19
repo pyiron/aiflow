@@ -17,7 +17,7 @@ import importlib
 from typing import Dict, List, Optional, Union, Any
 from datetime import datetime
 
-from core import Graph, Workflow, Edge, Node, get_node_from_path
+from aiflow.core import Graph, Workflow, Edge, Node, get_node_from_path
 
 
 def get_file_tree(
@@ -517,7 +517,7 @@ def convert_graph_to_code(graph: Graph, workflow_name: str) -> str:
     str
         Python code representing the workflow
     """
-    from core.graph_to_workflow import graph_to_workflow_code
+    from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
     code = graph_to_workflow_code(graph, workflow_name=workflow_name)
     try:
@@ -666,7 +666,7 @@ def list_module_functions(
         return path.parent / path.stem  # Fallback: return parent/stem
 
     # Build the base import path
-    # Try to find pyiron_nodes or core in the path to build the relative import
+    # Try to find pyiron_nodes or aiflow in the path to build the relative import
     import_base = None
     if nodes_path:
         nodes_path = pathlib.Path(nodes_path)
@@ -675,7 +675,7 @@ def list_module_functions(
             import_base = nodes_path.name
     else:
         # Try common base names
-        for base_name in ["pyiron_nodes", "core", "src"]:
+        for base_name in ["pyiron_nodes", "aiflow", "src"]:
             if base_name in file_path.parts:
                 import_base = base_name
                 break

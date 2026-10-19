@@ -8,7 +8,7 @@ exactly what a user sees light up while a workflow runs.
 
 import pytest
 
-from core import Edge, Graph, NodeStatus, Workflow
+from aiflow.core import Edge, Graph, NodeStatus, Workflow
 
 from fixtures.nodes import Add, Mul
 

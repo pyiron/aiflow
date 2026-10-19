@@ -1,4 +1,4 @@
-"""``core.stdlib.controls``: branch, loop_until, iterate and IterToDataFrame."""
+"""``aiflow.core.stdlib.controls``: branch, loop_until, iterate and IterToDataFrame."""
 
 import math
 import sys
@@ -6,8 +6,8 @@ import sys
 import numpy as np
 import pytest
 
-from core import as_function_node
-from core.stdlib.controls import IterToDataFrame, branch, iterate, loop_until
+from aiflow.core import as_function_node
+from aiflow.core.stdlib.controls import IterToDataFrame, branch, iterate, loop_until
 
 
 @as_function_node
@@ -34,7 +34,7 @@ def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
 
 def test_nodes_live_in_the_stdlib():
     for node in (IterToDataFrame(), iterate(), branch(), loop_until()):
-        assert type(node).__module__ == "core.stdlib.controls"
+        assert type(node).__module__ == "aiflow.core.stdlib.controls"
 
 
 @pytest.mark.parametrize("condition, expected", [(True, 4.0), (False, 9.0)])

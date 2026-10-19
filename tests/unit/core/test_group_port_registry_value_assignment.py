@@ -3,8 +3,8 @@ Test that GroupPortRegistry supports value assignment for WorkflowGroup inputs.
 """
 
 import pytest
-from pyiron_core.src.core import Workflow, as_function_node
-from pyiron_core.src.core.groups import group_node
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.groups import group_node
 
 
 class TestGroupPortRegistryValueAssignment:

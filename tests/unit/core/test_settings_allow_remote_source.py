@@ -14,8 +14,8 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from pyironflow.settings_manager import ControlSettings
-from pyironflow.flow_widget import PyironFlowWidget
+from aiflow.gui.settings_manager import ControlSettings
+from aiflow.gui.flow_widget import PyironFlowWidget
 
 
 # ---------------------------------------------------------------------------
@@ -30,9 +30,9 @@ def MyNode(x: float):
 """
 
 # The create_node_from_source function is imported inside _cmd_drop_node as:
-#   from core.node import create_node_from_source
+#   from aiflow.core.node import create_node_from_source
 # so we patch it at its definition site.
-_PATCH_TARGET = "core.node.create_node_from_source"
+_PATCH_TARGET = "aiflow.core.node.create_node_from_source"
 
 
 def _make_widget(allow_remote_source_exec: bool = False) -> PyironFlowWidget:

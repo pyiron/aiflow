@@ -16,10 +16,10 @@ import tempfile
 
 import pytest
 
-from core.graph import Graph
-from core.node import as_function_node, Port, NotData
-from core.edge import Edge
-from core import group_node
+from aiflow.core.graph import Graph
+from aiflow.core.node import as_function_node, Port, NotData
+from aiflow.core.edge import Edge
+from aiflow.core import group_node
 
 
 # Helper functions -----------------------------------------------------------
@@ -119,7 +119,7 @@ def test_delete_edge_resets_to_explicit_default():
     2. Set ready=True (because the default is a valid, non-None value)
     3. Set connected=False (because it's no longer connected to an edge)
     """
-    from core.node import as_function_node
+    from aiflow.core.node import as_function_node
     
     # Create a node with an input that has an explicit default value
     @as_function_node(output_label=["sum"])
@@ -225,7 +225,7 @@ def test_decorator_group_node_outputs_survive_downstream_deletion():
 
     @group_node("result")
     def my_group(x=1.0):
-        from core import Workflow
+        from aiflow.core import Workflow
         inner = Workflow("g")
         inner.d = double(x=x)
         return inner.d.outputs.result
@@ -266,7 +266,7 @@ def test_decorator_group_node_two_outputs_survive_downstream_deletion():
 
     @group_node("grain_size_um", "sigma_y_MPa")
     def group_grain_strength(time_min=60.0, temperature_K=1023.0):
-        from core import Workflow
+        from aiflow.core import Workflow
         inner = Workflow("gs")
         inner.grain = grain_growth(temperature_K=temperature_K, time_min=time_min)
         inner.strength = hall_petch(grain_size_um=inner.grain.outputs.result)

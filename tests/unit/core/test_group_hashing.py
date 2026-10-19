@@ -14,16 +14,16 @@ Tests cover:
 
 import pytest
 
-from core import Workflow, Graph
-from core.node import as_function_node, Node, GroupNode
-from core.groups import group_node, WorkflowGroup
-from core.edge import Edge
+from aiflow.core import Workflow, Graph
+from aiflow.core.node import as_function_node, Node, GroupNode
+from aiflow.core.groups import group_node, WorkflowGroup
+from aiflow.core.edge import Edge
 
 # Import picklable fixtures
 from fixtures.nodes import Add, Mul, Mean, Greet, Toggle, Square, AddGroup, MulAddGroup
 
 # Import hashing functions
-from pyiron_database.instance_database.node import (
+from aiflow.database.instance_database.node import (
     get_hash,
     node_to_jsongroup,
     node_inputs_to_jsongroup,

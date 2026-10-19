@@ -2,7 +2,7 @@
 
 ``ForkExecutor`` works but costs three GUI actions per node — drop the executor
 node, add the ``executor`` reserved port, draw an edge.  ``node.isolate`` is the
-same capability as a flag, and :func:`core.cancellation.submit_and_wait` is the
+same capability as a flag, and :func:`aiflow.core.cancellation.submit_and_wait` is the
 one place a node waits on *any* executor, so that Stop gets a consistent answer
 whether the work is a forked child or a job in a SLURM queue.
 
@@ -26,8 +26,8 @@ from unittest import mock
 
 import pytest
 
-from core import Workflow, as_function_node
-from core.cancellation import (
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.cancellation import (
     GraphCancelled,
     attach_stopper,
     is_detached,
@@ -36,7 +36,7 @@ from core.cancellation import (
     stopper_for,
     submit_and_wait,
 )
-from core.node import NodeStatus
+from aiflow.core.node import NodeStatus
 
 from fixtures.nodes import Add
 
@@ -465,7 +465,7 @@ def test_an_executor_with_no_stopper_at_all():
 
 
 def test_a_toggled_flag_survives_save_and_load():
-    from core.graph_to_workflow import graph_to_workflow_code
+    from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
     wf = Workflow("saved")
     wf.a = Add(x=1, y=2)
@@ -478,7 +478,7 @@ def test_a_toggled_flag_survives_save_and_load():
 def test_a_library_default_is_not_re_emitted():
     """A node declared ``isolate=True`` by its author does not need a line in
     every saved workflow — only a user's deviation from it does."""
-    from core.graph_to_workflow import graph_to_workflow_code
+    from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
     wf = Workflow("saved")
     wf.p = WherePidIsolated()

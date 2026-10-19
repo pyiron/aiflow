@@ -14,8 +14,8 @@ import time
 
 import pytest
 
-from pyiron_ai import workflow_assistant as wa
-from pyiron_ai.workflow_assistant import AssistantConfig, AssistantResult
+from aiflow.ai import workflow_assistant as wa
+from aiflow.ai.workflow_assistant import AssistantConfig, AssistantResult
 
 
 @pytest.fixture
@@ -38,9 +38,9 @@ def widget(tmp_path, monkeypatch, ai_storage, toy_library):
 
     Its node library is the toy one (``tests/unit/fixtures/toy_nodes``).
     """
-    import pyironflow.settings_manager as sm
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    import aiflow.gui.settings_manager as sm
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
     created = PyironFlowWidget(
@@ -327,7 +327,7 @@ def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
 def test_listing_models_asks_the_engine_and_publishes_what_it_says(
     widget, monkeypatch
 ):
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
@@ -341,7 +341,7 @@ def test_listing_models_asks_the_engine_and_publishes_what_it_says(
 
 
 def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     def boom(**kw):
         raise RuntimeError("no api key")
@@ -385,7 +385,7 @@ def test_a_model_the_engine_will_swap_out_is_flagged_as_it_is_set(widget):
 
 def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
     """An authoritative list turns "cannot be checked" into a real answer."""
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
@@ -436,7 +436,7 @@ def test_stop_with_nothing_running_just_clears_the_state(widget):
 
 def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     """The tool's five-minute confirmation timeout must not outlive a Stop."""
-    from pyiron_ai.graph_tools import GraphToolContext
+    from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
 
@@ -467,7 +467,7 @@ def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
 
 def _confirming_widget(widget, monkeypatch, tool, args):
     """Start a run that immediately asks to run *tool*, and return its result box."""
-    from pyiron_ai.graph_tools import GraphToolContext
+    from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
 
@@ -547,19 +547,19 @@ class ScriptedBackend:
         self.task = ""
 
     def generate(self, task):
-        from pyiron_ai.workflow_assistant import Reply
+        from aiflow.ai.workflow_assistant import Reply
 
         self.task = task
         return Reply(text="here you go", code=self.code)
 
     def repair(self, stage, error):  # pragma: no cover - these fixtures pass
-        from pyiron_ai.workflow_assistant import Reply
+        from aiflow.ai.workflow_assistant import Reply
 
         return Reply(text="", code=self.code)
 
 
 GOOD_WORKFLOW = (
-    "from core import Workflow\n"
+    "from aiflow.core import Workflow\n"
     "from toy_nodes.structure import Bulk\n"
     "\n"
     'wf = Workflow("demo")\n'
@@ -568,7 +568,7 @@ GOOD_WORKFLOW = (
 
 
 def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
-    import pyiron_ai.workflow_assistant as assistant
+    import aiflow.ai.workflow_assistant as assistant
 
     backend = ScriptedBackend(GOOD_WORKFLOW)
     monkeypatch.setattr(assistant, "make_backend", lambda *a, **k: backend)
@@ -589,8 +589,8 @@ def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
 
 def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
     """The default engine, end to end, with only the CLI replaced."""
-    from pyiron_ai import claude_cli
-    from pyiron_ai.claude_cli import ClaudeRun
+    from aiflow.ai import claude_cli
+    from aiflow.ai.claude_cli import ClaudeRun
 
     seen = {}
 
@@ -620,7 +620,7 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
 
 
 def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch):
-    import pyiron_ai.workflow_assistant as assistant
+    import aiflow.ai.workflow_assistant as assistant
 
     widget.add_node("toy_nodes.structure.Bulk", "cu")
     backend = ScriptedBackend(GOOD_WORKFLOW)
@@ -660,7 +660,7 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
     widget, monkeypatch
 ):
     """The command lock is what keeps the two threads out of each other's way."""
-    from pyiron_ai.graph_tools import GraphToolContext
+    from aiflow.ai.graph_tools import GraphToolContext
 
     def fake(widget_, prompt, config, cancel):
         ctx = GraphToolContext(widget_, auto_approve=True)
@@ -778,7 +778,7 @@ def test_a_new_conversation_empties_the_panel_without_touching_the_saved_ones(
 # --------------------------------------------------------------------------- #
 
 WORKFLOW = (
-    "from core import Workflow\n"
+    "from aiflow.core import Workflow\n"
     "from toy_nodes.structure import Bulk\n"
     'wf = Workflow("demo")\n'
     'wf.al = Bulk(name="Al")\n'
@@ -876,7 +876,7 @@ def test_the_saved_chat_remembers_the_directory_its_run_worked_in(
     widget, ai_storage, monkeypatch
 ):
     """The real assistant, so the session directory is a real one."""
-    import pyiron_ai.workflow_assistant as assistant
+    import aiflow.ai.workflow_assistant as assistant
 
     monkeypatch.setattr(
         assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
@@ -986,7 +986,7 @@ def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(
     widget, ai_storage, monkeypatch
 ):
     """The assistant for real, so the listing travels the way it does in use."""
-    import pyiron_ai.workflow_assistant as assistant
+    import aiflow.ai.workflow_assistant as assistant
 
     monkeypatch.setattr(
         assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
@@ -1195,7 +1195,7 @@ def test_a_workflow_that_cannot_be_read_back_says_why_and_keeps_the_canvas(
     widget, tmp_path
 ):
     leans_on_module_state = (
-        "from core import Workflow, as_function_node\n"
+        "from aiflow.core import Workflow, as_function_node\n"
         "\n_SCALE = 3\n"
         '\n@as_function_node("out")\n'
         "def Scaled(x: int = 1, scale: int = _SCALE):\n"

@@ -1,6 +1,6 @@
-"""``pyiron_nodes`` as a node library for the :mod:`pyiron_ai` assistant.
+"""``pyiron_nodes`` as a node library for the :mod:`aiflow.ai` assistant.
 
-Registered under the ``pyiron_ai.node_libraries`` entry point (see this
+Registered under the ``aiflow.node_libraries`` entry point (see this
 package's ``pyproject.toml``), so installing ``pyiron_ai_nodes`` next to
 ``pyiron_nodes`` is all it takes for the assistant to compose workflows from it.
 
@@ -16,7 +16,7 @@ import importlib.util
 from pathlib import Path
 from typing import Optional
 
-from pyiron_ai.node_library import NodeLibrary
+from aiflow.ai.node_library import NodeLibrary
 
 #: Import name of the library this plugin describes.
 PACKAGE = "pyiron_nodes"
@@ -54,7 +54,7 @@ def package_root() -> Optional[Path]:
 
 
 def library(root: Optional[str | Path] = None) -> Optional[NodeLibrary]:
-    """The :class:`~pyiron_ai.node_library.NodeLibrary` for ``pyiron_nodes``.
+    """The :class:`~aiflow.ai.node_library.NodeLibrary` for ``pyiron_nodes``.
 
     *root* overrides where the sources are, e.g. a mirror with the reference
     workflows removed.  ``None`` when the library is not installed.

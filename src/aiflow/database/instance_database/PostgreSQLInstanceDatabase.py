@@ -117,7 +117,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
         # Set up storage path for HDF5 files
         try:
-            from core.config import paths as _cfg_paths
+            from aiflow.core.config import paths as _cfg_paths
             base_storage = _cfg_paths.DATA_STORAGE
         except ImportError:
             base_storage = pathlib.Path.home() / "pyiron_core_data" / ".storage"

@@ -6,8 +6,8 @@
 #     internal edges between child nodes are not present in the GUI edge list.
 #     """
 #     # Import core classes through the re-exported package
-#     from core.graph import Graph, Node, Edge
-#     from pyironflow.gui import _nodes_to_gui, _edges_to_gui
+#     from aiflow.core.graph import Graph, Node, Edge
+#     from aiflow.gui.gui import _nodes_to_gui, _edges_to_gui
 
 #     # Create a simple graph with three nodes forming internal connections
 #     graph = Graph()

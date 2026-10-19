@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from pyironflow import node_catalog_client
+from aiflow.gui import node_catalog_client
 
 
 def _tree(widget) -> list:

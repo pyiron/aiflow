@@ -94,7 +94,7 @@ from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
 from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
 from sim_atlas_toolkit.uploader import upload  # noqa: E402
 
-from pyironflow.node_sources import (  # noqa: E402
+from aiflow.gui.node_sources import (  # noqa: E402
     CatalogHit,
     NodeSource,
     node_kind,
@@ -113,7 +113,7 @@ logger = logging.getLogger(__name__)
 
 #: Stamped on every record this index composes.  Nothing here is ever pushed
 #: to a server, so the name only has to be recognisable in a dump.
-_LOCAL_CREATOR = Creator(name="pyironflow", email="local")
+_LOCAL_CREATOR = Creator(name="aiflow.gui", email="local")
 
 
 def _as_response(stored) -> NodeResponse:
@@ -217,8 +217,8 @@ def _hit_from_node(node) -> CatalogHit:
 
 
 def _is_node_object(obj: Any) -> bool:
-    from core.groups import WorkflowGroupFactory
-    from core.node import Node
+    from aiflow.core.groups import WorkflowGroupFactory
+    from aiflow.core.node import Node
 
     return isinstance(obj, WorkflowGroupFactory) or (
         isinstance(obj, type) and issubclass(obj, Node)
@@ -545,7 +545,7 @@ def _run_coroutine(coro):
 class LocalIndexSource(NodeSource):
     """The node library under ``nodes_path``, as a :class:`NodeSource`.
 
-    Lives here rather than in :mod:`pyironflow.node_sources` because it is the
+    Lives here rather than in :mod:`aiflow.gui.node_sources` because it is the
     only source that needs sim-atlas installed, and the HTTP source must stay
     importable where it is not.
     """

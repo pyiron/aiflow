@@ -373,7 +373,7 @@ def _item_type_to_str(item_type: Any) -> str | None:
     prefix — ``_resolve_type`` resolves ``"Literal['a', 'b']"`` but not
     ``"typing.Literal['a', 'b']"``.
 
-    Near-duplicates ``type_to_str`` in ``pyironflow.gui_utilities``, which
+    Near-duplicates ``type_to_str`` in ``aiflow.gui.gui_utilities``, which
     cannot be reused here: ``core`` must not import the GUI package.
     """
     if item_type is None:
@@ -535,7 +535,7 @@ def validate_port_default(label: str, node: "Node", default: Any) -> None:
     every port and lets ``Workflow.save()`` emit plain JSON.  It also keeps the
     "has this port been changed from its default?" test — used throughout
     serialisation — cheap and total: see
-    :func:`core.node._differs_from_default`.
+    :func:`aiflow.core.node._differs_from_default`.
 
     :class:`PortList` is exempt: it is an internal variadic-port marker, not a
     user-supplied value, and is expanded into real ports before serialisation.

@@ -80,7 +80,7 @@ def get_anthropic_api_key() -> Optional[str]:
 
     The CLI reads ``ANTHROPIC_API_KEY`` from its environment, so a key stored in
     the keyring only reaches it if a caller puts it there — see the ``env`` dict
-    assembled in :mod:`pyiron_ai.workflow_assistant`.
+    assembled in :mod:`aiflow.ai.workflow_assistant`.
     """
     try:
         value = keyring.get_password("anthropic", "api_key")
@@ -97,7 +97,7 @@ def get_anthropic_api_key() -> Optional[str]:
 
 
 def __getattr__(name: str):
-    """Keep ``from pyiron_ai.llm_settings import API_KEY`` working.
+    """Keep ``from aiflow.ai.llm_settings import API_KEY`` working.
 
     ``API_KEY`` used to be a module constant.  It is now resolved per access so
     that importers see a key stored after this module was first imported.

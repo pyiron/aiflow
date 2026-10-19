@@ -12,8 +12,8 @@ import json
 
 import pandas as pd
 
-from pyironflow.flow_widget import PyironFlowWidget
-from pyironflow.reactflow import ReactFlowWidget
+from aiflow.gui.flow_widget import PyironFlowWidget
+from aiflow.gui.reactflow import ReactFlowWidget
 
 #: Rows are owned by whoever is running the tests, because the widget asks
 #: getpass for the owner and protects anything belonging to someone else.

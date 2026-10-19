@@ -16,10 +16,10 @@ from typing import Optional, List
 import ipywidgets as ipyw
 from IPython.display import display
 
-from core import Graph, Workflow
-from pyironflow.reactflow import ReactFlowWidget
-from core.config import paths
-from pyironflow.gui_config import GUILayout
+from aiflow.core import Graph, Workflow
+from aiflow.gui.reactflow import ReactFlowWidget
+from aiflow.core.config import paths
+from aiflow.gui.gui_config import GUILayout
 
 from .gui_utilities import _run_on_main_thread
 from .flow_widget import PyironFlowWidget
@@ -409,7 +409,7 @@ class PyironFlow:
     def _apply_node_catalog_url(self) -> None:
         """Export the configured catalog URL as ``SIM_ATLAS_API_URL``.
 
-        :mod:`pyironflow.node_catalog_client` reads that variable on every
+        :mod:`aiflow.gui.node_catalog_client` reads that variable on every
         call, so this is all it takes for the sidebar's catalog search to
         start working — the equivalent of the ``os.environ[...] = ...`` line
         a notebook would otherwise need before importing.

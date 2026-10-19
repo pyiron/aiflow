@@ -18,9 +18,9 @@ from __future__ import annotations
 
 import pytest
 
-from core import Graph, Node, Edge
-from core.graph import GroupNode, BoundaryPort
-from core.ports import PortCollection
+from aiflow.core import Graph, Node, Edge
+from aiflow.core.graph import GroupNode, BoundaryPort
+from aiflow.core.ports import PortCollection
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +129,7 @@ def expanded_graph(grouped_graph: Graph) -> Graph:
 class TestMakeBoundaryProxyNodes:
 
     def test_input_proxy_generated(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node(
             "grp",
@@ -150,7 +150,7 @@ class TestMakeBoundaryProxyNodes:
         assert p["data"]["internal_port"] == "path"
 
     def test_output_proxy_generated(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node(
             "grp",
@@ -166,7 +166,7 @@ class TestMakeBoundaryProxyNodes:
         assert p["data"]["label"]       == "mean"
 
     def test_multiple_boundaries(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node(
             "grp",
@@ -187,7 +187,7 @@ class TestMakeBoundaryProxyNodes:
         assert len(proxies) == 3
 
     def test_proxy_has_correct_handle_labels(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node(
             "grp",
@@ -201,14 +201,14 @@ class TestMakeBoundaryProxyNodes:
         assert p["data"]["target_labels"] == ["in"]
 
     def test_no_proxies_for_empty_boundaries(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node("grp", {}, {})
         proxies = _make_boundary_proxy_nodes(grp, "grp")
         assert proxies == []
 
     def test_proxy_width_configurable(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_nodes
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
         grp = _make_group_node(
             "grp",
@@ -228,7 +228,7 @@ class TestMakeBoundaryProxyNodes:
 class TestMakeBoundaryProxyEdges:
 
     def test_input_proxy_edge(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_edges
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
         grp = _make_group_node(
             "grp",
@@ -248,7 +248,7 @@ class TestMakeBoundaryProxyEdges:
         assert e["targetHandle"] == "path"
 
     def test_output_proxy_edge(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_edges
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
         grp = _make_group_node(
             "grp",
@@ -269,7 +269,7 @@ class TestMakeBoundaryProxyEdges:
         assert e["targetHandle"] == "in"
 
     def test_base_id_applied(self):
-        from pyironflow.gui_utilities import _make_boundary_proxy_edges
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
         grp = _make_group_node(
             "grp",
@@ -286,7 +286,7 @@ class TestMakeBoundaryProxyEdges:
         When the internal child is itself an expanded GroupNode, the proxy
         edge must target the child's input proxy, not the child node directly.
         """
-        from pyironflow.gui_utilities import _make_boundary_proxy_edges
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
         # Create an inner GroupNode that is expanded
         inner_subgraph = Graph()
@@ -323,7 +323,7 @@ class TestMakeBoundaryProxyEdges:
         Output boundary: when child is expanded, source must be the child's
         output proxy, not the child node.
         """
-        from pyironflow.gui_utilities import _make_boundary_proxy_edges
+        from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
         inner_subgraph = Graph()
         inner_subgraph.nodes["calc"] = _make_function_node("calc", ["x"], ["result"])
@@ -363,7 +363,7 @@ class TestMakeExposedPortEdges:
 
     def test_no_exposed_edges_for_plain_child(self):
         """Plain (non-GroupNode) children produce no exposed edges."""
-        from pyironflow.gui_utilities import _make_exposed_port_edges
+        from aiflow.gui.gui_utilities import _make_exposed_port_edges
 
         subgraph = Graph()
         subgraph.nodes["load"] = _make_function_node("load", ["path"], ["data"])
@@ -377,7 +377,7 @@ class TestMakeExposedPortEdges:
 
     def test_exposed_input_edge_for_expanded_child_group(self):
         """Exposed input generates parent-proxy → child-proxy edge."""
-        from pyironflow.gui_utilities import _make_exposed_port_edges
+        from aiflow.gui.gui_utilities import _make_exposed_port_edges
 
         inner_subgraph = Graph()
         inner_subgraph.nodes["load"] = _make_function_node("load", ["path"], ["data"])
@@ -407,7 +407,7 @@ class TestMakeExposedPortEdges:
 
     def test_exposed_output_edge_for_expanded_child_group(self):
         """Exposed output generates child-proxy → parent-proxy edge."""
-        from pyironflow.gui_utilities import _make_exposed_port_edges
+        from aiflow.gui.gui_utilities import _make_exposed_port_edges
 
         inner_subgraph = Graph()
         inner_subgraph.nodes["calc"] = _make_function_node("calc", ["x"], ["y"])
@@ -444,7 +444,7 @@ class TestMakeExposedPortEdges:
 class TestNodesGuiProxyNodes:
 
     def test_no_proxy_nodes_when_collapsed(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(grouped_graph)
         ids = _node_ids(nodes)
@@ -454,7 +454,7 @@ class TestNodesGuiProxyNodes:
         assert proxy_ids == [], f"Unexpected proxy nodes: {proxy_ids}"
 
     def test_proxy_nodes_injected_when_expanded(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(expanded_graph)
         ids   = _node_ids(nodes)
@@ -463,7 +463,7 @@ class TestNodesGuiProxyNodes:
         assert "preprocessing::output::mean" in ids
 
     def test_proxy_nodes_have_correct_type(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes    = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
@@ -472,7 +472,7 @@ class TestNodesGuiProxyNodes:
             assert node_map[proxy_id]["type"] == "boundaryPortNode"
 
     def test_proxy_nodes_parented_to_group(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes    = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
@@ -484,7 +484,7 @@ class TestNodesGuiProxyNodes:
     def test_group_node_has_no_boundary_handles_when_expanded(
         self, expanded_graph: Graph
     ):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes    = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
@@ -495,7 +495,7 @@ class TestNodesGuiProxyNodes:
         assert grp_data["target_labels"] == []
 
     def test_child_nodes_visible_when_expanded(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(expanded_graph)
         ids   = _node_ids(nodes)
@@ -505,7 +505,7 @@ class TestNodesGuiProxyNodes:
         assert "mean" in ids
 
     def test_child_nodes_hidden_when_collapsed(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(grouped_graph)
         ids   = _node_ids(nodes)
@@ -517,7 +517,7 @@ class TestNodesGuiProxyNodes:
     def test_proxy_nodes_absent_after_collapse(
         self, expanded_graph: Graph
     ):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         expanded_graph.collapse("preprocessing")
         nodes = _nodes_to_gui(expanded_graph)
@@ -535,7 +535,7 @@ class TestNodesGuiProxyNodes:
 class TestEdgesGuiRouting:
 
     def test_no_proxy_edges_when_collapsed(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         edges = _edges_to_gui(grouped_graph)
         for e in edges:
@@ -547,7 +547,7 @@ class TestEdgesGuiRouting:
             )
 
     def test_proxy_edges_present_when_expanded(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         edges  = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
@@ -559,7 +559,7 @@ class TestEdgesGuiRouting:
         assert ("mean", "mean", "preprocessing::output::mean", "in") in tuples
 
     def test_internal_edges_present_when_expanded(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         edges  = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
@@ -568,7 +568,7 @@ class TestEdgesGuiRouting:
         assert ("sqrt", "result", "mean", "data") in tuples
 
     def test_no_duplicate_edges(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         edges  = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
@@ -582,7 +582,7 @@ class TestEdgesGuiRouting:
         External edge downstream of 'preprocessing' should originate from the
         output proxy, not from the group node's boundary port.
         """
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         # Add a downstream node connected to preprocessing's output
         report = _make_function_node("report", ["value"], ["msg"])
@@ -601,7 +601,7 @@ class TestEdgesGuiRouting:
 
     def test_edges_after_collapse_restore(self, expanded_graph: Graph):
         """Collapse then re-expand: edge list must remain consistent."""
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         expanded_graph.collapse("preprocessing")
         edges_collapsed = _edges_to_gui(expanded_graph)
@@ -657,7 +657,7 @@ class TestNestedGroupExpansion:
         return g
 
     def test_outer_expanded_inner_collapsed(self, nested_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui, _edges_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui, _edges_to_gui
 
         nested_graph.expand("group_preprocessing_report")
 
@@ -682,7 +682,7 @@ class TestNestedGroupExpansion:
         assert len(tuples) == len(set(tuples))
 
     def test_both_groups_expanded(self, nested_graph: Graph):
-        from pyironflow.gui_utilities import _nodes_to_gui, _edges_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui, _edges_to_gui
 
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
@@ -718,7 +718,7 @@ class TestNestedGroupExpansion:
         connect to the inner group's input proxy (not to the inner group node
         directly, which has no port handles).
         """
-        from pyironflow.gui_utilities import _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui
 
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
@@ -751,7 +751,7 @@ class TestNestedGroupExpansion:
         Verify no edge references a plain GroupNode's port when that group
         is expanded (which would cause the ELK 'shape does not exist' error).
         """
-        from pyironflow.gui_utilities import _edges_to_gui, _nodes_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui, _nodes_to_gui
 
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
@@ -794,13 +794,13 @@ class TestNestedGroupExpansion:
 class TestValidateGuiConsistencyWithProxies:
 
     def test_expanded_graph_is_consistent(self, expanded_graph: Graph):
-        from pyironflow.gui_utilities import validate_gui_consistency
+        from aiflow.gui.gui_utilities import validate_gui_consistency
 
         errors = validate_gui_consistency(expanded_graph)
         assert errors == [], f"Validation errors: {errors}"
 
     def test_collapsed_graph_is_consistent(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import validate_gui_consistency
+        from aiflow.gui.gui_utilities import validate_gui_consistency
 
         errors = validate_gui_consistency(grouped_graph)
         assert errors == [], f"Validation errors: {errors}"
@@ -810,7 +810,7 @@ class TestValidateGuiConsistencyWithProxies:
         Proxy node ids contain '::' and use non-standard handles ('in'/'out').
         validate_gui_consistency must skip them, not report them as missing.
         """
-        from pyironflow.gui_utilities import validate_gui_consistency, _edges_to_gui
+        from aiflow.gui.gui_utilities import validate_gui_consistency, _edges_to_gui
 
         edges = _edges_to_gui(expanded_graph)
         proxy_edges = [
@@ -831,7 +831,7 @@ class TestValidateGuiConsistencyWithProxies:
 class TestGuiDataExpandedGroup:
 
     def test_no_boundary_handles_on_expanded_group(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import gui_data_expanded_group
+        from aiflow.gui.gui_utilities import gui_data_expanded_group
 
         grp  = grouped_graph.nodes["preprocessing"]
         data = gui_data_expanded_group(grp, key="preprocessing")
@@ -842,7 +842,7 @@ class TestGuiDataExpandedGroup:
         assert data.is_group      is True
 
     def test_self_handle_present(self, grouped_graph: Graph):
-        from pyironflow.gui_utilities import gui_data_expanded_group
+        from aiflow.gui.gui_utilities import gui_data_expanded_group
 
         grp  = grouped_graph.nodes["preprocessing"]
         data = gui_data_expanded_group(grp, key="preprocessing")
@@ -863,28 +863,28 @@ class TestIsPrimitiveType:
         "STR", "INT", "FLOAT", "BOOL",
     ])
     def test_direct_primitives(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is True
 
     @pytest.mark.parametrize("type_str", [
         "Optional[str]", "Optional[int]", "Optional[float]",
     ])
     def test_optional_primitives(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is True
 
     @pytest.mark.parametrize("type_str", [
         "Union[str, int]", "Union[float, bool]", "Union[str, None]",
     ])
     def test_union_primitives(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is True
 
     @pytest.mark.parametrize("type_str", [
         "str | int", "str | int | float", "str | None", "int | None",
     ])
     def test_pipe_syntax_primitives(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is True
 
     @pytest.mark.parametrize("type_str", [
@@ -892,7 +892,7 @@ class TestIsPrimitiveType:
         'literal["volume", "full"]',
     ])
     def test_literal_types(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is True
 
     @pytest.mark.parametrize("type_str", [
@@ -900,9 +900,9 @@ class TestIsPrimitiveType:
         "Optional[list]", "Union[str, list]",
     ])
     def test_non_primitive_types(self, type_str: str):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type(type_str) is False
 
     def test_empty_string(self):
-        from pyironflow.gui_utilities import _is_primitive_type
+        from aiflow.gui.gui_utilities import _is_primitive_type
         assert _is_primitive_type("") is False

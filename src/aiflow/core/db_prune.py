@@ -254,7 +254,7 @@ def _output_files(row, storage_path) -> list:
 def _cache_directory(row, by_hash) -> str:
     """Where the queue wrote this row's files, according to the table.
 
-    The trail :func:`core.remote_cache.cache_directory_for` follows, read out
+    The trail :func:`aiflow.core.remote_cache.cache_directory_for` follows, read out
     of the rows already in hand rather than by querying the database again:
     the row's ``executor`` column holds the hash of the executor node, and
     that node's own row carries ``cache_directory`` among its inputs.
@@ -272,7 +272,7 @@ def _cache_directory(row, by_hash) -> str:
     if not configured:
         return ""
     try:
-        from core.remote_cache import resolve_cache_directory
+        from aiflow.core.remote_cache import resolve_cache_directory
     except ImportError:  # pragma: no cover - core always ships it
         return configured
     return resolve_cache_directory(configured)

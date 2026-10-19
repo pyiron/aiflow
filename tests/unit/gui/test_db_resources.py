@@ -5,7 +5,7 @@ machine behind it was — and "why did this take four hours" is usually a
 question about size.  The numbers were in the database all along, one hop
 away: a node's row names its executor, the executor's row names a
 ``SlurmAdvancedSettings`` row, and that is where ``threads_per_core`` and
-``gpus_per_core`` live.  :func:`core.remote_cache.resources_for` walks that
+``gpus_per_core`` live.  :func:`aiflow.core.remote_cache.resources_for` walks that
 trail so no column has to be added to a table nobody here may ``ALTER``.
 
 These tests pin both halves: the arithmetic of the walk (which is not simply
@@ -19,8 +19,8 @@ import dataclasses
 
 import pytest
 
-from core import Workflow
-from core.remote_cache import resources_for
+from aiflow.core import Workflow
+from aiflow.core.remote_cache import resources_for
 
 from fixtures.nodes import Add
 
@@ -29,7 +29,7 @@ class FakeDB:
     """Enough of an InstanceDatabase for the panel: rows in, DataFrame out."""
 
     def __init__(self):
-        from pyiron_database.instance_database.InstanceDatabase import (
+        from aiflow.database.instance_database.InstanceDatabase import (
             InstanceDatabase,
         )
 
@@ -62,8 +62,8 @@ def db():
 
 @pytest.fixture
 def widget(tmp_path, db):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     nodes = tmp_path / "nodes"
     nodes.mkdir()
@@ -207,12 +207,12 @@ def _rows(widget):
 
 
 def test_the_panel_rows_carry_the_cores_and_gpus(widget, db):
-    import pyiron_database
+    from aiflow import database
 
     executor = _slurm_executor(db, cores=2, threads_per_core=4, gpus_per_core=2)
     wf = Workflow("sized", db=db)
     wf.a = Add(x=1, y=2)
-    node_hash = pyiron_database.store_node_in_database(db, wf.a, store_outputs=False)
+    node_hash = database.store_node_in_database(db, wf.a, store_outputs=False)
     db.update(node_hash, executor=executor)
 
     widget._push_db_data()
@@ -223,11 +223,11 @@ def test_the_panel_rows_carry_the_cores_and_gpus(widget, db):
 
 
 def test_a_row_that_never_saw_a_cluster_leaves_the_columns_empty(widget, db):
-    import pyiron_database
+    from aiflow import database
 
     wf = Workflow("local", db=db)
     wf.a = Add(x=1, y=2)
-    pyiron_database.store_node_in_database(db, wf.a, store_outputs=False)
+    database.store_node_in_database(db, wf.a, store_outputs=False)
 
     widget._push_db_data()
 
@@ -238,13 +238,13 @@ def test_a_row_that_never_saw_a_cluster_leaves_the_columns_empty(widget, db):
 
 def test_each_executor_is_looked_up_once_however_many_rows_it_ran(widget, db):
     """Two hundred nodes on one executor must not be two hundred queries."""
-    import pyiron_database
+    from aiflow import database
 
     executor = _slurm_executor(db, threads_per_core=2)
     for i in range(5):
         wf = Workflow(f"many{i}", db=db)
         wf.a = Add(x=i, y=1)
-        node_hash = pyiron_database.store_node_in_database(
+        node_hash = database.store_node_in_database(
             db, wf.a, store_outputs=False
         )
         db.update(node_hash, executor=executor)

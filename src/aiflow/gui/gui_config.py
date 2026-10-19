@@ -1,8 +1,8 @@
-"""GUI-specific configuration module for pyironflow.
+"""GUI-specific configuration module for aiflow.gui.
 
 This module defines the ``GUILayout`` dataclass and helper functions for
 persisting GUI layout dimensions. The general path configuration remains in
-``core.config`` to avoid creating dependencies from non-GUI modules.
+``aiflow.core.config`` to avoid creating dependencies from non-GUI modules.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from core.config import paths as Paths
+    from aiflow.core.config import paths as Paths
 
 
 @dataclass

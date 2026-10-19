@@ -139,7 +139,7 @@ def agent_env() -> Optional[dict[str, str]]:
     if os.environ.get("ANTHROPIC_API_KEY") or extra.get("ANTHROPIC_API_KEY"):
         return extra or None
     try:
-        from pyiron_ai.llm_settings import get_anthropic_api_key
+        from aiflow.ai.llm_settings import get_anthropic_api_key
     except Exception:  # pragma: no cover - keyring may be unusable here
         return extra or None
     key = get_anthropic_api_key()

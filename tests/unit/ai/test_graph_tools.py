@@ -10,8 +10,8 @@ import threading
 
 import pytest
 
-from pyiron_ai import graph_tools as gt
-from pyiron_ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
+from aiflow.ai import graph_tools as gt
+from aiflow.ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
 
 
 #: Nodes of the toy library (``tests/unit/fixtures/toy_nodes``).
@@ -19,7 +19,7 @@ BULK = "toy_nodes.structure.Bulk"
 STATIC_ENERGY = "toy_nodes.calculator.StaticEnergy"
 
 WORKFLOW_CODE = (
-    "from core import Workflow\n"
+    "from aiflow.core import Workflow\n"
     f"from {BULK.rsplit('.', 1)[0]} import {BULK.rsplit('.', 1)[1]}\n"
     'wf = Workflow("w")\n'
     f"wf.al = {BULK.rsplit('.', 1)[1]}(name='Al')\n"
@@ -27,7 +27,7 @@ WORKFLOW_CODE = (
 
 #: Builds without complaint and only fails once something runs it.
 RUNTIME_ERROR_CODE = (
-    "from core import Workflow, as_function_node\n"
+    "from aiflow.core import Workflow, as_function_node\n"
     '\n@as_function_node("out")\n'
     "def Boom(x: int = 1):\n"
     '    raise RuntimeError("only reachable by running it")\n'
@@ -40,8 +40,8 @@ RUNTIME_ERROR_CODE = (
 
 @pytest.fixture
 def widget(tmp_path, toy_library):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
@@ -95,7 +95,7 @@ def test_add_node_reports_the_ports_the_model_can_wire(ctx):
 
 
 def test_a_workflow_built_by_tool_calls_round_trips_through_code(ctx):
-    from core.workflow_to_graph import workflow_code_to_graph
+    from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
     ctx.call("set_node_input", {"label": "al", "port": "name", "value": '"Al"'})
@@ -267,7 +267,7 @@ def test_applying_code_leaves_it_where_the_validation_loop_looks(widget, tmp_pat
 #: Applies cleanly and then cannot be read back: the stored file is written
 #: from the graph, and `_SCALE` is not part of the graph.
 LEANS_ON_MODULE_STATE = (
-    "from core import Workflow, as_function_node\n"
+    "from aiflow.core import Workflow, as_function_node\n"
     "\n_SCALE = 3\n"
     '\n@as_function_node("out")\n'
     "def Scaled(x: int = 1, scale: int = _SCALE):\n"
@@ -321,8 +321,8 @@ def test_search_node_library_finds_a_node_by_name(ctx):
 
 def test_without_a_node_library_the_library_tools_say_so(tmp_path, monkeypatch):
     """No library is a supported setup, not an error to recover from."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     monkeypatch.setattr(gt, "resolve_library", lambda nodes_path=None: None)
     widget = PyironFlowWidget(
@@ -372,7 +372,7 @@ def test_a_node_cannot_be_written_outside_the_library(ctx, toy_library):
 
 
 def test_a_read_only_library_is_not_written_to(widget, toy_library):
-    from pyiron_ai.node_library import NodeLibrary
+    from aiflow.ai.node_library import NodeLibrary
 
     library = NodeLibrary(name="toy_nodes", root=toy_library, writable=False)
     ctx = GraphToolContext(widget, auto_approve=True, library=library)

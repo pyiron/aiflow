@@ -8,8 +8,8 @@ from collections.abc import Iterable
 from typing import Any
 import logging
 
-from pyiron_database.generic_storage import HDF5Storage, JSONGroup
-from pyiron_database.obj_reconstruction.util import (
+from aiflow.database.generic_storage import HDF5Storage, JSONGroup
+from aiflow.database.obj_reconstruction.util import (
     deserialize_obj,
     get_type,
     pickle_dump,
@@ -17,8 +17,8 @@ from pyiron_database.obj_reconstruction.util import (
     recreate_obj,
     serialize_obj,
 )
-from core.node import NotData, Node, GroupNode
-from core import Graph, Edge
+from aiflow.core.node import NotData, Node, GroupNode
+from aiflow.core import Graph, Edge
 
 from .InstanceDatabase import (
     InstanceDatabase,
@@ -30,10 +30,10 @@ from .InstanceDatabase import (
 # Set up logger for this module
 logger = logging.getLogger(__name__)
 
-# The storage locations are defined in ``core.config`` via the ``paths``
-# dataclass.  Importing ``core.gui`` introduces many heavy GUI‑related
+# The storage locations are defined in ``aiflow.core.config`` via the ``paths``
+# dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
 # dependencies (IPython, ipywidgets, etc.) which may not be available in the
-# test environment.  Previously we attempted to import ``core.gui`` and fell
+# test environment.  Previously we attempted to import ``aiflow.core.gui`` and fell
 # back to a hard‑coded default when the import failed.  This caused the
 # ``PYIRON_CORE_ROOT`` constant to be set to ``~/pyiron_data`` during the
 # fallback, ignoring the configuration that the test deliberately patches via
@@ -42,13 +42,13 @@ logger = logging.getLogger(__name__)
 # value from ``node_mod.PYIRON_CORE_ROOT``.
 
 # To make the behaviour deterministic and respect the configuration file we
-# import ``core.config`` directly – it is lightweight and always available.
-# ``core.config`` already ensures that the paths are initialised on import and
+# import ``aiflow.core.config`` directly – it is lightweight and always available.
+# ``aiflow.core.config`` already ensures that the paths are initialised on import and
 # that the corresponding directories exist.  By using the ``paths`` object we
 # guarantee that the same values are used throughout the library, regardless of
 # whether the optional GUI layer is present.
 
-from core.config import paths as _cfg_paths
+from aiflow.core.config import paths as _cfg_paths
 
 
 # =========================================================================== #
@@ -227,7 +227,7 @@ def _recreate_node_from_source(
 ) -> "tuple[Node | None, str | None]":
     """Exec stored source code and return ``(node_instance, error_reason)``.
 
-    Delegates to the shared :func:`core.node.create_node_from_source` helper.
+    Delegates to the shared :func:`aiflow.core.node.create_node_from_source` helper.
 
     On success ``error_reason`` is ``None``.  On failure ``node_instance`` is
     ``None`` and ``error_reason`` is a human-readable description of what went
@@ -236,7 +236,7 @@ def _recreate_node_from_source(
     Used for nodes defined in ``__main__`` (e.g. Jupyter notebook cells) where
     the class cannot be imported in a new session.
     """
-    from core.node import create_node_from_source
+    from aiflow.core.node import create_node_from_source
     return create_node_from_source(source, qualname)
 
 def recreate_node(
@@ -271,7 +271,7 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     inputs_jg = node_inputs_to_jsongroup(node)
 
     try:
-        from core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS_ci
+        from aiflow.core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS_ci
     except ImportError:
         _HASH_EXCLUDED_PORTS_ci = frozenset({"store", "executor", "debug"})
     # Hash-excluded ports must also be excluded from connected_inputs: they are
@@ -487,7 +487,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         return value._value
 
     try:
-        from core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS
+        from aiflow.core.node import RESERVED_PORTS as _HASH_EXCLUDED_PORTS
     except ImportError:
         _HASH_EXCLUDED_PORTS = frozenset({"store", "executor", "debug"})
 
@@ -641,7 +641,7 @@ def store_node_in_database(
             row's ``executor`` column.  Normally derived from the node's own
             wired ``executor`` port; a sweep cell has none — its executor sits
             on the sweep — so the sweep passes it here, which is what lets
-            ``core.remote_cache.cache_directory_for`` find the cell's result.
+            ``aiflow.core.remote_cache.cache_directory_for`` find the cell's result.
 
     Returns:
         str: The hash of the stored node.
@@ -769,7 +769,7 @@ def store_node_in_database(
     # (so store=True/False nodes share the same cache key), but they must be
     # persisted separately and restored on GetUpstreamGraph.
     try:
-        from core.node import RESERVED_PORTS as _RESERVED
+        from aiflow.core.node import RESERVED_PORTS as _RESERVED
     except ImportError:
         _RESERVED = frozenset({"store", "executor", "debug"})
     _reserved_vals: dict = {}
@@ -1035,7 +1035,7 @@ def restore_node_from_database(
     # (e.g. ``structure`` on a Relax template).  Reset such ports to their
     # default so the restored node hashes identically to the original.
     try:
-        from core.node import RESERVED_PORTS as _RESERVED
+        from aiflow.core.node import RESERVED_PORTS as _RESERVED
     except ImportError:
         _RESERVED = frozenset({"store", "executor", "debug"})
     for pk, port in node.inputs.ports.items():

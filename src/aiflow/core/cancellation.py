@@ -1,6 +1,6 @@
 """Stopping work that is already *inside* a node.
 
-:meth:`core.graph.Graph.run` checks for cancellation between nodes, which is
+:meth:`aiflow.core.graph.Graph.run` checks for cancellation between nodes, which is
 enough when a workflow is many short steps.  It is not enough for the case Stop
 actually exists for: one node that shells out to LAMMPS, VASP or Quantum
 ESPRESSO and does not come back for an hour.  Python cannot interrupt that call
@@ -82,12 +82,12 @@ class GraphCancelled(RuntimeError):
 
     Not an error condition: the nodes that already ran keep their results and
     their ``Success``/``LoadedFromCache`` status, and everything still queued is
-    left at :attr:`~core.node.NodeStatus.CANCELLED`.  Callers are expected to
+    left at :attr:`~aiflow.core.node.NodeStatus.CANCELLED`.  Callers are expected to
     catch this and report "stopped" rather than a failure.
 
     Lives here rather than in ``graph.py`` so that :func:`run_external` can
-    raise it without importing the graph machinery.  ``core.graph`` re-exports
-    it, so ``from core import GraphCancelled`` keeps working.
+    raise it without importing the graph machinery.  ``aiflow.core.graph`` re-exports
+    it, so ``from aiflow.core import GraphCancelled`` keeps working.
     """
 
     def __init__(self, node_label: str):
@@ -409,7 +409,7 @@ def fork_unsafe_reason() -> str | None:
     Isolation is worth having only while it is *safe*: a node that hangs forever
     in a deadlocked child is strictly worse than one that runs to completion and
     cannot be stopped.  Callers use this to decline the fork and say why —
-    see :meth:`core.node.FunctionNode._executor_for_this_run`.
+    see :meth:`aiflow.core.node.FunctionNode._executor_for_this_run`.
 
     Cheap enough to call per node: a couple of dict lookups against
     :data:`sys.modules`, and nothing is imported.
@@ -440,7 +440,7 @@ class _ForkFuture:
 
     Deliberately not a :class:`concurrent.futures.Future`.  A real Future
     promises ``cancel()``, ``done()`` and callbacks, none of which this can
-    honour, and :meth:`core.node.FunctionNode.execute` calls nothing but
+    honour, and :meth:`aiflow.core.node.FunctionNode.execute` calls nothing but
     ``result()``.
     """
 
@@ -735,7 +735,7 @@ def _submit(executor, fn, kwargs, submit_kwargs=None):
     """``executor.submit(fn, **kwargs)``, with our own plumbing merged in.
 
     *submit_kwargs* are aiflow's, not the caller's — this is how
-    :func:`core.remote_cache.executorlib_submit_kwargs` gets its
+    :func:`aiflow.core.remote_cache.executorlib_submit_kwargs` gets its
     ``resource_dict`` to an executorlib executor.  A key that collides with one
     of the function's own parameters is dropped rather than shadowing it; the
     node is the caller's, the plumbing is ours.
@@ -752,7 +752,7 @@ def submit_detached(executor, fn, kwargs, *, label: str, submit_kwargs=None):
     this run: a cluster job writes its own result into the executor's cache
     directory, so the future is of no use to anybody here and is deliberately
     dropped.  Only meaningful for such an executor —
-    :func:`core.remote_cache.run_on_executor` is what decides that, and waits
+    :func:`aiflow.core.remote_cache.run_on_executor` is what decides that, and waits
     instead when the result would only live in memory.
     """
     logger.debug("Submitting '%s' to %s without waiting", label, type(executor).__name__)

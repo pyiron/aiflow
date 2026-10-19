@@ -16,8 +16,8 @@ import json
 import pandas as pd
 import pytest
 
-from core import Workflow
-from core.node import as_function_node
+from aiflow.core import Workflow
+from aiflow.core.node import as_function_node
 
 from fixtures.nodes import Add, SplitRange
 
@@ -48,8 +48,8 @@ class _Unrepresentable:
 
 
 def make_widget(wf, tmp_path):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
@@ -141,7 +141,7 @@ def test_ports_render_in_their_own_formats(tmp_path):
 
 
 def test_a_port_that_renders_to_nothing_still_gets_a_part():
-    from pyironflow.flow_widget import _mime_parts_for_port
+    from aiflow.gui.flow_widget import _mime_parts_for_port
 
     parts = _mime_parts_for_port("broken", _Unrepresentable())
 
@@ -151,7 +151,7 @@ def test_a_port_that_renders_to_nothing_still_gets_a_part():
 
 
 def test_the_port_tag_does_not_clobber_the_rest_of_the_metadata():
-    from pyironflow.flow_widget import _mime_parts_for_port
+    from aiflow.gui.flow_widget import _mime_parts_for_port
 
     parts = _mime_parts_for_port("table", pd.DataFrame({"a": [1]}))
 

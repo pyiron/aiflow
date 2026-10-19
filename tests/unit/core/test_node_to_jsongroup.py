@@ -1,12 +1,10 @@
 import pytest
 import sys
 import os
-# Add the parent directory of the sibling pyiron_database package to the module search path
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../")))
-from core.graph import Graph
-from core.edge import Edge
-from core.node import Node
-from pyiron_database.instance_database.node import node_to_jsongroup
+from aiflow.core.graph import Graph
+from aiflow.core.edge import Edge
+from aiflow.core.node import Node
+from aiflow.database.instance_database.node import node_to_jsongroup
 
 def test_node_to_jsongroup_connected_inputs():
     # Create a simple graph with two nodes and connect them

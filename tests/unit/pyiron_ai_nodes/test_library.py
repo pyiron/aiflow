@@ -1,8 +1,8 @@
-"""``pyiron_nodes`` as a node library for the pyiron_ai assistant."""
+"""``pyiron_nodes`` as a node library for the aiflow.ai assistant."""
 
 import sys
 
-from pyiron_ai.node_library import NodeLibrary
+from aiflow.ai.node_library import NodeLibrary
 from pyiron_ai_nodes import library as plugin
 
 

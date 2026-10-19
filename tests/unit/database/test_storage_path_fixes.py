@@ -13,10 +13,10 @@ This test suite verifies:
 import pathlib
 import pytest
 
-import pyiron_database
-from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow import database
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from fixtures.nodes import Add, Mul
-from core import Graph
+from aiflow.core import Graph
 
 
 # =========================================================================== #
@@ -83,7 +83,7 @@ def test_restore_node_outputs_returns_false_for_missing_file(tmp_path):
     empty_storage.mkdir(exist_ok=True)
     
     # Try to restore from empty storage
-    result = pyiron_database.restore_node_outputs(
+    result = database.restore_node_outputs(
         node, 
         storage_path=empty_storage,
         verbose=False
@@ -93,7 +93,7 @@ def test_restore_node_outputs_returns_false_for_missing_file(tmp_path):
     assert result is False, "restore_node_outputs should return False when file is missing"
     
     # Verify no file exists
-    node_hash = pyiron_database.get_hash(node)
+    node_hash = database.get_hash(node)
     expected_file = empty_storage / f"{node_hash}.hdf5"
     assert not expected_file.exists(), "File should not exist in empty storage"
 
@@ -110,7 +110,7 @@ def test_restore_node_outputs_returns_true_when_file_exists(tmp_path):
     node.run()
     
     # Store outputs
-    stored_path = pyiron_database.store_node_outputs(
+    stored_path = database.store_node_outputs(
         node,
         storage_path=storage_path,
         verbose=False
@@ -124,7 +124,7 @@ def test_restore_node_outputs_returns_true_when_file_exists(tmp_path):
     new_node = Add(x=5.0, y=7.0)  # Same inputs = same hash
     
     # Restore from storage
-    result = pyiron_database.restore_node_outputs(
+    result = database.restore_node_outputs(
         new_node,
         storage_path=storage_path,
         verbose=False
@@ -158,7 +158,7 @@ def test_store_node_in_database_with_custom_storage_path(tmp_path):
     node.run()
     
     # Store in database with custom storage_path
-    node_hash = pyiron_database.store_node_in_database(
+    node_hash = database.store_node_in_database(
         db,
         node,
         store_outputs=True,
@@ -194,7 +194,7 @@ def test_store_node_in_database_without_outputs(tmp_path):
     node.run()
     
     # Store in database without outputs
-    node_hash = pyiron_database.store_node_in_database(
+    node_hash = database.store_node_in_database(
         db,
         node,
         store_outputs=True,  # Will check node.inputs.store.value
@@ -244,12 +244,12 @@ def test_separate_storage_directories_dont_interfere(tmp_path):
     prod_node.run()
     
     # Store in both databases
-    test_hash = pyiron_database.store_node_in_database(
+    test_hash = database.store_node_in_database(
         test_db, test_node, store_outputs=True, 
         storage_path=test_storage, verbose=False
     )
     
-    prod_hash = pyiron_database.store_node_in_database(
+    prod_hash = database.store_node_in_database(
         prod_db, prod_node, store_outputs=True,
         storage_path=prod_storage, verbose=False
     )
@@ -299,10 +299,10 @@ def test_multiple_nodes_with_custom_path(tmp_path):
     node2.run()
     
     # Store both nodes
-    hash1 = pyiron_database.store_node_in_database(
+    hash1 = database.store_node_in_database(
         db, node1, store_outputs=True, storage_path=custom_storage, verbose=False
     )
-    hash2 = pyiron_database.store_node_in_database(
+    hash2 = database.store_node_in_database(
         db, node2, store_outputs=True, storage_path=custom_storage, verbose=False
     )
     
@@ -334,7 +334,7 @@ def test_workflow_uses_database_storage_path(tmp_path):
     """
     Verify workflow uses db.storage_path when storing nodes.
     """
-    from core import Workflow
+    from aiflow.core import Workflow
     
     # Create custom storage path
     workflow_storage = tmp_path / "workflow_test"
@@ -353,7 +353,7 @@ def test_workflow_uses_database_storage_path(tmp_path):
     wf.run()
     
     # Get the node hash
-    node_hash = pyiron_database.get_hash(wf.add)
+    node_hash = database.get_hash(wf.add)
     
     # Verify node is in database
     db_data = db.read(node_hash)
@@ -386,7 +386,7 @@ def test_database_attribute_accessible(tmp_path):
     node.run()
     
     # Store with database's storage path
-    node_hash = pyiron_database.store_node_in_database(
+    node_hash = database.store_node_in_database(
         db,
         node,
         store_outputs=True,
@@ -411,8 +411,8 @@ def test_database_attribute_accessible(tmp_path):
 
 def _make_add_group():
     """Return a simple GroupNode with an Add child for testing."""
-    from core import Graph
-    from core.node import GroupNode
+    from aiflow.core import Graph
+    from aiflow.core.node import GroupNode
     from fixtures.nodes import Add
 
     subgraph = Graph()
@@ -424,8 +424,8 @@ def _make_add_group():
 
 def test_groupnode_definition_stored_in_db(tmp_path):
     """store_node_in_database writes a JSON definition for GroupNodes."""
-    from pyiron_database.instance_database.node import store_node_in_database, get_hash
-    from pyiron_database.instance_database.node import node_to_jsongroup
+    from aiflow.database.instance_database.node import store_node_in_database, get_hash
+    from aiflow.database.instance_database.node import node_to_jsongroup
     import json
 
     db = MockInstanceDatabase(storage_path=tmp_path)
@@ -443,7 +443,7 @@ def test_groupnode_definition_stored_in_db(tmp_path):
 
 def test_groupnode_definition_not_stored_for_function_node(tmp_path):
     """FunctionNodes should have definition=None."""
-    from pyiron_database.instance_database.node import store_node_in_database
+    from aiflow.database.instance_database.node import store_node_in_database
     from fixtures.nodes import Add
 
     db = MockInstanceDatabase(storage_path=tmp_path)
@@ -457,13 +457,13 @@ def test_groupnode_definition_not_stored_for_function_node(tmp_path):
 
 def test_groupnode_restored_with_subgraph(tmp_path):
     """restore_node_from_database rebuilds the GroupNode's inner structure."""
-    from pyiron_database.instance_database.node import (
+    from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_from_database,
         get_hash,
         node_to_jsongroup,
     )
-    from core.node import GroupNode
+    from aiflow.core.node import GroupNode
 
     db = MockInstanceDatabase(storage_path=tmp_path)
     grp = _make_add_group()
@@ -477,11 +477,11 @@ def test_groupnode_restored_with_subgraph(tmp_path):
 
 def test_groupnode_restored_inner_node_values(tmp_path):
     """Inner node input values survive the DB round-trip."""
-    from pyiron_database.instance_database.node import (
+    from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_from_database,
     )
-    from core.node import GroupNode
+    from aiflow.core.node import GroupNode
 
     db = MockInstanceDatabase(storage_path=tmp_path)
     grp = _make_add_group()
@@ -497,14 +497,14 @@ def test_groupnode_restored_inner_node_values(tmp_path):
 
 def test_shared_upstream_node_not_duplicated(tmp_path):
     """An upstream node referenced by two inputs must appear exactly once."""
-    from pyiron_database.instance_database.node import (
+    from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_from_database,
         node_inputs_to_jsongroup,
         get_hash,
     )
-    from pyiron_database.generic_storage import JSONGroup
-    from core import Graph, Edge
+    from aiflow.database.generic_storage import JSONGroup
+    from aiflow.core import Graph, Edge
     from fixtures.nodes import Add, Mul
 
     db = MockInstanceDatabase(storage_path=tmp_path)
@@ -520,7 +520,7 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
         "x": f"{up_hash}@result",
         "y": f"{up_hash}@result",
     }
-    from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
     db.create(InstanceDatabase.NodeData(
         hash=downstream_hash,
         qualname="Add",
@@ -558,14 +558,14 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     hash again → nonexistent path → restore always returned False → node
     always re-executed even when the DB had a valid cached entry.
     """
-    from pyiron_database.instance_database.node import (
+    from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_outputs,
         get_hash,
     )
-    from core.graph import Graph
+    from aiflow.core.graph import Graph
     from fixtures.nodes import Add
-    import pyiron_database
+    from aiflow import database
 
     db = MockInstanceDatabase(storage_path=tmp_path)
 
@@ -593,7 +593,7 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     node2.inputs.add("store", port_type=bool, default=False, value=True, has_explicit_default=True)
 
     # restore_node_outputs with the PARENT directory must find the file.
-    ok = pyiron_database.restore_node_outputs(node2, full_path.parent)
+    ok = database.restore_node_outputs(node2, full_path.parent)
     assert ok, (
         "restore_node_outputs must return True when given the parent directory "
         f"of db_result.output_path. output_path={full_path}"
@@ -604,7 +604,7 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
 
     # Passing the full file path directly (old buggy call) must NOT silently
     # produce a wrong path — the file at 'full_path / hash.hdf5' doesn't exist.
-    ok_buggy = pyiron_database.restore_node_outputs(node2, full_path)
+    ok_buggy = database.restore_node_outputs(node2, full_path)
     assert not ok_buggy, (
         "restore_node_outputs with a full .hdf5 path as storage_path must "
         "return False (the computed sub-path does not exist), confirming the "
@@ -623,7 +623,7 @@ def test_a_restored_node_reports_loaded_from_cache(tmp_path):
     canvas from one that actually computed — the GUI paints LoadedFromCache
     amber rather than Success green.
     """
-    from core import NodeStatus, Workflow
+    from aiflow.core import NodeStatus, Workflow
 
     storage = tmp_path / "cache_status"
     storage.mkdir(exist_ok=True)
@@ -664,7 +664,7 @@ def test_deserialize_obj_getstate_only_object():
     so deserialize_obj must handle it gracefully via __dict__.update (fix for
     Bug 1).
     """
-    from pyiron_database.obj_reconstruction.util import serialize_obj, deserialize_obj
+    from aiflow.database.obj_reconstruction.util import serialize_obj, deserialize_obj
     import types
 
     # Build a class with __getstate__ but NO __setstate__ — like ASE Atoms.
@@ -728,7 +728,7 @@ def test_same_workflow_object_second_run_loads_from_cache(tmp_path):
     This is the regression that was reported: store=True nodes appeared in the
     DB on first run but re-executed on the second run instead of being restored.
     """
-    from core import NodeStatus, Workflow
+    from aiflow.core import NodeStatus, Workflow
 
     storage = tmp_path / "same_obj_cache"
     storage.mkdir(exist_ok=True)

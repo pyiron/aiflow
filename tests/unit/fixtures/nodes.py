@@ -12,9 +12,9 @@ Import in tests::
     from tests.fixtures.nodes import Add, Mul, Greet, Toggle, Square
 """
 
-from core.node import as_function_node
-from core.groups import group_node
-from core import Workflow, PortList
+from aiflow.core.node import as_function_node
+from aiflow.core.groups import group_node
+from aiflow.core import Workflow, PortList
 
 
 # ── Arithmetic nodes ──────────────────────────────────────────────────────────

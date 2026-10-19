@@ -14,7 +14,7 @@ Two kinds of source exist:
 
 ``LocalIndexSource``
     The in-process index of ``nodes_path``.  It lives in
-    :mod:`pyironflow.sim_atlas_index` because it is the only part that needs
+    :mod:`aiflow.gui.sim_atlas_index` because it is the only part that needs
     sim-atlas installed.
 ``HttpAtlasSource``
     A Simulation Atlas server reached over HTTP (:mod:`node_catalog_client`).
@@ -49,7 +49,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Optional, Sequence
 
-from pyironflow import node_catalog_client
+from aiflow.gui import node_catalog_client
 
 __all__ = [
     "CatalogHit",

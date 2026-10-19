@@ -4,7 +4,7 @@ The button used to be a red "REC" disc driven by ``ControlSettings.recording_ena
 Two things were wrong with that.  It claimed results were being recorded even
 with no database attached, when nothing was being stored anywhere; and it read
 one global flag although ``Graph._recording_enabled`` — the attribute
-``core.executor`` actually consults before writing a result — is per graph.
+``aiflow.core.executor`` actually consults before writing a result — is per graph.
 Toggling it also wrote the whole settings object back, saving the config file
 on every click and forcing every other tab to match.
 
@@ -16,17 +16,17 @@ import json
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add
 
-from pyironflow.settings_manager import DatabaseConfig
+from aiflow.gui.settings_manager import DatabaseConfig
 
 
 @pytest.fixture
 def widget(tmp_path):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     nodes = tmp_path / "nodes"
     nodes.mkdir()
@@ -130,7 +130,7 @@ def test_toggle_is_reflected_in_app_state(widget):
 def test_toggle_does_not_write_the_config_file(widget, monkeypatch):
     """A per-graph switch is not a setting.  It used to round-trip through
     updateSettings, which saved the config file on every click."""
-    import pyironflow.gui as gui_module
+    import aiflow.gui.gui as gui_module
 
     saved = []
     monkeypatch.setattr(gui_module, "save_settings", lambda s: saved.append(s))
@@ -142,8 +142,8 @@ def test_toggle_does_not_write_the_config_file(widget, monkeypatch):
 
 def test_toggle_leaves_other_tabs_alone(widget, tmp_path):
     """Two tabs, one switched off: the other must keep storing."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     wf2 = Workflow("other")
     wf2.a = Add(x=1, y=2)
@@ -269,7 +269,7 @@ def test_a_workflow_without_a_stored_switch_takes_the_setting(widget, tmp_path):
     """Files written before this existed — and hand-written ones — keep
     following Settings."""
     (tmp_path / "plain.py").write_text(
-        "from core import Workflow\n"
+        "from aiflow.core import Workflow\n"
         "from fixtures.nodes import Add\n"
         "\n"
         'wf = Workflow("plain")\n'
@@ -300,7 +300,7 @@ def test_applying_edited_source_does_not_reset_the_switch(widget):
     _with_main(widget, default_on=True)
     widget.graph._recording_enabled = False
     code = (
-        "from core import Workflow\n"
+        "from aiflow.core import Workflow\n"
         "from fixtures.nodes import Add\n"
         "\n"
         'wf = Workflow("chain")\n'
@@ -316,8 +316,8 @@ def test_applying_edited_source_does_not_reset_the_switch(widget):
 def test_a_new_graph_still_starts_from_the_setting(widget, tmp_path):
     """The settings value keeps its job: the default for graphs that carry no
     preference of their own."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     class _MainOff:
         recording_enabled = False

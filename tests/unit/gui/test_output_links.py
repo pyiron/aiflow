@@ -14,8 +14,8 @@ import pathlib
 import numpy as np
 import pandas as pd
 
-from pyironflow.flow_widget import _looks_like_workflow_source
-from pyironflow.gui_utilities import (
+from aiflow.gui.flow_widget import _looks_like_workflow_source
+from aiflow.gui.gui_utilities import (
     MAX_LINKED_ROWS,
     _capture_rich_output,
     _dataframe_html_with_links,
@@ -214,8 +214,8 @@ def test_an_annotated_assignment_still_counts():
 
 def _widget(tmp_path):
     """A tab-less widget: with no parent GUI it opens graphs in place."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),

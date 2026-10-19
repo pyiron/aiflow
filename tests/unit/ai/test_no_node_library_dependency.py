@@ -1,4 +1,4 @@
-"""``pyiron_ai`` must work without any particular node library installed.
+"""``aiflow.ai`` must work without any particular node library installed.
 
 ``pyiron_nodes`` pulls in a heavy scientific stack; everything that needs it
 lives in ``pyiron_ai_nodes``.  These tests keep it that way.
@@ -8,16 +8,16 @@ import pathlib
 import subprocess
 import sys
 
-import pyiron_ai
+import aiflow.ai
 
-SOURCE = pathlib.Path(pyiron_ai.__file__).resolve().parent
+SOURCE = pathlib.Path(aiflow.ai.__file__).resolve().parent
 
 MODULES = sorted(
-    f"pyiron_ai.{path.stem}" for path in SOURCE.glob("*.py") if path.stem != "__init__"
+    f"aiflow.ai.{path.stem}" for path in SOURCE.glob("*.py") if path.stem != "__init__"
 )
 
 
-def test_no_pyiron_ai_module_imports_pyiron_nodes():
+def test_no_aiflow_ai_module_imports_pyiron_nodes():
     """Checked in a fresh interpreter, so nothing this test session loaded leaks in."""
     code = (
         "import importlib, sys\n"
@@ -33,7 +33,7 @@ def test_no_pyiron_ai_module_imports_pyiron_nodes():
     assert out.stdout.strip() == "[]", out.stdout
 
 
-def test_pyiron_ai_does_not_name_pyiron_nodes():
+def test_aiflow_ai_does_not_name_pyiron_nodes():
     """Not in code, not in prompts: the assistant is library-agnostic."""
     offenders = [
         f"{path.name}:{n}"

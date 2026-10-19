@@ -6,7 +6,7 @@ including port mapping, edge rewiring, and recursive grouping behavior.
 """
 
 import unittest
-from core import Graph, Node, Edge, GroupNode
+from aiflow.core import Graph, Node, Edge, GroupNode
 
 
 class TestGraphGrouping(unittest.TestCase):
@@ -448,7 +448,7 @@ class TestEnsureSingleResidency(unittest.TestCase):
         _ensure_single_residency, which swept child_labels across all subgraphs
         and removed the outer GroupNode if an inner child had the same name.
         """
-        from core import group_node, Workflow
+        from aiflow.core import group_node, Workflow
 
         # Build a workflow where the GroupNode "container" has an internal child
         # also named "container" — the naming collision that triggered the bug.
@@ -486,7 +486,7 @@ class TestEnsureSingleResidency(unittest.TestCase):
     def test_still_removes_genuinely_leaked_child(self):
         """Nodes that genuinely leaked from a subgraph into the top-level dict
         (the old dual-residency bug) must still be removed."""
-        from core import Workflow
+        from aiflow.core import Workflow
 
         wf = Workflow("test_leak")
         a = Node("alpha")

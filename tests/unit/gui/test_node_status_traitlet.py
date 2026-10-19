@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from core import NodeStatus, Workflow
+from aiflow.core import NodeStatus, Workflow
 
 
 @pytest.fixture
@@ -125,7 +125,7 @@ def test_deleting_an_edge_clears_its_target_downstream(widget):
 
 
 def test_gui_data_carries_the_status(widget):
-    from pyironflow.gui_utilities import gui_data
+    from aiflow.gui.gui_utilities import gui_data
 
     run_and_wait(widget, "c")
 
@@ -155,8 +155,8 @@ def test_the_children_of_an_expanded_group_get_their_own_badges(tmp_path):
     """Expanding a group hoists its children onto the canvas under their own
     labels, so each of them must appear in the status map."""
     from fixtures.nodes import MulAddGroup
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     wf = Workflow("grouped")
     wf.grp = MulAddGroup(x=2, y=3, z=4)

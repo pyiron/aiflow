@@ -16,7 +16,7 @@ import getpass
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add
 
@@ -50,7 +50,7 @@ def test_the_user_is_recorded_even_when_the_node_raises():
 def test_the_user_is_recorded_before_a_submission_walks_away():
     """``NodeSubmitted`` is re-raised past the success path, so anything set
     after ``execute()`` never reaches the check-point row."""
-    from core.remote_cache import NodeSubmitted
+    from aiflow.core.remote_cache import NodeSubmitted
 
     node = Add(x=1, y=2)
 
@@ -79,7 +79,7 @@ def test_the_user_is_recorded_before_a_submission_walks_away():
 
 def test_queue_runtime_reads_the_job_s_own_seconds(tmp_path):
     hdf = pytest.importorskip("executorlib.standalone.hdf")
-    from core.remote_cache import queue_runtime
+    from aiflow.core.remote_cache import queue_runtime
 
     key = "a" * 64
     hdf.dump(
@@ -91,7 +91,7 @@ def test_queue_runtime_reads_the_job_s_own_seconds(tmp_path):
 
 
 def test_queue_runtime_is_none_when_there_is_nothing_to_read(tmp_path):
-    from core.remote_cache import queue_runtime
+    from aiflow.core.remote_cache import queue_runtime
 
     assert queue_runtime(str(tmp_path), "b" * 64) is None
     assert queue_runtime("", "b" * 64) is None
@@ -101,7 +101,7 @@ def test_queue_runtime_is_none_when_there_is_nothing_to_read(tmp_path):
 def test_queue_runtime_is_none_when_the_output_file_does_not_carry_it(tmp_path):
     """An older executorlib, or a result that never came from a compute job."""
     hdf = pytest.importorskip("executorlib.standalone.hdf")
-    from core.remote_cache import queue_runtime
+    from aiflow.core.remote_cache import queue_runtime
 
     key = "c" * 64
     hdf.dump(file_name=str(tmp_path / f"{key}_o.h5"), data_dict={"output": 3})

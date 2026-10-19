@@ -33,11 +33,11 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from pyironflow import credentials
-from pyironflow import settings_manager
-from pyironflow.flow_widget import PyironFlowWidget
-from pyironflow.gui import PyironFlow
-from pyironflow.settings_manager import (
+from aiflow.gui import credentials
+from aiflow.gui import settings_manager
+from aiflow.gui.flow_widget import PyironFlowWidget
+from aiflow.gui.gui import PyironFlow
+from aiflow.gui.settings_manager import (
     ControlSettings,
     DatabaseConfig,
     validate_settings,
@@ -483,7 +483,7 @@ class TestBrowseDir(unittest.TestCase):
     def test_a_failure_still_answers_the_field_that_asked(self):
         widget = _browse_widget()
         with patch(
-            "pyironflow.backend_api.get_file_tree", side_effect=OSError("boom")
+            "aiflow.gui.backend_api.get_file_tree", side_effect=OSError("boom")
         ):
             result = _browse(widget, field="nodes_path", path=str(self.root))
         self.assertEqual(result["field"], "nodes_path")
@@ -511,7 +511,7 @@ class TestSettingsPush(unittest.TestCase):
         )
         widget = self._widget(ControlSettings(database=cfg))
         with patch(
-            "pyironflow.credentials.db_password_status",
+            "aiflow.gui.credentials.db_password_status",
             return_value={"present": True, "source": "keyring", "writable": True},
         ):
             widget._cmd_get_settings()
@@ -546,7 +546,7 @@ class TestClaudeCliStatus(unittest.TestCase):
         with (
             patch("shutil.which", return_value=None),
             patch(
-                "pyiron_ai.claude_cli.claude_bin",
+                "aiflow.ai.claude_cli.claude_bin",
                 return_value="/somewhere/off/the/path/claude",
             ),
         ):
@@ -556,7 +556,7 @@ class TestClaudeCliStatus(unittest.TestCase):
 
     def test_a_genuinely_missing_cli_is_still_reported_as_missing(self):
         widget = self._widget()
-        with patch("pyiron_ai.claude_cli.claude_bin", return_value=None):
+        with patch("aiflow.ai.claude_cli.claude_bin", return_value=None):
             widget._push_credential_status()
         payload = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(payload["claude_cli"], "")
@@ -628,7 +628,7 @@ class TestSetDbPassword(unittest.TestCase):
         cfg = self._cfg()
         widget = self._widget(cfg)
         with patch(
-            "pyironflow.credentials.set_db_password", return_value="keyring"
+            "aiflow.gui.credentials.set_db_password", return_value="keyring"
         ) as store:
             widget._cmd_set_credential(self._request(cfg))
         store.assert_called_once_with(cfg.secret_key(), "pw")
@@ -637,14 +637,14 @@ class TestSetDbPassword(unittest.TestCase):
         """`commands` is synced and can be saved with the notebook."""
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_set_credential(self._request(cfg))
         self.assertEqual(widget.flow_widget.commands, "")
 
     def test_no_secret_reaches_the_status_payload(self):
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_set_credential(self._request(cfg, value="hunter2"))
         self.assertNotIn("hunter2", widget.flow_widget.settings_status)
         self.assertNotIn("hunter2", widget.flow_widget.settings_data)
@@ -653,20 +653,20 @@ class TestSetDbPassword(unittest.TestCase):
         """update_settings compares configs, and the password is not in one."""
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_set_credential(self._request(cfg))
         widget.main_widget._apply_database_config.assert_called_once_with(cfg)
 
     def test_a_config_change_leaves_the_reconnect_to_update_settings(self):
         """Otherwise the old config would be tried with the new password."""
         widget = self._widget(self._cfg(host="old-host"))
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_set_credential(self._request(self._cfg(host="new-host")))
         widget.main_widget._apply_database_config.assert_not_called()
 
     def test_an_unconfigured_database_is_refused(self):
         widget = self._widget(None)
-        with patch("pyironflow.credentials.set_db_password") as store:
+        with patch("aiflow.gui.credentials.set_db_password") as store:
             widget._cmd_set_credential(
                 json.dumps({"slot": "db_password", "value": "pw", "database": None})
             )
@@ -677,7 +677,7 @@ class TestSetDbPassword(unittest.TestCase):
     def test_no_keyring_backend_says_so_instead_of_claiming_success(self):
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value=""):
+        with patch("aiflow.gui.credentials.set_db_password", return_value=""):
             widget._cmd_set_credential(self._request(cfg))
         status = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(status["status"], "error")
@@ -687,7 +687,7 @@ class TestSetDbPassword(unittest.TestCase):
         """It is durable but unencrypted; the panel must not just say "stored"."""
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value="config"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="config"):
             widget._cmd_set_credential(self._request(cfg))
         status = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(status["status"], "warning")
@@ -699,7 +699,7 @@ class TestSetDbPassword(unittest.TestCase):
         """The headless case: no keyring, so the panel must not claim "stored"."""
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.set_db_password", return_value="session"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="session"):
             widget._cmd_set_credential(self._request(cfg))
         status = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(status["status"], "warning")
@@ -711,7 +711,7 @@ class TestSetDbPassword(unittest.TestCase):
     def test_clearing_goes_through_the_same_connection_identity(self):
         cfg = self._cfg()
         widget = self._widget(cfg)
-        with patch("pyironflow.credentials.clear_db_password") as clear:
+        with patch("aiflow.gui.credentials.clear_db_password") as clear:
             widget._cmd_clear_credential(
                 json.dumps({"slot": "db_password", "database": cfg.to_dict()})
             )
@@ -731,7 +731,7 @@ class TestSetApiKey(unittest.TestCase):
 
     def test_an_api_key_never_reaches_the_status_payload(self):
         widget = self._widget()
-        with patch("pyironflow.credentials.set_slot", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_slot", return_value="keyring"):
             widget._cmd_set_credential(
                 json.dumps({"slot": "openai_api_key", "value": "sk-secret"})
             )
@@ -740,7 +740,7 @@ class TestSetApiKey(unittest.TestCase):
 
     def test_an_unknown_slot_is_refused(self):
         widget = self._widget()
-        with patch("pyironflow.credentials.set_slot") as store:
+        with patch("aiflow.gui.credentials.set_slot") as store:
             widget._cmd_set_credential(
                 json.dumps({"slot": "../../etc/passwd", "value": "x"})
             )
@@ -750,8 +750,8 @@ class TestSetApiKey(unittest.TestCase):
     def test_clearing_warns_when_the_environment_still_supplies_the_key(self):
         """Removing it from the keyring does not unset an env var."""
         widget = self._widget()
-        with patch("pyironflow.credentials.clear_slot", return_value=True), patch(
-            "pyironflow.credentials.slot_status",
+        with patch("aiflow.gui.credentials.clear_slot", return_value=True), patch(
+            "aiflow.gui.credentials.slot_status",
             return_value={
                 "present": True,
                 "source": "env:OPENAI_API_KEY",
@@ -799,7 +799,7 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
     def test_extra_paths_reach_every_tab_as_path_objects(self):
         gui = _fake_gui()
         settings = ControlSettings(extra_workflow_paths=["/tmp/a", "/tmp/b"])
-        with patch("pyironflow.gui.save_settings"):
+        with patch("aiflow.gui.gui.save_settings"):
             gui.update_settings(settings)
         self.assertEqual(gui.extra_workflow_paths, ["/tmp/a", "/tmp/b"])
         for widget in gui.wf_widgets:
@@ -814,10 +814,10 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
     def test_the_catalog_url_is_exported_for_the_client_to_read(self):
         """node_catalog_client reads the environment on every call, so saving
         a URL is all it takes — no kernel restart, no export in the notebook."""
-        from pyironflow.node_catalog_client import ENV_VAR, get_base_url
+        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("pyironflow.gui.save_settings"), patch.dict(
+        with patch("aiflow.gui.gui.save_settings"), patch.dict(
             os.environ, {}, clear=False
         ):
             os.environ.pop(ENV_VAR, None)
@@ -827,10 +827,10 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
             self.assertEqual(get_base_url(), "https://host/api/v1")
 
     def test_clearing_the_setting_removes_what_we_exported(self):
-        from pyironflow.node_catalog_client import ENV_VAR, get_base_url
+        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("pyironflow.gui.save_settings"), patch.dict(
+        with patch("aiflow.gui.gui.save_settings"), patch.dict(
             os.environ, {}, clear=False
         ):
             os.environ.pop(ENV_VAR, None)
@@ -841,10 +841,10 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
     def test_an_environment_variable_set_outside_survives_an_empty_setting(self):
         """Someone who exports it in their shell or JupyterHub profile must
         not lose it to a settings panel they never filled in."""
-        from pyironflow.node_catalog_client import ENV_VAR, get_base_url
+        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("pyironflow.gui.save_settings"), patch.dict(
+        with patch("aiflow.gui.gui.save_settings"), patch.dict(
             os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}
         ):
             gui.update_settings(ControlSettings(node_catalog_url=""))
@@ -852,10 +852,10 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
 
     def test_a_typed_url_overrides_the_environment(self):
         """That is the user typing a URL and pressing Save."""
-        from pyironflow.node_catalog_client import ENV_VAR, get_base_url
+        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("pyironflow.gui.save_settings"), patch.dict(
+        with patch("aiflow.gui.gui.save_settings"), patch.dict(
             os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}
         ):
             gui.update_settings(ControlSettings(node_catalog_url="https://typed/v1"))
@@ -867,9 +867,9 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         cfg = DatabaseConfig(
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
-        with patch("pyironflow.gui.save_settings"), patch(
-            "pyironflow.database_connect.connect", return_value=fake_db
-        ), patch("pyironflow.credentials.get_db_password", return_value=("pw", "keyring")):
+        with patch("aiflow.gui.gui.save_settings"), patch(
+            "aiflow.gui.database_connect.connect", return_value=fake_db
+        ), patch("aiflow.gui.credentials.get_db_password", return_value=("pw", "keyring")):
             ok, _ = gui.update_settings(ControlSettings(database=cfg))
         self.assertTrue(ok)
         self.assertIs(gui.db, fake_db)
@@ -879,7 +879,7 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
 
     def test_a_failed_connect_keeps_the_previous_database(self):
         """A typo in the host must not silently detach a working connection."""
-        from pyironflow.database_connect import DatabaseConnectError
+        from aiflow.gui.database_connect import DatabaseConnectError
 
         gui = _fake_gui()
         previous = object()
@@ -889,10 +889,10 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         cfg = DatabaseConfig(
             type="postgresql", host="typo", port=5432, database="d", user="u"
         )
-        with patch("pyironflow.gui.save_settings"), patch(
-            "pyironflow.database_connect.connect",
+        with patch("aiflow.gui.gui.save_settings"), patch(
+            "aiflow.gui.database_connect.connect",
             side_effect=DatabaseConnectError("host not found"),
-        ), patch("pyironflow.credentials.get_db_password", return_value=(None, "none")):
+        ), patch("aiflow.gui.credentials.get_db_password", return_value=(None, "none")):
             ok, message = gui.update_settings(ControlSettings(database=cfg))
         self.assertFalse(ok)
         self.assertIn("host not found", message)
@@ -909,8 +909,8 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         gui.database_config = cfg
         gui.db = object()  # already attached: there is nothing to retry
         connect = MagicMock()
-        with patch("pyironflow.gui.save_settings"), patch(
-            "pyironflow.database_connect.connect", connect
+        with patch("aiflow.gui.gui.save_settings"), patch(
+            "aiflow.gui.database_connect.connect", connect
         ):
             gui.update_settings(
                 ControlSettings(database=DatabaseConfig.from_dict(cfg.to_dict()))
@@ -931,9 +931,9 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         gui.database_config = cfg
         gui.db = None
         fake_db = object()
-        with patch("pyironflow.gui.save_settings"), patch(
-            "pyironflow.database_connect.connect", return_value=fake_db
-        ), patch("pyironflow.credentials.get_db_password", return_value=("pw", "session")):
+        with patch("aiflow.gui.gui.save_settings"), patch(
+            "aiflow.gui.database_connect.connect", return_value=fake_db
+        ), patch("aiflow.gui.credentials.get_db_password", return_value=("pw", "session")):
             ok, _ = gui.update_settings(
                 ControlSettings(database=DatabaseConfig.from_dict(cfg.to_dict()))
             )
@@ -947,17 +947,17 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         is not — it used to write ``database: null`` to the config file, so a
         connection that failed once was gone after a restart.
         """
-        from pyironflow.database_connect import DatabaseConnectError
+        from aiflow.gui.database_connect import DatabaseConnectError
 
         gui = _fake_gui()
         cfg = DatabaseConfig(
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
         saved = []
-        with patch("pyironflow.gui.save_settings", side_effect=saved.append), patch(
-            "pyironflow.database_connect.connect",
+        with patch("aiflow.gui.gui.save_settings", side_effect=saved.append), patch(
+            "aiflow.gui.database_connect.connect",
             side_effect=DatabaseConnectError("no password supplied"),
-        ), patch("pyironflow.credentials.get_db_password", return_value=(None, "none")):
+        ), patch("aiflow.gui.credentials.get_db_password", return_value=(None, "none")):
             ok, message = gui.update_settings(ControlSettings(database=cfg))
 
         self.assertFalse(ok)
@@ -971,7 +971,7 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         gui.database_config = DatabaseConfig(
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
-        with patch("pyironflow.gui.save_settings"):
+        with patch("aiflow.gui.gui.save_settings"):
             ok, _ = gui.update_settings(ControlSettings(database=None))
         self.assertTrue(ok)
         self.assertIsNone(gui.db)
@@ -1059,7 +1059,7 @@ class TestSavingWithAPassword(unittest.TestCase):
 
     def test_a_password_sent_with_the_settings_is_stored(self):
         widget = self._widget()
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring") as store:
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring") as store:
             widget._cmd_update_settings(self._envelope())
         store.assert_called_once_with(
             DatabaseConfig.from_dict(self._cfg_dict()).secret_key(), "pw"
@@ -1073,7 +1073,7 @@ class TestSavingWithAPassword(unittest.TestCase):
             lambda s: (order.append("connect"), (True, "ok"))[1]
         )
         with patch(
-            "pyironflow.credentials.set_db_password",
+            "aiflow.gui.credentials.set_db_password",
             side_effect=lambda *a: (order.append("store"), "keyring")[1],
         ):
             widget._cmd_update_settings(self._envelope())
@@ -1082,7 +1082,7 @@ class TestSavingWithAPassword(unittest.TestCase):
     def test_the_password_never_reaches_the_settings_object(self):
         """It must not end up in the CONTROL_SETTINGS section of the config."""
         widget = self._widget()
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_update_settings(self._envelope(password="hunter2"))
         saved = widget.main_widget.update_settings.call_args[0][0]
         self.assertNotIn("hunter2", json.dumps(saved.to_dict()))
@@ -1091,14 +1091,14 @@ class TestSavingWithAPassword(unittest.TestCase):
     def test_the_command_channel_is_cleared_so_the_value_does_not_persist(self):
         """`commands` is synced and can be saved with the notebook."""
         widget = self._widget()
-        with patch("pyironflow.credentials.set_db_password", return_value="keyring"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_update_settings(self._envelope())
         self.assertEqual(widget.flow_widget.commands, "")
 
     def test_a_plain_settings_payload_still_works(self):
         """Nothing else sends the envelope, and an older bundle sends neither."""
         widget = self._widget()
-        with patch("pyironflow.credentials.set_db_password") as store:
+        with patch("aiflow.gui.credentials.set_db_password") as store:
             widget._cmd_update_settings(json.dumps(ControlSettings().to_dict()))
         store.assert_not_called()
         widget.main_widget.update_settings.assert_called_once()
@@ -1106,7 +1106,7 @@ class TestSavingWithAPassword(unittest.TestCase):
     def test_a_password_stored_somewhere_exposed_is_reported_on_the_save(self):
         """The save says "Connected"; that must not hide where the key went."""
         widget = self._widget()
-        with patch("pyironflow.credentials.set_db_password", return_value="config"):
+        with patch("aiflow.gui.credentials.set_db_password", return_value="config"):
             widget._cmd_update_settings(self._envelope())
         status = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(status["status"], "warning")
@@ -1118,7 +1118,7 @@ class TestSavingWithAPassword(unittest.TestCase):
         payload = json.dumps(
             {"settings": ControlSettings().to_dict(), "db_password": "pw"}
         )
-        with patch("pyironflow.credentials.set_db_password") as store:
+        with patch("aiflow.gui.credentials.set_db_password") as store:
             widget._cmd_update_settings(payload)
         store.assert_not_called()
 
@@ -1166,10 +1166,10 @@ class TestConnectingToAForeignTable(unittest.TestCase):
     )
 
     def _connect(self, db):
-        from pyironflow.database_connect import connect
+        from aiflow.gui.database_connect import connect
 
         with patch(
-            "pyiron_database.PostgreSQLInstanceDatabase", return_value=db
+            "aiflow.database.PostgreSQLInstanceDatabase", return_value=db
         ):
             return connect(self.CFG, "pw")
 
@@ -1178,7 +1178,7 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         self.assertIs(self._connect(db), db)
 
     def test_a_refused_migration_names_the_owner_not_the_driver(self):
-        from pyironflow.database_connect import DatabaseConnectError
+        from aiflow.gui.database_connect import DatabaseConnectError
 
         db = _FakeDB(
             init_error=Exception(
@@ -1198,7 +1198,7 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         self.assertNotIn("[SQL:", message)
 
     def test_an_unrelated_failure_keeps_its_own_message(self):
-        from pyironflow.database_connect import DatabaseConnectError
+        from aiflow.gui.database_connect import DatabaseConnectError
 
         db = _FakeDB(init_error=Exception("could not translate host name"))
         with self.assertRaises(DatabaseConnectError) as caught:
@@ -1206,7 +1206,7 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         self.assertEqual(str(caught.exception), "could not translate host name")
 
     def test_test_connection_reports_the_row_count(self):
-        from pyironflow.database_connect import test_connection
+        from aiflow.gui.database_connect import test_connection
 
         import sqlalchemy as sa
 
@@ -1218,7 +1218,7 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         )
         db.engine.connect.return_value.__enter__.return_value.execute \
             .return_value.scalar.return_value = 706
-        with patch("pyiron_database.PostgreSQLInstanceDatabase", return_value=db):
+        with patch("aiflow.database.PostgreSQLInstanceDatabase", return_value=db):
             self.assertIn("706 row(s)", test_connection(self.CFG, "pw"))
 
 
@@ -1238,7 +1238,7 @@ class TestRecordingIsPerGraph(unittest.TestCase):
         gui.wf_widgets[0].graph._recording_enabled = False
         gui.wf_widgets[1].graph._recording_enabled = True
 
-        with patch("pyironflow.gui.save_settings"):
+        with patch("aiflow.gui.gui.save_settings"):
             gui.update_settings(
                 ControlSettings(recording_enabled=True, workflow_path="/tmp/other")
             )
@@ -1248,7 +1248,7 @@ class TestRecordingIsPerGraph(unittest.TestCase):
 
     def test_the_setting_is_still_the_default_for_new_tabs(self):
         gui = _fake_gui()
-        with patch("pyironflow.gui.save_settings"):
+        with patch("aiflow.gui.gui.save_settings"):
             gui.update_settings(ControlSettings(recording_enabled=False))
         # What PyironFlowWidget reads off its main widget when it builds or
         # restores a graph.
@@ -1261,7 +1261,7 @@ class TestRecordingIsPerGraph(unittest.TestCase):
         gui = _fake_gui()
         gui._broadcast_app_state = MagicMock()
 
-        with patch("pyironflow.gui.save_settings"):
+        with patch("aiflow.gui.gui.save_settings"):
             gui.update_settings(ControlSettings(workflow_path="/tmp/other"))
 
         gui._broadcast_app_state.assert_called()

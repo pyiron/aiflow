@@ -14,8 +14,8 @@ import threading
 
 import pytest
 
-from pyiron_ai import workflow_assistant as wa
-from pyiron_ai.workflow_assistant import (
+from aiflow.ai import workflow_assistant as wa
+from aiflow.ai.workflow_assistant import (
     AssistantConfig,
     Reply,
     run_assistant,
@@ -529,7 +529,7 @@ def test_a_negative_repair_budget_is_clamped():
 
 
 def test_config_falls_back_to_defaults_when_there_is_no_settings_file(monkeypatch):
-    import pyironflow.settings_manager as sm
+    import aiflow.gui.settings_manager as sm
 
     monkeypatch.setattr(sm, "_get_config_path", lambda: pathlib.Path("/nope/x.json"))
 
@@ -537,7 +537,7 @@ def test_config_falls_back_to_defaults_when_there_is_no_settings_file(monkeypatc
 
 
 def test_config_is_saved_and_read_back_from_the_settings_file(monkeypatch, tmp_path):
-    import pyironflow.settings_manager as sm
+    import aiflow.gui.settings_manager as sm
 
     monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
     config = AssistantConfig(backend="openai", mode="edit", max_repairs=1)
@@ -558,8 +558,8 @@ def test_config_is_saved_and_read_back_from_the_settings_file(monkeypatch, tmp_p
 @pytest.fixture
 def fake_claude(monkeypatch):
     """Stands in for the CLI and records how it was called."""
-    from pyiron_ai import claude_cli
-    from pyiron_ai.claude_cli import ClaudeRun
+    from aiflow.ai import claude_cli
+    from aiflow.ai.claude_cli import ClaudeRun
 
     calls = []
 
@@ -567,7 +567,7 @@ def fake_claude(monkeypatch):
         calls.append({"prompt": prompt, "workdir": pathlib.Path(workdir), **kwargs})
         # The agent's deliverable is the file it leaves behind, not its reply.
         (pathlib.Path(workdir) / "workflow.py").write_text(
-            'from core import Workflow\nwf = Workflow("demo")\n'
+            'from aiflow.core import Workflow\nwf = Workflow("demo")\n'
         )
         return ClaudeRun(text="Built it.", session_id="s-1", cost_usd=0.12)
 
@@ -576,7 +576,7 @@ def fake_claude(monkeypatch):
 
 
 def test_the_agents_reply_and_its_file_both_come_back(tmp_path, fake_claude):
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
     reply = backend.generate("build something")
@@ -588,7 +588,7 @@ def test_the_agents_reply_and_its_file_both_come_back(tmp_path, fake_claude):
 
 
 def test_a_repair_turn_continues_the_same_session(tmp_path, fake_claude):
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
     backend.generate("build something")
@@ -600,9 +600,9 @@ def test_a_repair_turn_continues_the_same_session(tmp_path, fake_claude):
 
 
 def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_claude):
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
-    current = 'from core import Workflow\nwf = Workflow("mine")\n'
+    current = 'from aiflow.core import Workflow\nwf = Workflow("mine")\n'
     backend = ClaudeCodeBackend(
         AssistantConfig(mode="edit"), workdir=tmp_path, current_code=current
     )
@@ -614,8 +614,8 @@ def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_c
 
 
 def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude, toy_library):
-    from pyiron_ai.node_library import NODE_INDEX_NAME, resolve_library
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.node_library import NODE_INDEX_NAME, resolve_library
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     library = resolve_library(toy_library)
     backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path / "w", library=library)
@@ -631,8 +631,8 @@ def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude, to
 
 def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_claude):
     """No library is a supported setup: nothing is seeded or pointed at."""
-    from pyiron_ai.node_library import NODE_INDEX_NAME
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.node_library import NODE_INDEX_NAME
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path, library=None)
     backend.generate("x")
@@ -647,8 +647,8 @@ def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_cl
 
 
 def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_library):
-    from pyiron_ai.node_library import NodeLibrary
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.node_library import NodeLibrary
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     guide = tmp_path / "guides" / "toy_guide.md"
     guide.parent.mkdir()
@@ -665,7 +665,7 @@ def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_lib
 
 
 def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_claude):
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
     assert fake_claude[0]["allowed_tools"] is None
@@ -681,9 +681,9 @@ def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_c
 
 
 def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypatch):
-    from pyiron_ai import claude_cli
-    from pyiron_ai.workflow_assistant import ClaudeCodeBackend
-    from pyiron_ai.claude_cli import ClaudeRun
+    from aiflow.ai import claude_cli
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
+    from aiflow.ai.claude_cli import ClaudeRun
 
     monkeypatch.setattr(
         claude_cli,
@@ -699,7 +699,7 @@ def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypat
 
 def test_a_claude_run_carries_every_field_the_backend_reads():
     """Guards the field names, which no amount of stubbing can check."""
-    from pyiron_ai.claude_cli import ClaudeRun
+    from aiflow.ai.claude_cli import ClaudeRun
 
     run = ClaudeRun()
     for attribute in ("text", "session_id", "cost_usd", "is_error", "error"):
@@ -717,7 +717,7 @@ def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
     Sending "sonnet" to an OpenAI-compatible endpoint (or a GPT model name to
     Claude Code) is a 404 the user cannot do anything about.
     """
-    from pyiron_ai.llm_settings import MODEL
+    from aiflow.ai.llm_settings import MODEL
 
     assert wa._model_for(AssistantConfig(backend="openai", model="sonnet")) == MODEL
     assert (
@@ -738,7 +738,7 @@ def test_a_model_the_backend_can_use_is_passed_through_untouched():
 
 
 def test_an_empty_model_falls_back_to_the_backend_s_default():
-    from pyiron_ai.llm_settings import MODEL
+    from aiflow.ai.llm_settings import MODEL
 
     assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
     assert wa._model_for(AssistantConfig(backend="openai", model="")) == MODEL
@@ -746,7 +746,7 @@ def test_an_empty_model_falls_back_to_the_backend_s_default():
 
 def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
     """Opening the panel must not cost a network call."""
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     monkeypatch.setattr(
         llm_settings,
@@ -757,7 +757,7 @@ def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
 
 
 def test_the_openai_model_list_is_fetched_only_when_asked_for(monkeypatch):
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
@@ -809,7 +809,7 @@ def test_a_full_claude_id_is_unchecked_rather_than_called_wrong(monkeypatch):
 
 def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatch):
     """Once the endpoint has enumerated what it serves, absence is an answer."""
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
     monkeypatch.setattr(
@@ -831,7 +831,7 @@ def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatc
 
 def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
     """The user clicked refresh, so they get to hear why it did not work."""
-    from pyiron_ai import llm_settings
+    from aiflow.ai import llm_settings
 
     def boom(**kw):
         raise RuntimeError("no api key")
@@ -850,8 +850,8 @@ def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
 
 
 def test_the_session_directory_is_created_under_the_configured_ai_storage():
-    """Regression: this reached for ``core.paths``, which does not exist."""
-    from core.config import paths
+    """Regression: this reached for ``aiflow.core.paths``, which does not exist."""
+    from aiflow.core.config import paths
 
     directory = wa._session_dir()
 
@@ -875,13 +875,13 @@ def test_the_workflow_block_is_picked_out_of_a_chatty_reply():
         "Here is a helper first:\n"
         "```python\nimport numpy as np\n```\n"
         "and the workflow:\n"
-        '```python\nfrom core import Workflow\nwf = Workflow("demo")\n```\n'
+        '```python\nfrom aiflow.core import Workflow\nwf = Workflow("demo")\n```\n'
         "Hope that helps!"
     )
 
     code = wa._extract_code(reply)
 
-    assert code.startswith("from core import Workflow")
+    assert code.startswith("from aiflow.core import Workflow")
     assert "numpy" not in code
 
 

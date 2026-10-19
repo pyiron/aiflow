@@ -5,7 +5,7 @@ The node labelled ``barrier_eV`` carries the result the task asked for, so the
 4000 eV is not physics, it is a unit error.
 """
 
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 
 
 @as_function_node("barrier_eV")

@@ -1,11 +1,11 @@
-"""``core.stdlib.utilities``: list, range and object helpers."""
+"""``aiflow.core.stdlib.utilities``: list, range and object helpers."""
 
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from core.stdlib import utilities as u
+from aiflow.core.stdlib import utilities as u
 
 
 def test_list_helpers():

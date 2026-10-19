@@ -2,7 +2,7 @@
 
 One registry, two consumers: the OpenAI backend turns :data:`TOOL_SPECS` into
 ``tools=[...]`` for a chat-completions call, and the Claude Code backend exposes
-the same list over MCP (see :mod:`pyiron_ai.mcp_graph_server`).  Both therefore
+the same list over MCP (see :mod:`aiflow.ai.mcp_graph_server`).  Both therefore
 see an identical tool surface, and every tool is a thin wrapper over code the
 GUI already runs when the user clicks the corresponding button.
 
@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from pyiron_ai.node_library import NodeLibrary, resolve_library
+from aiflow.ai.node_library import NodeLibrary, resolve_library
 
 #: What the library tools answer when no node library is configured.
 _NO_LIBRARY = (
@@ -571,7 +571,7 @@ class GraphToolContext:
     # -- reading tools ----------------------------------------------------- #
 
     def _tool_get_workflow_code(self) -> str:
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         return graph_to_workflow_code(
             self.graph, workflow_name=self.graph.label or "workflow"
@@ -614,7 +614,7 @@ class GraphToolContext:
         if node is None:
             return f"Error: no node labelled {label!r}. {self._labels_hint()}"
         if hasattr(node, "subgraph"):
-            from core.graph_to_workflow import graph_to_workflow_code
+            from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             return graph_to_workflow_code(node.subgraph, workflow_name=label)
         for target in (getattr(node, "node_function", None), type(node)):
@@ -671,7 +671,7 @@ class GraphToolContext:
         return "\n".join(unique) if unique else "No saved workflows found."
 
     def _tool_validate_workflow(self, code: str, stop_after: str = "") -> str:
-        from pyiron_ai.validation import validate_workflow_source
+        from aiflow.ai.validation import validate_workflow_source
 
         # No answer from the model means the user's Verify setting decides: with
         # "Run it" chosen, a self-check that stopped at "constructs" would be
@@ -706,7 +706,7 @@ class GraphToolContext:
     def _tool_add_edge(
         self, source: str, source_port: str, target: str, target_port: str
     ) -> str:
-        from core.graph import Edge
+        from aiflow.core.graph import Edge
 
         for label in (source, target):
             if label not in self.graph.nodes:

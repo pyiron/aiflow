@@ -16,7 +16,7 @@ Two **arms** solve the identical tasks under identical conditions:
 ``aiflow``
     The agent composes an aiflow ``Workflow`` from the ``pyiron_nodes`` library.
 ``scratch``
-    The agent writes plain Python — no ``core``, no ``pyiron_nodes`` — with only
+    The agent writes plain Python — no ``aiflow``, no ``pyiron_nodes`` — with only
     the third-party stack (ASE, LAMMPS, numpy, …).  This is the control that
     says whether the framework changed the outcome.
 
@@ -53,7 +53,7 @@ to be tested on composing a library, not on grepping 73 MB of it.
 
 This module holds everything benchmark-specific that can be tested without an
 LLM.  What it shares with the GUI assistant — driving ``claude -p``, the
-validation ladder, the node index — lives in :mod:`pyiron_ai` and is
+validation ladder, the node index — lives in :mod:`aiflow.ai` and is
 re-exported here.  The GUI-loadable workflow that wires it into aiflow nodes
 lives in ``pyiron_nodes/Workflows/workflow_agent_benchmark.py``.
 
@@ -81,7 +81,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Optional
 
-from pyiron_ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
+from aiflow.ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
     AGENT_TOOLS,
@@ -98,16 +98,16 @@ from pyiron_ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
     discover_claude_bin,
     progress_listener,
 )
-from pyiron_ai.claude_cli import run_claude_code as _run_claude_code
-from pyiron_ai.node_library import (  # noqa: F401  (re-exported for the harness)
+from aiflow.ai.claude_cli import run_claude_code as _run_claude_code
+from aiflow.ai.node_library import (  # noqa: F401  (re-exported for the harness)
     NODE_DECORATORS,
     NODE_INDEX_NAME,
     _decorator_name,
     _module_nodes,
 )
-from pyiron_ai.node_library import build_node_index as _build_node_index
-from pyiron_ai.node_library import write_node_index as _write_node_index
-from pyiron_ai.validation import (  # noqa: F401  (re-exported for the harness)
+from aiflow.ai.node_library import build_node_index as _build_node_index
+from aiflow.ai.node_library import write_node_index as _write_node_index
+from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     STAGE_HINTS,
     STAGES,
     ValidationResult,
@@ -126,7 +126,7 @@ from pyiron_ai.validation import (  # noqa: F401  (re-exported for the harness)
     normalise_error,
     write_verdict,
 )
-from pyiron_ai.validation import validate_workflow_file as _validate_workflow_file
+from aiflow.ai.validation import validate_workflow_file as _validate_workflow_file
 
 from pyiron_ai_nodes import library
 
@@ -360,11 +360,11 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 
 #: Modules the from-scratch arm is not allowed to touch.  The point of that arm
 #: is to measure what the agent achieves *without* the framework.
-FRAMEWORK_MODULES = ("core", "pyiron_nodes", "pyiron_ai", "pyiron_ai_nodes", "pyironflow")
+FRAMEWORK_MODULES = ("aiflow", "core", "pyiron_nodes", "pyiron_ai_nodes")  # "core": legacy core shim
 
 #: Installed in the same ``site-packages`` the scratch arm reads from, and the
 #: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.
-SCRATCH_HIDDEN = FRAMEWORK_MODULES + ("pyiron_database", "pyiron_workflow")
+SCRATCH_HIDDEN = FRAMEWORK_MODULES + ("pyiron_workflow",)
 
 #: Third-party packages whose sources the scratch arm may read.  Keep in step
 #: with the stack :data:`SCRATCH_GEN_PROMPT` names — a package the prompt
@@ -452,8 +452,8 @@ def scratch_lib_dirs() -> tuple[str, ...]:
     Granting the whole of :data:`SITE_PACKAGES` is the obvious way to do that
     and it is wrong, because the aiflow stack is installed into that same
     directory: one ``--add-dir`` also hands over :data:`SCRATCH_HIDDEN`, which
-    includes ``core`` (the framework this arm exists to do without) and
-    ``pyiron_ai`` (the harness — the task suite and the ``plausible``-tier
+    includes ``aiflow`` (the framework this arm exists to do without) and
+    ``aiflow.ai`` (the harness — the task suite and the ``plausible``-tier
     ranges a solution is graded against).  Neither needs an import to read, so
     :func:`check_no_framework_imports` cannot catch it.
 
@@ -492,7 +492,7 @@ def scratch_lib_roots_text() -> str:
 
 
 def build_node_index(lib_dir: str | Path) -> str:
-    """:func:`pyiron_ai.node_library.build_node_index` for the benchmark's library.
+    """:func:`aiflow.ai.node_library.build_node_index` for the benchmark's library.
 
     Leaves out :data:`MIRROR_EXCLUDE`, so the index never advertises the
     reference workflows or the harness, even when *lib_dir* is the live
@@ -638,11 +638,11 @@ Hard requirements:
    the harness runs the workflow itself after importing the module. Anything at
    module scope other than imports, node definitions and the `wf = ...` wiring
    is a failure.
-3. No `input()`, no network access, no file downloads. `pyiron_nodes`, `core`,
+3. No `input()`, no network access, no file downloads. `pyiron_nodes`, `aiflow`,
    `numpy`, `pandas`, `matplotlib`, `ase`, `scipy`, `sklearn`, `lammps`,
    `calphy`, `phonopy` and `pymatgen` are installed.
 4. It must run headless in under {timeout} seconds.
-5. Do not add `sys.path` manipulation — `core` and `pyiron_nodes` are installed.
+5. Do not add `sys.path` manipulation — `aiflow` and `pyiron_nodes` are installed.
 6. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
 7. Build a graph, not a script in disguise: every physically distinct step
    (build structure, choose engine, relax, evaluate, post-process) is its own
@@ -727,7 +727,7 @@ Hard requirements:
    The harness imports the file and calls `main()` itself.
 3. Use ONLY plain Python and the installed third-party stack — `numpy`, `scipy`,
    `pandas`, `matplotlib`, `ase`, `lammps`, `phonopy`, `pymatgen`, `sklearn`.
-   You must NOT import `core`, `pyiron_nodes` or any aiflow module; doing so
+   You must NOT import `aiflow`, `pyiron_nodes` or `core`; doing so
    fails validation. Their sources are not available to you.
 4. No `input()`, no network access, no file downloads. LAMMPS potential files are
    on disk under `$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (the CSV
@@ -758,7 +758,7 @@ Error
 {error}
 
 Fix `solution.py` in place. The same hard requirements still apply — `main()`
-must return a dict of results, nothing may run at import time, and `core` /
+must return a dict of results, nothing may run at import time, and `aiflow` /
 `pyiron_nodes` remain off limits. Readable library sources:
 {lib_roots}
 
@@ -1231,7 +1231,7 @@ def run_claude_code(
     lib_dir: Optional[str | Path] = None,
     **kwargs: Any,
 ) -> ClaudeRun:
-    """:func:`pyiron_ai.claude_cli.run_claude_code` for one benchmark arm.
+    """:func:`aiflow.ai.claude_cli.run_claude_code` for one benchmark arm.
 
     *arm* selects the readable directories (:func:`arm_dirs`, then
     *extra_dirs*); every other keyword is passed through.
@@ -1374,7 +1374,7 @@ AIFLOW_VARIANT_RULES = (
 
 SCRATCH_VARIANT_RULES = (
     "`main()` must still return a dict of results, nothing may run at import "
-    "time, and `core` / `pyiron_nodes` remain off limits."
+    "time, and `aiflow` / `pyiron_nodes` remain off limits."
 )
 
 OPTIMIZE_PROMPT = """\
@@ -1497,7 +1497,7 @@ def validate_workflow_file(
     """Run the ladder for *arm* on *path*, up to and including *stop_after*.
 
     ``"aiflow"`` validates a workflow module, ``"scratch"`` a plain-Python
-    ``main()`` program; see :func:`pyiron_ai.validation.validate_workflow_file`.
+    ``main()`` program; see :func:`aiflow.ai.validation.validate_workflow_file`.
     Tiers 2–5 run in a child started from this module, whose ``--validate``
     entry point knows both arms.
     """
@@ -1814,8 +1814,8 @@ def blame_error(error: str, artifact_path: str | Path = "") -> str:
 
     artifact = str(artifact_path or "")
     lib_root = str(PYIRON_NODES_ROOT)
-    # The ladder runs partly here and partly in pyiron_ai's validation module.
-    import pyiron_ai.validation as _ladder
+    # The ladder runs partly here and partly in aiflow.ai's validation module.
+    import aiflow.ai.validation as _ladder
 
     harness = {str(Path(__file__).resolve()), str(Path(_ladder.__file__).resolve())}
     harness_names = {Path(h).name for h in harness}
@@ -2805,7 +2805,7 @@ def task_table(df):
 
     ``workflow_path``, ``variant_path`` and ``reasoning_path`` are what the GUI
     turns into clickable links (``LINK_COLUMNS`` in
-    ``pyironflow.gui_utilities``), so the column names matter: renaming them
+    ``aiflow.gui.gui_utilities``), so the column names matter: renaming them
     silently disables the links.  ``workflow_path`` is the version the ladder
     scored and ``variant_path`` the version after the follow-up edit — they are
     different files, and before they were split the table linked only the

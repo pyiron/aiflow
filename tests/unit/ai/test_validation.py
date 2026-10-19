@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from pyiron_ai import validation as v
+from aiflow.ai import validation as v
 
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
@@ -247,7 +247,7 @@ def test_plausible_tier_is_skipped_without_an_expectation():
 
 
 def test_extract_named_results_reads_the_node_labelled_like_the_result():
-    core = pytest.importorskip("core")
+    core = pytest.importorskip("aiflow.core")
     module = _load_fixture_module("implausible.py")
     module.wf.run()
 

@@ -1,7 +1,7 @@
 """
 tests/unit/core/test_node_source_creation.py
 ============================================
-Tests for the shared source-based node-creation helpers in core.node:
+Tests for the shared source-based node-creation helpers in aiflow.core.node:
 
     create_node_from_source(source, qualname)
     create_node_from_source_or_path(name, import_path, source, ...)
@@ -9,7 +9,7 @@ Tests for the shared source-based node-creation helpers in core.node:
 
 import unittest
 
-from core.node import (
+from aiflow.core.node import (
     FunctionNode,
     create_node_from_source,
     create_node_from_source_or_path,

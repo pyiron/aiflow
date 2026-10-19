@@ -2,7 +2,7 @@
 
 This module defines the ``paths`` dataclass for storage locations along with
 helper functions to persist configuration to a JSON file in the user's home
-directory.  GUI-specific configuration is handled by the ``pyironflow.gui_config``
+directory.  GUI-specific configuration is handled by the ``aiflow.gui.gui_config``
 module.  Upon import this module loads any existing configuration and ensures
 that required storage directories exist.
 """

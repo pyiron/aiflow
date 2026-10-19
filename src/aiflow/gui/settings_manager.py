@@ -16,7 +16,7 @@ from dataclasses import dataclass, asdict, field
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
-    from core.config import paths
+    from aiflow.core.config import paths
 
 
 def _as_path_list(value) -> list[str]:
@@ -55,7 +55,7 @@ class DatabaseConfig:
     """Connection parameters for the instance database.
 
     The password is deliberately absent: it lives in the system keyring (see
-    :mod:`pyironflow.credentials`), so this object never carries a secret.  On a
+    :mod:`aiflow.gui.credentials`), so this object never carries a secret.  On a
     machine with no usable keyring the password does land in the config file,
     but in its own ``SECRETS`` section rather than here — the connection
     parameters stay shareable, and the file is held at ``0600``.
@@ -132,7 +132,7 @@ class ControlSettings:
     extra_workflow_paths: list[str] = field(default_factory=list)
     """Additional directories shown as their own roots in the sidebar tree and
     searched when a workflow file is opened.  Equivalent to the
-    ``extra_workflow_paths`` argument of :class:`~pyironflow.gui.PyironFlow`."""
+    ``extra_workflow_paths`` argument of :class:`~aiflow.gui.gui.PyironFlow`."""
     database: Optional[DatabaseConfig] = None
     allow_remote_source_exec: bool = False
     """When True, dragging a catalog node onto the canvas is allowed to exec
@@ -147,10 +147,10 @@ class ControlSettings:
     """Base URL of the Simulation Atlas node catalog, *including* the version
     prefix — e.g. ``https://host/api/v1``.  Applying the settings exports it as
     ``SIM_ATLAS_API_URL``, which is what
-    :mod:`pyironflow.node_catalog_client` reads, so this replaces setting the
+    :mod:`aiflow.gui.node_catalog_client` reads, so this replaces setting the
     variable by hand before importing.  Empty means no catalog: searches come
     back empty instead of failing.  A variable already in the environment is
-    left alone — see :meth:`~pyironflow.gui.PyironFlow.update_settings`."""
+    left alone — see :meth:`~aiflow.gui.gui.PyironFlow.update_settings`."""
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
@@ -199,7 +199,7 @@ def _get_config_path() -> pathlib.Path:
 
 #: Permissions the config file is held at: read/write for its owner, nothing
 #: for anybody else.  On a machine with no usable keyring the file also holds
-#: the database password (see :mod:`pyironflow.credentials`), and a home
+#: the database password (see :mod:`aiflow.gui.credentials`), and a home
 #: directory on a shared cluster filesystem is not private by default.
 _CONFIG_MODE = 0o600
 
@@ -225,7 +225,7 @@ def get_default_settings() -> ControlSettings:
     otherwise empty strings are used.
     """
     try:
-        from core.config import paths
+        from aiflow.core.config import paths
         workflow_path = paths.WORKFLOW_STORAGE
     except ImportError:
         workflow_path = ""

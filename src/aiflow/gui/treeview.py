@@ -158,14 +158,14 @@ class TreeView:
         """
         if root_path is None:
             try:
-                import core as pyiron_nodes
+                import aiflow.core as pyiron_nodes
                 pyiron_nodes = importlib.reload(pyiron_nodes)
             except Exception as e:
                 if log:
                     log.append_stdout(f"Failed to import pyiron_nodes: {e}\\n")
                 raise
             root_path = Path(pyiron_nodes.__path__[0])
-            self.node_path = "core"
+            self.node_path = "aiflow"  # import paths start at the package: aiflow.core.…
         elif isinstance(root_path, (str, Path)):
             root_path = Path(root_path)
             if not root_path.is_absolute():
@@ -524,7 +524,7 @@ class TreeView:
         On ``CatalogError`` the error is logged and the tree falls back to the
         local filtered search instead.
         """
-        from pyironflow import node_catalog_client
+        from aiflow.gui import node_catalog_client
 
         try:
             artifacts = node_catalog_client.search(

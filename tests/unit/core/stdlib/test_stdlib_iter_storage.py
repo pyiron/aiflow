@@ -1,6 +1,6 @@
 """Per-iteration content-addressed storage and the lazy `branch` primitive.
 
-Exercises the real ``core.stdlib.controls`` code path with an in-memory database double,
+Exercises the real ``aiflow.core.stdlib.controls`` code path with an in-memory database double,
 so no Postgres/Neo4j backend is required.
 """
 
@@ -9,11 +9,11 @@ import tempfile
 
 import pytest
 
-from core import as_function_node
-from core.graph import Graph
-from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.core import as_function_node
+from aiflow.core.graph import Graph
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
-from core.stdlib.controls import branch, _iterate_node
+from aiflow.core.stdlib.controls import branch, _iterate_node
 
 
 class MemDB(InstanceDatabase):
@@ -227,7 +227,7 @@ class CacheExecutor:
     """executorlib's file cache without a scheduler — recoverable, but local.
 
     Wraps ``SingleNodeExecutor`` and exposes ``info["executor_kwargs"]`` the way
-    the cluster executors do, so ``core.remote_cache`` treats it as one.
+    the cluster executors do, so ``aiflow.core.remote_cache`` treats it as one.
     """
 
     def __init__(self, directory, on_submit=None):
@@ -252,9 +252,9 @@ class CacheExecutor:
 
 def _sweep_graph(template, executor=None, values=(1, 2, 3)):
     """Build like a workflow file, run like the GUI: a *copy* holds the db."""
-    from core import Workflow
+    from aiflow.core import Workflow
 
-    from core.stdlib.controls import IterToDataFrame
+    from aiflow.core.stdlib.controls import IterToDataFrame
 
     wf = Workflow("cells")
     wf.T = template
@@ -281,7 +281,7 @@ def _cells(db):
 def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
     from concurrent.futures import ThreadPoolExecutor
 
-    import pyiron_database as pdb
+    import aiflow.database as pdb
 
     executor = {
         "sequential": None,
@@ -318,7 +318,7 @@ def test_no_cells_are_stored_when_recording_is_off():
 
 @pytest.mark.slow
 def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted():
-    import pyiron_database as pdb
+    import aiflow.database as pdb
 
     with tempfile.TemporaryDirectory() as tmp:
         cache = str(pathlib.Path(tmp) / "cache")
@@ -359,7 +359,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
 def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
     import time
 
-    import core.remote_cache as rc
+    import aiflow.core.remote_cache as rc
 
     monkeypatch.setattr(rc, "wait_for_queue_id", lambda *a, **k: None)  # no scheduler
     with tempfile.TemporaryDirectory() as tmp:

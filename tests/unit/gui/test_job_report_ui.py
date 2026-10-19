@@ -24,8 +24,8 @@ import types
 
 import pytest
 
-from core import NodeStatus, Workflow
-from core.remote_cache import QueueJobFailed
+from aiflow.core import NodeStatus, Workflow
+from aiflow.core.remote_cache import QueueJobFailed
 
 from fixtures.nodes import Add, Mul
 from test_db_recover import (  # noqa: E402 - sibling test module, not a package
@@ -36,7 +36,7 @@ from test_db_recover import (  # noqa: E402 - sibling test module, not a package
 )
 
 pytest.importorskip("executorlib.standalone.hdf")
-pytest.importorskip("pyiron_database")
+pytest.importorskip("aiflow.database")
 
 
 #: What ``sacct`` remembers about the job that started all this.
@@ -60,7 +60,7 @@ def queue(monkeypatch):
     this the tests would ask the machine they happen to run on, which may have a
     real job 4242.
     """
-    from core import remote_cache
+    from aiflow.core import remote_cache
 
     state = {"status": "running", "history": {}}
     original = remote_cache.queue_status_for
@@ -102,8 +102,8 @@ def working_directory(cache, node_hash, stderr="slurmstepd: out of memory\n"):
 @pytest.fixture
 def chain(tmp_path):
     """A widget over ``a -> b -> c``, as in ``test_run_submitted``."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)
@@ -210,8 +210,8 @@ def db(tmp_path):
 
 @pytest.fixture
 def widget(tmp_path, db):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     nodes = tmp_path / "nodes"
     nodes.mkdir()
@@ -361,7 +361,7 @@ def test_a_file_can_still_be_read_while_the_job_is_out(widget, db, cache, queue)
 def test_a_workflow_is_still_not_loaded_onto_a_busy_canvas(widget, tmp_path):
     """The half of the command that a run does have to be protected from."""
     source = tmp_path / "workflow.py"
-    source.write_text('from core import Workflow\n\nwf = Workflow("loaded")\n')
+    source.write_text('from aiflow.core import Workflow\n\nwf = Workflow("loaded")\n')
     opened = []
     widget._open_graph_in_new_tab = lambda graph: opened.append(graph)
     still_running(widget, "Add")

@@ -26,13 +26,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from pyiron_database.instance_database.node import (
+from aiflow.database.instance_database.node import (
     get_hash,
     restore_node_from_database,
     store_node_in_database,
 )
-from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
-from core.graph import Graph, Edge
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.core.graph import Graph, Edge
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +288,7 @@ def test_groupnode_executor_connect_after_group_restore(tmp_path):
     src_label = executor_edges[0].source
     restored_executor = graph.nodes.get(src_label)
     assert restored_executor is not None, f"Executor node '{src_label}' not in graph"
-    from core.node import GroupNode
+    from aiflow.core.node import GroupNode
     assert isinstance(restored_executor, GroupNode), (
         f"Restored executor should be a GroupNode, got {type(restored_executor)}"
     )
@@ -383,7 +383,7 @@ def test_groupnode_group_after_connect_not_inner_hash(tmp_path):
 def test_groupnode_group_after_connect_restore_yields_groupnode(tmp_path):
     """group-after-connect: restore produces a GroupNode in the graph, not the
     individual inner nodes."""
-    from core.node import GroupNode
+    from aiflow.core.node import GroupNode
 
     db, main_node, exec_group, exec_group_hash = _setup_group_after_connect(tmp_path)
 

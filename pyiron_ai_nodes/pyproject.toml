@@ -13,7 +13,7 @@ authors = [
 license = { text = "BSD-3-Clause" }
 requires-python = ">=3.11"
 dependencies = [
-    "pyiron-ai",
+    "aiflow[ai]",
     "pyiron_nodes",
     "pandas",
 ]
@@ -29,13 +29,13 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
-[project.entry-points."pyiron_ai.node_libraries"]
+[project.entry-points."aiflow.node_libraries"]
 pyiron_nodes = "pyiron_ai_nodes.library:library"
 
 [project.urls]
-Homepage = "https://github.com/JNmpi/pyiron_aiflow"
-Repository = "https://github.com/JNmpi/pyiron_aiflow"
-"Bug Tracker" = "https://github.com/JNmpi/pyiron_aiflow/issues"
+Homepage = "https://github.com/pyiron/aiflow"
+Repository = "https://github.com/pyiron/aiflow"
+"Bug Tracker" = "https://github.com/pyiron/aiflow/issues"
 
 [tool.hatch.build]
 include = [

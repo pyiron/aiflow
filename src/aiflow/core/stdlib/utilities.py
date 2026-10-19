@@ -1,10 +1,10 @@
 """Small helpers for lists, sequences and objects.
 
 Pure Python: nothing here imports a third-party package, so they work in any
-workflow.  Sweeps over these values are in :mod:`core.stdlib.controls`.
+workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`.
 """
 
-from core import as_function_node, PortList
+from aiflow.core import as_function_node, PortList
 
 
 @as_function_node("value")

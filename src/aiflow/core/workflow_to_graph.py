@@ -66,7 +66,7 @@ def workflow_code_to_graph(
     code: str,
     force_module_reload: bool | None = None,
 ) -> "Graph":
-    from core.graph import Graph
+    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls — we run the graph ourselves if needed
     clean_code = _strip_run_calls(code)
@@ -126,7 +126,7 @@ def workflow_code_to_graph_and_run(
     """
     import io
     import contextlib
-    from core.graph import Graph
+    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls so the workflow is not executed during exec
     clean_code = _strip_run_calls(code)
@@ -182,11 +182,25 @@ def _build_namespace(
     _real_import = _builtins_dict.get("__import__", __import__)
 
     def _patched_import(name, globals=None, locals=None, fromlist=(), level=0):
+        legacy = level == 0 and (name == "core" or name.startswith("core."))
+        if legacy:
+            # Workflows saved before the move to aiflow say ``from core import``.
+            # legacy core shim: drop once old workflow files are migrated.
+            name = "aiflow." + name
         module = _real_import(name, globals, locals, fromlist, level)
-        if name == "core" and fromlist and "as_function_node" in fromlist:
+        if legacy and not fromlist:
+            module = module.core  # ``import core.x`` binds the name ``core``
+        if name == "aiflow.core" and fromlist and "as_function_node" in fromlist:
             return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
-        if name == "core" and not fromlist:
-            return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
+        if name == "aiflow.core" and not fromlist:
+            core_proxy = _ModuleProxy(
+                module if legacy else module.core,
+                {"as_function_node": exec_safe_anf},
+            )
+            if legacy:
+                return core_proxy
+            # ``import aiflow.core`` binds the top-level package ``aiflow``.
+            return _ModuleProxy(module, {"core": core_proxy})
         return module
 
     ns: dict = {
@@ -224,7 +238,7 @@ def _build_namespace(
             pass
 
     _safe_from_import(
-        "core",
+        "aiflow.core",
         "Graph",
         "Node",
         "Edge",
@@ -237,14 +251,14 @@ def _build_namespace(
     )
 
     try:
-        from core.graph_to_workflow import as_workflow
+        from aiflow.core.graph_to_workflow import as_workflow
 
         ns["as_workflow"] = as_workflow
     except ImportError:
         ns["as_workflow"] = lambda fn: fn
 
-    _safe_from_import("core.groups", "group_node")
-    _safe_import("core.groups")
+    _safe_from_import("aiflow.core.groups", "group_node")
+    _safe_import("aiflow.core.groups")
 
     return ns
 
@@ -258,8 +272,8 @@ class _ModuleProxy:
     """
     Thin wrapper around a real module that overrides specific attributes.
 
-    Used so that ``from core import as_function_node`` returns the
-    exec-safe version without modifying the real ``core`` module.
+    Used so that ``from aiflow.core import as_function_node`` returns the
+    exec-safe version without modifying the real ``aiflow.core`` module.
     """
 
     def __init__(self, real_module: types.ModuleType, overrides: dict):
@@ -294,7 +308,7 @@ def _reconstruct_exec_function_node(
     the workflow ran in — so the node is rebuilt from the definition the
     decorator captured, the same way one restored from the database is.
     """
-    from core.node import create_node_from_source
+    from aiflow.core.node import create_node_from_source
 
     node, why = create_node_from_source(source or "", qualname)
     if node is None:
@@ -316,8 +330,8 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
     parsing the original workflow source string rather than calling
     inspect.getsource (which always fails for exec'd functions).
     """
-    from core.node import FunctionNode, NotData, Port, _differs_from_default
-    from core.node import Node as _Node
+    from aiflow.core.node import FunctionNode, NotData, Port, _differs_from_default
+    from aiflow.core.node import Node as _Node
 
     # Parse the full workflow source once and build maps:
     # function_name -> inferred output labels
@@ -514,7 +528,7 @@ def _infer_labels_from_source(source: str) -> list[str] | None:
 
 def _extract_graph(namespace: dict) -> "Graph | None":
     """Search namespace for a Graph or Workflow and return the Graph."""
-    from core.graph import Graph
+    from aiflow.core.graph import Graph
 
     for name in ("wf", "graph", "workflow", "g"):
         obj = namespace.get(name)
@@ -583,7 +597,7 @@ def workflow_code_to_graph_and_run(
     import io
     import contextlib
 
-    from core.graph import Graph
+    from aiflow.core.graph import Graph
 
     try:
         compile(textwrap.dedent(code), "<workflow>", "exec")

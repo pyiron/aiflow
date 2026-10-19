@@ -1,8 +1,8 @@
 """Killing an external program when a run is stopped.
 
-The between-nodes check in :meth:`core.graph.Graph._execute_nodes` cannot help
+The between-nodes check in :meth:`aiflow.core.graph.Graph._execute_nodes` cannot help
 the case Stop actually exists for: one node that shells out to LAMMPS or VASP
-for an hour.  :func:`core.cancellation.run_external` closes that gap by running
+for an hour.  :func:`aiflow.core.cancellation.run_external` closes that gap by running
 the child in its own process group and killing the *group* when the run's cancel
 event is set.
 
@@ -27,8 +27,8 @@ import time
 
 import pytest
 
-from core import Workflow
-from core.cancellation import (
+from aiflow.core import Workflow
+from aiflow.core.cancellation import (
     ForkExecutor,
     GraphCancelled,
     current_cancel,
@@ -39,7 +39,7 @@ from core.cancellation import (
     publish_cancel,
     run_external,
 )
-from core.node import NodeStatus
+from aiflow.core.node import NodeStatus
 
 from fixtures.nodes import Add
 

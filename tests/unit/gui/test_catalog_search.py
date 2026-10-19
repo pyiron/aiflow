@@ -14,19 +14,19 @@ import json
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add
 
-from pyironflow import node_catalog_client
-from pyironflow.node_catalog_client import CatalogError, RemoteFunctionArtifact
+from aiflow.gui import node_catalog_client
+from aiflow.gui.node_catalog_client import CatalogError, RemoteFunctionArtifact
 
 
 @pytest.fixture
 def widget(tmp_path, monkeypatch):
     """A widget built without ``node_store_path`` — as the notebooks build it."""
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     nodes = tmp_path / "nodes"
     nodes.mkdir()

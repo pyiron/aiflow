@@ -393,7 +393,7 @@ def _differs_from_default(value: Any, default: Any) -> bool:
     the value side and cannot be avoided by constraining defaults.
 
     Defaults are restricted to JSON primitives (see
-    :func:`~core.ports.validate_port_default`), so a value whose comparison
+    :func:`~aiflow.core.ports.validate_port_default`), so a value whose comparison
     does not yield a plain ``bool`` is necessarily not that primitive and
     therefore differs.
     """
@@ -514,16 +514,16 @@ class Node:
         from datetime import datetime
 
         try:
-            import pyiron_database
+            from aiflow import database
         except ImportError:
-            pyiron_database = None
+            database = None
 
         wants_storage = _node_wants_storage(self)
 
         # ── Attempt restore (only if store=True AND outputs were stored) ──
-        if wants_storage and pyiron_database is not None and db is not None:
+        if wants_storage and database is not None and db is not None:
             try:
-                restored = pyiron_database.restore_node_outputs(self, db)
+                restored = database.restore_node_outputs(self, db)
                 if restored:
                     self.last_run_status = NodeStatus.CACHED
                     return self._collect_outputs()
@@ -638,7 +638,7 @@ class Node:
         First from the executor wired to this node, which is authoritative and
         needs nothing else; failing that from the database, which remembers the
         executor of a node submitted in an earlier session (see
-        :func:`core.remote_cache.cache_directory_for`).
+        :func:`aiflow.core.remote_cache.cache_directory_for`).
         """
         from .remote_cache import cache_directory_for, executor_cache_directory
 
@@ -695,7 +695,7 @@ class Node:
     def job_file(self, name: str, lines: int = 200, quiet: bool = False) -> str:
         """Print the tail of one file from this node's job working directory.
 
-        Bounded on purpose — see :func:`core.remote_cache.read_working_file`;
+        Bounded on purpose — see :func:`aiflow.core.remote_cache.read_working_file`;
         ``job_report()`` lists what is there to read, including the sizes that
         explain why only the tail is offered.
         """
@@ -733,7 +733,7 @@ class Node:
         if isinstance(val, Node):
             try:
                 try:
-                    import pyiron_database as _pdb
+                    import aiflow.database as _pdb
                 except ImportError:
                     _pdb = None
                 val._hash_parent = _pdb.get_hash(val) if _pdb else None
@@ -1005,8 +1005,8 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     ----------------
     1. ``node.get_canonical_hash(graph)`` — used when the node is a
        :class:`GroupNode` (or any node that implements the method).
-    2. ``pyiron_database.get_hash(node)`` — used for plain
-       :class:`FunctionNode` instances when pyiron_database is available.
+    2. ``aiflow.database.get_hash(node)`` — used for plain
+       :class:`FunctionNode` instances when aiflow.database is available.
     3. A fallback SHA-256 over the node's ``_module_path`` and the
        current values of all scalar input ports — always available and
        deterministic for nodes without mutable state.
@@ -1033,11 +1033,11 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
         except Exception:
             pass
 
-    # Priority 2: pyiron_database
+    # Priority 2: aiflow.database
     try:
-        import pyiron_database
+        from aiflow import database
 
-        return pyiron_database.get_hash(node)
+        return database.get_hash(node)
     except Exception:
         pass
 
@@ -1082,7 +1082,7 @@ class GroupNode(Node):
         subgraph: "Graph | None" = None,
         parent=None,
         # Legacy WorkflowGroup.__init__ kwargs accepted for database
-        # reconstruction compatibility — pyiron_database calls
+        # reconstruction compatibility — aiflow.database calls
         # recreate_obj(GroupNode, **init_args) where init_args was recorded
         # from WorkflowGroup.__init__(name, graph, node_map).
         name: str | None = None,
@@ -1479,14 +1479,14 @@ class GroupNode(Node):
 
             # Define the runner as a local function so cloudpickle serialises
             # it by value (bytecode), not by reference.  A module-level
-            # function would be pickled as "core.node._execute_subgraph_remotely"
+            # function would be pickled as "aiflow.core.node._execute_subgraph_remotely"
             # and fail on a remote worker that runs the installed package
             # (which may not have this function yet).
             _required_labels = self._output_source_labels()
 
             def _subgraph_runner(g_state, d_inputs):
-                from core.graph import Graph as _Graph
-                from core.ports import NotData as _NotData
+                from aiflow.core.graph import Graph as _Graph
+                from aiflow.core.ports import NotData as _NotData
                 _graph = _Graph()
                 _graph.__setstate__(g_state)
                 _graph._required_labels = _required_labels
@@ -1514,7 +1514,7 @@ class GroupNode(Node):
             # keywords so the submission can be routed through run_on_executor,
             # which is what makes Stop able to scancel this, what carries the
             # recovery cache key, and what implements the non-modal option —
-            # see core.remote_cache.
+            # see aiflow.core.remote_cache.
             from .remote_cache import run_on_executor
 
             _result_snapshot = run_on_executor(
@@ -1725,9 +1725,9 @@ class GroupNode(Node):
 
     def _get_pyiron_database(self):
         try:
-            import pyiron_database
+            from aiflow import database
 
-            return pyiron_database
+            return database
         except ImportError:
             return None
 
@@ -2052,7 +2052,7 @@ class GroupNode(Node):
         GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
 
         # __init__ computes _module_path from self.__class__, which is the base
-        # GroupNode class (e.g. "core.node.GroupNode") when restored via
+        # GroupNode class (e.g. "aiflow.core.node.GroupNode") when restored via
         # object.__new__(GroupNode).  Overwrite with the original path recorded
         # at construction time (e.g. "__main__.LammpsMiniimze") so that
         # node_to_jsongroup produces the correct qualname/module and the hash
@@ -2360,7 +2360,7 @@ class FunctionNode(Node):
         """The keyword arguments :attr:`func` is called with, and the executor.
 
         Shared by :meth:`execute` and by sweeps that send this node's function
-        to a cluster themselves (``core.stdlib.controls``), so that a cell
+        to a cluster themselves (``aiflow.core.stdlib.controls``), so that a cell
         computed in a job receives exactly the arguments a local run would.
         The executor is the one wired to a reserved ``executor`` port that the
         function does not declare, or ``None``.
@@ -2460,7 +2460,7 @@ class FunctionNode(Node):
             # Give executorlib a cache key it can find again after a crash, put
             # the node on record before blocking, and — if this run is not
             # waiting — hand back a NodeSubmitted instead of a result.  See
-            # core.remote_cache.
+            # aiflow.core.remote_cache.
             from .remote_cache import run_on_executor
 
             result = run_on_executor(
@@ -2908,7 +2908,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
 
         FunctionNodeClass.__name__ = func.__name__
         FunctionNodeClass.__qualname__ = func.__qualname__
-        # Without this the class claims to live in ``core.node``, so module
+        # Without this the class claims to live in ``aiflow.core.node``, so module
         # scanners (e.g. the sim-atlas collector) skip it as an import.
         FunctionNodeClass.__module__ = func.__module__
         FunctionNodeClass.__doc__ = func.__doc__
@@ -3205,7 +3205,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
 
     Used by :meth:`GroupNode.execute` when an executor is wired directly to
     the GroupNode's own ``executor`` port, and by ``IterToDataFrame``'s
-    parallel dispatch (``core.stdlib.controls._iterate_node``) when the
+    parallel dispatch (``aiflow.core.stdlib.controls._iterate_node``) when the
     executor instead lives on the *iterating* node rather than on the
     GroupNode being iterated — the two are separate submission paths that
     would otherwise each need this logic duplicated.

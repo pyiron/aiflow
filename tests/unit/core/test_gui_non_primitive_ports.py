@@ -21,7 +21,7 @@ def test_is_primitive_type_simple_types():
     """
     Test that _is_primitive_type correctly identifies simple primitive types.
     """
-    from pyironflow.gui_utilities import _is_primitive_type
+    from aiflow.gui.gui_utilities import _is_primitive_type
     
     # Simple primitive types should return True
     assert _is_primitive_type("str") == True
@@ -46,7 +46,7 @@ def test_is_primitive_type_optional():
     """
     Test that _is_primitive_type correctly handles Optional[] type wrappers.
     """
-    from pyironflow.gui_utilities import _is_primitive_type
+    from aiflow.gui.gui_utilities import _is_primitive_type
     
     # Optional[primitive] should be True
     assert _is_primitive_type("Optional[str]") == True
@@ -68,7 +68,7 @@ def test_is_primitive_type_union():
     """
     Test that _is_primitive_type correctly handles Union[] and pipe syntax.
     """
-    from pyironflow.gui_utilities import _is_primitive_type
+    from aiflow.gui.gui_utilities import _is_primitive_type
     
     # Union with pipe syntax - all primitives should be True
     assert _is_primitive_type("str | int") == True
@@ -95,7 +95,7 @@ def test_is_primitive_type_literal():
     """
     Test that _is_primitive_type correctly handles Literal types.
     """
-    from pyironflow.gui_utilities import _is_primitive_type
+    from aiflow.gui.gui_utilities import _is_primitive_type
     
     # Literal types should be True (they get special dropdown UI)
     assert _is_primitive_type('Literal["volume", "full"]') == True
@@ -111,8 +111,8 @@ def test_non_primitive_port_value_detection():
     because it's not a str/int/float/bool. The type-based logic is handled by
     _is_primitive_type() instead.
     """
-    from pyironflow.gui_utilities import _is_non_primitive_value
-    from core import NotData
+    from aiflow.gui.gui_utilities import _is_non_primitive_value
+    from aiflow.core import NotData
     
     # NotData is a special marker, not primitive
     assert _is_non_primitive_value(NotData) == False
@@ -141,7 +141,7 @@ def test_non_primitive_default_is_rejected():
     value side, not the default side.
     """
     import pytest
-    from core.graph import Node
+    from aiflow.core.graph import Node
 
     node = Node("TestNode")
     with pytest.raises(TypeError, match="CustomClass"):
@@ -156,7 +156,7 @@ def test_literal_string_default_is_accepted():
     The Literal is normalized to its first arg so the port holds a real string.
     """
     from typing import Literal
-    from core.graph import Node
+    from aiflow.core.graph import Node
 
     node = Node("TestNode")
     node.add_input("partition", port_type=str, default=Literal["normal"])
@@ -172,7 +172,7 @@ def test_literal_string_default_is_accepted():
 def test_literal_non_string_primitives_accepted():
     """Literal of ints/bools is also valid — args are still JSON primitives."""
     from typing import Literal
-    from core.graph import Node
+    from aiflow.core.graph import Node
 
     node = Node("TestNode")
     node.add_input("count", default=Literal[1, 2, 3])
@@ -184,8 +184,8 @@ def test_gui_data_non_primitive_ports_with_values():
     Test that gui_data sends 'NonPrimitive' as type for ports holding a
     non-primitive value.
     """
-    from core.graph import Graph, Node
-    from pyironflow.gui_utilities import gui_data
+    from aiflow.core.graph import Graph, Node
+    from aiflow.gui.gui_utilities import gui_data
 
     graph = Graph()
     node = Node("TestNode")
@@ -220,8 +220,8 @@ def test_gui_data_primitive_ports_unchanged():
     """
     Test that primitive ports still send their actual types (not 'NonPrimitive').
     """
-    from core.graph import Graph, Node
-    from pyironflow.gui_utilities import gui_data
+    from aiflow.core.graph import Graph, Node
+    from aiflow.gui.gui_utilities import gui_data
     
     graph = Graph()
     node = Node("TestNode")
@@ -261,9 +261,9 @@ def test_gui_data_ports_without_values():
     """
     Test that ports without values (truly empty) are handled correctly.
     """
-    from core.graph import Graph, Node
-    from pyironflow.gui_utilities import gui_data
-    from core import NotData
+    from aiflow.core.graph import Graph, Node
+    from aiflow.gui.gui_utilities import gui_data
+    from aiflow.core import NotData
     
     graph = Graph()
     node = Node("TestNode")
@@ -296,9 +296,9 @@ def test_gui_data_connected_ports_preserve_type():
     type annotation (str/int/float/bool are primitive, everything else is NonPrimitive).
     Connection status does not change the type string - only the value changes to NotData.
     """
-    from core.graph import Graph, Node, Edge
-    from pyironflow.gui_utilities import gui_data
-    from core import NotData
+    from aiflow.core.graph import Graph, Node, Edge
+    from aiflow.gui.gui_utilities import gui_data
+    from aiflow.core import NotData
     
     graph = Graph()
     node_a = Node("NodeA")
@@ -334,7 +334,7 @@ def test_to_jsonifyable_non_primitive_values():
     """
     Test that _to_jsonifyable returns 'NonPrimitive' for non-primitive values.
     """
-    from pyironflow.gui_utilities import _to_jsonifyable
+    from aiflow.gui.gui_utilities import _to_jsonifyable
     
     # Non-primitive values should return "NonPrimitive"
     result = _to_jsonifyable(CustomClass("test"))
@@ -356,8 +356,8 @@ def test_gui_data_with_node_port_type():
     """
     Test that ports with Node type are handled correctly.
     """
-    from core.graph import Graph, Node
-    from pyironflow.gui_utilities import gui_data
+    from aiflow.core.graph import Graph, Node
+    from aiflow.gui.gui_utilities import gui_data
     
     graph = Graph()
     node_a = Node("NodeA")

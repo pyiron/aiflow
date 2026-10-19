@@ -13,12 +13,12 @@ Two things differ from the benchmark, both because there is a user present:
   complete, ``verify="constructs"`` stops before anything is executed — for
   workflows whose cost or side effects make an automatic trial run unwelcome.
 
-The module is GUI-agnostic: it takes a :class:`~pyiron_ai.graph_tools.GraphToolContext`
+The module is GUI-agnostic: it takes a :class:`~aiflow.ai.graph_tools.GraphToolContext`
 and an ``emit`` callback, so it can be driven from a test with neither a widget
 nor an LLM.
 
 The assistant does not depend on any node library.  The one it composes from,
-if any, is a :class:`~pyiron_ai.node_library.NodeLibrary` resolved from the
+if any, is a :class:`~aiflow.ai.node_library.NodeLibrary` resolved from the
 widget's ``nodes_path`` or an installed plugin; without one it writes every node
 itself.
 
@@ -39,16 +39,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol
 
-from pyiron_ai.claude_cli import (
+from aiflow.ai.claude_cli import (
     agent_env,
     # Re-exported: these used to live here, and moved down to claude_cli so
     # that a benchmark can narrate a run without importing the assistant.
     describe_stream_event,  # noqa: F401
     progress_listener,
 )
-from pyiron_ai.graph_tools import GraphToolContext, openai_tool_schema
-from pyiron_ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
-from pyiron_ai.validation import (
+from aiflow.ai.graph_tools import GraphToolContext, openai_tool_schema
+from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
+from aiflow.ai.validation import (
     STAGE_HINTS,
     normalise_error,
     validate_workflow_source,
@@ -134,7 +134,7 @@ class AssistantConfig:
 def load_config() -> AssistantConfig:
     """The user's saved assistant settings, or the defaults."""
     try:
-        from pyironflow.settings_manager import load_section
+        from aiflow.gui.settings_manager import load_section
 
         return AssistantConfig.from_dict(load_section(AI_SETTINGS_KEY))
     except Exception:
@@ -144,7 +144,7 @@ def load_config() -> AssistantConfig:
 def save_config(config: AssistantConfig) -> None:
     """Persist *config*; a read-only home directory is not worth failing over."""
     try:
-        from pyironflow.settings_manager import save_section
+        from aiflow.gui.settings_manager import save_section
 
         save_section(AI_SETTINGS_KEY, config.to_dict())
     except Exception:
@@ -461,11 +461,11 @@ def available_models(backend: str, *, refresh: bool = False) -> list[str]:
     if backend == "claude_code":
         return list(CLAUDE_MODELS)
 
-    from pyiron_ai.llm_settings import MODEL
+    from aiflow.ai.llm_settings import MODEL
 
     global _openai_models
     if refresh:
-        from pyiron_ai.llm_settings import _list_available_models
+        from aiflow.ai.llm_settings import _list_available_models
 
         # Deliberately unguarded: a failure here is the answer to a question the
         # user asked out loud, so the caller reports it rather than silently
@@ -482,7 +482,7 @@ def _model_for(config: AssistantConfig) -> str:
     is_claude = model.lower().startswith("claude") or model.lower() in CLAUDE_MODELS
     if config.backend == "openai":
         if not model or is_claude:
-            from pyiron_ai.llm_settings import MODEL
+            from aiflow.ai.llm_settings import MODEL
 
             return MODEL
         return model
@@ -592,7 +592,7 @@ class ClaudeCodeBackend:
         return progress_listener(report)
 
     def _run(self, prompt: str, resume: Optional[str]) -> Reply:
-        from pyiron_ai.claude_cli import run_claude_code
+        from aiflow.ai.claude_cli import run_claude_code
 
         t0 = time.time()
         run = run_claude_code(
@@ -663,7 +663,7 @@ class OpenAIBackend:
 
     Unlike Claude Code this has no filesystem, so the workflow comes back inside
     the reply as a fenced code block, and any tool the model wants to call goes
-    through :class:`~pyiron_ai.graph_tools.GraphToolContext` in this process.
+    through :class:`~aiflow.ai.graph_tools.GraphToolContext` in this process.
     """
 
     #: Cap on tool calls per turn — a model that loops on `list_nodes` should
@@ -811,7 +811,7 @@ class OpenAIBackend:
         """One chat-completions call, normalised to a plain message dict."""
         import openai
 
-        from pyiron_ai.llm_settings import get_api_base, get_api_key
+        from aiflow.ai.llm_settings import get_api_base, get_api_key
 
         # Resolved per call, not per import: the settings panel can change both
         # while this kernel is running.
@@ -1261,7 +1261,7 @@ def handle_ai_request(
     env = None
     if config.backend == "claude_code" and config.use_tools:
         try:
-            from pyiron_ai.tool_bridge import start_tool_bridge
+            from aiflow.ai.tool_bridge import start_tool_bridge
 
             bridge = start_tool_bridge(ctx, session_dir)
             widget._ai_bridge = bridge
@@ -1320,12 +1320,12 @@ def handle_ai_request(
 def _ai_storage() -> Path:
     """Where the assistant keeps everything it writes.
 
-    ``core.config.paths`` is the project's answer and is used when it imports;
+    ``aiflow.core.config.paths`` is the project's answer and is used when it imports;
     the fallback exists so the assistant still works in a bare checkout rather
     than failing at the first thing it tries to save.
     """
     try:
-        from core.config import paths
+        from aiflow.core.config import paths
 
         return Path(paths.AI_STORAGE)
     except Exception:

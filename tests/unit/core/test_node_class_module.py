@@ -1,13 +1,13 @@
 """Decorated node classes report the module they were defined in.
 
-The generated classes are built inside ``core.node``; unless the decorators
+The generated classes are built inside ``aiflow.core.node``; unless the decorators
 say otherwise they claim to live there, and module scanners — the sim-atlas
 collector behind the sidebar's Nodes section — skip them as foreign imports.
 """
 
 import dataclasses
 
-from core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from aiflow.core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
 
 
 @as_function_node

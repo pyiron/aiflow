@@ -1,20 +1,20 @@
 """MCP stdio server exposing the aiflow canvas to headless Claude Code.
 
-Run as ``python -m pyiron_ai.mcp_graph_server``, which is what the
-``--mcp-config`` file written by :mod:`pyiron_ai.tool_bridge` tells the agent to
+Run as ``python -m aiflow.ai.mcp_graph_server``, which is what the
+``--mcp-config`` file written by :mod:`aiflow.ai.tool_bridge` tells the agent to
 do.  This process owns no graph: every tool call is forwarded over the bridge
 socket to the ``GraphToolContext`` living in the Jupyter kernel, so the agent
 and the user act on exactly the same objects, under the same confirmation rules.
 
-The tool list is generated from :data:`pyiron_ai.graph_tools.TOOL_SPECS`, so the
+The tool list is generated from :data:`aiflow.ai.graph_tools.TOOL_SPECS`, so the
 Claude Code backend and the OpenAI backend cannot drift apart.
 """
 
 from __future__ import annotations
 
 import sys
-from pyiron_ai.graph_tools import TOOL_SPECS
-from pyiron_ai.tool_bridge import call_over_bridge
+from aiflow.ai.graph_tools import TOOL_SPECS
+from aiflow.ai.tool_bridge import call_over_bridge
 
 
 async def _list_tools(ctx, params):
@@ -57,7 +57,7 @@ def main() -> int:
     except ImportError:
         print(
             "The `mcp` package is required to give Claude Code access to the "
-            "canvas; install it with `pip install \"pyiron_ai[mcp]\"`.",
+            "canvas; install it with `pip install \"aiflow.ai[mcp]\"`.",
             file=sys.stderr,
         )
         return 1

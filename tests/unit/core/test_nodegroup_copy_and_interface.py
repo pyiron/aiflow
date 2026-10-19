@@ -29,8 +29,8 @@ from __future__ import annotations
 import logging
 import unittest
 
-from core import Workflow
-from core.node import as_function_node, GroupNode
+from aiflow.core import Workflow
+from aiflow.core.node import as_function_node, GroupNode
 
 
 # ── Module-level picklable node definitions ──────────────────────────────────
@@ -181,7 +181,7 @@ class TestGroupNodeInterface(unittest.TestCase):
         A GroupNode created by the ``@group_node`` decorator also exposes
         its boundary ports through ``interface``.
         """
-        from core.groups import group_node
+        from aiflow.core.groups import group_node
 
         @group_node("mean")
         def preprocessing(file_path="data.csv"):

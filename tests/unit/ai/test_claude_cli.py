@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from pyiron_ai import claude_cli as cc
+from aiflow.ai import claude_cli as cc
 
 
 # --------------------------------------------------------------------------- #
@@ -138,7 +138,7 @@ def test_agent_env_hands_over_a_keyring_key(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(
-        "pyiron_ai.llm_settings.get_anthropic_api_key", lambda: "sk-from-keyring"
+        "aiflow.ai.llm_settings.get_anthropic_api_key", lambda: "sk-from-keyring"
     )
 
     assert cc.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
@@ -156,7 +156,7 @@ def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch, tmp_path):
     """The CLI's own subscription credentials need no help from us."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("pyiron_ai.llm_settings.get_anthropic_api_key", lambda: None)
+    monkeypatch.setattr("aiflow.ai.llm_settings.get_anthropic_api_key", lambda: None)
 
     assert cc.agent_env() is None
 
@@ -212,7 +212,7 @@ def test_progress_listener_passes_the_extras_to_a_reporter_that_wants_them():
 
 def test_describe_stream_event_is_still_importable_from_the_assistant():
     """It moved to claude_cli; the assistant re-exports it for its importers."""
-    from pyiron_ai import workflow_assistant as wa
+    from aiflow.ai import workflow_assistant as wa
 
     assert wa.describe_stream_event is cc.describe_stream_event
 

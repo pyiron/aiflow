@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from pyiron_database.instance_database.PostgreSQLInstanceDatabase import (
+from aiflow.database.instance_database.PostgreSQLInstanceDatabase import (
     PostgreSQLInstanceDatabase,
 )
 
@@ -334,7 +334,7 @@ def test_a_degraded_insert_does_not_name_the_missing_column():
     """
     from sqlalchemy.dialects import postgresql
 
-    from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
     db = _make(table_name="old_nodes")
     db._build_table("old_nodes", exclude=frozenset({"status"}))
@@ -370,7 +370,7 @@ def test_a_row_without_a_status_reads_back_as_finished():
     """Backwards compatibility for every row written before this column."""
     import sqlalchemy as sa
 
-    from pyiron_database.instance_database.InstanceDatabase import InstanceDatabase
+    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
     db = _make(table_name="status_nodes")
     db.metadata = sa.MetaData()

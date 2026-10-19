@@ -20,7 +20,7 @@ import dataclasses
 
 import pytest
 
-from core import Workflow
+from aiflow.core import Workflow
 
 from fixtures.nodes import Add, Square
 
@@ -29,7 +29,7 @@ class FakeDB:
     """Enough of an InstanceDatabase for the panel: rows in, DataFrame out."""
 
     def __init__(self, storage_path):
-        from pyiron_database.instance_database.InstanceDatabase import (
+        from aiflow.database.instance_database.InstanceDatabase import (
             InstanceDatabase,
         )
 
@@ -72,8 +72,8 @@ def db(tmp_path):
 
 @pytest.fixture
 def widget(tmp_path, db):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     nodes = tmp_path / "nodes"
     nodes.mkdir()
@@ -115,7 +115,7 @@ def _submitted_row(db, cache_directory, *, x=1, y=2, node=None):
     ``cache_directory``: that is the trail from a node's row back to the files
     its job wrote, and it is the one the recovery code follows.
     """
-    import pyiron_database
+    from aiflow import database
 
     wf = Workflow("submitted", db=db)
     wf.a = Add(x=x, y=y) if node is None else node
@@ -133,8 +133,8 @@ def _submitted_row(db, cache_directory, *, x=1, y=2, node=None):
             output_path=None,
         )
     )
-    node_hash = pyiron_database.store_node_in_database(
-        db, wf.a, store_outputs=False, status=pyiron_database.STATUS_SUBMITTED
+    node_hash = database.store_node_in_database(
+        db, wf.a, store_outputs=False, status=database.STATUS_SUBMITTED
     )
     db.update(node_hash, executor=executor_hash)
     return node_hash
@@ -179,11 +179,11 @@ def test_a_finished_result_shows_as_ready_to_collect(widget, db, tmp_path):
 
 def test_finished_rows_are_not_asked_about(widget, db, tmp_path):
     """A scheduler call per row is not free, and a finished row has no job."""
-    import pyiron_database
+    from aiflow import database
 
     wf = Workflow("done", db=db)
     wf.a = Add(x=1, y=2)
-    pyiron_database.store_node_in_database(db, wf.a, store_outputs=False)
+    database.store_node_in_database(db, wf.a, store_outputs=False)
 
     assert widget._queue_reports(db.dataframe()) == {}
 
@@ -193,11 +193,11 @@ def test_outstanding_only_hides_everything_that_came_back(widget, db, tmp_path):
     cache.mkdir()
     _submitted_row(db, cache, x=1, y=2)
 
-    import pyiron_database
+    from aiflow import database
 
     wf = Workflow("done", db=db)
     wf.b = Add(x=5, y=6)
-    pyiron_database.store_node_in_database(db, wf.b, store_outputs=False)
+    database.store_node_in_database(db, wf.b, store_outputs=False)
 
     widget._push_db_data(outstanding=True)
     rows = _rows(widget)

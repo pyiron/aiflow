@@ -15,8 +15,8 @@ import threading
 
 import pytest
 
-from pyiron_ai.graph_tools import GraphToolContext
-from pyiron_ai.tool_bridge import call_over_bridge, start_tool_bridge
+from aiflow.ai.graph_tools import GraphToolContext
+from aiflow.ai.tool_bridge import call_over_bridge, start_tool_bridge
 
 
 #: A node of the toy library (``tests/unit/fixtures/toy_nodes``).
@@ -25,8 +25,8 @@ BULK = "toy_nodes.structure.Bulk"
 
 @pytest.fixture
 def bridge(tmp_path, toy_library):
-    from pyironflow.flow_widget import PyironFlowWidget
-    from pyironflow.reactflow import ReactFlowWidget
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
 
     widget = PyironFlowWidget(
         workflow_path=str(tmp_path),
@@ -119,7 +119,7 @@ def test_the_mcp_config_names_this_interpreter_and_carries_the_token(bridge):
     config = json.loads(bridge.mcp_config.read_text())["mcpServers"]["aiflow"]
 
     assert config["command"] == sys.executable
-    assert config["args"] == ["-m", "pyiron_ai.mcp_graph_server"]
+    assert config["args"] == ["-m", "aiflow.ai.mcp_graph_server"]
     assert config["env"]["AIFLOW_TOOL_TOKEN"] == bridge.token
     assert config["env"]["AIFLOW_TOOL_SOCKET"] == bridge.address
 
@@ -173,8 +173,8 @@ def test_concurrent_calls_are_all_served(bridge):
 @pytest.mark.slow
 def test_the_mcp_server_advertises_exactly_the_shared_tool_registry():
     pytest.importorskip("mcp")
-    from pyiron_ai.graph_tools import TOOL_SPECS
-    from pyiron_ai.mcp_graph_server import _list_tools, build_server
+    from aiflow.ai.graph_tools import TOOL_SPECS
+    from aiflow.ai.mcp_graph_server import _list_tools, build_server
 
     assert build_server() is not None
     listed = asyncio.run(_list_tools(None, None)).tools
@@ -187,7 +187,7 @@ def test_the_mcp_server_forwards_a_call_over_the_bridge(monkeypatch):
     pytest.importorskip("mcp")
     from mcp.types import CallToolRequestParams
 
-    from pyiron_ai import mcp_graph_server
+    from aiflow.ai import mcp_graph_server
 
     calls = []
 
