@@ -169,13 +169,13 @@ src = [".", "src", "pyiron_ai_nodes/src", "core_shim", "tests/unit"]
 exclude = ["*.md"]
 
 [tool.ruff.lint]
-# Pyflakes, the pycodestyle errors that indicate real problems, and import
-# sorting (I).  Rules are listed explicitly so that a ruff upgrade cannot
-# enable new ones; add further families one at a time.  Not UP007/UP045
-# (`Optional[X]` -> `X | None`) or UP037 (unquoted annotations): port-type
-# detection compares `get_origin(t) is Union` and evaluates annotations at
-# runtime.
-select = ["E4", "E7", "E9", "F", "I"]
+# Pyflakes, the pycodestyle errors that indicate real problems, import
+# sorting (I) and PEP 604 unions (UP007/UP045: `X | None`, not `Optional[X]`;
+# port types accept both, see `aiflow.core.ports.is_union`).  Rules are listed
+# explicitly so that a ruff upgrade cannot enable new ones; add further
+# families one at a time.  Not UP037 (unquoted annotations): node signatures
+# are evaluated at runtime.
+select = ["E4", "E7", "E9", "F", "I", "UP007", "UP045"]
 
 [tool.ruff.lint.per-file-ignores]
 # Package __init__ files re-export names.

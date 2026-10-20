@@ -18,19 +18,19 @@ from typing import Optional, Union
 import numpy as np
 
 #: Type alias for a scalar numeric value (int or float).
-Scalar = Union[int, float]
+Scalar = Union[int, float]  # noqa: UP007 - public alias, stays a typing.Union for node libraries
 
 #: Type alias for an optional scalar numeric value.
-OptionalScalar = Optional[Scalar]
+OptionalScalar = Optional[Scalar]  # noqa: UP045 - public alias, stays a typing.Union for node libraries
 
 #: Type alias for 1D sequence data that can be a Python list or a numpy array.
-DataArray = Union[list, np.ndarray]
+DataArray = Union[list, np.ndarray]  # noqa: UP007 - public alias, stays a typing.Union for node libraries
 
 #: Type alias for a scalar numeric value (int or float).
-DataNumber = Union[int, float]
+DataNumber = Union[int, float]  # noqa: UP007 - public alias, stays a typing.Union for node libraries
 
 #: Type alias for an optional scalar numeric value.
-OptionalDataNumber = Optional[DataNumber]
+OptionalDataNumber = Optional[DataNumber]  # noqa: UP045 - public alias, stays a typing.Union for node libraries
 
 
 def empty_array() -> np.ndarray:
