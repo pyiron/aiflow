@@ -14,7 +14,7 @@ then assert that the *child's* pid is gone, which is the claim that matters.
 launcher, so that shape is deliberately avoided.)
 """
 
-import builtins
+import importlib.abc
 import itertools
 import os
 import pickle
@@ -27,7 +27,7 @@ import time
 
 import pytest
 
-from aiflow.core import Workflow
+from aiflow.core import Workflow, cancellation
 from aiflow.core.cancellation import (
     ForkExecutor,
     GraphCancelled,
@@ -706,13 +706,25 @@ def test_a_loaded_tensorflow_is_reported_by_name(pretend_tensorflow):
 
 
 def test_the_check_never_imports_what_it_asks_about(monkeypatch):
-    """Asking whether TensorFlow is loaded must not be what loads it."""
+    """Asking whether TensorFlow is loaded must not be what loads it.
+
+    Guarded with a finder for just the modules in question, so it also catches
+    ``importlib.import_module`` and ``find_spec`` — and, unlike patching
+    ``builtins.__import__``, does not trip over unrelated imports another thread
+    or a finalizer happens to make meanwhile.
+    """
     monkeypatch.delenv("AIFLOW_ALLOW_UNSAFE_FORK", raising=False)
+    watched = {*cancellation._FORK_UNSAFE_MODULES, "torch"}
+    for name in watched:
+        monkeypatch.delitem(sys.modules, name, raising=False)
 
-    def _explode(name, *args, **kwargs):
-        raise AssertionError(f"fork_unsafe_reason imported {name!r}")
+    class Refuse(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name.partition(".")[0] in watched:
+                raise AssertionError(f"fork_unsafe_reason imported {name!r}")
+            return None
 
-    monkeypatch.setattr(builtins, "__import__", _explode)
+    monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
     assert fork_unsafe_reason() is None
 
 

@@ -52,6 +52,23 @@ def toy_library(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _close_widgets():
+    """Close every ipywidget a test created.
+
+    ipywidgets keeps each widget in a global registry until it is closed, and
+    every ``ReactFlowWidget`` holds the 6 MB frontend bundle — left open, the
+    GUI tests grow the process by ~12 MB each, to several GB in total.
+
+    Looked up in :data:`sys.modules` rather than imported, so a test that never
+    loaded ipywidgets is not made to load it.
+    """
+    yield
+    ipywidgets = sys.modules.get("ipywidgets")
+    if ipywidgets is not None:
+        ipywidgets.Widget.close_all()
+
+
+@pytest.fixture(autouse=True)
 def _no_gui_update_delay(monkeypatch):
     """Skip the 0.2 s pause ``update_gui`` takes before every canvas push.
 
