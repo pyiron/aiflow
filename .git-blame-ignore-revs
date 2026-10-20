@@ -8,3 +8,6 @@
 
 # Sort imports with ruff
 26e6b3418614721041867751c0c23339a2717d08
+
+# Use PEP 604 unions
+04adf5b83315cd790f1a7a4ec9d8110bc7fc24a7
