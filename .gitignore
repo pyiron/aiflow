@@ -40,3 +40,5 @@ site/
 # suppresses that (see sim_atlas_index._import_sim_atlas_settings), but a bare
 # `python -c "import sim_atlas..."` here still triggers it.
 .sim_atlas_config.toml
+# Claude Code worktrees (the shared skills in .claude/skills are tracked)
+.claude/worktrees/
