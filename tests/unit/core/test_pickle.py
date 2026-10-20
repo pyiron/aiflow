@@ -16,12 +16,11 @@ Covers:
 from __future__ import annotations
 
 import pickle
-import pytest
 
 from aiflow.core import Workflow
 from aiflow.core.graph import Graph
-from aiflow.core.groups import group_node, WorkflowGroup
-from aiflow.core.node import as_function_node, Node, GroupNode
+from aiflow.core.groups import WorkflowGroup
+from aiflow.core.node import as_function_node, GroupNode
 from aiflow.core.edge import Edge
 
 # Shared picklable node definitions — must be at module level in their
@@ -30,7 +29,6 @@ from aiflow.core.edge import Edge
 from fixtures.nodes import (
     Add,
     Mul,
-    Mean,
     Greet,
     Toggle,
     Square,
@@ -108,32 +106,17 @@ class TestFunctionNodePickle:
         assert restored.inputs.ports["y"].ready is True
 
     def test_string_input_preserved(self):
-        @as_function_node("out")
-        def Greet(name: str = "world") -> str:
-            out = f"hello {name}"
-            return out
-
         node = Greet(name="alice")
         restored = pickle_roundtrip(node)
         assert restored.inputs.ports["name"]._value == "alice"
         assert restored.run() == "hello alice"
 
     def test_bool_input_preserved(self):
-        @as_function_node("out")
-        def Toggle(flag: bool = False) -> bool:
-            out = not flag
-            return out
-
         node = Toggle(flag=True)
         restored = pickle_roundtrip(node)
         assert restored.inputs.ports["flag"]._value is True
 
     def test_int_input_preserved(self):
-        @as_function_node("out")
-        def Square(n: int = 1) -> int:
-            out = n * n
-            return out
-
         node = Square(n=7)
         restored = pickle_roundtrip(node)
         assert restored.inputs.ports["n"]._value == 7

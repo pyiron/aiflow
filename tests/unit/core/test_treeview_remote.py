@@ -303,7 +303,7 @@ class TestBuildTreeRouting(unittest.TestCase):
             tv._filter = "relax"
             with (
                 patch.object(tv, "add_nodes") as mock_add,
-                patch.object(tv, "_add_nodes_filtered") as mock_filt,
+                patch.object(tv, "_add_nodes_filtered"),
                 patch.object(tv, "_add_remote_results") as mock_remote,
             ):
                 tv._build_tree()

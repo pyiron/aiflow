@@ -12,9 +12,7 @@ Tests cover:
 
 import pytest
 import time
-from pathlib import Path
-from unittest.mock import Mock, patch, MagicMock
-from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 
 from aiflow.core import Graph, Node, Edge
 from aiflow.core.executor import GraphExecutor, run_graph, execution_stats
@@ -217,7 +215,7 @@ class TestGraphExecutor:
         # Set some nodes to have store=True
         simple_graph.nodes["node1"].inputs.store.value = True
 
-        results = executor.run(global_store=False, verbose=True)
+        executor.run(global_store=False, verbose=True)
 
         # Should execute all nodes (no storage/restoration)
         assert executor.stats.nodes_executed == 3
@@ -371,7 +369,6 @@ class TestWiringAndPropagation:
         """Test that outputs are propagated correctly."""
         executor = GraphExecutor(simple_graph)
         node1 = simple_graph.nodes["node1"]
-        node3 = simple_graph.nodes["node3"]
 
         # Execute node1 to generate output
         node1.execute()

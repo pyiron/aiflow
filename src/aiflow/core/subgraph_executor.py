@@ -344,7 +344,7 @@ def _execute_graph_file(graph_file: str, output_dir: str) -> str:
     graph.__setstate__(graph_state)
 
     # Execute graph
-    outputs = graph.run()
+    graph.run()
 
     # Collect results
     results = {"status": "completed", "nodes": {}, "outputs": {}}

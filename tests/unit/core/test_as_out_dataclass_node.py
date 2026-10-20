@@ -1,7 +1,6 @@
 import copy
 import dataclasses
 
-import pytest
 
 from aiflow.core import Workflow
 from aiflow.core.groups import group_node

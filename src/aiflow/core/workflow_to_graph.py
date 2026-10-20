@@ -13,6 +13,10 @@ import inspect
 import sys
 import textwrap
 import types
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from aiflow.core.graph import Graph
 
 
 # ---------------------------------------------------------------------------
@@ -66,7 +70,6 @@ def workflow_code_to_graph(
     code: str,
     force_module_reload: bool | None = None,
 ) -> "Graph":
-    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls — we run the graph ourselves if needed
     clean_code = _strip_run_calls(code)
@@ -127,7 +130,6 @@ def workflow_code_to_graph_and_run(
     """
     import io
     import contextlib
-    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls so the workflow is not executed during exec
     clean_code = _strip_run_calls(code)
@@ -584,50 +586,3 @@ def _obj_to_graph(obj: object, Graph: type) -> "Graph | None":
                 pass
 
     return None
-
-
-def workflow_code_to_graph_and_run(
-    code: str,
-    force_module_reload: bool | None = None,
-) -> tuple["Graph", object, str]:
-    """
-    Execute code, extract the Graph, run it, and return
-    (graph, run_result, stdout_output).
-    """
-    import io
-    import contextlib
-
-    from aiflow.core.graph import Graph
-
-    try:
-        compile(textwrap.dedent(code), "<workflow>", "exec")
-    except SyntaxError:
-        raise
-
-    namespace = _build_namespace(force_module_reload, workflow_source=code)
-
-    buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            exec(textwrap.dedent(code), namespace)  # noqa: S102
-    except Exception as exc:
-        raise Exception(
-            f"Workflow code raised an error during execution: {exc}"
-        ) from exc
-
-    stdout_output = buf.getvalue()
-
-    graph = _extract_graph(namespace)
-    if graph is None:
-        raise ValueError("No Workflow or Graph found after execution.")
-
-    # Run the graph and capture output
-    run_result = None
-    try:
-        with contextlib.redirect_stdout(buf):
-            run_result = graph.run()
-    except Exception as exc:
-        raise Exception(f"Graph execution failed: {exc}") from exc
-
-    stdout_output = buf.getvalue()
-    return graph, run_result, stdout_output

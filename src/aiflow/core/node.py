@@ -26,7 +26,7 @@ import logging
 import textwrap
 import weakref
 from dataclasses import dataclass, fields, MISSING
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from .ports import (
     NotData,
@@ -37,6 +37,9 @@ from .ports import (
     get_port_list,
     is_port_list_port,
 )
+
+if TYPE_CHECKING:
+    from .graph import BoundaryPort, Graph
 
 __all__ = [
     "Node",
@@ -128,7 +131,7 @@ def get_node_from_path(
         # logging.debug() is also emitted for library consumers who
         # configure a log handler.
         debug_lines = [
-            f"[get_node_from_path] DEBUG:",
+            "[get_node_from_path] DEBUG:",
             f"  import_path   = {import_path}",
             f"  module_path   = {module_path}",
             f"  attr_name     = {attr_name}",
@@ -564,29 +567,6 @@ class Node:
         # Node.run() no longer calls store directly.
 
         return out
-
-    def _handle_storage_warning(
-        self,
-        exc: Exception,
-        StorageSkippedWarning: type | None,
-    ) -> None:
-        """
-        Route a storage exception to the appropriate output channel.
-
-        * :class:`StorageSkippedWarning` — non-fatal; logged at WARNING
-        level so the GUI log panel shows it.
-         * Any other exception — re-raised (storage failures are errors).
-        """
-        import logging
-
-        if StorageSkippedWarning is not None and isinstance(exc, StorageSkippedWarning):
-            # Non-fatal — log so GUI log panel picks it up.
-            logging.warning("Node '%s': storage skipped — %s", self.label, exc)
-            # Also store the message on the node so the GUI can display it
-            # directly (e.g. as a node badge or in the output panel).
-            self._storage_warning = str(exc)
-        else:
-            raise
 
     def _collect_outputs(self) -> Any:
         """Return single value or tuple depending on output count."""

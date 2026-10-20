@@ -1,18 +1,12 @@
 """Tests for aiflow.core.migration — workflow file rename/migration utilities."""
 
-import sys
-import os
 import textwrap
 from pathlib import Path
-
-import pytest
 
 
 from aiflow.core.migration import (
     rename_node_type,
     rename_port,
-    MigrationReport,
-    ChangeRecord,
 )
 
 

@@ -26,7 +26,6 @@ from .node import (
     NotData,
     NodeStatus,
 )
-from .node import as_function_node as as_function_node
 from .node import set_reserved_port
 from .ports import PortList
 from .edge import Edge

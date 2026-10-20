@@ -1,7 +1,5 @@
-import pytest
-
 from aiflow.core.graph import Graph, Edge
-from aiflow.core.node import Node, Port
+from aiflow.core.node import Node
 
 
 class SimpleNode(Node):

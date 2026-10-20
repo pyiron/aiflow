@@ -17,7 +17,6 @@ together ("grain boundary").
 
 import json
 
-import pytest
 
 from aiflow.gui import node_catalog_client
 

@@ -1,6 +1,5 @@
 import dataclasses
 
-import pytest
 
 from aiflow.core.node import as_out_dataclass_node, Node
 from aiflow.core.ports import _type_check

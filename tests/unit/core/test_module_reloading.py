@@ -4,9 +4,7 @@ Unit tests for module reloading functionality.
 
 import pytest
 import sys
-import importlib
-from pathlib import Path
-from aiflow.core import Graph, Node, get_node_from_path
+from aiflow.core import Graph, get_node_from_path
 
 
 # Create a temporary test module
@@ -103,7 +101,7 @@ class TestGetNodeFromPathReload:
 
         # Load node module
         module_path = "test_reload_node"
-        node1 = get_node_from_path(f"{module_path}.TestNode", graph=graph)
+        get_node_from_path(f"{module_path}.TestNode", graph=graph)
 
         # Modify the module (simulate code change)
         import test_reload_node
@@ -141,7 +139,7 @@ class TestDebugParameter:
         """Test that debug=False produces no output."""
         graph = Graph("test", force_module_reload=True)
 
-        node = get_node_from_path("test_reload_node.TestNode", graph=graph, debug=False)
+        get_node_from_path("test_reload_node.TestNode", graph=graph, debug=False)
 
         captured = capsys.readouterr()
         # Should not contain debug output
@@ -151,7 +149,7 @@ class TestDebugParameter:
         """Test that debug=True produces debug output."""
         graph = Graph("test", force_module_reload=True)
 
-        node = get_node_from_path("test_reload_node.TestNode", graph=graph, debug=True)
+        get_node_from_path("test_reload_node.TestNode", graph=graph, debug=True)
 
         captured = capsys.readouterr()
         # Should contain debug output

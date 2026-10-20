@@ -164,7 +164,7 @@ def test_a_plugin_under_the_legacy_group_is_still_found(monkeypatch, tmp_path):
     lib = _toy_library(tmp_path)
     _plugins(monkeypatch, legacy=[nl.NodeLibrary(name="old_nodes", root=lib)])
 
-    assert [l.name for l in nl.registered_libraries()] == ["old_nodes"]
+    assert [lib.name for lib in nl.registered_libraries()] == ["old_nodes"]
 
 
 def test_without_a_path_or_a_plugin_there_is_no_library(monkeypatch):

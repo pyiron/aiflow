@@ -1,6 +1,3 @@
-import pytest
-
-
 def test_group_node_order_and_edge_preservation():
     """
     Verify that after grouping nodes:

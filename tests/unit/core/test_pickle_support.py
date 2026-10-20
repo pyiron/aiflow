@@ -1,7 +1,6 @@
 """Test pickle support for function nodes."""
 
 import pickle
-import pytest
 
 from aiflow.core import as_function_node, Workflow
 

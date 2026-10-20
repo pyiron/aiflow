@@ -16,7 +16,7 @@ from typing import Optional, List
 import ipywidgets as ipyw
 from IPython.display import display
 
-from aiflow.core import Graph, Workflow
+from aiflow.core import Graph
 from aiflow.gui.reactflow import ReactFlowWidget
 from aiflow.core.config import paths
 from aiflow.gui.gui_config import GUILayout

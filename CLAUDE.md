@@ -49,11 +49,15 @@ A pre-push hook runs that fast subset.  Install it once per clone with
 `pre-commit install` (with the venv active, since the hook uses the active
 Python); skip it for one push with `git push --no-verify`.
 
-### Formatting
+### Formatting and linting
 
-Python files and notebooks are formatted with `ruff format .` (configuration
-in `[tool.ruff]` of `pyproject.toml`; Markdown is excluded).  CI checks it,
-and the pre-commit hook installed above formats staged files on commit.
+Python files and notebooks are formatted with `ruff format .` and linted with
+`ruff check .` (configuration in `[tool.ruff]` of `pyproject.toml`; Markdown is
+not formatted).  The lint rules are listed explicitly in `[tool.ruff.lint]`;
+add new ones one family at a time, and keep the pyupgrade rules noted there
+off.  CI checks both, and the pre-commit hook installed above checks staged
+files on commit.  Prefer fixing a finding to `# noqa`; when a `noqa` is
+right (a pandas `== True` mask, an availability-check import), say why.
 
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 

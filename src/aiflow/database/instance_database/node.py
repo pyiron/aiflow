@@ -2,7 +2,6 @@ import dataclasses
 import hashlib
 import json
 import pathlib
-import traceback
 import warnings
 from collections.abc import Iterable
 from typing import Any
@@ -24,11 +23,7 @@ from .InstanceDatabase import (
     InstanceDatabase,
     STATUS_INCOMPLETE,
     STATUS_PENDING,
-    STATUS_SUBMITTED,
 )
-
-# Set up logger for this module
-logger = logging.getLogger(__name__)
 
 # The storage locations are defined in ``aiflow.core.config`` via the ``paths``
 # dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
@@ -49,6 +44,9 @@ logger = logging.getLogger(__name__)
 # whether the optional GUI layer is present.
 
 from aiflow.core.config import paths as _cfg_paths
+
+# Set up logger for this module
+logger = logging.getLogger(__name__)
 
 
 # =========================================================================== #

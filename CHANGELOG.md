@@ -35,3 +35,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
+
+### Fixed
+- Running workflow code from the GUI no longer runs the workflow twice when
+  the code itself calls `wf.run()`.

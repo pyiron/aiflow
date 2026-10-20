@@ -20,7 +20,7 @@ from __future__ import annotations
 import inspect
 import logging
 from functools import wraps
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from .node import Node, GroupNode, Port
 from .ports import NotData, PortList, declared_port_list, get_port_list

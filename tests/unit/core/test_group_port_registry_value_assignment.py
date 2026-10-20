@@ -33,7 +33,7 @@ class TestGroupPortRegistryValueAssignment:
 
         wf.my_group.inputs.x = 100
         assert wf.my_group.inputs.x.value == 100
-        assert wf.my_group.inputs.x.ready == True
+        assert wf.my_group.inputs.x.ready is True
 
         # Reset
         wf.my_group.inputs.x = original_x
@@ -60,7 +60,7 @@ class TestGroupPortRegistryValueAssignment:
         for i, val in enumerate(values):
             wf.my_group.inputs.x = val
             assert wf.my_group.inputs.x.value == val
-            assert wf.my_group.inputs.x.ready == True
+            assert wf.my_group.inputs.x.ready is True
 
     def test_workflowgroup_output_ports_dont_support_value_assignment(self):
         """
@@ -183,7 +183,7 @@ class TestGroupPortRegistryValueAssignment:
         # Read back via port access
         port = wf.group.inputs.x
         assert port.value == 123
-        assert port.ready == True
+        assert port.ready is True
 
         # Read back via .value property
         assert wf.group.inputs.x.value == 123

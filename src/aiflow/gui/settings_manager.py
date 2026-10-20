@@ -13,10 +13,7 @@ import pathlib
 import re
 import warnings
 from dataclasses import dataclass, asdict, field
-from typing import TYPE_CHECKING, Optional
-
-if TYPE_CHECKING:
-    from aiflow.core.config import paths
+from typing import Optional
 
 
 def _as_path_list(value) -> list[str]:

@@ -6,7 +6,6 @@ HTTP catalog is stdlib-only and the local index lives in
 that boundary; the rest cover the pure logic the sidebar depends on.
 """
 
-import sys
 import time
 
 import pytest

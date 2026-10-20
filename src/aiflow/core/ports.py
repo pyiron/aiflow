@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import inspect
 import typing
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, TYPE_CHECKING
 
 from ._html import html_table
 

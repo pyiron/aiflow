@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import pathlib
 import unittest
-from unittest.mock import MagicMock, patch, call
+from unittest.mock import MagicMock, patch
 
 from aiflow.gui.flow_widget import PyironFlowWidget
 
@@ -97,7 +97,8 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         w = _make_widget()
 
         # Create a real temporary file so the `is_file()` check passes
-        import tempfile, os
+        import tempfile
+        import os
 
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)
@@ -127,7 +128,8 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         w = _make_widget()
         original = w._loaded_from_path
 
-        import tempfile, os
+        import tempfile
+        import os
 
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)
@@ -215,8 +217,6 @@ class TestCmdClearFlow(unittest.TestCase):
     def test_clear_resets_loaded_from_path(self):
         w = _make_widget(loaded_from="/extra/wfs/SomeFlow.py")
         self.assertIsNotNone(w._loaded_from_path)
-
-        from aiflow.core import Graph as _Graph
 
         with patch(
             "aiflow.gui.flow_widget.Graph", return_value=MagicMock(label="Workflow")

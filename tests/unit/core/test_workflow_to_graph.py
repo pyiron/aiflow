@@ -231,6 +231,28 @@ def test_a_bare_run_call_is_not_executed_while_the_graph_is_built(tmp_path):
     assert not marker.exists()
 
 
+def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path):
+    """The GUI's run action runs the graph itself, so only once."""
+    from aiflow.core.workflow_to_graph import workflow_code_to_graph_and_run
+
+    log = tmp_path / "runs"
+    code = (
+        "from aiflow.core import Workflow, as_function_node\n"
+        "\n@as_function_node\n"
+        "def Count(path: str):\n"
+        "    with open(path, 'a') as f:\n"
+        "        f.write('x')\n"
+        "    done = True\n"
+        "    return done\n"
+        '\nwf = Workflow("w")\n'
+        f"wf.c = Count(path={str(log)!r})\n"
+        "wf.run()\n"
+    )
+    workflow_code_to_graph_and_run(code)
+
+    assert log.read_text() == "x"
+
+
 @pytest.mark.parametrize(
     "line, stripped",
     [

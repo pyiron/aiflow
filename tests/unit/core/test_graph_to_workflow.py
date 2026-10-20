@@ -19,7 +19,6 @@ Covers:
 
 from __future__ import annotations
 
-import textwrap
 import unittest
 
 from aiflow.core import PortList, Workflow
@@ -28,7 +27,6 @@ from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from fixtures.nodes import (
     Add,
     Mul,
-    Mean,
     AddGroup,
     MulAddGroup,
     BroadcastGroup,
@@ -425,7 +423,8 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 
 class TestWorkflowSaveLoadCode(unittest.TestCase):
     def test_save_creates_py_file(self, tmp_path=None):
-        import tempfile, pathlib
+        import tempfile
+        import pathlib
 
         wf = Workflow("save_test")
         wf.add = Add(x=1.0, y=2.0)
@@ -440,7 +439,7 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             self.assertIn("import Add", code)
 
     def test_roundtrip_py_preserves_nodes_and_edges(self):
-        import tempfile, pathlib
+        import tempfile
 
         wf = Workflow("rt_test")
         wf.add = Add(x=3.0, y=4.0)
@@ -467,7 +466,8 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             self.assertEqual(wf2.add.outputs["result"].value, original)
 
     def test_save_format_json_creates_json_file(self):
-        import tempfile, pathlib
+        import tempfile
+        import pathlib
 
         wf = Workflow("json_test")
         wf.add = Add(x=1.0, y=2.0)
@@ -490,7 +490,8 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             self.assertEqual(set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys()))
 
     def test_graph_save_as_code_and_load_from_code(self):
-        import tempfile, pathlib
+        import tempfile
+        import pathlib
         from aiflow.core.graph import Graph
 
         wf = Workflow("graph_code")
@@ -709,7 +710,6 @@ class TestReservedPortPersistence(unittest.TestCase):
     def test_group_factory_store_kwarg(self):
         """store=True can be passed to a @group_node factory not declaring store."""
         from aiflow.core import group_node as _group_node
-        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         @_group_node("result")
         def my_group(x=1.0, y=2.0):
@@ -804,7 +804,6 @@ class TestExecutorPort(unittest.TestCase):
 
     def test_reserved_ports_not_passed_to_function(self):
         """Dynamically-added store/debug/executor never reach self.func."""
-        import inspect
 
         node = Add(x=1.0, y=2.0)
         node.inputs.add(
