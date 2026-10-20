@@ -60,6 +60,27 @@ gui = [
     "sim-atlas-toolkit==0.0.17",
 ]
 all = ["aiflow[gui,mcp,sqlalchemy]"]
+# Test and hook tooling; requirements-dev.txt installs it with all the extras.
+dev = [
+    "pytest",
+    "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
+    "pre-commit",
+]
+
+# Documentation build (.github/workflows/docs.yml): `pip install --group docs`
+# (pip >= 25.1) installs these without aiflow itself, which mkdocstrings reads
+# from source.  Stay below MkDocs 2.0: it drops the plugin system these need.
+[dependency-groups]
+docs = [
+    "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.7,<10",
+    "pymdown-extensions>=10.0",
+    "mkdocs-glightbox>=0.5",
+    "mkdocstrings[python]>=1.0,<2",
+    "mkdocs-gen-files>=0.5",
+    "mkdocs-literate-nav>=0.6",
+    "mkdocs-section-index>=0.3",
+]
 
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"

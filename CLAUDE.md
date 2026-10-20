@@ -8,7 +8,7 @@ aiflow compiles the GUI widget, so Node.js must be on `PATH`):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt     # -e .[all], -e ./core_shim, test tools
+pip install -r requirements-dev.txt     # -e .[all,dev], -e ./core_shim
 ```
 
 Layout: one distribution, `aiflow`, with the subpackages `src/aiflow/core`
