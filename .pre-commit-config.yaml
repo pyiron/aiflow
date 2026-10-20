@@ -5,8 +5,8 @@
 #   git push --no-verify   # skip the tests for one push
 #
 # On commit, ruff formats the staged Python files and notebooks (see
-# ruff.toml); if it changed any, the commit stops so you can review and
-# `git add` them.
+# [tool.ruff] in pyproject.toml); if it changed any, the commit stops so you
+# can review and `git add` them.
 #
 # On push, the hook runs the unit tests CI runs, minus those marked `slow`
 # (child processes, real timeouts); CI still runs all of them.  It uses the

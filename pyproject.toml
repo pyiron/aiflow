@@ -123,3 +123,32 @@ dependencies = ["hatch-jupyter-builder>=0.5.0"]
 path = "frontend"
 npm = "npm"
 build_cmd = "build"
+
+# Ruff, for the whole repository:
+#
+#   ruff format .          # format Python files and notebooks
+#   ruff format --check .  # what CI and the pre-commit hook check
+#
+# The formatter's output can change between ruff releases, so its version is
+# pinned (`dev` extra above, .pre-commit-config.yaml); bump both together and
+# reformat in a commit of its own.  Don't add a ruff.toml: ruff would use it
+# and silently ignore this section.
+[tool.ruff]
+required-version = ">=0.17.1"
+target-version = "py311"
+# Apply the excludes below to paths passed explicitly too, as pre-commit does.
+force-exclude = true
+extend-exclude = [
+    ".claude/",
+    # Deliberately unparsable fixture for the workflow benchmark.
+    "tests/unit/fixtures/bench_workflows/bad_syntax.py",
+    # Empty (0-byte) placeholder, not a valid notebook.
+    "docs/notebooks/demo.ipynb",
+]
+
+[tool.ruff.format]
+# Ruff also formats the code blocks in Markdown.  Leave the docs as written:
+# docs/llm_workflow_guide.md and the other guides are prompts for the AI
+# assistant (and hashed into the benchmark's freeze manifest), where the
+# compact hand layout is deliberate.
+exclude = ["*.md"]

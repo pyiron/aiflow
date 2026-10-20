@@ -50,8 +50,8 @@ Python); skip it for one push with `git push --no-verify`.
 ### Formatting
 
 Python files and notebooks are formatted with `ruff format .` (configuration
-in `ruff.toml`; Markdown is excluded).  CI checks it, and the pre-commit hook
-installed above formats staged files on commit.
+in `[tool.ruff]` of `pyproject.toml`; Markdown is excluded).  CI checks it,
+and the pre-commit hook installed above formats staged files on commit.
 
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 
