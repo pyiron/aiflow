@@ -121,9 +121,7 @@ def Multiplier(x: float, factor: float):
 
     def test_source_only_success(self):
         """Valid source with no import_path creates node successfully."""
-        node = create_node_from_source_or_path(
-            "Multiplier", source=self._VALID_SOURCE
-        )
+        node = create_node_from_source_or_path("Multiplier", source=self._VALID_SOURCE)
         self.assertIsNotNone(node)
         self.assertIsInstance(node, FunctionNode)
         self.assertIn("result", node.outputs)

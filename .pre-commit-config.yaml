@@ -1,14 +1,25 @@
 # Git hooks, managed by https://pre-commit.com
 #
-#   pre-commit install     # once per clone: installs the pre-push hook
-#   git push --no-verify   # skip it for one push
+#   pre-commit install     # once per clone: installs both hooks below
+#   git commit --no-verify # skip the format check for one commit
+#   git push --no-verify   # skip the tests for one push
 #
-# The hook runs the unit tests CI runs, minus those marked `slow` (child
-# processes, real timeouts); CI still runs all of them.  It uses the active
-# Python environment, so activate your venv before pushing.
-default_install_hook_types: [pre-push]
+# On commit, ruff formats the staged Python files and notebooks (see
+# [tool.ruff] in pyproject.toml); if it changed any, the commit stops so you
+# can review and `git add` them.
+#
+# On push, the hook runs the unit tests CI runs, minus those marked `slow`
+# (child processes, real timeouts); CI still runs all of them.  It uses the
+# active Python environment, so activate your venv before pushing.
+default_install_hook_types: [pre-commit, pre-push]
 
 repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.1  # keep in step with the `dev` extra in pyproject.toml
+    hooks:
+      - id: ruff-format
+        stages: [pre-commit]
+
   - repo: local
     hooks:
       - id: unit-tests

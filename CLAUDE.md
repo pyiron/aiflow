@@ -49,6 +49,12 @@ A pre-push hook runs that fast subset.  Install it once per clone with
 `pre-commit install` (with the venv active, since the hook uses the active
 Python); skip it for one push with `git push --no-verify`.
 
+### Formatting
+
+Python files and notebooks are formatted with `ruff format .` (configuration
+in `[tool.ruff]` of `pyproject.toml`; Markdown is excluded).  CI checks it,
+and the pre-commit hook installed above formats staged files on commit.
+
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 
 ```bash

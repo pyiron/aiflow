@@ -37,6 +37,7 @@ from aiflow.core import Workflow
 # Re-use the in-memory mock DB from the sibling test module
 # ---------------------------------------------------------------------------
 
+
 class MockDB(InstanceDatabase):
     def __init__(self, storage_path=None):
         self._data = {}
@@ -67,6 +68,7 @@ class MockDB(InstanceDatabase):
 # ---------------------------------------------------------------------------
 # Shared fixture helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_workflow():
     """Return (wf, copy) where copy.inputs['x'].connected is False
@@ -269,8 +271,12 @@ def test_round_trip_restores_graph_edge_connection(tmp_path):
         f"Expected 1 edge, got {len(graph.edges)}: {graph.edges}"
     )
     edge = graph.edges[0]
-    assert edge.targetHandle == "x", f"Edge target handle should be 'x', got {edge.targetHandle!r}"
-    assert edge.sourceHandle == "result", f"Edge source handle should be 'result', got {edge.sourceHandle!r}"
+    assert edge.targetHandle == "x", (
+        f"Edge target handle should be 'x', got {edge.targetHandle!r}"
+    )
+    assert edge.sourceHandle == "result", (
+        f"Edge source handle should be 'result', got {edge.sourceHandle!r}"
+    )
 
 
 def test_round_trip_two_sources_both_restored(tmp_path):
@@ -294,9 +300,7 @@ def test_round_trip_two_sources_both_restored(tmp_path):
     assert len(graph.nodes) == 3, (
         f"Expected 3 nodes (a + b + m), got {len(graph.nodes)}: {list(graph.nodes)}"
     )
-    assert len(graph.edges) == 2, (
-        f"Expected 2 edges, got {len(graph.edges)}"
-    )
+    assert len(graph.edges) == 2, f"Expected 2 edges, got {len(graph.edges)}"
     handles = {e.targetHandle for e in graph.edges}
     assert handles == {"x", "y"}, f"Expected edges for 'x' and 'y', got {handles}"
 
@@ -348,7 +352,9 @@ def test_recreate_node_from_source_with_unannotated_types():
     )
     assert err is None, f"Expected no error, got: {err}"
     assert "x" in node.inputs.ports, "Reconstructed node must have 'x' input port"
-    assert "result" in node.outputs.ports, "Reconstructed node must have 'result' output port"
+    assert "result" in node.outputs.ports, (
+        "Reconstructed node must have 'result' output port"
+    )
 
 
 def test_recreate_node_from_source_with_pandas_annotation():
@@ -389,11 +395,7 @@ def test_recreate_node_from_source_missing_qualname_returns_error_reason():
     reason must explain what names ARE available."""
     from aiflow.database.instance_database.node import _recreate_node_from_source
 
-    source = (
-        "@as_function_node('result')\n"
-        "def ActualName(x: int = 0):\n"
-        "    return x\n"
-    )
+    source = "@as_function_node('result')\ndef ActualName(x: int = 0):\n    return x\n"
     node, err = _recreate_node_from_source(source, "WrongName")
     assert node is None
     assert err is not None
@@ -417,6 +419,7 @@ def test_exec_group_node_module_normalized_to_main():
     # Simulate an exec()'d GroupNode class by patching __module__ to None.
     class FakeExecGroupNode(GroupNode):
         pass
+
     FakeExecGroupNode.__module__ = None  # mimic exec()'d behaviour
 
     subgraph = Graph()
@@ -481,6 +484,7 @@ def _make_group_workflow():
     @group_node("result")
     def double_sum(x, y):
         from aiflow.core import Workflow
+
         inner = Workflow("double_sum")
         inner.adder = Add(x=x, y=y)
         return inner.adder
@@ -523,9 +527,7 @@ def test_source_node_propagated_through_group_boundary():
     x_port = inner_adder.inputs.ports.get("x")
 
     src_node = getattr(x_port, "_source_node", None)
-    assert src_node is wf.src, (
-        f"_source_node should be wf.src, got {src_node!r}"
-    )
+    assert src_node is wf.src, f"_source_node should be wf.src, got {src_node!r}"
 
 
 def test_group_boundary_source_stored_recursively(tmp_path):

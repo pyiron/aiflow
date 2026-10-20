@@ -73,8 +73,7 @@ def serialize_obj(obj: Any) -> dict[str, Any]:
                 "version": version,
             },
             "__dataclass__": {
-                f.name: serialize_obj(getattr(obj, f.name))
-                for f in fields(obj)
+                f.name: serialize_obj(getattr(obj, f.name)) for f in fields(obj)
             },
         }
 

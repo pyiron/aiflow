@@ -23,7 +23,9 @@ import pytest
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
 
-LONG_DOCSTRING = '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
+LONG_DOCSTRING = (
+    '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
+)
 
 BODY = (
     "from aiflow.core import Workflow, as_function_node\n"
@@ -157,7 +159,8 @@ _WRAP = (
 
 
 @pytest.mark.parametrize(
-    "module", ["aiflow.core", "core"]  # "core": saved before the move (legacy core shim)
+    "module",
+    ["aiflow.core", "core"],  # "core": saved before the move (legacy core shim)
 )
 def test_from_imports_get_the_exec_safe_decorator(module):
     """Only the exec-safe ``as_function_node`` captures the definition, which
@@ -205,3 +208,40 @@ def test_a_node_that_cannot_stand_on_its_own_says_so():
 
     assert "Scaled" in str(exc.value)
     assert "_SCALE" in str(exc.value)
+
+
+def test_a_bare_run_call_is_not_executed_while_the_graph_is_built(tmp_path):
+    """The caller decides whether to run; building the graph must not."""
+    marker = tmp_path / "ran"
+    code = (
+        "from aiflow.core import Workflow, as_function_node\n"
+        "\n@as_function_node\n"
+        "def Touch(path: str):\n"
+        "    import pathlib\n"
+        "    pathlib.Path(path).write_text('ran')\n"
+        "    done = True\n"
+        "    return done\n"
+        '\nwf = Workflow("w")\n'
+        f"wf.t = Touch(path={str(marker)!r})\n"
+        "wf.run()\n"
+    )
+    graph = workflow_code_to_graph(code)
+
+    assert "t" in graph.nodes
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    "line, stripped",
+    [
+        ("wf.run()", True),
+        ("    wf.run( )  ", True),
+        ("result = wf.run()", False),
+        ("wf.run(executor=pool)", False),
+        ("wf.runner()", False),
+    ],
+)
+def test_only_bare_run_calls_are_stripped(line, stripped):
+    from aiflow.core.workflow_to_graph import _strip_run_calls
+
+    assert _strip_run_calls(line).lstrip().startswith("# [stripped] ") is stripped

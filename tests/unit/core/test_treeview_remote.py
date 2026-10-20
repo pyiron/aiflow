@@ -30,6 +30,7 @@ _GUI_DIR = _REPO_ROOT / "src" / "aiflow" / "gui"
 # try to execute __init__.py.
 if "aiflow.gui" not in sys.modules:
     import types as _types
+
     _stub = _types.ModuleType("aiflow.gui")
     _stub.__path__ = [str(_GUI_DIR)]
     _stub.__package__ = "aiflow.gui"
@@ -68,6 +69,7 @@ _UNSET = _tv._UNSET
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _make_artifact(name="Relax", python_import="pyiron_nodes.relax.Relax", **kw):
     defaults = dict(
         artifact_id="id1",
@@ -97,8 +99,8 @@ def _make_tree_view(tmp_path, catalog_url=_UNSET):
 # Tests: RemoteNode dataclass and mapper
 # ---------------------------------------------------------------------------
 
-class TestRemoteNode(unittest.TestCase):
 
+class TestRemoteNode(unittest.TestCase):
     def test_remote_node_fields(self):
         node = RemoteNode(
             name="MyNode",
@@ -141,8 +143,8 @@ class TestRemoteNode(unittest.TestCase):
 # Tests: TreeView._remote_mode property
 # ---------------------------------------------------------------------------
 
-class TestRemoteMode(unittest.TestCase):
 
+class TestRemoteMode(unittest.TestCase):
     def test_remote_mode_false_when_no_catalog_url(self):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d), catalog_url=None)
@@ -166,8 +168,8 @@ class TestRemoteMode(unittest.TestCase):
 # Tests: TreeView.on_click with RemoteNode
 # ---------------------------------------------------------------------------
 
-class TestOnClickRemoteNode(unittest.TestCase):
 
+class TestOnClickRemoteNode(unittest.TestCase):
     def test_remote_node_click_calls_add_node(self):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d))
@@ -181,6 +183,7 @@ class TestOnClickRemoteNode(unittest.TestCase):
             )
             # Simulate an ipytree node whose .path is a RemoteNode
             from ipytree import Node
+
             ipy_node = Node("Relax")
             ipy_node.path = remote
 
@@ -194,10 +197,9 @@ class TestOnClickRemoteNode(unittest.TestCase):
             tv = _make_tree_view(Path(d))
             tv.flow_widget = None
 
-            remote = RemoteNode(
-                name="X", python_import="pkg.X", artifact_id="2"
-            )
+            remote = RemoteNode(name="X", python_import="pkg.X", artifact_id="2")
             from ipytree import Node
+
             ipy_node = Node("X")
             ipy_node.path = remote
 
@@ -209,8 +211,8 @@ class TestOnClickRemoteNode(unittest.TestCase):
 # Tests: TreeView._add_remote_results
 # ---------------------------------------------------------------------------
 
-class TestAddRemoteResults(unittest.TestCase):
 
+class TestAddRemoteResults(unittest.TestCase):
     def _make_tv_with_catalog(self, tmp_path):
         return _make_tree_view(tmp_path, catalog_url="http://catalog.example.com")
 
@@ -220,9 +222,7 @@ class TestAddRemoteResults(unittest.TestCase):
             tv._filter = "relax"
 
             artifacts = [_make_artifact()]
-            with patch(
-                "aiflow.gui.node_catalog_client.search", return_value=artifacts
-            ):
+            with patch("aiflow.gui.node_catalog_client.search", return_value=artifacts):
                 tv._add_remote_results(tv.gui, "relax")
 
             # The tree should now have at least one child (Remote Results header)
@@ -238,15 +238,11 @@ class TestAddRemoteResults(unittest.TestCase):
             tv._filter = "relax"
 
             artifacts = [_make_artifact()]
-            with patch(
-                "aiflow.gui.node_catalog_client.search", return_value=artifacts
-            ):
+            with patch("aiflow.gui.node_catalog_client.search", return_value=artifacts):
                 tv._add_remote_results(tv.gui, "relax")
 
             # Find the remote results section
-            remote_header = next(
-                (n for n in tv.gui.nodes if "Remote" in n.name), None
-            )
+            remote_header = next((n for n in tv.gui.nodes if "Remote" in n.name), None)
             self.assertIsNotNone(remote_header)
             # Its children should be RemoteNode leaves
             self.assertGreater(len(remote_header.nodes), 0)
@@ -275,9 +271,7 @@ class TestAddRemoteResults(unittest.TestCase):
             tv = self._make_tv_with_catalog(Path(d))
             tv._filter = "nothing"
 
-            with patch(
-                "aiflow.gui.node_catalog_client.search", return_value=[]
-            ):
+            with patch("aiflow.gui.node_catalog_client.search", return_value=[]):
                 with patch.object(tv, "_add_nodes_filtered") as mock_local:
                     tv._add_remote_results(tv.gui, "nothing")
                     mock_local.assert_called_once()
@@ -287,15 +281,17 @@ class TestAddRemoteResults(unittest.TestCase):
 # Tests: TreeView._build_tree routing
 # ---------------------------------------------------------------------------
 
-class TestBuildTreeRouting(unittest.TestCase):
 
+class TestBuildTreeRouting(unittest.TestCase):
     def test_empty_query_uses_local_tree(self):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d), catalog_url="http://catalog.example.com")
             tv._filter = ""  # empty → local
-            with patch.object(tv, "add_nodes") as mock_add, \
-                 patch.object(tv, "_add_nodes_filtered") as mock_filt, \
-                 patch.object(tv, "_add_remote_results") as mock_remote:
+            with (
+                patch.object(tv, "add_nodes") as mock_add,
+                patch.object(tv, "_add_nodes_filtered") as mock_filt,
+                patch.object(tv, "_add_remote_results") as mock_remote,
+            ):
                 tv._build_tree()
                 mock_add.assert_called_once()
                 mock_filt.assert_not_called()
@@ -305,9 +301,11 @@ class TestBuildTreeRouting(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d), catalog_url="http://catalog.example.com")
             tv._filter = "relax"
-            with patch.object(tv, "add_nodes") as mock_add, \
-                 patch.object(tv, "_add_nodes_filtered") as mock_filt, \
-                 patch.object(tv, "_add_remote_results") as mock_remote:
+            with (
+                patch.object(tv, "add_nodes") as mock_add,
+                patch.object(tv, "_add_nodes_filtered") as mock_filt,
+                patch.object(tv, "_add_remote_results") as mock_remote,
+            ):
                 tv._build_tree()
                 mock_remote.assert_called_once()
                 mock_add.assert_not_called()
@@ -316,9 +314,11 @@ class TestBuildTreeRouting(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             tv = _make_tree_view(Path(d), catalog_url=None)
             tv._filter = "relax"
-            with patch.object(tv, "add_nodes") as mock_add, \
-                 patch.object(tv, "_add_nodes_filtered") as mock_filt, \
-                 patch.object(tv, "_add_remote_results") as mock_remote:
+            with (
+                patch.object(tv, "add_nodes") as mock_add,
+                patch.object(tv, "_add_nodes_filtered") as mock_filt,
+                patch.object(tv, "_add_remote_results") as mock_remote,
+            ):
                 tv._build_tree()
                 mock_filt.assert_called_once()
                 mock_remote.assert_not_called()
@@ -329,6 +329,7 @@ class TestBuildTreeRouting(unittest.TestCase):
 # Tests: existing local search behavior regression
 # ---------------------------------------------------------------------------
 
+
 class TestLocalSearchRegression(unittest.TestCase):
     """Ensure existing local filtered search still works when no catalog URL."""
 
@@ -336,12 +337,11 @@ class TestLocalSearchRegression(unittest.TestCase):
         self._tmpdir = tempfile.mkdtemp()
         self._path = Path(self._tmpdir)
         # Create a simple .py file with a recognisable name
-        (self._path / "atomistics.py").write_text(
-            "# dummy\ndef relax(): pass\n"
-        )
+        (self._path / "atomistics.py").write_text("# dummy\ndef relax(): pass\n")
 
     def tearDown(self):
         import shutil
+
         shutil.rmtree(self._tmpdir, ignore_errors=True)
 
     def test_empty_query_shows_all_nodes(self):
@@ -366,12 +366,14 @@ class TestLocalSearchRegression(unittest.TestCase):
 
     def test_catalog_url_from_env_var_is_picked_up(self):
         import os
+
         with patch.dict(os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}):
             tv = _make_tree_view(self._path)  # no explicit catalog_url
         self.assertEqual(tv._catalog_url, "http://env.example.com")
 
     def test_explicit_catalog_url_overrides_env(self):
         import os
+
         with patch.dict(os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}):
             tv = _make_tree_view(self._path, catalog_url="http://explicit.example.com")
         self.assertEqual(tv._catalog_url, "http://explicit.example.com")
@@ -380,6 +382,7 @@ class TestLocalSearchRegression(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Tests: debounce timer
 # ---------------------------------------------------------------------------
+
 
 class TestDebounce(unittest.TestCase):
     """Check that remote searches are debounced."""

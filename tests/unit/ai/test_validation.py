@@ -69,8 +69,16 @@ def test_full_ladder_passes_including_roundtrip(good_result):
     result = good_result
 
     assert result.stage == "complete"
-    assert (result.syntax_ok, result.constructs_ok, result.executes_ok, result.roundtrip_ok) == (
-        True, True, True, True,
+    assert (
+        result.syntax_ok,
+        result.constructs_ok,
+        result.executes_ok,
+        result.roundtrip_ok,
+    ) == (
+        True,
+        True,
+        True,
+        True,
     )
     assert result.error == ""
     assert result.wf_name == "bench_good"
@@ -84,9 +92,12 @@ def test_timeout_kills_the_validator_child():
     assert result.stage == "executes_fail"
     assert "TimeoutError" in result.error
     # Nothing of the child survives the kill.
-    assert subprocess.run(
-        ["pgrep", "-f", str(FIXTURES / "hangs.py")], capture_output=True
-    ).returncode != 0
+    assert (
+        subprocess.run(
+            ["pgrep", "-f", str(FIXTURES / "hangs.py")], capture_output=True
+        ).returncode
+        != 0
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -103,7 +114,7 @@ def test_stop_after_constructs_accepts_a_workflow_that_would_fail_at_runtime():
 
     assert result.stage == "complete"
     assert result.constructs_ok
-    assert not result.executes_ok       # the tier was skipped, not passed
+    assert not result.executes_ok  # the tier was skipped, not passed
     assert result.error == ""
     assert result.n_nodes == 2
 
@@ -132,7 +143,10 @@ def test_stop_after_executes_skips_the_plausible_check():
     # implausible.py runs but reports a nonsense number; `executes` stops before
     # the physics check, so it passes.
     result = v.validate_workflow_file(
-        FIXTURES / "implausible.py", timeout_s=120, expect=BARRIER, stop_after="executes"
+        FIXTURES / "implausible.py",
+        timeout_s=120,
+        expect=BARRIER,
+        stop_after="executes",
     )
 
     assert result.stage == "complete"
@@ -201,8 +215,8 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 def test_check_plausible_accepts_the_closed_interval():
     assert v.check_plausible({"x": 0.5}, {"x": (0.1, 1.2)}) == (True, "")
-    assert v.check_plausible({"x": 0.1}, {"x": (0.1, 1.2)})[0]      # inclusive lower
-    assert v.check_plausible({"x": 1.2}, {"x": (0.1, 1.2)})[0]      # inclusive upper
+    assert v.check_plausible({"x": 0.1}, {"x": (0.1, 1.2)})[0]  # inclusive lower
+    assert v.check_plausible({"x": 1.2}, {"x": (0.1, 1.2)})[0]  # inclusive upper
 
 
 def test_check_plausible_rejects_out_of_range_missing_and_non_numeric():

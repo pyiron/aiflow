@@ -108,7 +108,10 @@ def registered_libraries() -> list[NodeLibrary]:
     from importlib.metadata import entry_points
 
     libraries: list[NodeLibrary] = []
-    eps = [*entry_points(group=ENTRY_POINT_GROUP), *entry_points(group=LEGACY_ENTRY_POINT_GROUP)]
+    eps = [
+        *entry_points(group=ENTRY_POINT_GROUP),
+        *entry_points(group=LEGACY_ENTRY_POINT_GROUP),
+    ]
     for ep in eps:
         try:
             obj = ep.load()
@@ -203,7 +206,9 @@ def _return_labels(func: ast.AST) -> list[str]:
     stack = list(getattr(func, "body", []))
     while stack:
         node = stack.pop(0)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+        if isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)
+        ):
             continue
         if isinstance(node, ast.Return) and node.value:
             returns.append(node)
@@ -247,7 +252,7 @@ def _module_nodes(path: Path) -> list[str]:
         return []
 
     lines = []
-    for item in tree.body:                       # top level only — nodes never nest
+    for item in tree.body:  # top level only — nodes never nest
         if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             continue
         for deco in item.decorator_list:
@@ -268,7 +273,7 @@ def _module_nodes(path: Path) -> list[str]:
                 f"- `{item.name}({signature})`{out}{kind}"
                 + (f" — {doc}" if doc else "")
             )
-            break                                # one decorator is enough
+            break  # one decorator is enough
     return lines
 
 
@@ -301,7 +306,8 @@ def build_node_index(
     lib_dir = Path(lib_dir).resolve()
     skip = set(DEFAULT_EXCLUDE) | set(exclude)
     files = [
-        path for path in sorted(lib_dir.rglob("*.py"))
+        path
+        for path in sorted(lib_dir.rglob("*.py"))
         if path.name != "__init__.py"
         and not any(p in skip for p in path.relative_to(lib_dir).parts)
     ]
@@ -329,7 +335,7 @@ def build_node_index(
 
     if not example_import and sections:
         module, entries = sections[0]
-        node = entries[0][len("- `"):].split("(", 1)[0]
+        node = entries[0][len("- `") :].split("(", 1)[0]
         example_import = f"from {module} import {node}"
 
     body = "\n\n".join(
@@ -376,7 +382,9 @@ def write_node_index(
     workdir.mkdir(parents=True, exist_ok=True)
     target = workdir / NODE_INDEX_NAME
     target.write_text(
-        build_node_index(lib_dir, exclude=exclude, example_import=example_import, name=name),
+        build_node_index(
+            lib_dir, exclude=exclude, example_import=example_import, name=name
+        ),
         encoding="utf-8",
     )
     return target

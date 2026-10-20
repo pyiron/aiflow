@@ -7,7 +7,11 @@ collector behind the sidebar's Nodes section — skip them as foreign imports.
 
 import dataclasses
 
-from aiflow.core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from aiflow.core.node import (
+    as_function_node,
+    as_inp_dataclass_node,
+    as_out_dataclass_node,
+)
 
 
 @as_function_node

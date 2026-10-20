@@ -67,8 +67,6 @@ def test_node_index_survives_a_module_whose_dependency_is_missing(tmp_path):
     assert "`Survivor(x: int=0)` -> y" in index
 
 
-
-
 def test_write_node_index_lands_in_the_agents_workdir_not_the_library(tmp_path):
     lib = _toy_library(tmp_path)
     workdir = tmp_path / "run"
@@ -196,7 +194,9 @@ def test_a_plugin_is_used_when_no_path_is_given(monkeypatch, tmp_path):
     assert nl.resolve_library() is plugin
 
 
-def test_a_plugin_describing_the_given_directory_wins_over_a_bare_one(monkeypatch, tmp_path):
+def test_a_plugin_describing_the_given_directory_wins_over_a_bare_one(
+    monkeypatch, tmp_path
+):
     lib = _toy_library(tmp_path)
     plugin = nl.NodeLibrary(name="my_nodes", root=lib, guide=tmp_path / "guide.md")
     _plugins(monkeypatch, plugin)

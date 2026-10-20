@@ -155,7 +155,9 @@ def fake_queue(monkeypatch):
     # happens to carry the fake's id, and a machine that has none would answer
     # differently — neither is this suite's subject.  The re-check delay goes
     # with it; the race it guards against cannot happen against a fixture.
-    monkeypatch.setattr(remote_cache, "job_history", lambda *a, **k: dict(state["history"]))
+    monkeypatch.setattr(
+        remote_cache, "job_history", lambda *a, **k: dict(state["history"])
+    )
     monkeypatch.setattr(remote_cache, "DEAD_JOB_RECHECK_S", 0)
     return state
 

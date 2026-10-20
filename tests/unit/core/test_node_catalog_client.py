@@ -25,6 +25,7 @@ _GUI_DIR = _REPO_ROOT / "src" / "aiflow" / "gui"
 # Stub out the aiflow.gui package __init__ before importing the submodule
 if "aiflow.gui" not in sys.modules:
     import types
+
     _stub = types.ModuleType("aiflow.gui")
     _stub.__path__ = [str(_GUI_DIR)]
     _stub.__package__ = "aiflow.gui"
@@ -49,9 +50,7 @@ def _load_submodule(name: str, filename: str):
     if existing is not None:
         sys.modules[dotted] = existing
         return existing
-    spec = importlib.util.spec_from_file_location(
-        dotted, _GUI_DIR / filename
-    )
+    spec = importlib.util.spec_from_file_location(dotted, _GUI_DIR / filename)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[dotted] = mod
     spec.loader.exec_module(mod)
@@ -72,6 +71,7 @@ get_artifact = _ncc_mod.get_artifact
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _make_response(body: dict | list, status: int = 200):
     """Return a mock urllib response context manager."""
@@ -105,8 +105,8 @@ def _scored_response(artifacts: list) -> dict:
 # Tests: search()
 # ---------------------------------------------------------------------------
 
-class TestSearch(unittest.TestCase):
 
+class TestSearch(unittest.TestCase):
     def _artifact_dict(self, **overrides):
         base = {
             "id": "abc123",
@@ -170,9 +170,7 @@ class TestSearch(unittest.TestCase):
             with patch.object(
                 _ncc_mod.urllib.request, "urlopen", return_value=resp
             ) as mock_open:
-                search(
-                    "relax", base_url="http://catalog.example.com", limit=asked
-                )
+                search("relax", base_url="http://catalog.example.com", limit=asked)
             body = json.loads(mock_open.call_args.args[0].data.decode())
             self.assertEqual(body["limit"], sent)
 
@@ -204,13 +202,13 @@ class TestSearch(unittest.TestCase):
 
     def test_limit_caps_a_server_that_ignores_it(self):
         """An older server returns its own page size; the cap still holds."""
-        many = [self._artifact_dict(id=f"id{i}", python_import=f"pkg.mod.F{i}")
-                for i in range(10)]
+        many = [
+            self._artifact_dict(id=f"id{i}", python_import=f"pkg.mod.F{i}")
+            for i in range(10)
+        ]
         resp = _make_response(_scored_response(many))
         with _patch_urlopen(resp):
-            results = search(
-                "relax", base_url="http://catalog.example.com", limit=3
-            )
+            results = search("relax", base_url="http://catalog.example.com", limit=3)
         self.assertEqual(len(results), 3)
 
     def test_empty_response_returns_empty_list(self):
@@ -267,6 +265,7 @@ class TestSearch(unittest.TestCase):
 
     def test_http_error_raises_catalog_error(self):
         import urllib.error
+
         http_err = urllib.error.HTTPError(
             url="http://catalog.example.com/api/v1/search",
             code=500,
@@ -274,25 +273,23 @@ class TestSearch(unittest.TestCase):
             hdrs=None,
             fp=None,
         )
-        with patch.object(
-            _ncc_mod.urllib.request, "urlopen", side_effect=http_err
-        ):
+        with patch.object(_ncc_mod.urllib.request, "urlopen", side_effect=http_err):
             with self.assertRaises(CatalogError) as ctx:
                 search("relax", base_url="http://catalog.example.com")
         self.assertIn("500", str(ctx.exception))
 
     def test_network_error_raises_catalog_error(self):
         import urllib.error
+
         url_err = urllib.error.URLError(reason="Name or service not known")
-        with patch.object(
-            _ncc_mod.urllib.request, "urlopen", side_effect=url_err
-        ):
+        with patch.object(_ncc_mod.urllib.request, "urlopen", side_effect=url_err):
             with self.assertRaises(CatalogError):
                 search("relax", base_url="http://catalog.example.com")
 
     def test_catalog_error_is_not_urllib_exception(self):
         """CatalogError must not be a subclass of urllib internals."""
         import urllib.error
+
         self.assertFalse(issubclass(CatalogError, urllib.error.URLError))
 
 
@@ -300,13 +297,13 @@ class TestSearch(unittest.TestCase):
 # Tests: remote_artifact_to_node mapper (imported from treeview)
 # ---------------------------------------------------------------------------
 
+
 def _import_treeview_module():
     """Import treeview.py directly, bypassing aiflow/gui/__init__.py."""
     return _load_submodule("treeview", "treeview.py")
 
 
 class TestRemoteArtifactToNode(unittest.TestCase):
-
     @classmethod
     def setUpClass(cls):
         cls._tv = _import_treeview_module()
@@ -347,8 +344,8 @@ class TestRemoteArtifactToNode(unittest.TestCase):
 # Tests: get_filter_options()
 # ---------------------------------------------------------------------------
 
-class TestGetFilterOptions(unittest.TestCase):
 
+class TestGetFilterOptions(unittest.TestCase):
     def test_returns_dict_on_success(self):
         resp = _make_response({"categories": ["atomistics", "ml"]})
         with _patch_urlopen(resp):
@@ -367,8 +364,10 @@ class TestGetFilterOptions(unittest.TestCase):
 
     def test_raises_catalog_error_on_http_failure(self):
         import urllib.error
+
         with patch.object(
-            _ncc_mod.urllib.request, "urlopen",
+            _ncc_mod.urllib.request,
+            "urlopen",
             side_effect=urllib.error.URLError("timeout"),
         ):
             with self.assertRaises(CatalogError):
@@ -379,8 +378,8 @@ class TestGetFilterOptions(unittest.TestCase):
 # Tests: get_artifact()
 # ---------------------------------------------------------------------------
 
-class TestGetArtifact(unittest.TestCase):
 
+class TestGetArtifact(unittest.TestCase):
     def _artifact_dict(self):
         return {
             "id": "xyz",
@@ -409,6 +408,7 @@ class TestGetArtifact(unittest.TestCase):
 
     def test_returns_none_on_404(self):
         import urllib.error
+
         http_err = urllib.error.HTTPError(
             url="http://catalog.example.com/api/v1/artifacts/xyz",
             code=404,
@@ -416,14 +416,13 @@ class TestGetArtifact(unittest.TestCase):
             hdrs=None,
             fp=None,
         )
-        with patch.object(
-            _ncc_mod.urllib.request, "urlopen", side_effect=http_err
-        ):
+        with patch.object(_ncc_mod.urllib.request, "urlopen", side_effect=http_err):
             result = get_artifact("xyz", base_url="http://catalog.example.com")
         self.assertIsNone(result)
 
     def test_raises_catalog_error_on_other_http_failure(self):
         import urllib.error
+
         http_err = urllib.error.HTTPError(
             url="http://catalog.example.com/api/v1/artifacts/xyz",
             code=503,
@@ -431,9 +430,7 @@ class TestGetArtifact(unittest.TestCase):
             hdrs=None,
             fp=None,
         )
-        with patch.object(
-            _ncc_mod.urllib.request, "urlopen", side_effect=http_err
-        ):
+        with patch.object(_ncc_mod.urllib.request, "urlopen", side_effect=http_err):
             with self.assertRaises(CatalogError):
                 get_artifact("xyz", base_url="http://catalog.example.com")
 
@@ -445,8 +442,8 @@ class TestGetArtifact(unittest.TestCase):
 # prefix when the env var already includes it.
 # ---------------------------------------------------------------------------
 
-class TestEndpointConstruction(unittest.TestCase):
 
+class TestEndpointConstruction(unittest.TestCase):
     _BASE = "http://catalog.example.com/api/v1"
 
     def _captured_url(self, response, call):
@@ -465,25 +462,27 @@ class TestEndpointConstruction(unittest.TestCase):
 
     def test_filter_options_endpoint_is_relative_to_base(self):
         resp = _make_response({"categories": []})
-        url = self._captured_url(
-            resp, lambda: get_filter_options(base_url=self._BASE)
-        )
+        url = self._captured_url(resp, lambda: get_filter_options(base_url=self._BASE))
         self.assertEqual(url, f"{self._BASE}/filter_options")
 
     def test_artifact_endpoint_is_relative_to_base(self):
         resp = _make_response(
-            {"id": "xyz", "name": "A", "python_import": "pkg.A",
-             "artifact_type": "function"}
+            {
+                "id": "xyz",
+                "name": "A",
+                "python_import": "pkg.A",
+                "artifact_type": "function",
+            }
         )
-        url = self._captured_url(
-            resp, lambda: get_artifact("xyz", base_url=self._BASE)
-        )
+        url = self._captured_url(resp, lambda: get_artifact("xyz", base_url=self._BASE))
         self.assertEqual(url, f"{self._BASE}/artifacts/xyz")
 
     def test_no_endpoint_double_prefixes_api_v1(self):
         """A base URL ending in /api/v1 must never yield /api/v1/api/v1/...."""
         artifact_resp = {
-            "id": "id", "name": "A", "python_import": "p.A",
+            "id": "id",
+            "name": "A",
+            "python_import": "p.A",
             "artifact_type": "function",
         }
         cases = (
@@ -494,7 +493,6 @@ class TestEndpointConstruction(unittest.TestCase):
         for call, body in cases:
             url = self._captured_url(_make_response(body), call)
             self.assertNotIn("/api/v1/api/v1", url)
-
 
 
 if __name__ == "__main__":

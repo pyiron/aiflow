@@ -136,8 +136,8 @@ class ValidationResult:
     #: Named results extracted for the ``plausible`` tier, ``{}`` when unscored.
     measured: dict[str, Any] = field(default_factory=dict)
     #: Graph-quality metrics; -1 when not checked (e.g. executes tier was not reached).
-    c1_violations: int = -1   # terminal nodes with more than one output port
-    c2_violations: int = -1   # edges that skip at least one topological layer
+    c1_violations: int = -1  # terminal nodes with more than one output port
+    c2_violations: int = -1  # edges that skip at least one topological layer
 
     @property
     def complete(self) -> bool:
@@ -163,9 +163,7 @@ def check_syntax(source: str) -> tuple[bool, str]:
         return False, f"SyntaxError: {exc.msg} (line {exc.lineno}, offset {exc.offset})"
 
 
-def check_plausible(
-    values: dict[str, Any], expect: dict[str, Any]
-) -> tuple[bool, str]:
+def check_plausible(values: dict[str, Any], expect: dict[str, Any]) -> tuple[bool, str]:
     """Tier 4 — are the named results physically sensible?
 
     *expect* maps a result name to an inclusive ``(low, high)`` range.  A missing
@@ -269,10 +267,15 @@ def validate_workflow_file(
     env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     cmd = [
-        sys.executable, "-m", child_module,
-        "--validate", str(path),
-        "--out", str(verdict_path),
-        "--stop-after", stop_after,
+        sys.executable,
+        "-m",
+        child_module,
+        "--validate",
+        str(path),
+        "--out",
+        str(verdict_path),
+        "--stop-after",
+        stop_after,
         *child_args,
     ]
     if expect:
@@ -285,7 +288,7 @@ def validate_workflow_file(
         text=True,
         env=env,
         cwd=str(path.parent),
-        start_new_session=True,      # own process group → we can kill grandchildren
+        start_new_session=True,  # own process group → we can kill grandchildren
     )
     try:
         out, _ = proc.communicate(timeout=timeout_s)
@@ -316,7 +319,9 @@ def validate_workflow_file(
 
     data["syntax_ok"] = True
     data.setdefault("stdout_tail", (out or "")[-1500:])
-    return ValidationResult(**{k: v for k, v in data.items() if k in ValidationResult.__annotations__})
+    return ValidationResult(
+        **{k: v for k, v in data.items() if k in ValidationResult.__annotations__}
+    )
 
 
 def validate_workflow_source(
@@ -387,7 +392,9 @@ def _results_equal(a: Any, b: Any) -> Optional[bool]:
 
         if isinstance(a, pd.DataFrame) and isinstance(b, pd.DataFrame):
             return a.shape == b.shape and list(a.columns) == list(b.columns)
-        if isinstance(a, (np.ndarray, list, tuple)) and isinstance(b, (np.ndarray, list, tuple)):
+        if isinstance(a, (np.ndarray, list, tuple)) and isinstance(
+            b, (np.ndarray, list, tuple)
+        ):
             aa, bb = np.asarray(a, dtype=object), np.asarray(b, dtype=object)
             if aa.shape != bb.shape:
                 return False
@@ -649,7 +656,8 @@ def count_c2_violations(wf) -> int:
     try:
         layers = _topological_layers(wf._graph)
         return sum(
-            1 for e in wf._graph.edges
+            1
+            for e in wf._graph.edges
             if layers.get(e.target, 0) - layers.get(e.source, 0) > 1
         )
     except Exception:
@@ -685,12 +693,24 @@ def write_verdict(verdict: dict[str, Any], out: Optional[str]) -> None:
 
 def add_child_arguments(parser) -> None:
     """The ``--validate`` arguments :func:`validate_workflow_file` passes."""
-    parser.add_argument("--validate", metavar="FILE", help="internal: run tiers 2-5 on FILE")
-    parser.add_argument("--out", metavar="JSON", help="internal: where to write the verdict")
-    parser.add_argument("--expect", metavar="JSON", default="",
-                        help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier")
-    parser.add_argument("--stop-after", default="roundtrip", choices=list(STAGES),
-                        help="internal: highest tier to check on --validate FILE")
+    parser.add_argument(
+        "--validate", metavar="FILE", help="internal: run tiers 2-5 on FILE"
+    )
+    parser.add_argument(
+        "--out", metavar="JSON", help="internal: where to write the verdict"
+    )
+    parser.add_argument(
+        "--expect",
+        metavar="JSON",
+        default="",
+        help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier",
+    )
+    parser.add_argument(
+        "--stop-after",
+        default="roundtrip",
+        choices=list(STAGES),
+        help="internal: highest tier to check on --validate FILE",
+    )
 
 
 def _main(argv: list[str]) -> int:

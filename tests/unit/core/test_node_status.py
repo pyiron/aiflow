@@ -96,9 +96,7 @@ def test_the_callback_sees_queued_then_running_then_success(chain):
         ]
 
     # ...and "a" finishes before "b" starts.
-    assert seen.index(("a", NodeStatus.SUCCESS)) < seen.index(
-        ("b", NodeStatus.RUNNING)
-    )
+    assert seen.index(("a", NodeStatus.SUCCESS)) < seen.index(("b", NodeStatus.RUNNING))
 
 
 def test_the_callback_reports_a_failure(chain):

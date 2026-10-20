@@ -325,8 +325,7 @@ class Workflow:
         if non_nodes:
             detail = ", ".join(f"index {i}: {t}" for i, t in non_nodes)
             raise TypeError(
-                f"All group members must be Node instances. "
-                f"Non-node items — {detail}"
+                f"All group members must be Node instances. Non-node items — {detail}"
             )
 
         gn = self._graph.group_nodes(

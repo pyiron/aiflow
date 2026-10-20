@@ -78,7 +78,8 @@ def _rewrite(path, text):
 
 def test_a_changed_module_is_reimported_on_rebuild(index, package, ops_source):
     _rewrite(
-        package / "ops.py", ops_source.replace("Negate", "Invert").replace("negated", "inverted")
+        package / "ops.py",
+        ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
     )
 
     index.build()
@@ -145,13 +146,13 @@ def test_expanding_a_module_lists_its_nodes_from_the_index(widget, package):
 def test_saving_a_node_updates_the_listing(widget, package, ops_source):
     path = package / "ops.py"
     code = ops_source + textwrap.dedent(
-        '''
+        """
 
         @as_function_node
         def Square(x: float = 1.0):
             squared = x * x
             return squared
-        '''
+        """
     )
 
     widget._dispatch_command(

@@ -40,7 +40,9 @@ def _write_dump(path, frames):
                 fh.write(f"{i} 1 26.98 {x} {y} {z} 0.0 0.0 0.0\n")
 
 
-def _make_simfolder(tmp_path, frames, t_start=300.0, t_stop=900.0, n_print=N_PRINT_STEPS):
+def _make_simfolder(
+    tmp_path, frames, t_start=300.0, t_stop=900.0, n_print=N_PRINT_STEPS
+):
     """Build the minimum calphy run directory this node reads."""
     simfolder = tmp_path / "ts-abc.dat-solid-300-0"
     simfolder.mkdir()
@@ -66,7 +68,9 @@ def _write_iteration(simfolder, frames, iteration, t_start=300.0, t_stop=900.0):
     lam = np.linspace(1.0, t_start / t_stop, N_SWITCHING_STEPS + 1)
     np.savetxt(
         simfolder / f"ts.forward_{iteration}.dat",
-        np.column_stack([np.zeros_like(lam), np.zeros_like(lam), np.full_like(lam, 1e4), lam]),
+        np.column_stack(
+            [np.zeros_like(lam), np.zeros_like(lam), np.full_like(lam, 1e4), lam]
+        ),
     )
     _write_dump(simfolder / f"traj.ts.forward_{iteration}.dat", frames)
 
@@ -155,7 +159,9 @@ def test_the_last_iteration_written_is_the_one_read(tmp_path):
     _write_iteration(  # iteration 2: the one that died
         simfolder, [_crystal(), _crystal(), _scrambled(0), _scrambled(1)], 2
     )
-    assert np.isnan(CalphyMeltingFromTrajectory(simfolder=simfolder, iteration=1).run()[0])
+    assert np.isnan(
+        CalphyMeltingFromTrajectory(simfolder=simfolder, iteration=1).run()[0]
+    )
     t_melt, _ = CalphyMeltingFromTrajectory(simfolder=simfolder).run()
     assert np.isfinite(t_melt)
 

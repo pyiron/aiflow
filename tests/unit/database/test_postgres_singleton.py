@@ -67,8 +67,12 @@ def test_same_args_returns_same_instance():
 
 
 def test_different_table_returns_different_instance():
-    db1 = PostgreSQLInstanceDatabase(SQLITE_URL, table_name="nodes", inactivity_timeout=0)
-    db2 = PostgreSQLInstanceDatabase(SQLITE_URL, table_name=ALT_TABLE, inactivity_timeout=0)
+    db1 = PostgreSQLInstanceDatabase(
+        SQLITE_URL, table_name="nodes", inactivity_timeout=0
+    )
+    db2 = PostgreSQLInstanceDatabase(
+        SQLITE_URL, table_name=ALT_TABLE, inactivity_timeout=0
+    )
     assert db1 is not db2
 
 
@@ -212,7 +216,9 @@ def test_only_the_missing_column_is_added(monkeypatch):
 def test_an_absent_table_is_created_rather_than_altered(monkeypatch):
     created = []
     db = _make()
-    monkeypatch.setattr(db.metadata, "create_all", lambda engine: created.append(engine))
+    monkeypatch.setattr(
+        db.metadata, "create_all", lambda engine: created.append(engine)
+    )
     assert _record_ddl(db, monkeypatch, None) == []
     assert created == [db.engine]
 
@@ -289,9 +295,7 @@ def _refuse_ddl(db, monkeypatch, present_columns, refuse):
     monkeypatch.setattr(
         pg_module, "inspect", lambda engine: _FakeInspector(present_columns)
     )
-    monkeypatch.setattr(
-        db.engine, "connect", lambda: _RefusingConnection(log, refuse)
-    )
+    monkeypatch.setattr(db.engine, "connect", lambda: _RefusingConnection(log, refuse))
     db.init()
     return log
 

@@ -10,7 +10,6 @@ from aiflow.core import Graph, Node, Edge, GroupNode
 
 
 class TestGraphGrouping(unittest.TestCase):
-
     def setUp(self):
         """Create a simple graph for testing."""
         self.graph = Graph()
@@ -116,23 +115,20 @@ class TestGraphGrouping(unittest.TestCase):
         self.assertEqual(len(self.graph.edges), 3)
 
         edge1 = next(
-            e for e in self.graph.edges
-            if e.source == "A" and e.target == "B"
-            and e.sourceHandle == "out1"
+            e
+            for e in self.graph.edges
+            if e.source == "A" and e.target == "B" and e.sourceHandle == "out1"
         )
         self.assertEqual(edge1.targetHandle, "in1")
 
         edge2 = next(
-            e for e in self.graph.edges
-            if e.source == "A" and e.target == "B"
-            and e.sourceHandle == "out2"
+            e
+            for e in self.graph.edges
+            if e.source == "A" and e.target == "B" and e.sourceHandle == "out2"
         )
         self.assertEqual(edge2.targetHandle, "in2")
 
-        edge3 = next(
-            e for e in self.graph.edges
-            if e.source == "B" and e.target == "C"
-        )
+        edge3 = next(e for e in self.graph.edges if e.source == "B" and e.target == "C")
         self.assertEqual(edge3.sourceHandle, "out")
         self.assertEqual(edge3.targetHandle, "in")
 
@@ -370,8 +366,7 @@ class TestGraphGrouping(unittest.TestCase):
         self.assertEqual(len(self.graph.edges), 2)
 
         edge = next(
-            e for e in self.graph.edges
-            if e.source == "A" and e.sourceHandle == "out2"
+            e for e in self.graph.edges if e.source == "A" and e.sourceHandle == "out2"
         )
         self.assertEqual(edge.target, "B")
         self.assertEqual(edge.targetHandle, "in2")
@@ -384,8 +379,7 @@ class TestGraphGrouping(unittest.TestCase):
         self.assertEqual(len(self.graph.edges), 2)
 
         edge = next(
-            e for e in self.graph.edges
-            if e.source == "A" and e.sourceHandle == "out2"
+            e for e in self.graph.edges if e.source == "A" and e.sourceHandle == "out2"
         )
         self.assertEqual(edge.target, "B")
         self.assertEqual(edge.targetHandle, "in2")
@@ -475,12 +469,16 @@ class TestEnsureSingleResidency(unittest.TestCase):
         # _ensure_single_residency must not delete the outer GroupNode.
         wf._graph._ensure_single_residency()
 
-        self.assertIn("grp", wf._graph.nodes, (
-            "_ensure_single_residency removed the outer GroupNode 'grp' because "
-            "its internal child also had the name 'container' — should only remove "
-            "nodes that are the *same object* as the subgraph child, not just "
-            "label matches."
-        ))
+        self.assertIn(
+            "grp",
+            wf._graph.nodes,
+            (
+                "_ensure_single_residency removed the outer GroupNode 'grp' because "
+                "its internal child also had the name 'container' — should only remove "
+                "nodes that are the *same object* as the subgraph child, not just "
+                "label matches."
+            ),
+        )
         self.assertIsInstance(wf._graph.nodes["grp"], GroupNode)
 
     def test_still_removes_genuinely_leaked_child(self):
@@ -507,10 +505,14 @@ class TestEnsureSingleResidency(unittest.TestCase):
 
         wf._graph._ensure_single_residency()
 
-        self.assertNotIn("alpha", wf._graph.nodes, (
-            "Genuinely leaked child node should have been removed by "
-            "_ensure_single_residency"
-        ))
+        self.assertNotIn(
+            "alpha",
+            wf._graph.nodes,
+            (
+                "Genuinely leaked child node should have been removed by "
+                "_ensure_single_residency"
+            ),
+        )
         self.assertIn(grp.label, wf._graph.nodes, "GroupNode itself must remain")
 
 

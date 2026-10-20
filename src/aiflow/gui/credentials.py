@@ -78,6 +78,7 @@ SLOTS: dict[str, tuple[str, str, tuple[str, ...]]] = {
 # Keyring access, guarded
 # ---------------------------------------------------------------------------
 
+
 def _keyring():
     """The ``keyring`` module, or ``None`` when it is unusable here."""
     try:
@@ -139,8 +140,12 @@ def _write_config_secret(service: str, username: str, value: Optional[str]) -> b
             secrets[key] = value
         return save_section(_CONFIG_SECTION, secrets)
     except Exception as exc:
-        logger.warning("Could not store secret %s/%s in the config file: %s",
-                       service, username, exc)
+        logger.warning(
+            "Could not store secret %s/%s in the config file: %s",
+            service,
+            username,
+            exc,
+        )
         return False
 
 
@@ -162,6 +167,7 @@ def keyring_available() -> bool:
 # ---------------------------------------------------------------------------
 # Read / write / clear
 # ---------------------------------------------------------------------------
+
 
 def get_secret(
     service: str,
@@ -293,6 +299,7 @@ def delete_secret(service: str, username: str) -> bool:
 # Named slots
 # ---------------------------------------------------------------------------
 
+
 def get_slot(name: str) -> tuple[Optional[str], str]:
     """:func:`get_secret` for one of the named :data:`SLOTS`."""
     coords = SLOTS.get(name)
@@ -330,6 +337,7 @@ def clear_slot(name: str) -> bool:
 # ---------------------------------------------------------------------------
 # Database password
 # ---------------------------------------------------------------------------
+
 
 def get_db_password(secret_key: str) -> tuple[Optional[str], str]:
     """The password for the connection identified by *secret_key*."""

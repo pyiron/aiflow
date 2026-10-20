@@ -244,9 +244,7 @@ def test_each_executor_is_looked_up_once_however_many_rows_it_ran(widget, db):
     for i in range(5):
         wf = Workflow(f"many{i}", db=db)
         wf.a = Add(x=i, y=1)
-        node_hash = database.store_node_in_database(
-            db, wf.a, store_outputs=False
-        )
+        node_hash = database.store_node_in_database(db, wf.a, store_outputs=False)
         db.update(node_hash, executor=executor)
 
     reads = []

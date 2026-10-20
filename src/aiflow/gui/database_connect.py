@@ -44,10 +44,7 @@ def describe(cfg: "DatabaseConfig") -> str:
     """A short, secret-free description for log entries and status messages."""
     if not cfg.enabled:
         return "no database"
-    return (
-        f"{cfg.user}@{cfg.host}:{cfg.port}/{cfg.database} "
-        f"(table {cfg.table_name})"
-    )
+    return f"{cfg.user}@{cfg.host}:{cfg.port}/{cfg.database} (table {cfg.table_name})"
 
 
 def connect(cfg: "DatabaseConfig", password: Optional[str]) -> object:

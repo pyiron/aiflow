@@ -134,9 +134,7 @@ class TestCmdDropNodeSourceGuard(unittest.TestCase):
         """When source exec is disabled and no import_path, an error is logged."""
         w = _make_widget(allow_remote_source_exec=False)
 
-        w._cmd_drop_node(
-            _payload(name="MyNode", source=_VALID_SOURCE, import_path="")
-        )
+        w._cmd_drop_node(_payload(name="MyNode", source=_VALID_SOURCE, import_path=""))
 
         # Collect all error messages
         error_calls = [
@@ -187,4 +185,3 @@ class TestCmdDropNodeSourceGuard(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

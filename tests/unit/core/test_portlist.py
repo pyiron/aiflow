@@ -298,8 +298,12 @@ def _collection_with_portlist(labels=("a", "b")) -> PortCollection:
     """A bare PortCollection holding ``items`` (a PortList) then ``sep``."""
     node = Node("n")
     inputs = node.inputs
-    inputs.add("items", port_type=PortList, default=PortList(list(labels)),
-               has_explicit_default=True)
+    inputs.add(
+        "items",
+        port_type=PortList,
+        default=PortList(list(labels)),
+        has_explicit_default=True,
+    )
     inputs.ports["items"]._value = PortList(list(labels))
     inputs.set_port_list("items", list(labels))
     inputs.add("sep", default=",", has_explicit_default=True)
@@ -381,8 +385,9 @@ class TestPortCollectionPrimitives:
         with pytest.raises(ValueError):
             inputs.add_port_list_port("items", bad)
 
-    @pytest.mark.parametrize("shadowed", ["items", "keys", "values", "add", "ports",
-                                          "node", "label"])
+    @pytest.mark.parametrize(
+        "shadowed", ["items", "keys", "values", "add", "ports", "node", "label"]
+    )
     def test_add_rejects_names_that_shadow_portcollection_members(self, shadowed):
         # PortCollection.__getattr__ only fires when normal attribute lookup
         # fails, so a port called "keys" would be unreachable as inputs.keys.
@@ -638,8 +643,12 @@ class TestGraphOperations:
 
         with pytest.raises(ValueError, match="PortList declaration"):
             wf._graph.add_edge(
-                Edge(source="up", sourceHandle="result",
-                     target="down", targetHandle="items")
+                Edge(
+                    source="up",
+                    sourceHandle="result",
+                    target="down",
+                    targetHandle="items",
+                )
             )
 
     def test_remove_drops_port_edges_and_label(self):
@@ -774,8 +783,12 @@ class TestGraphSerialisation:
 
         # Simulate a legacy / hand-edited file wiring the declaration itself.
         state["edges"].append(
-            {"source": "up", "sourceHandle": "result",
-             "target": "down", "targetHandle": "items"}
+            {
+                "source": "up",
+                "sourceHandle": "result",
+                "target": "down",
+                "targetHandle": "items",
+            }
         )
 
         g = Graph.__new__(Graph)

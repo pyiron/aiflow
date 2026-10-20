@@ -300,9 +300,9 @@ def test_closing_a_tab_waiting_on_a_queue_lets_the_job_run_on(gui):
         gui.delete_tab(0)
 
         assert first._run_cancel.is_set()
-        assert is_detached(
-            first._run_cancel
-        ), "the queued job was cancelled with the tab"
+        assert is_detached(first._run_cancel), (
+            "the queued job was cancelled with the tab"
+        )
         assert any(
             "left running" in m for m in log_messages(second._tab_trait("log_data"))
         )

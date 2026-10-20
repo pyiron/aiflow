@@ -40,9 +40,7 @@ SLOPE_LIQUID = -1.5e-3
 
 def _inp(temperature=900, temperature_stop=1100):
     """The starting window, exactly as the InputClass node hands it over."""
-    return InputClass(
-        temperature=temperature, temperature_stop=temperature_stop
-    ).run()
+    return InputClass(temperature=temperature, temperature_stop=temperature_stop).run()
 
 
 def _fake_legs(
@@ -115,9 +113,11 @@ def melts_at(monkeypatch):
         monkeypatch.setattr(
             calphy_nodes,
             "_melt_bound",
-            lambda exc, t_min, t_max: (temperature, temperature)
-            if getattr(exc, "simfolder", None)
-            else (t_max, None),
+            lambda exc, t_min, t_max: (
+                (temperature, temperature)
+                if getattr(exc, "simfolder", None)
+                else (t_max, None)
+            ),
         )
 
     return install

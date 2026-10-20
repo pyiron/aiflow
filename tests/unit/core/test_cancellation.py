@@ -295,9 +295,9 @@ def test_the_worker_is_killed_not_just_the_launcher(launcher):
         run_external(command, cancel=event)
 
     watcher.join(30)
-    assert wait_until(
-        lambda: not pid_alive(found["pid"])
-    ), "the worker outlived the launcher — only the direct child was killed"
+    assert wait_until(lambda: not pid_alive(found["pid"])), (
+        "the worker outlived the launcher — only the direct child was killed"
+    )
 
 
 def test_the_exception_names_the_command(launcher):

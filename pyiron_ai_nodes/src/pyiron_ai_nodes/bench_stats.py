@@ -10,6 +10,7 @@ aggregate_repeats(dir)   — merge rep_*/results.csv and compute per-cell statis
 repair_curve(df, ...)    — cumulative P(complete | ≤k repairs) with CI
 format_repair_curve(df)  — render repair_curve output as a text table
 """
+
 from __future__ import annotations
 
 import math
@@ -28,32 +29,60 @@ def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
     if n == 0:
         return 0.0, 1.0
     p_hat = k / n
-    denom = 1 + z ** 2 / n
-    centre = (p_hat + z ** 2 / (2 * n)) / denom
-    half = z * math.sqrt(p_hat * (1 - p_hat) / n + z ** 2 / (4 * n ** 2)) / denom
+    denom = 1 + z**2 / n
+    centre = (p_hat + z**2 / (2 * n)) / denom
+    half = z * math.sqrt(p_hat * (1 - p_hat) / n + z**2 / (4 * n**2)) / denom
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
 _BINARY_COLS = [
-    "syntax_ok_first", "constructs_ok_first", "executes_ok_first",
-    "plausible_ok_first", "roundtrip_ok_first",
-    "syntax_ok", "constructs_ok", "executes_ok", "plausible_ok", "roundtrip_ok",
-    "variant_ok", "hit_repair_cap", "timed_out", "composed",
-    "optimize_attempted", "optimize_ok",
+    "syntax_ok_first",
+    "constructs_ok_first",
+    "executes_ok_first",
+    "plausible_ok_first",
+    "roundtrip_ok_first",
+    "syntax_ok",
+    "constructs_ok",
+    "executes_ok",
+    "plausible_ok",
+    "roundtrip_ok",
+    "variant_ok",
+    "hit_repair_cap",
+    "timed_out",
+    "composed",
+    "optimize_attempted",
+    "optimize_ok",
 ]
 
 _NUMERIC_COLS = [
-    "cost_usd", "total_seconds", "repair_cycles", "loc",
-    "n_nodes", "n_edges", "n_reused_nodes", "n_new_nodes",
-    "variant_diff_loc", "variant_seconds", "variant_cost_usd",
-    "gen_cost_usd", "gen_tokens_in", "gen_tokens_out",
-    "gen_tokens_cache_created", "gen_tokens_cache_read",
-    "total_tokens_in", "total_tokens_out",
-    "total_tokens_cache_created", "total_tokens_cache_read",
+    "cost_usd",
+    "total_seconds",
+    "repair_cycles",
+    "loc",
+    "n_nodes",
+    "n_edges",
+    "n_reused_nodes",
+    "n_new_nodes",
+    "variant_diff_loc",
+    "variant_seconds",
+    "variant_cost_usd",
+    "gen_cost_usd",
+    "gen_tokens_in",
+    "gen_tokens_out",
+    "gen_tokens_cache_created",
+    "gen_tokens_cache_read",
+    "total_tokens_in",
+    "total_tokens_out",
+    "total_tokens_cache_created",
+    "total_tokens_cache_read",
     "num_turns",
-    "c1_violations", "c2_violations",
-    "optimize_diff_loc", "optimize_cost_usd", "optimize_seconds",
-    "c1_violations_after", "c2_violations_after",
+    "c1_violations",
+    "c2_violations",
+    "optimize_diff_loc",
+    "optimize_cost_usd",
+    "optimize_seconds",
+    "c1_violations_after",
+    "c2_violations_after",
 ]
 
 
@@ -109,9 +138,13 @@ def aggregate_repeats(parent_dir: Path | str) -> pd.DataFrame:
         for col in ("tier", "scored", "model_id_actual"):
             if col in sub.columns:
                 vals = sub[col].dropna().unique()
-                row[col] = str(vals[0]) if len(vals) == 1 else "; ".join(str(v) for v in vals)
+                row[col] = (
+                    str(vals[0]) if len(vals) == 1 else "; ".join(str(v) for v in vals)
+                )
 
-        binary_all = _BINARY_COLS + (["complete_ok"] if "complete_ok" in sub.columns else [])
+        binary_all = _BINARY_COLS + (
+            ["complete_ok"] if "complete_ok" in sub.columns else []
+        )
         for col in binary_all:
             if col not in sub.columns:
                 continue
@@ -137,7 +170,9 @@ def aggregate_repeats(parent_dir: Path | str) -> pd.DataFrame:
             )
 
         if "final_stage" in sub.columns:
-            row["final_stage_distribution"] = sub["final_stage"].value_counts().to_dict()
+            row["final_stage_distribution"] = (
+                sub["final_stage"].value_counts().to_dict()
+            )
 
         rows.append(row)
 
@@ -178,8 +213,14 @@ def repair_curve(
     if model is not None and "model" in sub.columns:
         sub = sub[sub["model"] == model]
 
-    if len(sub) == 0 or complete_col not in sub.columns or "repair_cycles" not in sub.columns:
-        return pd.DataFrame(columns=["k", "n_tasks", "k_success", "rate", "lo95", "hi95"])
+    if (
+        len(sub) == 0
+        or complete_col not in sub.columns
+        or "repair_cycles" not in sub.columns
+    ):
+        return pd.DataFrame(
+            columns=["k", "n_tasks", "k_success", "rate", "lo95", "hi95"]
+        )
 
     rows = []
     for k in range(max_k + 1):
@@ -187,14 +228,16 @@ def repair_curve(
         n = len(sub)
         k_success = int(ok.sum())
         lo, hi = wilson_ci(k_success, n)
-        rows.append({
-            "k": k,
-            "n_tasks": n,
-            "k_success": k_success,
-            "rate": k_success / n if n > 0 else float("nan"),
-            "lo95": round(lo, 4),
-            "hi95": round(hi, 4),
-        })
+        rows.append(
+            {
+                "k": k,
+                "n_tasks": n,
+                "k_success": k_success,
+                "rate": k_success / n if n > 0 else float("nan"),
+                "lo95": round(lo, 4),
+                "hi95": round(hi, 4),
+            }
+        )
     return pd.DataFrame(rows)
 
 

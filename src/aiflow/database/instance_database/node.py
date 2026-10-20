@@ -59,15 +59,17 @@ from aiflow.core.config import paths as _cfg_paths
 class StorageSkippedWarning(UserWarning, Exception):
     """
     Warning raised when node output storage is skipped.
-    
+
     This occurs when output values cannot be pickled (e.g., contain
     non-picklable objects like file handles, database connections, etc.).
     When raised, no HDF5 file is written to disk.
-    
+
     The exception is both a UserWarning (for silent catching) and an
     Exception (for explicit raising and testing).
     """
+
     pass
+
 
 # ``PYIRON_CORE_ROOT`` and ``DATA_STORAGE`` are ``pathlib.Path`` objects in the
 # ``paths`` dataclass, but the code later expects them to be ``pathlib.Path``
@@ -115,8 +117,8 @@ def store_node_outputs(
 
     # Write to a temporary file first, then rename if successful
     # This ensures no partial file is left on disk if pickling fails
-    temp_path = output_path.with_suffix('.tmp')
-    
+    temp_path = output_path.with_suffix(".tmp")
+
     try:
         with HDF5Storage(str(temp_path), "w") as storage:
             for k, v in node.outputs.items():
@@ -140,20 +142,22 @@ def store_node_outputs(
                 try:
                     storage[k] = pickle_dump(serialize_obj(v.value))
                     if verbose:
-                        print(f"    → Saved output: {k} (type: {type(v.value).__name__})")
+                        print(
+                            f"    → Saved output: {k} (type: {type(v.value).__name__})"
+                        )
                 except Exception as e:
                     raise StorageSkippedWarning(
                         f"Failed to pickle output '{k}' of node '{node.label}': {e}. "
                         f"Fix: make output values picklable or set store=False"
                     ) from e
-        
+
         # Rename temporary file to final path (atomic operation)
         temp_path.replace(output_path)
-        
+
         if verbose:
             logger.info(f"[HDF5] Successfully stored outputs for '{node.label}'")
             print(f"  [HDF5] ✓ Stored: {node.label}")
-        
+
         return str(output_path)
     except Exception:
         # If any error occurs, delete the temporary file
@@ -184,7 +188,7 @@ def restore_node_outputs(
         storage_path = pathlib.Path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
-    
+
     if verbose:
         logger.info(f"[HDF5] Restoring outputs for '{node.label}' from {output_path}")
         print(f"  [HDF5] Restoring: {node.label} (hash: {node_hash[:16]}...)")
@@ -213,12 +217,14 @@ def restore_node_outputs(
                 return False
             node.outputs[k]._value = result
             if verbose:
-                print(f"    → Restored output: {k} (type: {type(node.outputs[k].value).__name__})")
-    
+                print(
+                    f"    → Restored output: {k} (type: {type(node.outputs[k].value).__name__})"
+                )
+
     if verbose:
         logger.info(f"[HDF5] Successfully restored outputs for '{node.label}'")
         print(f"  [HDF5] ✓ Restored: {node.label}")
-    
+
     return True
 
 
@@ -237,7 +243,9 @@ def _recreate_node_from_source(
     the class cannot be imported in a new session.
     """
     from aiflow.core.node import create_node_from_source
+
     return create_node_from_source(source, qualname)
+
 
 def recreate_node(
     module: str, qualname: str, version: str, init_args: dict[str, Any]
@@ -278,7 +286,8 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     # never written to the inputs JSON field and never reconnected on restore,
     # so including them would make the pre-store and post-restore hashes diverge.
     connected_inputs = [
-        input.label for input in node.inputs
+        input.label
+        for input in node.inputs
         if input.connected and input.label not in _HASH_EXCLUDED_PORTS_ci
     ]
     # Also include ports whose value was resolved to a hash reference via graph-edge
@@ -306,7 +315,9 @@ def node_to_jsongroup(node: Node) -> JSONGroup:
     return json_group
 
 
-def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger=None) -> str:
+def get_hash(
+    obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger=None
+) -> str:
     """
     Calculate the hash of a given node or JSONGroup.
 
@@ -325,7 +336,11 @@ def get_hash(obj_to_be_hashed: Node | JSONGroup, debug: bool = False, ext_logger
     jsonified_dict = json.dumps(node_jsongroup.data, sort_keys=True)
 
     if debug:
-        obj_type = "JSONGroup" if isinstance(obj_to_be_hashed, JSONGroup) else f"Node ({type(obj_to_be_hashed).__name__})"
+        obj_type = (
+            "JSONGroup"
+            if isinstance(obj_to_be_hashed, JSONGroup)
+            else f"Node ({type(obj_to_be_hashed).__name__})"
+        )
         print(f"  [HASH] Computing hash for {obj_type}")
         print(f"    JSON: {jsonified_dict}")
         if ext_logger is not None:
@@ -360,7 +375,9 @@ def get_hash_data(node: Node) -> dict:
     return json.loads(json.dumps(jg.data, sort_keys=True))
 
 
-def _format_hash_diff(node1: Node, node2: Node, label1: str = "node1", label2: str = "node2") -> str:
+def _format_hash_diff(
+    node1: Node, node2: Node, label1: str = "node1", label2: str = "node2"
+) -> str:
     """Return a multi-line string describing every hash-data key that differs."""
     d1 = get_hash_data(node1)
     d2 = get_hash_data(node2)
@@ -453,7 +470,10 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
                 port_label = getattr(value, "label", None)
                 if node_label and port_label:
                     for edge in getattr(graph, "edges", []):
-                        if edge.target == node_label and edge.targetHandle == port_label:
+                        if (
+                            edge.target == node_label
+                            and edge.targetHandle == port_label
+                        ):
                             src = graph.nodes.get(edge.source)
                             if src is not None:
                                 return get_hash(src) + "@" + edge.sourceHandle
@@ -479,7 +499,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         # FIX: Check if value._value is actually a Node before hashing
         if isinstance(value._value, Node):
             return get_hash(value._value) + "@self"
-        
+
         # FIX: For other cases (numpy arrays, dataframes, etc.),
         # don't try to hash the object directly. Instead return it as-is
         # and let JSON serialization handle it. If it's not JSON-serializable,
@@ -495,20 +515,22 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
     for k, v in node.inputs.items():
         if k in _HASH_EXCLUDED_PORTS:
             continue
-        
+
         # For connected inputs, always include (needed for dependency tracking)
         if v.connected:
             output[k] = resolve_connections(v)
         # For unconnected inputs, only include if value differs from default
-        elif hasattr(v, 'value') and hasattr(v, 'default'):
+        elif hasattr(v, "value") and hasattr(v, "default"):
             # FIX: Handle numpy arrays and other array-like objects properly
             # Comparing arrays with != returns an array of booleans, not a single boolean
             import numpy as np
-            
+
             # Special handling for numpy arrays
             if isinstance(v.value, np.ndarray) or isinstance(v.default, np.ndarray):
                 # For numpy arrays, we need to use np.array_equal for comparison
-                if isinstance(v.value, np.ndarray) and isinstance(v.default, np.ndarray):
+                if isinstance(v.value, np.ndarray) and isinstance(
+                    v.default, np.ndarray
+                ):
                     is_different = not np.array_equal(v.value, v.default)
                 else:
                     # One is array, one is not => definitely different
@@ -516,9 +538,13 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             else:
                 # Standard comparison for other types
                 is_different = v.value != v.default
-            
+
             # Handle special cases (None, empty collections, etc.)
-            if is_different or not hasattr(v, '_has_explicit_default') or v._has_explicit_default:
+            if (
+                is_different
+                or not hasattr(v, "_has_explicit_default")
+                or v._has_explicit_default
+            ):
                 output[k] = resolve_connections(v)
 
     json_group = JSONGroup({})
@@ -562,7 +588,9 @@ def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
     return record
 
 
-def _write_node_data(db: InstanceDatabase, node_data: InstanceDatabase.NodeData) -> None:
+def _write_node_data(
+    db: InstanceDatabase, node_data: InstanceDatabase.NodeData
+) -> None:
     """Insert *node_data*, overwriting a checkpoint row left by an earlier submit.
 
     ``create()`` is an ``INSERT ... ON CONFLICT DO NOTHING``: first write wins.
@@ -648,7 +676,7 @@ def store_node_in_database(
     """
     if verbose:
         logger.info(f"[DB] Storing node '{node.label}' in database")
-    
+
     if store_input_nodes_recursively:
         connected_nodes = []
         _graph = getattr(node, "_graph", None)
@@ -659,7 +687,11 @@ def store_node_in_database(
                 # holds the outer source node (e.g. grace_engine).  Store it
                 # recursively just like any other connected input.
                 _src_node = getattr(input, "_source_node", None)
-                if _src_node is not None and isinstance(_src_node, Node) and _src_node not in connected_nodes:
+                if (
+                    _src_node is not None
+                    and isinstance(_src_node, Node)
+                    and _src_node not in connected_nodes
+                ):
                     connected_nodes.append(_src_node)
                 if getattr(input, "_source_hash", None):
                     continue
@@ -669,15 +701,23 @@ def store_node_in_database(
                 # ports (engine, opt_parameters, …).
                 if _graph is not None:
                     for edge in getattr(_graph, "edges", []):
-                        if edge.target == _node_label and edge.targetHandle == input.label:
+                        if (
+                            edge.target == _node_label
+                            and edge.targetHandle == input.label
+                        ):
                             src = _graph.nodes.get(edge.source)
-                            if src is not None and isinstance(src, Node) and src not in connected_nodes:
+                            if (
+                                src is not None
+                                and isinstance(src, Node)
+                                and src not in connected_nodes
+                            ):
                                 connected_nodes.append(src)
                 continue
 
             # Check if this is a "self" connection (node-typed input)
-            is_node_typed = (input.type == "Node" or
-                           (isinstance(input.type, type) and issubclass(input.type, Node)))
+            is_node_typed = input.type == "Node" or (
+                isinstance(input.type, type) and issubclass(input.type, Node)
+            )
 
             if is_node_typed:
                 # Prefer connections[0].owner (set by add_edge) — it always
@@ -694,7 +734,7 @@ def store_node_in_database(
             # Regular edge connection
             elif hasattr(input, "connections") and input.connections:
                 connected_nodes.append(input.connections[0].owner)
-        
+
         if verbose and connected_nodes:
             print(f"  [DB] Recursively storing {len(connected_nodes)} input nodes...")
 
@@ -744,7 +784,10 @@ def store_node_in_database(
             if node.inputs.store.value:
                 try:
                     output_path = store_node_outputs(
-                        node, storage_path=storage_path, verbose=verbose, node_hash=node_hash
+                        node,
+                        storage_path=storage_path,
+                        verbose=verbose,
+                        node_hash=node_hash,
                     )
                 except StorageSkippedWarning as e:
                     warnings.warn(
@@ -806,7 +849,9 @@ def store_node_in_database(
                 if _parent_graph is not None:
                     for _candidate in _parent_graph.nodes.values():
                         _sub = getattr(_candidate, "subgraph", None)
-                        if _sub is not None and _src_owner.label in getattr(_sub, "nodes", {}):
+                        if _sub is not None and _src_owner.label in getattr(
+                            _sub, "nodes", {}
+                        ):
                             _src_owner = _candidate
                             break
                 executor_hash = get_hash(_src_owner)
@@ -863,7 +908,9 @@ def store_node_in_database(
         restored_node, _ = restore_node_from_database(db, node_hash)
         restored_hash = get_hash(restored_node)
         if restored_hash != node_hash:
-            diff = _format_hash_diff(node, restored_node, label1="original", label2="restored")
+            diff = _format_hash_diff(
+                node, restored_node, label1="original", label2="restored"
+            )
             raise ValueError(
                 f"Roundtrip hash mismatch for '{node.label}':\n"
                 f"  stored hash:   {node_hash}\n"
@@ -875,8 +922,12 @@ def store_node_in_database(
 
     if verbose:
         outputs_text = "with outputs" if output_path else "metadata only"
-        print(f"  [DB] ✓ Stored: {node.label} (hash: {node_hash[:16]}...) - {outputs_text}")
-        logger.info(f"[DB] Successfully stored node '{node.label}' ({node_hash[:16]}...)")
+        print(
+            f"  [DB] ✓ Stored: {node.label} (hash: {node_hash[:16]}...) - {outputs_text}"
+        )
+        logger.info(
+            f"[DB] Successfully stored node '{node.label}' ({node_hash[:16]}...)"
+        )
 
     return node_hash
 
@@ -942,7 +993,9 @@ def restore_node_from_database(
 
         if "source" in defn and db_result.module == "__main__":
             # FunctionNodeClass defined in a notebook: reconstruct from source.
-            node, src_err = _recreate_node_from_source(defn["source"], db_result.qualname)
+            node, src_err = _recreate_node_from_source(
+                defn["source"], db_result.qualname
+            )
             if node is None:
                 raise RuntimeError(
                     f"Could not recreate '{db_result.qualname}' (module='__main__') "
@@ -968,9 +1021,7 @@ def restore_node_from_database(
             module=db_result.module,
             qualname=db_result.qualname,
             version=db_result.version,
-            init_args={
-                "label": db_result.qualname
-            },
+            init_args={"label": db_result.qualname},
         )
 
     # Restore full GroupNode structure (subgraph, ports, boundaries) from
@@ -1003,12 +1054,14 @@ def restore_node_from_database(
             input_node, parent = restore_node_from_database(
                 db, input_hash, parent, verbose, _seen
             )
-            parent.add_edge(Edge(
-                target=node.label,
-                targetHandle=k,
-                source=input_node.label,
-                sourceHandle=input_label,
-            ))
+            parent.add_edge(
+                Edge(
+                    target=node.label,
+                    targetHandle=k,
+                    source=input_node.label,
+                    sourceHandle=input_label,
+                )
+            )
         else:
             port = node.inputs.ports.get(k)
             if port is None:
@@ -1066,18 +1119,22 @@ def restore_node_from_database(
                         value=None,
                         has_explicit_default=True,
                     )
-                parent.add_edge(Edge(
-                    target=node.label,
-                    targetHandle="executor",
-                    source=executor_node.label,
-                    sourceHandle=executor_out_ports[0],
-                ))
+                parent.add_edge(
+                    Edge(
+                        target=node.label,
+                        targetHandle="executor",
+                        source=executor_node.label,
+                        sourceHandle=executor_out_ports[0],
+                    )
+                )
         except Exception as _exc:
             if verbose:
                 print(f"  [DB] Warning: could not restore executor branch: {_exc}")
 
     if verbose:
         print(f"  [DB] ✓ Restored: {db_result.qualname}")
-        logger.info(f"[DB] Successfully restored node '{db_result.qualname} ({node_hash[:16]}...)'")
+        logger.info(
+            f"[DB] Successfully restored node '{db_result.qualname} ({node_hash[:16]}...)'"
+        )
 
     return node, parent

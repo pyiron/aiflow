@@ -30,10 +30,7 @@ def _all_edges(graph: Graph) -> list:
     Recursively collect every edge in *graph* and all subgraphs as
     ``(source, sourceHandle, target, targetHandle)`` tuples.
     """
-    result = [
-        (e.source, e.sourceHandle, e.target, e.targetHandle)
-        for e in graph.edges
-    ]
+    result = [(e.source, e.sourceHandle, e.target, e.targetHandle) for e in graph.edges]
     for node in graph.nodes.values():
         if isinstance(node, GroupNode):
             result.extend(_all_edges(node.subgraph))
@@ -41,7 +38,6 @@ def _all_edges(graph: Graph) -> list:
 
 
 class TestExpandCollapseNode(unittest.TestCase):
-
     def setUp(self):
         """
         Create a simple graph with two nodes and an edge, then group them.
@@ -89,15 +85,15 @@ class TestExpandCollapseNode(unittest.TestCase):
         self.assertTrue(self.group.expanded)
 
         # Children must be reachable — either at top level or in subgraph.
-        a_in_top     = "A" in self.graph.nodes
-        a_in_sub     = "A" in self.group.subgraph.nodes
+        a_in_top = "A" in self.graph.nodes
+        a_in_sub = "A" in self.group.subgraph.nodes
         self.assertTrue(
             a_in_top or a_in_sub,
             "Node 'A' is not reachable after expand_node",
         )
 
-        b_in_top     = "B" in self.graph.nodes
-        b_in_sub     = "B" in self.group.subgraph.nodes
+        b_in_top = "B" in self.graph.nodes
+        b_in_sub = "B" in self.group.subgraph.nodes
         self.assertTrue(
             b_in_top or b_in_sub,
             "Node 'B' is not reachable after expand_node",
@@ -107,14 +103,8 @@ class TestExpandCollapseNode(unittest.TestCase):
         self.assertIn(self.group.label, self.graph.nodes)
 
         # Parent relationship must still point to the group.
-        node_a = (
-            self.graph.nodes["A"] if a_in_top
-            else self.group.subgraph.nodes["A"]
-        )
-        node_b = (
-            self.graph.nodes["B"] if b_in_top
-            else self.group.subgraph.nodes["B"]
-        )
+        node_a = self.graph.nodes["A"] if a_in_top else self.group.subgraph.nodes["A"]
+        node_b = self.graph.nodes["B"] if b_in_top else self.group.subgraph.nodes["B"]
         self.assertEqual(_parent_label(node_a), self.group.label)
         self.assertEqual(_parent_label(node_b), self.group.label)
 
@@ -159,7 +149,7 @@ class TestExpandCollapseNode(unittest.TestCase):
         )
 
         # Full edge set (all levels) must also match.
-        all_e_after  = set(_all_edges(self.graph))
+        all_e_after = set(_all_edges(self.graph))
         self.assertEqual(
             all_e_after,
             self.edges_after_group,
@@ -198,24 +188,37 @@ class TestExpandCollapseNode(unittest.TestCase):
         grp = g.group_nodes(["A", "B", "C"])
 
         # Record baseline immediately after grouping.
-        baseline_all   = set(_all_edges(g))
-        baseline_top   = [(e.source, e.sourceHandle, e.target, e.targetHandle)
-                          for e in g.edges]
+        baseline_all = set(_all_edges(g))
+        baseline_top = [
+            (e.source, e.sourceHandle, e.target, e.targetHandle) for e in g.edges
+        ]
 
         # Both internal edges must be preserved somewhere in the hierarchy.
-        self.assertIn(("A", "out", "B", "inp"), baseline_all,
-                      f"Edge A→B missing after grouping. All: {baseline_all}")
-        self.assertIn(("B", "out", "C", "inp"), baseline_all,
-                      f"Edge B→C missing after grouping. All: {baseline_all}")
+        self.assertIn(
+            ("A", "out", "B", "inp"),
+            baseline_all,
+            f"Edge A→B missing after grouping. All: {baseline_all}",
+        )
+        self.assertIn(
+            ("B", "out", "C", "inp"),
+            baseline_all,
+            f"Edge B→C missing after grouping. All: {baseline_all}",
+        )
 
         expand_node(g, grp.label)
 
         # After expand both edges must still be reachable.
         all_e_expanded = set(_all_edges(g))
-        self.assertIn(("A", "out", "B", "inp"), all_e_expanded,
-                      f"Edge A→B missing after expand. All: {all_e_expanded}")
-        self.assertIn(("B", "out", "C", "inp"), all_e_expanded,
-                      f"Edge B→C missing after expand. All: {all_e_expanded}")
+        self.assertIn(
+            ("A", "out", "B", "inp"),
+            all_e_expanded,
+            f"Edge A→B missing after expand. All: {all_e_expanded}",
+        )
+        self.assertIn(
+            ("B", "out", "C", "inp"),
+            all_e_expanded,
+            f"Edge B→C missing after expand. All: {all_e_expanded}",
+        )
 
         collapse_node(g, grp.label)
 
@@ -230,8 +233,9 @@ class TestExpandCollapseNode(unittest.TestCase):
         )
 
         # Top-level edges must also match.
-        top_e_collapsed = [(e.source, e.sourceHandle, e.target, e.targetHandle)
-                           for e in g.edges]
+        top_e_collapsed = [
+            (e.source, e.sourceHandle, e.target, e.targetHandle) for e in g.edges
+        ]
         self.assertEqual(
             sorted(top_e_collapsed),
             sorted(baseline_top),

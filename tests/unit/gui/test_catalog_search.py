@@ -63,9 +63,7 @@ def _tree(widget) -> list:
 
 
 def _remote_section(widget):
-    return next(
-        (n for n in _tree(widget) if n.get("path") == "remote::results"), None
-    )
+    return next((n for n in _tree(widget) if n.get("path") == "remote::results"), None)
 
 
 def _search(widget, query: str) -> None:
@@ -89,9 +87,7 @@ def _search(widget, query: str) -> None:
 
 def test_no_catalog_configured_makes_no_request(widget, monkeypatch):
     called = []
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: called.append(a)
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: called.append(a))
 
     _search(widget, "relax")
 
@@ -112,9 +108,7 @@ def test_results_are_injected_without_node_store_path(widget, monkeypatch):
     assert widget.node_store_path is None
 
     monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [_artifact()]
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
 
     _search(widget, "relax")
 
@@ -153,9 +147,7 @@ def test_results_land_at_the_bottom_of_the_tree(widget, monkeypatch):
     sidebar on every keystroke instead.
     """
     monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [_artifact()]
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
 
     _search(widget, "relax")
 
@@ -164,9 +156,7 @@ def test_results_land_at_the_bottom_of_the_tree(widget, monkeypatch):
 
 def test_the_local_tree_survives_a_search(widget, monkeypatch):
     monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [_artifact()]
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
     local_before = [n["name"] for n in _tree(widget)]
 
     _search(widget, "relax")
@@ -233,12 +223,8 @@ def test_artifacts_without_an_import_path_are_skipped(widget, monkeypatch):
     row in the tree."""
     monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
     usable = _artifact("usable", "1")
-    broken = RemoteFunctionArtifact(
-        artifact_id="id-2", name="broken", python_import=""
-    )
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [broken, usable]
-    )
+    broken = RemoteFunctionArtifact(artifact_id="id-2", name="broken", python_import="")
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [broken, usable])
 
     _search(widget, "relax")
 

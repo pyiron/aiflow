@@ -24,6 +24,7 @@ from aiflow.core import group_node
 
 # Helper functions -----------------------------------------------------------
 
+
 def make_simple_nodes():
     """
     Create two simple function nodes:
@@ -31,6 +32,7 @@ def make_simple_nodes():
     - ``tgt``: adds two inputs ``a`` and ``b`` and produces an output ``sum``.
     Returns the pair (src_node, tgt_node).
     """
+
     @as_function_node(output_label=["value"])
     def source():
         """Return a constant integer."""
@@ -47,6 +49,7 @@ def make_simple_nodes():
 
 
 # Tests ---------------------------------------------------------------------
+
 
 def test_add_edge_synchronises_target_port():
     graph = Graph()
@@ -65,7 +68,7 @@ def test_add_edge_synchronises_target_port():
             source=src_node.label,
             sourceHandle="value",
             target=tgt_node.label,
-            targetHandle="a"
+            targetHandle="a",
         )
     )
 
@@ -75,6 +78,7 @@ def test_add_edge_synchronises_target_port():
     assert target_port.ready
     assert isinstance(target_port.value, Port)
     assert target_port.value is source_port  # direct reference
+
 
 def test_delete_edge_resets_target_port():
     graph = Graph()
@@ -89,7 +93,7 @@ def test_delete_edge_resets_target_port():
             source=src_node.label,
             sourceHandle="value",
             target=tgt_node.label,
-            targetHandle="a"
+            targetHandle="a",
         )
     )
 
@@ -102,7 +106,7 @@ def test_delete_edge_resets_target_port():
         source=src_node.label,
         sourceHandle="value",
         target=tgt_node.label,
-        targetHandle="a"
+        targetHandle="a",
     )
 
     # After deletion the target port should be reset to its default value
@@ -111,16 +115,17 @@ def test_delete_edge_resets_target_port():
     assert not target_port.ready
     assert target_port.value is None  # Default value for this port
 
+
 def test_delete_edge_resets_to_explicit_default():
     """Test that deleting an edge resets the port to its explicit default value.
-    
+
     When a port has an explicit default value (like `a=10`), resetting it should:
     1. Set the value to the default (10)
     2. Set ready=True (because the default is a valid, non-None value)
     3. Set connected=False (because it's no longer connected to an edge)
     """
     from aiflow.core.node import as_function_node
-    
+
     # Create a node with an input that has an explicit default value
     @as_function_node(output_label=["sum"])
     def add_with_default(a=10, b=20):
@@ -130,18 +135,18 @@ def test_delete_edge_resets_to_explicit_default():
     tgt_node = add_with_default()
     graph = Graph()
     graph.add_node(tgt_node)
-    
+
     # Verify initial state - should have default values
     assert tgt_node.inputs["a"].value == 10
     assert tgt_node.inputs["b"].value == 20
     assert tgt_node.inputs["a"].ready  # Ready because it has a default
     assert tgt_node.inputs["b"].ready  # Ready because it has a default
-    
+
     # Create a source node and connect it to the target
     @as_function_node(output_label=["value"])
     def source():
         return 5
-    
+
     src_node = source()
     graph.add_node(src_node)
     graph.add_edge(
@@ -149,23 +154,23 @@ def test_delete_edge_resets_to_explicit_default():
             source=src_node.label,
             sourceHandle="value",
             target=tgt_node.label,
-            targetHandle="a"
+            targetHandle="a",
         )
     )
-    
+
     # After adding the edge, the target port should reference the source port
     assert tgt_node.inputs["a"].ready
     assert isinstance(tgt_node.inputs["a"].value, Port)
     assert tgt_node.inputs["a"].connected  # Should be connected
-    
+
     # Delete the edge
     graph.delete_edge(
         source=src_node.label,
         sourceHandle="value",
         target=tgt_node.label,
-        targetHandle="a"
+        targetHandle="a",
     )
-    
+
     # After deletion, the port should be reset to its explicit default value
     # The port should be ready because it has a valid, non-None default value
     assert tgt_node.inputs["a"].ready  # Ready because default=10 is valid and not None
@@ -174,6 +179,7 @@ def test_delete_edge_resets_to_explicit_default():
     # Port b should remain unchanged
     assert tgt_node.inputs["b"].value == 20
     assert tgt_node.inputs["b"].ready
+
 
 def test_deserialization_restores_port_links():
     graph = Graph()
@@ -188,7 +194,7 @@ def test_deserialization_restores_port_links():
             source=src_node.label,
             sourceHandle="value",
             target=tgt_node.label,
-            targetHandle="a"
+            targetHandle="a",
         )
     )
 
@@ -226,6 +232,7 @@ def test_decorator_group_node_outputs_survive_downstream_deletion():
     @group_node("result")
     def my_group(x=1.0):
         from aiflow.core import Workflow
+
         inner = Workflow("g")
         inner.d = double(x=x)
         return inner.d.outputs.result
@@ -237,13 +244,22 @@ def test_decorator_group_node_outputs_survive_downstream_deletion():
     graph.add_node(sink)
     grp_label = grp.label
     sink_label = sink.label
-    graph.add_edge(Edge(source=grp_label, sourceHandle="result", target=sink_label, targetHandle="val"))
+    graph.add_edge(
+        Edge(
+            source=grp_label,
+            sourceHandle="result",
+            target=sink_label,
+            targetHandle="val",
+        )
+    )
 
     assert "result" in grp.outputs.ports, "port should exist while connected"
 
     graph.delete_node(sink_label)
 
-    assert "result" in grp.outputs.ports, "port must survive after downstream node deleted"
+    assert "result" in grp.outputs.ports, (
+        "port must survive after downstream node deleted"
+    )
     assert "result" in grp._output_boundaries, "_output_boundaries must survive"
     assert "result" in grp.output_aliases._aliases, "output_aliases must survive"
 
@@ -254,11 +270,11 @@ def test_decorator_group_node_two_outputs_survive_downstream_deletion():
 
     @as_function_node("result")
     def grain_growth(time_min=60.0, temperature_K=1023.0):
-        return time_min ** 0.5 * temperature_K / 1000.0
+        return time_min**0.5 * temperature_K / 1000.0
 
     @as_function_node("result")
     def hall_petch(grain_size_um=10.0):
-        return 100.0 + 500.0 / grain_size_um ** 0.5
+        return 100.0 + 500.0 / grain_size_um**0.5
 
     @as_function_node("out")
     def plot(grain_size_um=0.0, sigma_y_MPa=0.0):
@@ -267,6 +283,7 @@ def test_decorator_group_node_two_outputs_survive_downstream_deletion():
     @group_node("grain_size_um", "sigma_y_MPa")
     def group_grain_strength(time_min=60.0, temperature_K=1023.0):
         from aiflow.core import Workflow
+
         inner = Workflow("gs")
         inner.grain = grain_growth(temperature_K=temperature_K, time_min=time_min)
         inner.strength = hall_petch(grain_size_um=inner.grain.outputs.result)
@@ -279,15 +296,35 @@ def test_decorator_group_node_two_outputs_survive_downstream_deletion():
     graph.add_node(plt)
     grp_label = grp.label
     plt_label = plt.label
-    graph.add_edge(Edge(source=grp_label, sourceHandle="grain_size_um", target=plt_label, targetHandle="grain_size_um"))
-    graph.add_edge(Edge(source=grp_label, sourceHandle="sigma_y_MPa", target=plt_label, targetHandle="sigma_y_MPa"))
+    graph.add_edge(
+        Edge(
+            source=grp_label,
+            sourceHandle="grain_size_um",
+            target=plt_label,
+            targetHandle="grain_size_um",
+        )
+    )
+    graph.add_edge(
+        Edge(
+            source=grp_label,
+            sourceHandle="sigma_y_MPa",
+            target=plt_label,
+            targetHandle="sigma_y_MPa",
+        )
+    )
 
     graph.delete_node(plt_label)
 
     for port_name in ("grain_size_um", "sigma_y_MPa"):
-        assert port_name in grp.outputs.ports, f"{port_name} must survive in outputs.ports"
-        assert port_name in grp._output_boundaries, f"{port_name} must survive in _output_boundaries"
-        assert port_name in grp.output_aliases._aliases, f"{port_name} must survive in output_aliases"
+        assert port_name in grp.outputs.ports, (
+            f"{port_name} must survive in outputs.ports"
+        )
+        assert port_name in grp._output_boundaries, (
+            f"{port_name} must survive in _output_boundaries"
+        )
+        assert port_name in grp.output_aliases._aliases, (
+            f"{port_name} must survive in output_aliases"
+        )
 
 
 def test_interactively_grouped_node_outputs_survive_downstream_deletion():
@@ -317,15 +354,26 @@ def test_interactively_grouped_node_outputs_survive_downstream_deletion():
     graph.add_node(cons)
 
     graph.group_nodes([na.label, nb.label])
-    grp_label = [lbl for lbl in graph.nodes if graph.nodes[lbl].__class__.__name__ == "GroupNode"][0]
+    grp_label = [
+        lbl for lbl in graph.nodes if graph.nodes[lbl].__class__.__name__ == "GroupNode"
+    ][0]
     grp = graph.nodes[grp_label]
 
     output_ports_before = set(grp.outputs.ports.keys())
-    assert output_ports_before, "group should have at least one output port after grouping"
+    assert output_ports_before, (
+        "group should have at least one output port after grouping"
+    )
 
     # Connect first available output port to consumer
     out_handle = next(iter(output_ports_before))
-    graph.add_edge(Edge(source=grp_label, sourceHandle=out_handle, target=cons.label, targetHandle="val"))
+    graph.add_edge(
+        Edge(
+            source=grp_label,
+            sourceHandle=out_handle,
+            target=cons.label,
+            targetHandle="val",
+        )
+    )
 
     graph.delete_node(cons.label)
 

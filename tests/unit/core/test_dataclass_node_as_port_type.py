@@ -6,6 +6,7 @@ types rather than Node-reference types.
 Before the fix, such ports triggered the "self"-edge path: the upstream node
 object itself was passed to the downstream function instead of the data value.
 """
+
 import dataclasses
 
 import pytest
@@ -38,6 +39,7 @@ InpSEFS = as_inp_dataclass_node(SEFSData)
 def test_plain_node_subclass_is_plain():
     class MyNode(Node):
         pass
+
     assert _is_plain_node_type(MyNode) is True
 
 

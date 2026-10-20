@@ -3,7 +3,6 @@ from aiflow.core import Graph, Node, Edge, GroupNode
 
 
 class TestGraphValidation(unittest.TestCase):
-
     def setUp(self):
         """Create a simple valid graph for testing."""
         self.graph = Graph()
@@ -26,7 +25,7 @@ class TestGraphValidation(unittest.TestCase):
 
         self.graph.add_edge(Edge("A", "out1", "B", "in1"))
         self.graph.add_edge(Edge("A", "out2", "B", "in2"))
-        self.graph.add_edge(Edge("B", "out",  "C", "in"))
+        self.graph.add_edge(Edge("B", "out", "C", "in"))
 
     # ------------------------------------------------------------------
 
@@ -46,7 +45,7 @@ class TestGraphValidation(unittest.TestCase):
     def test_validate_missing_port(self):
         """Validation should catch edges referencing undefined ports."""
         self.graph.edges.append(Edge("A", "missing_out", "B", "in1"))
-        self.graph.edges.append(Edge("B", "out",         "C", "missing_in"))
+        self.graph.edges.append(Edge("B", "out", "C", "missing_in"))
         is_valid, errors = self.graph.validate()
         self.assertFalse(is_valid)
         self.assertTrue(
@@ -78,11 +77,11 @@ class TestGraphValidation(unittest.TestCase):
         # Find the actual handle name used on the boundary edge so we
         # are not coupled to a specific naming convention.
         boundary_edges = [
-            e for e in self.graph.edges
-            if e.source == group.label and e.target == "C"
+            e for e in self.graph.edges if e.source == group.label and e.target == "C"
         ]
         self.assertEqual(
-            len(boundary_edges), 1,
+            len(boundary_edges),
+            1,
             f"Expected exactly one boundary edge from '{group.label}' to 'C', "
             f"found: {[(e.source, e.sourceHandle, e.target, e.targetHandle) for e in self.graph.edges]}",
         )
@@ -90,7 +89,8 @@ class TestGraphValidation(unittest.TestCase):
 
         # The preferred name for B.out is "out" (no collision).
         self.assertEqual(
-            boundary_handle, "out",
+            boundary_handle,
+            "out",
             f"Expected boundary handle 'out', got '{boundary_handle}'",
         )
 

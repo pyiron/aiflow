@@ -88,7 +88,9 @@ def _node_sources():
             continue
         module = ".".join((package, *parts[:-1], path.stem))
         for item in tree.body:
-            if not isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not isinstance(
+                item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
                 continue
             if any(_decorator_name(d) in NODE_DECORATORS for d in item.decorator_list):
                 yield module, item
@@ -183,7 +185,7 @@ def test_deferred_imports_still_resolve(module, name):
 
     if hasattr(imported, name):
         return
-    try:                                             # ``from pkg import submodule``
+    try:  # ``from pkg import submodule``
         importlib.import_module(f"{module}.{name}")
     except ImportError:
         pytest.fail(
@@ -229,9 +231,9 @@ def test_no_node_references_an_undefined_global(module):
     for name, obj in vars(imported).items():
         func = getattr(obj, "_original_func", None)
         if func is None or not hasattr(func, "__code__"):
-            continue           # dataclass nodes have no function body
+            continue  # dataclass nodes have no function body
         if getattr(func, "__module__", None) != module:
-            continue           # re-exported from elsewhere; checked where it lives
+            continue  # re-exported from elsewhere; checked where it lives
         undefined = sorted(n for n in _global_names(func.__code__) if n not in defined)
         if undefined:
             missing[name] = undefined

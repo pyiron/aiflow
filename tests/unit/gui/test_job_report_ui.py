@@ -249,7 +249,7 @@ def logs(widget) -> list:
 
 
 def test_the_panel_says_how_a_gone_job_ended(widget, db, cache, queue):
-    """"gone" covers "finished at noon" and "killed": the column must not."""
+    """ "gone" covers "finished at noon" and "killed": the column must not."""
     node_hash = _submitted_row(db, cache)
     _write_cache_entry(cache, node_hash, queue_id=4242)
     dead(queue)
@@ -417,9 +417,7 @@ def test_an_empty_file_says_so(widget, db, cache, queue):
 # --------------------------------------------------------------------------
 
 
-def test_the_report_carries_a_refresh_link_under_its_headline(
-    widget, db, cache, queue
-):
+def test_the_report_carries_a_refresh_link_under_its_headline(widget, db, cache, queue):
     """A job still in the queue is a page the user comes back to.
 
     Going back to the Database panel and pressing 🔍 again is the same question
@@ -498,7 +496,9 @@ def test_collect_ready_completes_the_finished_rows_and_leaves_the_rest(
     _write_cache_entry(cache, out_hash, queue_id=4243)
 
     tabs = []
-    monkeypatch.setattr(widget, "_open_graph_in_new_tab", lambda graph: tabs.append(graph))
+    monkeypatch.setattr(
+        widget, "_open_graph_in_new_tab", lambda graph: tabs.append(graph)
+    )
 
     widget._cmd_db_collect_ready()
 

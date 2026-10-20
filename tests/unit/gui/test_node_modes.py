@@ -51,9 +51,7 @@ def _paths(nodes) -> list:
 def _filter(widget, query, *, case_sensitive=False):
     widget._dispatch_command(
         "search_catalog",
-        json.dumps(
-            {"query": query, "mode": "filter", "caseSensitive": case_sensitive}
-        ),
+        json.dumps({"query": query, "mode": "filter", "caseSensitive": case_sensitive}),
     )
 
 
@@ -82,9 +80,7 @@ def test_search_also_finds_a_camelcase_node_by_an_inner_word(widget):
     the tokenizer splits camel boundaries, both modes find it.
     """
     _search(widget, "grain")
-    assert "BuildMgGrainBoundary" in [
-        c["name"] for c in _results(widget)["children"]
-    ]
+    assert "BuildMgGrainBoundary" in [c["name"] for c in _results(widget)["children"]]
 
 
 def test_only_filter_matches_a_fragment_that_starts_mid_word(widget):
@@ -107,9 +103,7 @@ def test_only_search_matches_words_the_name_joins_together(widget):
     neither name, so filter cannot see it.
     """
     _search(widget, "grain boundary")
-    assert "BuildMgGrainBoundary" in [
-        c["name"] for c in _results(widget)["children"]
-    ]
+    assert "BuildMgGrainBoundary" in [c["name"] for c in _results(widget)["children"]]
 
     _filter(widget, "grain boundary")
     assert _names(_tree(widget)) == []
@@ -141,7 +135,9 @@ def test_filter_keeps_only_the_matching_functions_of_a_module(widget):
 def test_filter_expands_the_modules_it_kept(widget, package):
     """The backend does what the client-side autoExpandPaths used to."""
     _filter(widget, "multiply")
-    ops = next(n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py"))
+    ops = next(
+        n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py")
+    )
     assert ops["expanded"] is True
 
 
@@ -299,13 +295,13 @@ def test_saving_a_node_while_filtered_keeps_the_filter(widget, package, ops_sour
     _filter(widget, "multiply")
 
     code = ops_source + textwrap.dedent(
-        '''
+        """
 
         @as_function_node
         def MultiplyThrice(x: float = 1.0):
             product = x * x * x
             return product
-        '''
+        """
     )
     widget._dispatch_command(
         "saveNodeSource",
@@ -414,9 +410,7 @@ ATLAS_URL = "https://catalog.example.org/api/v1"
 def _remote(monkeypatch, *artifacts):
     """Point the widget at a catalog that answers with *artifacts*."""
     monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: list(artifacts)
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: list(artifacts))
 
 
 def _local_hit(widget, name):
@@ -460,9 +454,7 @@ def test_filter_badges_a_node_both_catalogs_hold_as_synced(
     assert _function(widget, "Multiply")["availability"] == "synced"
 
 
-def test_filter_badges_a_node_the_catalog_lacks_as_local(
-    widget, package, monkeypatch
-):
+def test_filter_badges_a_node_the_catalog_lacks_as_local(widget, package, monkeypatch):
     _remote(monkeypatch)
 
     _filter(widget, "Multiply")
@@ -550,9 +542,7 @@ def test_search_badges_its_results(widget, package, monkeypatch):
 
     _search(widget, "multiply")
 
-    badges = {
-        c["name"]: c.get("availability") for c in _results(widget)["children"]
-    }
+    badges = {c["name"]: c.get("availability") for c in _results(widget)["children"]}
     assert badges["Multiply"] == "synced"
     assert badges["Elsewhere"] == "remote"
 
@@ -580,8 +570,12 @@ def test_filter_badges_a_shared_node_whose_catalog_path_differs(
 
     _filter(widget, "Multiply")
 
-    rows = [n for n in _walk(_tree(widget)) for f in n.get("functions") or []
-            if f["name"] == "Multiply"]
+    rows = [
+        n
+        for n in _walk(_tree(widget))
+        for f in n.get("functions") or []
+        if f["name"] == "Multiply"
+    ]
     assert len(rows) == 1
     assert _function(widget, "Multiply")["availability"] == "synced"
 

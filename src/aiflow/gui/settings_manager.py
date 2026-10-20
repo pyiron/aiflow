@@ -60,6 +60,7 @@ class DatabaseConfig:
     but in its own ``SECRETS`` section rather than here — the connection
     parameters stay shareable, and the file is held at ``0600``.
     """
+
     type: str = "none"
     host: Optional[str] = None
     port: Optional[int] = 5432
@@ -120,10 +121,11 @@ class DatabaseConfig:
 @dataclass
 class ControlSettings:
     """Control parameter settings for PyironFlow.
-    
+
     These settings control behavior across all workflow instances and are
     persisted to the configuration file.
     """
+
     debug: bool = False
     force_module_reload: bool | None = None
     hash_nodes: bool = False
@@ -170,7 +172,7 @@ class ControlSettings:
         else:
             result["database"] = None
         return result
-    
+
     @classmethod
     def from_dict(cls, data: dict) -> "ControlSettings":
         """Create from dictionary."""
@@ -188,7 +190,9 @@ class ControlSettings:
             # Trailing slashes are stripped here rather than at every use, so
             # a URL pasted with one still forms "<base>/search" and not
             # "<base>//search".
-            node_catalog_url=str(data.get("node_catalog_url") or "").strip().rstrip("/"),
+            node_catalog_url=str(data.get("node_catalog_url") or "")
+            .strip()
+            .rstrip("/"),
         )
 
 
@@ -220,40 +224,42 @@ def _secure(config_path: pathlib.Path) -> None:
 
 def get_default_settings() -> ControlSettings:
     """Return default settings with sensible values.
-    
+
     Default paths are determined from the core config if available,
     otherwise empty strings are used.
     """
     try:
         from aiflow.core.config import paths
+
         workflow_path = paths.WORKFLOW_STORAGE
     except ImportError:
         workflow_path = ""
-    
+
     try:
         import pyiron_nodes
+
         nodes_path = pyiron_nodes.__path__[0]
     except ImportError:
         nodes_path = ""
-    
+
     return ControlSettings(
         debug=False,
         force_module_reload=None,
         hash_nodes=False,
         workflow_path=workflow_path,
         nodes_path=nodes_path,
-        database=None
+        database=None,
     )
 
 
 def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
     """Validate settings and return (is_valid, warnings).
-    
+
     Checks that paths are either empty strings or point to existing directories.
     Returns a tuple of (is_valid, list_of_warning_messages).
     """
     warnings_list = []
-    
+
     # Validate workflow_path if provided
     if settings.workflow_path:
         wp = pathlib.Path(settings.workflow_path)
@@ -265,14 +271,12 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
             warnings_list.append(
                 f"workflow_path is not a directory: {settings.workflow_path}"
             )
-    
+
     # Validate nodes_path if provided
     if settings.nodes_path:
         np_ = pathlib.Path(settings.nodes_path)
         if not np_.exists():
-            warnings_list.append(
-                f"nodes_path does not exist: {settings.nodes_path}"
-            )
+            warnings_list.append(f"nodes_path does not exist: {settings.nodes_path}")
         elif not np_.is_dir():
             warnings_list.append(
                 f"nodes_path is not a directory: {settings.nodes_path}"
@@ -292,9 +296,7 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
     db = settings.database
     if db is not None and db.enabled:
         missing = [
-            name
-            for name in ("host", "database", "user")
-            if not getattr(db, name, None)
+            name for name in ("host", "database", "user") if not getattr(db, name, None)
         ]
         if missing:
             warnings_list.append(
@@ -322,27 +324,27 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
 
 def load_settings() -> ControlSettings:
     """Load settings from the configuration file.
-    
+
     If the configuration file does not exist or has no CONTROL_SETTINGS section,
     default settings are returned.
     """
     config_path = _get_config_path()
     if not config_path.is_file():
         return get_default_settings()
-    
+
     try:
         with open(config_path) as f:
             data = json.load(f)
-        
+
         if "CONTROL_SETTINGS" in data:
             settings_dict = data["CONTROL_SETTINGS"]
             settings = ControlSettings.from_dict(settings_dict)
-            
+
             # Validate but don't enforce
             _, warnings_list = validate_settings(settings)
             for warning in warnings_list:
                 logging.warning(f"Settings validation: {warning}")
-            
+
             return settings
         else:
             return get_default_settings()
@@ -353,23 +355,23 @@ def load_settings() -> ControlSettings:
 
 def save_settings(settings: ControlSettings) -> bool:
     """Save settings to the configuration file.
-    
+
     Returns True if successful, False otherwise.
     Errors are emitted as warnings rather than raised.
     """
     try:
         config_path = _get_config_path()
-        
+
         # Read existing config or create new
         if config_path.is_file():
             with open(config_path, "r") as f:
                 data = json.load(f)
         else:
             data = {}
-        
+
         # Update CONTROL_SETTINGS section
         data["CONTROL_SETTINGS"] = settings.to_dict()
-        
+
         # Write back to file
         with open(config_path, "w") as f:
             json.dump(data, f, indent=2)

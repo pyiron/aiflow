@@ -37,8 +37,10 @@ AGENT_TOOLS = "Read,Grep,Glob,Write,Edit"
 #: ``--tools`` says (CLI 2.1.287-2.1.295).  ``--setting-sources ""`` alone still
 #: loads auto-memory, hence the explicit ``autoMemoryEnabled: false``.
 ISOLATION_ARGS = [
-    "--setting-sources", "",
-    "--settings", '{"autoMemoryEnabled": false, "disableAllHooks": true}',
+    "--setting-sources",
+    "",
+    "--settings",
+    '{"autoMemoryEnabled": false, "disableAllHooks": true}',
 ]
 
 
@@ -150,7 +152,13 @@ def agent_env() -> Optional[dict[str, str]]:
 
 #: Settings ``env`` entries that pick and authenticate the API provider and map
 #: model aliases.  Nothing else from the operator's settings may reach the agent.
-_PROVIDER_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_USE_", "AWS_", "CLOUD_ML_", "VERTEX_")
+_PROVIDER_ENV_PREFIXES = (
+    "ANTHROPIC_",
+    "CLAUDE_CODE_USE_",
+    "AWS_",
+    "CLOUD_ML_",
+    "VERTEX_",
+)
 
 
 def _settings_provider_env() -> dict[str, str]:
@@ -162,7 +170,9 @@ def _settings_provider_env() -> dict[str, str]:
     """
     root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     try:
-        env = json.loads((root / "settings.json").read_text(encoding="utf-8")).get("env")
+        env = json.loads((root / "settings.json").read_text(encoding="utf-8")).get(
+            "env"
+        )
     except (OSError, ValueError, AttributeError):
         return {}
     if not isinstance(env, dict):
@@ -178,8 +188,17 @@ def _settings_provider_env() -> dict[str, str]:
 #: `Read` is about its path, a `Bash` about its command; showing the whole
 #: input object instead would bury that in JSON.
 _TOOL_ARG_KEYS = (
-    "file_path", "path", "notebook_path", "command", "pattern", "query",
-    "label", "name", "node_path", "url", "description",
+    "file_path",
+    "path",
+    "notebook_path",
+    "command",
+    "pattern",
+    "query",
+    "label",
+    "name",
+    "node_path",
+    "url",
+    "description",
 )
 
 
@@ -256,8 +275,10 @@ def describe_stream_event(
                 name = block.get("name", "tool")
                 tool_names[block.get("id", "")] = name
                 lines.append(
-                    (_tool_line(name, block.get("input")),
-                     {"tool": name, "status": "running"})
+                    (
+                        _tool_line(name, block.get("input")),
+                        {"tool": name, "status": "running"},
+                    )
                 )
         return lines
 
@@ -277,7 +298,6 @@ def describe_stream_event(
                     (f"{name} failed: {body}", {"tool": name, "status": "error"})
                 )
         return lines
-
 
     return lines
 
@@ -303,9 +323,10 @@ def progress_listener(emit) -> Optional[Any]:
     # second time.
     try:
         params = list(inspect.signature(emit).parameters.values())
-        takes_extra = any(
-            p.kind is inspect.Parameter.VAR_KEYWORD for p in params
-        ) or {"tool", "status"} <= {p.name for p in params}
+        takes_extra = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params) or {
+            "tool",
+            "status",
+        } <= {p.name for p in params}
     except (TypeError, ValueError):  # builtins such as print have no signature
         takes_extra = False
 
@@ -317,7 +338,6 @@ def progress_listener(emit) -> Optional[Any]:
                 emit(content)
 
     return listen
-
 
 
 def _claude_version() -> str:
@@ -431,6 +451,7 @@ def run_claude_code(
 
         def _log_event(event: dict) -> None:
             import json as _json
+
             _log_fh.write(_json.dumps(event) + "\n")
             _log_fh.flush()
 
@@ -451,12 +472,19 @@ def run_claude_code(
         # Streaming costs an extra flag and gives one JSON object per event;
         # without a listener there is nobody to read them, so stay on the
         # single-blob format the benchmark has always used.
-        *(["--output-format", "stream-json", "--verbose"] if on_event
-          else ["--output-format", "json"]),
-        "--model", model,
-        "--tools", AGENT_TOOLS,
-        "--permission-mode", "acceptEdits",
-        "--max-budget-usd", str(max_budget_usd),
+        *(
+            ["--output-format", "stream-json", "--verbose"]
+            if on_event
+            else ["--output-format", "json"]
+        ),
+        "--model",
+        model,
+        "--tools",
+        AGENT_TOOLS,
+        "--permission-mode",
+        "acceptEdits",
+        "--max-budget-usd",
+        str(max_budget_usd),
     ]
     # Keep the agent out of this machine's own configuration: no CLAUDE.md
     # auto-discovery, no auto-memory, no hooks or plugins.
@@ -603,7 +631,7 @@ def _stream_claude(
         text=True,
         bufsize=1,
         env=env,
-        start_new_session=True,     # so the whole group can be killed at once
+        start_new_session=True,  # so the whole group can be killed at once
     )
 
     state = {"timed_out": False, "stopped": False}
@@ -629,7 +657,7 @@ def _stream_claude(
         if proc.stdin is not None:
             proc.stdin.write(prompt)
             proc.stdin.close()
-        for line in proc.stdout:                      # type: ignore[union-attr]
+        for line in proc.stdout:  # type: ignore[union-attr]
             line = line.strip()
             if not line:
                 continue
@@ -642,9 +670,9 @@ def _stream_claude(
             try:
                 on_event(event)
             except Exception:
-                pass          # a listener that throws must not kill the agent
+                pass  # a listener that throws must not kill the agent
     except (BrokenPipeError, ValueError):
-        pass                  # the watchdog killed it mid-write
+        pass  # the watchdog killed it mid-write
     finally:
         proc.wait()
         guard.join(timeout=6)

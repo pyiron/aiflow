@@ -9,6 +9,7 @@ from aiflow.core.edge import Edge
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _parent_label(node) -> str | None:
     """
     Return the effective parent label regardless of whether ``node.parent``
@@ -41,6 +42,7 @@ def _all_edges(graph: Graph) -> set[tuple]:
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
 
 def test_serialization_nested_groups():
     """
@@ -181,13 +183,21 @@ def test_save_and_load(tmp_path):
         f"Expected bulk→repeat_1 internal edge. All edges: {all_edges_before}"
     )
     # Internal to group2.subgraph
-    assert (group1_label, group1_output_handle, "repeat_2", "input") \
-        in all_edges_before, (
+    assert (
+        group1_label,
+        group1_output_handle,
+        "repeat_2",
+        "input",
+    ) in all_edges_before, (
         f"Expected group1→repeat_2 internal edge. All edges: {all_edges_before}"
     )
     # Top-level
-    assert (group2_label, group2_output_handle, "plot", "structure") \
-        in all_edges_before, (
+    assert (
+        group2_label,
+        group2_output_handle,
+        "plot",
+        "structure",
+    ) in all_edges_before, (
         f"Expected group2→plot top-level edge. All edges: {all_edges_before}"
     )
 
@@ -242,14 +252,13 @@ def test_save_and_load(tmp_path):
     # ------------------------------------------------------------------
     # Parent relationships (normalised via _parent_label)
     # ------------------------------------------------------------------
-    loaded_bulk    = loaded_group1.subgraph.nodes[bulk.label]
+    loaded_bulk = loaded_group1.subgraph.nodes[bulk.label]
     loaded_repeat1 = loaded_group1.subgraph.nodes[repeat_1.label]
     loaded_repeat2 = loaded_group2.subgraph.nodes[repeat_2.label]
-    loaded_plot    = loaded_g.nodes[plot.label]
+    loaded_plot = loaded_g.nodes[plot.label]
 
     assert _parent_label(loaded_bulk) == group1_label, (
-        f"bulk.parent: expected '{group1_label}', "
-        f"got '{_parent_label(loaded_bulk)}'"
+        f"bulk.parent: expected '{group1_label}', got '{_parent_label(loaded_bulk)}'"
     )
     assert _parent_label(loaded_repeat1) == group1_label, (
         f"repeat_1.parent: expected '{group1_label}', "
@@ -277,20 +286,26 @@ def test_save_and_load(tmp_path):
 
     # Internal to group1.subgraph
     assert ("bulk", "output", "repeat_1", "input") in all_edges_after, (
-        f"Missing bulk→repeat_1 internal edge.\n"
-        f"All edges after load: {all_edges_after}"
+        f"Missing bulk→repeat_1 internal edge.\nAll edges after load: {all_edges_after}"
     )
     # Internal to group2.subgraph
-    assert (group1_label, group1_output_handle, "repeat_2", "input") \
-        in all_edges_after, (
+    assert (
+        group1_label,
+        group1_output_handle,
+        "repeat_2",
+        "input",
+    ) in all_edges_after, (
         f"Missing group1→repeat_2 internal edge.\n"
         f"All edges after load: {all_edges_after}"
     )
     # Top-level
-    assert (group2_label, group2_output_handle, "plot", "structure") \
-        in all_edges_after, (
-        f"Missing group2→plot top-level edge.\n"
-        f"All edges after load: {all_edges_after}"
+    assert (
+        group2_label,
+        group2_output_handle,
+        "plot",
+        "structure",
+    ) in all_edges_after, (
+        f"Missing group2→plot top-level edge.\nAll edges after load: {all_edges_after}"
     )
 
     # Total edge count must be preserved (3 logical edges at 3 levels).

@@ -35,9 +35,10 @@ class DataClassNode:
 @dataclass
 class ErrorNode:
     """Represents a Python module that could not be parsed."""
-    name: str         # display name without .py
+
+    name: str  # display name without .py
     path: str | Path  # original Path to the file
-    error: str        # error message
+    error: str  # error message
 
 
 @dataclass
@@ -49,6 +50,7 @@ class RemoteNode:
     (e.g. ``pyiron_nodes.atomistics.relax.Relax``) and is passed verbatim
     to ``flow_widget.add_node()``.
     """
+
     name: str
     python_import: str
     artifact_id: str
@@ -159,13 +161,16 @@ class TreeView:
         if root_path is None:
             try:
                 import aiflow.core as pyiron_nodes
+
                 pyiron_nodes = importlib.reload(pyiron_nodes)
             except Exception as e:
                 if log:
                     log.append_stdout(f"Failed to import pyiron_nodes: {e}\\n")
                 raise
             root_path = Path(pyiron_nodes.__path__[0])
-            self.node_path = "aiflow"  # import paths start at the package: aiflow.core.…
+            self.node_path = (
+                "aiflow"  # import paths start at the package: aiflow.core.…
+            )
         elif isinstance(root_path, (str, Path)):
             root_path = Path(root_path)
             if not root_path.is_absolute():
@@ -177,13 +182,14 @@ class TreeView:
         self.path = copy.copy(root_path)
         self.flow_widget = flow_widget
         self.log = log
-        self.extensions = extensions          # e.g. [".json"]
-        self.output_widget = output_widget   # may be None
+        self.extensions = extensions  # e.g. [".json"]
+        self.output_widget = output_widget  # may be None
         self.show_toolbar = show_toolbar
 
         # Remote catalog — resolve base URL (explicit arg > env variable).
         # An explicit None means "disable remote"; omitting the arg reads the env var.
         import os as _os
+
         if catalog_base_url is _UNSET:
             self._catalog_url: Optional[str] = (
                 _os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None
@@ -220,9 +226,7 @@ class TreeView:
         self.delete_button.on_click(self._on_delete_clicked)
 
         # New Folder button – creates a new folder in the workflow library.
-        self.new_folder_button = widgets.Button(
-            description="New Folder", icon="folder"
-        )
+        self.new_folder_button = widgets.Button(description="New Folder", icon="folder")
         self.new_folder_button.on_click(self._on_new_folder_clicked)
 
         if self.show_toolbar:
@@ -310,11 +314,12 @@ class TreeView:
         """Callback for FunctionNode / DataClassNode / RemoteNode clicks."""
         if isinstance(node.path, RemoteNode):
             if self.flow_widget is not None:
-                self.flow_widget.add_node(
-                    node.path.python_import, node.path.name
-                )
+                self.flow_widget.add_node(node.path.python_import, node.path.name)
         elif isinstance(node.path, (FunctionNode, DataClassNode)):
-            rel = get_rel_path_for_last_occurrence(node.path.path, self.node_path) / node.path.name
+            rel = (
+                get_rel_path_for_last_occurrence(node.path.path, self.node_path)
+                / node.path.name
+            )
             path_str = str(rel).replace("/", ".")
             if self.flow_widget is not None:
                 self.flow_widget.add_node(path_str, node.path.name)
@@ -338,7 +343,9 @@ class TreeView:
                     display_name = child.stem
                     module_children = self.list_pyiron_nodes(child)
                     n = Node(display_name)
-                    if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
+                    if len(module_children) == 1 and isinstance(
+                        module_children[0], ErrorNode
+                    ):
                         n.icon = "exclamation-triangle"
                         n.icon_style = "warning"
                         n.tooltip = f"Error: {module_children[0].error}"
@@ -389,7 +396,11 @@ class TreeView:
             for child in node.iterdir():
                 if child.is_dir() and not child.name.startswith((".", "_")):
                     dirs.append(child)
-            patterns = ["*.py"] if self.extensions is None else [f"*{ext}" for ext in self.extensions]
+            patterns = (
+                ["*.py"]
+                if self.extensions is None
+                else [f"*{ext}" for ext in self.extensions]
+            )
             for pat in patterns:
                 for child in node.glob(pat):
                     if not child.name.startswith((".", "_")):
@@ -399,21 +410,28 @@ class TreeView:
         return dirs + files
 
     @staticmethod
-    def list_pyiron_nodes(file_name, decorators=(
-        "as_function_node",
-        "as_macro_node",
-        "as_inp_dataclass_node",
-        "as_out_dataclass_node",
-    )):
+    def list_pyiron_nodes(
+        file_name,
+        decorators=(
+            "as_function_node",
+            "as_macro_node",
+            "as_inp_dataclass_node",
+            "as_out_dataclass_node",
+        ),
+    ):
         """Parse a Python file and return FunctionNode / DataClassNode objects."""
         try:
             with open(file_name, "r") as f:
                 source = f.read()
             tree = ast.parse(source)
         except SyntaxError as e:
-            return [ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))]
+            return [
+                ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))
+            ]
         except Exception as e:
-            return [ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))]
+            return [
+                ErrorNode(name=Path(file_name).stem, path=Path(file_name), error=str(e))
+            ]
 
         result = []
         for node in ast.walk(tree):
@@ -527,9 +545,7 @@ class TreeView:
         from aiflow.gui import node_catalog_client
 
         try:
-            artifacts = node_catalog_client.search(
-                query, base_url=self._catalog_url
-            )
+            artifacts = node_catalog_client.search(query, base_url=self._catalog_url)
         except node_catalog_client.CatalogError as exc:
             if self.log:
                 self.log.append_stdout(
@@ -594,15 +610,18 @@ class TreeView:
                     name_match = query in child.stem.lower()
                     # Find matching children (functions/dataclasses)
                     matching_children = [
-                        n for n in module_children
+                        n
+                        for n in module_children
                         if isinstance(n, (FunctionNode, DataClassNode))
                         and query in n.name.lower()
                     ]
                     child_match = len(matching_children) > 0
-                    
+
                     if name_match or child_match:
                         node = Node(child.stem)
-                        if len(module_children) == 1 and isinstance(module_children[0], ErrorNode):
+                        if len(module_children) == 1 and isinstance(
+                            module_children[0], ErrorNode
+                        ):
                             node.icon = "exclamation-triangle"
                             node.icon_style = "warning"
                             node.tooltip = f"Error: {module_children[0].error}"
@@ -611,7 +630,7 @@ class TreeView:
                             node.icon = "archive"
                             node.icon_style = "success"
                             node.path = child
-                        
+
                         # Add matching children immediately to the module node
                         if child_match and not name_match:
                             # Only show matching children when we didn't match the module name
@@ -627,7 +646,7 @@ class TreeView:
                                 node.add_node(fn)
                                 fn.on_click = self.on_click
                                 fn.observe(self.handle_click, "selected")
-                        
+
                         tree.add_node(node)
                         node.on_click = self.on_click
                         node.observe(self.handle_click, "selected")
@@ -688,7 +707,9 @@ class TreeView:
                         self.log.append_stdout(f"Created folder {new_path}\\n")
                 except Exception as e:
                     if self.log:
-                        self.log.append_stdout(f"Failed to create folder {new_path}: {e}\\n")
+                        self.log.append_stdout(
+                            f"Failed to create folder {new_path}: {e}\\n"
+                        )
             self._remove_dialog()
             self._build_tree()
 

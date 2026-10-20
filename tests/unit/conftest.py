@@ -44,10 +44,14 @@ def toy_library(tmp_path, monkeypatch):
         "PYTHONPATH",
         os.pathsep.join(filter(None, [str(parent), os.environ.get("PYTHONPATH", "")])),
     )
-    for name in [m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")]:
+    for name in [
+        m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")
+    ]:
         del sys.modules[name]
     yield root
-    for name in [m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")]:
+    for name in [
+        m for m in sys.modules if m == "toy_nodes" or m.startswith("toy_nodes.")
+    ]:
         del sys.modules[name]
 
 

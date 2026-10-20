@@ -9,6 +9,7 @@ from aiflow.core.ports import _type_check
 @dataclasses.dataclass
 class ExtendedData:
     """Dataclass used for extended testing of as_out_dataclass_node."""
+
     a: int
     b: str
     c: float = 0.0  # default value

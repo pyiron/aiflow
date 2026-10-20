@@ -234,9 +234,7 @@ def test_merge_hits_still_takes_a_bare_label():
 
 
 class _Fake(NodeSource):
-    def __init__(
-        self, label, hits=(), exc=None, delay=0.0, status=None, kind=""
-    ):
+    def __init__(self, label, hits=(), exc=None, delay=0.0, status=None, kind=""):
         self.label = label
         self.kind = kind
         self._hits = list(hits)
@@ -351,15 +349,24 @@ SRC = "@as_function_node\ndef Add(x, y):\n    total = x + y\n    return total\n"
         # Both, agreeing on the id — the ordinary shared node.
         ([("local", "aaa", SRC), ("remote", "aaa", SRC)], "synced"),
         # Both, disagreeing on the id and on the code.
-        ([("local", "aaa", SRC), ("remote", "bbb", "def Add(): return 0\n")],
-         "differs"),
+        (
+            [("local", "aaa", SRC), ("remote", "bbb", "def Add(): return 0\n")],
+            "differs",
+        ),
         # Ids differ but the code does not: sim-atlas's toolkit parsers do not
         # all normalise source the same way before hashing, so an id mismatch
         # alone is not evidence of a deviation.
-        ([("local", "aaa", SRC), ("remote", "bbb", "  " + SRC.replace("\n", "\n  "))],
-         "synced"),
-        ([("local", "aaa", SRC), ("remote", "bbb", SRC.replace("\n", "\r\n"))],
-         "synced"),
+        (
+            [
+                ("local", "aaa", SRC),
+                ("remote", "bbb", "  " + SRC.replace("\n", "\n  ")),
+            ],
+            "synced",
+        ),
+        (
+            [("local", "aaa", SRC), ("remote", "bbb", SRC.replace("\n", "\r\n"))],
+            "synced",
+        ),
         # Ids differ and one side stored no source: nothing is known, so say
         # the quieter thing rather than cry wolf.
         ([("local", "aaa", SRC), ("remote", "bbb", "")], "synced"),
@@ -454,9 +461,7 @@ def test_ranked_entries_are_tagged_remote():
 
 
 def test_hits_to_tree_keeps_rank_order_of_modules():
-    tree = hits_to_tree(
-        [_hit("pkg.zeta.Z"), _hit("pkg.alpha.A")], "root", ranked=True
-    )
+    tree = hits_to_tree([_hit("pkg.zeta.Z"), _hit("pkg.alpha.A")], "root", ranked=True)
     assert [c["name"] for c in tree[0]["children"]] == ["zeta.py", "alpha.py"]
 
 
@@ -498,9 +503,7 @@ def test_http_source_carries_tags_through_as_keywords(monkeypatch):
         python_import="remote_pkg.Conf",
         tags=["aiflow", "inp_dataclass_node"],
     )
-    monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [art]
-    )
+    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [art])
     (hit,) = HttpAtlasSource("https://atlas.example/api/v1").search("conf", 25)
     assert hit.keywords == ["aiflow", "inp_dataclass_node"]
     assert hit_kind(hit) == ("class", "as_inp_dataclass_node")

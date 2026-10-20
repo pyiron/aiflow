@@ -33,7 +33,9 @@ def load_pyiron_db(
     name = d["name"]
     user = d["user"]
     passwd = d["passwd"]
-    effective_table = table_name if table_name is not None else d.get("job_table", "nodes")
+    effective_table = (
+        table_name if table_name is not None else d.get("job_table", "nodes")
+    )
 
     sslmode = d.get("sslmode", None)
     ssl_suffix = f"?sslmode={sslmode}" if sslmode else ""
@@ -42,6 +44,7 @@ def load_pyiron_db(
 
     if show_tables:
         from sqlalchemy import inspect as sa_inspect
+
         tables = sa_inspect(db.engine).get_table_names(schema="public")
         print(f"Tables in {name}@{host}:")
         for t in sorted(tables):

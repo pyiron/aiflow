@@ -75,12 +75,14 @@ class TestGroupNodeExecutorOutput(unittest.TestCase):
         g.add_node(DoWork(x=10))
         _add_executor_port(g.nodes["DoWork"])
 
-        g.add_edge(Edge(
-            source="MakeExecutor",
-            sourceHandle="executor_out",
-            target="DoWork",
-            targetHandle="executor",
-        ))
+        g.add_edge(
+            Edge(
+                source="MakeExecutor",
+                sourceHandle="executor_out",
+                target="DoWork",
+                targetHandle="executor",
+            )
+        )
 
         g.run()
 
@@ -100,19 +102,22 @@ class TestGroupNodeExecutorOutput(unittest.TestCase):
         _add_executor_port(g.nodes["DoWork"])
 
         # Wire executor before grouping so the cross-group edge is rewired.
-        g.add_edge(Edge(
-            source="MakeExecutor",
-            sourceHandle="executor_out",
-            target="DoWork",
-            targetHandle="executor",
-        ))
+        g.add_edge(
+            Edge(
+                source="MakeExecutor",
+                sourceHandle="executor_out",
+                target="DoWork",
+                targetHandle="executor",
+            )
+        )
 
         # Group MakeExecutor — simulates GUI grouping of SlurmExecutor.
         group = g.group_nodes(["MakeExecutor"], group_name="ExecGroup")
 
         non_self_ports = [k for k in group.outputs.ports if k != "self"]
         self.assertGreater(
-            len(non_self_ports), 0,
+            len(non_self_ports),
+            0,
             f"GroupNode has no output ports; _output_boundaries={group._output_boundaries}",
         )
 
@@ -147,12 +152,14 @@ class TestGroupNodeExecutorInput(unittest.TestCase):
         _add_executor_port(group)
 
         # Wire MakeExecutor → GroupNode.executor.
-        g.add_edge(Edge(
-            source="MakeExecutor",
-            sourceHandle="executor_out",
-            target=group.label,
-            targetHandle="executor",
-        ))
+        g.add_edge(
+            Edge(
+                source="MakeExecutor",
+                sourceHandle="executor_out",
+                target=group.label,
+                targetHandle="executor",
+            )
+        )
 
         g.run()
 
@@ -166,7 +173,8 @@ class TestGroupNodeExecutorInput(unittest.TestCase):
         inner_worker = group.subgraph.nodes.get("DoWork")
         self.assertIsNotNone(inner_worker, "DoWork not found inside GroupNode subgraph")
         self.assertEqual(
-            inner_worker.outputs.ports["result"]._value, 12,
+            inner_worker.outputs.ports["result"]._value,
+            12,
             "threads_per_core was not injected; expected result=12 (10+2)",
         )
 

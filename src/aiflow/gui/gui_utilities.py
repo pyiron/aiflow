@@ -277,8 +277,7 @@ def _visible_input_ports(node: Node, hidden: frozenset = frozenset()) -> list:
     return [
         (name, port)
         for name, port in node.inputs.ports.items()
-        if not is_port_list_port(port)
-        and not (name in hidden and not port.connected)
+        if not is_port_list_port(port) and not (name in hidden and not port.connected)
     ]
 
 
@@ -330,6 +329,7 @@ def gui_data(
     is_group = hasattr(node, "subgraph")
     try:
         from aiflow.core.node import RESERVED_PORTS
+
         reserved_ports_active = [p for p in RESERVED_PORTS if p in node.inputs.keys()]
     except ImportError:
         reserved_ports_active = []
@@ -346,13 +346,9 @@ def gui_data(
         is_group=is_group,
         reserved_ports_active=reserved_ports_active,
         isolate=bool(getattr(node, "isolate", False)),
-        target_portlist=[
-            getattr(p, "_portlist_parent", None) for _, p in visible
-        ],
+        target_portlist=[getattr(p, "_portlist_parent", None) for _, p in visible],
         portlist_names=[
-            name
-            for name, port in node.inputs.ports.items()
-            if is_port_list_port(port)
+            name for name, port in node.inputs.ports.items() if is_port_list_port(port)
         ],
         status=status,
     )
@@ -375,6 +371,7 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
     status = getattr(node, "last_run_status", "NotRun")
     try:
         from aiflow.core.node import RESERVED_PORTS
+
         reserved_active = [
             (name, node.inputs.ports[name])
             for name in RESERVED_PORTS
@@ -384,11 +381,12 @@ def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
     except ImportError:
         reserved_active = []
     target_values = [
-        NotData if p.connected else _to_jsonifyable(p.value)
-        for _, p in reserved_active
+        NotData if p.connected else _to_jsonifyable(p.value) for _, p in reserved_active
     ]
     target_types = [
-        "NonPrimitive" if not _is_primitive_type(type_to_str(p.type)) else type_to_str(p.type)
+        "NonPrimitive"
+        if not _is_primitive_type(type_to_str(p.type))
+        else type_to_str(p.type)
         for _, p in reserved_active
     ]
     return GuiData(
@@ -579,7 +577,9 @@ def _make_boundary_proxy_edges(
 
     # Extra child ports sharing the same alias as the primary boundary port
     # (populated when the same @group_node parameter feeds multiple children).
-    for port_name, extras in getattr(group_node, "_extra_exposed_input_map", {}).items():
+    for port_name, extras in getattr(
+        group_node, "_extra_exposed_input_map", {}
+    ).items():
         if _is_portlist_boundary(group_node, port_name):
             continue
         proxy_id = f"{group_label}::input::{port_name}"
@@ -1040,7 +1040,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
 
                 _recurse(node.subgraph, node.label)
 
-    _dbg(f"[_edges_to_gui] all_expanded_groups: " f"{list(all_expanded_groups.keys())}")
+    _dbg(f"[_edges_to_gui] all_expanded_groups: {list(all_expanded_groups.keys())}")
     _dbg(f"[_edges_to_gui] child_of: {child_of}")
 
     # ── Top-level expanded groups ─────────────────────────────────────────
@@ -1158,7 +1158,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         return d
 
     # ── Top-level edges ───────────────────────────────────────────────────
-    _dbg(f"[_edges_to_gui] processing {len(graph.edges)} " f"top-level edges")
+    _dbg(f"[_edges_to_gui] processing {len(graph.edges)} top-level edges")
     for i, edge in enumerate(graph.edges):
         if edge.source in collapsed or edge.target in collapsed:
             _dbg(
@@ -1212,7 +1212,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         proxy_edges = _make_boundary_proxy_edges(
             grp_node, grp_label, base_id=len(edges)
         )
-        _dbg(f"[_edges_to_gui]   proxy_edges({grp_label}): " f"{len(proxy_edges)}")
+        _dbg(f"[_edges_to_gui]   proxy_edges({grp_label}): {len(proxy_edges)}")
         edges.extend(proxy_edges)
 
         # NOTE: _make_exposed_port_edges is NOT called here.
@@ -1390,7 +1390,13 @@ def _get_ngl_js() -> str | None:
     # frontend/node_modules/ngl/dist/ngl.js in a source checkout (npm install ngl@2.2.2)
     candidate = os.path.normpath(
         os.path.join(
-            os.path.dirname(__file__), "../../..", "frontend", "node_modules", "ngl", "dist", "ngl.js"
+            os.path.dirname(__file__),
+            "../../..",
+            "frontend",
+            "node_modules",
+            "ngl",
+            "dist",
+            "ngl.js",
         )
     )
     if os.path.isfile(candidate):
@@ -1423,7 +1429,10 @@ def _nglview_to_html(widget) -> tuple:
 
         ngl_js = _get_ngl_js()
         if not ngl_js:
-            return None, "ngl.js not found — run: cd aiflow.gui && npm install ngl@2.2.2"
+            return (
+                None,
+                "ngl.js not found — run: cd aiflow.gui && npm install ngl@2.2.2",
+            )
 
         archive = list(getattr(widget, "_ngl_msg_archive", []))
         if not archive:
@@ -1435,7 +1444,7 @@ def _nglview_to_html(widget) -> tuple:
         bg = (getattr(widget, "background", None) or "white").strip("'\"") or "white"
         camera_type = "perspective"
         load_msg = None
-        repr_cmds = []   # (repr_type, params_dict)
+        repr_cmds = []  # (repr_type, params_dict)
         shape_cmds = []  # (name, primitives_list)
         orient_matrix = None
 
@@ -1514,7 +1523,9 @@ def _nglview_to_html(widget) -> tuple:
                 elif ptype == "text" and len(prim) >= 5:
                     pos, col, sz, txt = prim[1], prim[2], prim[3], prim[4]
                     shapes_js += f"  shape_{safe}.addText({_json.dumps(pos)},{_json.dumps(col)},{_json.dumps(sz)},{_json.dumps(txt)});\n"
-            shapes_js += f"  var sc_{safe} = stage.addComponentFromObject(shape_{safe});\n"
+            shapes_js += (
+                f"  var sc_{safe} = stage.addComponentFromObject(shape_{safe});\n"
+            )
             shapes_js += f"  sc_{safe}.addRepresentation('buffer');\n"
 
         orient_js = (
@@ -1710,9 +1721,7 @@ def _dataframe_html_with_links(obj) -> Optional[dict]:
             return None
 
         def _escape_labels(labels) -> list:
-            return [
-                _html.escape(v) if isinstance(v, str) else v for v in labels
-            ]
+            return [_html.escape(v) if isinstance(v, str) else v for v in labels]
 
         # ``to_html(escape=False)`` below is what makes the anchors live — but it
         # applies to the whole table, so everything that is *not* an anchor has
@@ -1914,7 +1923,7 @@ def _capture_rich_output(callable_fn) -> tuple:
             ename = output.get("ename", "Error")
             evalue = output.get("evalue", "")
             tb = "\n".join(output.get("traceback", []))
-            tb_clean = _re.sub(r"\x1b$[0-9;]*m", "", tb)
+            tb_clean = _re.sub(r"\x1b\[[0-9;]*m", "", tb)
             parts.append(
                 {
                     "mime_type": "text/plain",
@@ -2031,8 +2040,7 @@ def _run_on_main_thread(fn) -> None:
             msg = str(e)
             if "replace" not in msg and "null" not in msg.lower():
                 print(
-                    f"[_run_on_main_thread] EXCEPTION: {e}\n"
-                    f"{traceback.format_exc()}",
+                    f"[_run_on_main_thread] EXCEPTION: {e}\n{traceback.format_exc()}",
                     file=sys.stderr,
                 )
 

@@ -22,7 +22,9 @@ def _shim_installed() -> bool:
     return spec is not None and spec.origin is not None
 
 
-pytestmark = pytest.mark.skipif(not _shim_installed(), reason="core_shim is not installed")
+pytestmark = pytest.mark.skipif(
+    not _shim_installed(), reason="core_shim is not installed"
+)
 
 
 @pytest.fixture(autouse=True)

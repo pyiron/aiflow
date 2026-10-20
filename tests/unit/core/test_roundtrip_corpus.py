@@ -173,7 +173,6 @@ CORPUS = {
 
 
 class TestRoundtripCorpus(unittest.TestCase):
-
     def test_structural_isomorphism(self):
         """load(save(w)) is graph-isomorphic to w for every corpus workflow."""
         for name, build in CORPUS.items():
@@ -248,8 +247,9 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
 
         port_z = wf.grp.inputs.ports.get("z")
         self.assertIsNotNone(port_z, "Port 'z' should exist in MulAddGroup")
-        self.assertEqual(port_z.value, port_z.default,
-                         "Port 'z' should be at its factory default")
+        self.assertEqual(
+            port_z.value, port_z.default, "Port 'z' should be at its factory default"
+        )
         self.assertFalse(
             getattr(port_z, "_has_explicit_default", True),
             "Port 'z' is at its factory default; _has_explicit_default must be "
@@ -288,8 +288,8 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
             self.skipTest("aiflow.database not available")
 
         wf = Workflow("t")
-        wf.with_z = MulAddGroup(x=3.0, y=4.0, z=0.0)   # z explicitly at default
-        wf.without_z = MulAddGroup(x=3.0, y=4.0)       # z omitted
+        wf.with_z = MulAddGroup(x=3.0, y=4.0, z=0.0)  # z explicitly at default
+        wf.without_z = MulAddGroup(x=3.0, y=4.0)  # z omitted
 
         self.assertEqual(
             node_inputs_to_jsongroup(wf.with_z).data,
