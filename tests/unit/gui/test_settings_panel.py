@@ -285,7 +285,9 @@ class TestCredentialResolution(unittest.TestCase):
         p1, p2 = self._with(kr, {})
         with p1, p2, patch.object(credentials, "keyring_available", return_value=True):
             status = credentials.slot_status("openai_api_key")
-        self.assertEqual(status, {"present": True, "source": "keyring", "writable": True})
+        self.assertEqual(
+            status, {"present": True, "source": "keyring", "writable": True}
+        )
         self.assertNotIn("sk-secret", json.dumps(status))
 
     def test_an_unknown_slot_is_refused_rather_than_used_as_a_service(self):
@@ -302,9 +304,11 @@ class TestCredentialResolution(unittest.TestCase):
         cfg = DatabaseConfig(
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
-        with patch.object(credentials, "_keyring", return_value=kr), patch.object(
-            credentials, "keyring_available", return_value=True
-        ), patch.dict("os.environ", {}, clear=True):
+        with (
+            patch.object(credentials, "_keyring", return_value=kr),
+            patch.object(credentials, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}, clear=True),
+        ):
             credentials.set_db_password(cfg.secret_key(), "pw")
             self.assertEqual(credentials.get_db_password(cfg.secret_key())[0], "pw")
             # A different database is a different secret.
@@ -330,7 +334,9 @@ class TestCredentialResolution(unittest.TestCase):
         p1, p2, p3 = self._no_keyring()
         with p1, p2, p3:
             self.assertEqual(credentials.set_db_password("u@h:5432/d", "pw"), "config")
-            self.assertEqual(credentials.get_db_password("u@h:5432/d"), ("pw", "config"))
+            self.assertEqual(
+                credentials.get_db_password("u@h:5432/d"), ("pw", "config")
+            )
             # Still scoped to one connection, exactly like the keyring tier.
             self.assertIsNone(credentials.get_db_password("u@h:5432/other")[0])
 
@@ -340,7 +346,9 @@ class TestCredentialResolution(unittest.TestCase):
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "pw")
             credentials.clear_session_secrets()  # as a kernel restart would
-            self.assertEqual(credentials.get_db_password("u@h:5432/d"), ("pw", "config"))
+            self.assertEqual(
+                credentials.get_db_password("u@h:5432/d"), ("pw", "config")
+            )
 
     def test_the_config_file_is_readable_only_by_its_owner(self):
         """It is plain text on a shared filesystem; the mode is all there is."""
@@ -348,7 +356,8 @@ class TestCredentialResolution(unittest.TestCase):
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "pw")
         self.assertEqual(
-            stat.S_IMODE(self.config_path.stat().st_mode), 0o600,
+            stat.S_IMODE(self.config_path.stat().st_mode),
+            0o600,
             "the config file now holds a password in plain text",
         )
 
@@ -372,11 +381,16 @@ class TestCredentialResolution(unittest.TestCase):
     def test_a_session_secret_can_be_cleared(self):
         """The last-resort tier, for when the config file cannot be written."""
         p1, p2, p3 = self._no_keyring()
-        with p1, p2, p3, patch.object(
-            credentials, "_write_config_secret", return_value=False
+        with (
+            p1,
+            p2,
+            p3,
+            patch.object(credentials, "_write_config_secret", return_value=False),
         ):
             self.assertEqual(credentials.set_db_password("u@h:5432/d", "pw"), "session")
-            self.assertEqual(credentials.get_db_password("u@h:5432/d"), ("pw", "session"))
+            self.assertEqual(
+                credentials.get_db_password("u@h:5432/d"), ("pw", "session")
+            )
             credentials.clear_db_password("u@h:5432/d")
             self.assertIsNone(credentials.get_db_password("u@h:5432/d")[0])
 
@@ -385,9 +399,11 @@ class TestCredentialResolution(unittest.TestCase):
         p1, p2, p3 = self._no_keyring()
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "from-config")
-        with patch.object(credentials, "_keyring", return_value=kr), \
-                patch.object(credentials, "keyring_available", return_value=True), \
-                patch.dict("os.environ", {}, clear=True):
+        with (
+            patch.object(credentials, "_keyring", return_value=kr),
+            patch.object(credentials, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}, clear=True),
+        ):
             self.assertEqual(
                 credentials.get_db_password("u@h:5432/d"), ("from-keyring", "keyring")
             )
@@ -398,10 +414,14 @@ class TestCredentialResolution(unittest.TestCase):
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "old")
         kr = _FakeKeyring()
-        with patch.object(credentials, "_keyring", return_value=kr), \
-                patch.object(credentials, "keyring_available", return_value=True), \
-                patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(credentials.set_db_password("u@h:5432/d", "new"), "keyring")
+        with (
+            patch.object(credentials, "_keyring", return_value=kr),
+            patch.object(credentials, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}, clear=True),
+        ):
+            self.assertEqual(
+                credentials.set_db_password("u@h:5432/d", "new"), "keyring"
+            )
         self.assertEqual(json.loads(self.config_path.read_text())["SECRETS"], {})
 
     def test_the_config_file_wins_over_the_environment(self):
@@ -415,9 +435,10 @@ class TestCredentialResolution(unittest.TestCase):
             )
 
     def test_pgpassword_is_the_db_fallback(self):
-        with patch.object(
-            credentials, "_keyring", return_value=_FakeKeyring()
-        ), patch.dict("os.environ", {"PGPASSWORD": "env-pw"}, clear=True):
+        with (
+            patch.object(credentials, "_keyring", return_value=_FakeKeyring()),
+            patch.dict("os.environ", {"PGPASSWORD": "env-pw"}, clear=True),
+        ):
             value, source = credentials.get_db_password("u@h:5432/d")
         self.assertEqual(value, "env-pw")
         self.assertEqual(source, "env:PGPASSWORD")
@@ -482,9 +503,7 @@ class TestBrowseDir(unittest.TestCase):
 
     def test_a_failure_still_answers_the_field_that_asked(self):
         widget = _browse_widget()
-        with patch(
-            "aiflow.gui.backend_api.get_file_tree", side_effect=OSError("boom")
-        ):
+        with patch("aiflow.gui.backend_api.get_file_tree", side_effect=OSError("boom")):
             result = _browse(widget, field="nodes_path", path=str(self.root))
         self.assertEqual(result["field"], "nodes_path")
         self.assertIn("boom", result["error"])
@@ -600,7 +619,9 @@ class TestSetDbPassword(unittest.TestCase):
         # Keep the real keyring out of it: the re-push of settings_data only
         # needs *a* presence dict, and reading the machine's keychain would
         # make the result depend on the developer's environment.
-        w._db_password_status = MagicMock(return_value={"present": True, "source": "keyring"})
+        w._db_password_status = MagicMock(
+            return_value={"present": True, "source": "keyring"}
+        )
         w.main_widget = MagicMock()
         w.main_widget.database_config = live_cfg
         w.main_widget.get_settings.return_value = ControlSettings(database=live_cfg)
@@ -745,18 +766,23 @@ class TestSetApiKey(unittest.TestCase):
                 json.dumps({"slot": "../../etc/passwd", "value": "x"})
             )
         store.assert_not_called()
-        self.assertEqual(json.loads(widget.flow_widget.settings_status)["status"], "error")
+        self.assertEqual(
+            json.loads(widget.flow_widget.settings_status)["status"], "error"
+        )
 
     def test_clearing_warns_when_the_environment_still_supplies_the_key(self):
         """Removing it from the keyring does not unset an env var."""
         widget = self._widget()
-        with patch("aiflow.gui.credentials.clear_slot", return_value=True), patch(
-            "aiflow.gui.credentials.slot_status",
-            return_value={
-                "present": True,
-                "source": "env:OPENAI_API_KEY",
-                "writable": True,
-            },
+        with (
+            patch("aiflow.gui.credentials.clear_slot", return_value=True),
+            patch(
+                "aiflow.gui.credentials.slot_status",
+                return_value={
+                    "present": True,
+                    "source": "env:OPENAI_API_KEY",
+                    "writable": True,
+                },
+            ),
         ):
             widget._cmd_clear_credential(json.dumps({"slot": "openai_api_key"}))
         status = json.loads(widget.flow_widget.settings_status)
@@ -817,21 +843,21 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("aiflow.gui.gui.save_settings"), patch.dict(
-            os.environ, {}, clear=False
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch.dict(os.environ, {}, clear=False),
         ):
             os.environ.pop(ENV_VAR, None)
-            gui.update_settings(
-                ControlSettings(node_catalog_url="https://host/api/v1")
-            )
+            gui.update_settings(ControlSettings(node_catalog_url="https://host/api/v1"))
             self.assertEqual(get_base_url(), "https://host/api/v1")
 
     def test_clearing_the_setting_removes_what_we_exported(self):
         from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("aiflow.gui.gui.save_settings"), patch.dict(
-            os.environ, {}, clear=False
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch.dict(os.environ, {}, clear=False),
         ):
             os.environ.pop(ENV_VAR, None)
             gui.update_settings(ControlSettings(node_catalog_url="https://host/v1"))
@@ -844,8 +870,9 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("aiflow.gui.gui.save_settings"), patch.dict(
-            os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch.dict(os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}),
         ):
             gui.update_settings(ControlSettings(node_catalog_url=""))
             self.assertEqual(get_base_url(), "https://from-the-shell/api/v1")
@@ -855,8 +882,9 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
 
         gui = _fake_gui()
-        with patch("aiflow.gui.gui.save_settings"), patch.dict(
-            os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch.dict(os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}),
         ):
             gui.update_settings(ControlSettings(node_catalog_url="https://typed/v1"))
             self.assertEqual(get_base_url(), "https://typed/v1")
@@ -867,9 +895,13 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         cfg = DatabaseConfig(
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
-        with patch("aiflow.gui.gui.save_settings"), patch(
-            "aiflow.gui.database_connect.connect", return_value=fake_db
-        ), patch("aiflow.gui.credentials.get_db_password", return_value=("pw", "keyring")):
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch("aiflow.gui.database_connect.connect", return_value=fake_db),
+            patch(
+                "aiflow.gui.credentials.get_db_password", return_value=("pw", "keyring")
+            ),
+        ):
             ok, _ = gui.update_settings(ControlSettings(database=cfg))
         self.assertTrue(ok)
         self.assertIs(gui.db, fake_db)
@@ -889,10 +921,16 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         cfg = DatabaseConfig(
             type="postgresql", host="typo", port=5432, database="d", user="u"
         )
-        with patch("aiflow.gui.gui.save_settings"), patch(
-            "aiflow.gui.database_connect.connect",
-            side_effect=DatabaseConnectError("host not found"),
-        ), patch("aiflow.gui.credentials.get_db_password", return_value=(None, "none")):
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch(
+                "aiflow.gui.database_connect.connect",
+                side_effect=DatabaseConnectError("host not found"),
+            ),
+            patch(
+                "aiflow.gui.credentials.get_db_password", return_value=(None, "none")
+            ),
+        ):
             ok, message = gui.update_settings(ControlSettings(database=cfg))
         self.assertFalse(ok)
         self.assertIn("host not found", message)
@@ -909,8 +947,9 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         gui.database_config = cfg
         gui.db = object()  # already attached: there is nothing to retry
         connect = MagicMock()
-        with patch("aiflow.gui.gui.save_settings"), patch(
-            "aiflow.gui.database_connect.connect", connect
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch("aiflow.gui.database_connect.connect", connect),
         ):
             gui.update_settings(
                 ControlSettings(database=DatabaseConfig.from_dict(cfg.to_dict()))
@@ -931,9 +970,13 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         gui.database_config = cfg
         gui.db = None
         fake_db = object()
-        with patch("aiflow.gui.gui.save_settings"), patch(
-            "aiflow.gui.database_connect.connect", return_value=fake_db
-        ), patch("aiflow.gui.credentials.get_db_password", return_value=("pw", "session")):
+        with (
+            patch("aiflow.gui.gui.save_settings"),
+            patch("aiflow.gui.database_connect.connect", return_value=fake_db),
+            patch(
+                "aiflow.gui.credentials.get_db_password", return_value=("pw", "session")
+            ),
+        ):
             ok, _ = gui.update_settings(
                 ControlSettings(database=DatabaseConfig.from_dict(cfg.to_dict()))
             )
@@ -954,10 +997,16 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
         saved = []
-        with patch("aiflow.gui.gui.save_settings", side_effect=saved.append), patch(
-            "aiflow.gui.database_connect.connect",
-            side_effect=DatabaseConnectError("no password supplied"),
-        ), patch("aiflow.gui.credentials.get_db_password", return_value=(None, "none")):
+        with (
+            patch("aiflow.gui.gui.save_settings", side_effect=saved.append),
+            patch(
+                "aiflow.gui.database_connect.connect",
+                side_effect=DatabaseConnectError("no password supplied"),
+            ),
+            patch(
+                "aiflow.gui.credentials.get_db_password", return_value=(None, "none")
+            ),
+        ):
             ok, message = gui.update_settings(ControlSettings(database=cfg))
 
         self.assertFalse(ok)
@@ -1049,8 +1098,12 @@ class TestSavingWithAPassword(unittest.TestCase):
 
     def _cfg_dict(self) -> dict:
         return {
-            "type": "postgresql", "host": "h", "port": 5432,
-            "database": "d", "user": "u", "table_name": "nodes",
+            "type": "postgresql",
+            "host": "h",
+            "port": 5432,
+            "database": "d",
+            "user": "u",
+            "table_name": "nodes",
         }
 
     def _envelope(self, password="pw") -> str:
@@ -1059,7 +1112,9 @@ class TestSavingWithAPassword(unittest.TestCase):
 
     def test_a_password_sent_with_the_settings_is_stored(self):
         widget = self._widget()
-        with patch("aiflow.gui.credentials.set_db_password", return_value="keyring") as store:
+        with patch(
+            "aiflow.gui.credentials.set_db_password", return_value="keyring"
+        ) as store:
             widget._cmd_update_settings(self._envelope())
         store.assert_called_once_with(
             DatabaseConfig.from_dict(self._cfg_dict()).secret_key(), "pw"
@@ -1069,9 +1124,10 @@ class TestSavingWithAPassword(unittest.TestCase):
         """Otherwise the connect reads back the *previous* password."""
         order = []
         widget = self._widget()
-        widget.main_widget.update_settings.side_effect = (
-            lambda s: (order.append("connect"), (True, "ok"))[1]
-        )
+        widget.main_widget.update_settings.side_effect = lambda s: (
+            order.append("connect"),
+            (True, "ok"),
+        )[1]
         with patch(
             "aiflow.gui.credentials.set_db_password",
             side_effect=lambda *a: (order.append("store"), "keyring")[1],
@@ -1135,8 +1191,7 @@ class _FakeDB:
         self._init_error = init_error
         self._pending = list(pending)
         self.engine = MagicMock()
-        self.engine.connect.return_value.__enter__.return_value.execute \
-            .return_value.scalar.return_value = owner
+        self.engine.connect.return_value.__enter__.return_value.execute.return_value.scalar.return_value = owner
 
     def init(self):
         if self._init_error is not None:
@@ -1168,9 +1223,7 @@ class TestConnectingToAForeignTable(unittest.TestCase):
     def _connect(self, db):
         from aiflow.gui.database_connect import connect
 
-        with patch(
-            "aiflow.database.PostgreSQLInstanceDatabase", return_value=db
-        ):
+        with patch("aiflow.database.PostgreSQLInstanceDatabase", return_value=db):
             return connect(self.CFG, "pw")
 
     def test_a_table_needing_no_migration_connects(self):
@@ -1185,7 +1238,9 @@ class TestConnectingToAForeignTable(unittest.TestCase):
                 "(psycopg2.errors.InsufficientPrivilege) must be owner of "
                 "table test_nodes_cmmc\n[SQL: ALTER TABLE ...]"
             ),
-            pending=['ALTER TABLE "test_nodes_cmmc" ADD COLUMN IF NOT EXISTS "foo" TEXT'],
+            pending=[
+                'ALTER TABLE "test_nodes_cmmc" ADD COLUMN IF NOT EXISTS "foo" TEXT'
+            ],
         )
         with self.assertRaises(DatabaseConnectError) as caught:
             self._connect(db)
@@ -1214,10 +1269,11 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         # A real Table: test_connection builds a select() against it, which a
         # MagicMock cannot stand in for.
         db.table = sa.Table(
-            "test_nodes_cmmc", sa.MetaData(), sa.Column("hash", sa.String, primary_key=True)
+            "test_nodes_cmmc",
+            sa.MetaData(),
+            sa.Column("hash", sa.String, primary_key=True),
         )
-        db.engine.connect.return_value.__enter__.return_value.execute \
-            .return_value.scalar.return_value = 706
+        db.engine.connect.return_value.__enter__.return_value.execute.return_value.scalar.return_value = 706
         with patch("aiflow.database.PostgreSQLInstanceDatabase", return_value=db):
             self.assertIn("706 row(s)", test_connection(self.CFG, "pw"))
 

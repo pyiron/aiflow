@@ -35,7 +35,7 @@ def bridge(tmp_path, toy_library):
     )
     ctx = GraphToolContext(widget, auto_approve=True)
     running = start_tool_bridge(ctx, tmp_path)
-    running.ctx = ctx                      # for the tests to assert against
+    running.ctx = ctx  # for the tests to assert against
     try:
         yield running
     finally:
@@ -76,8 +76,12 @@ def test_the_environment_variables_alone_are_enough_to_call(bridge, monkeypatch)
 
 def test_a_wrong_token_is_refused_and_nothing_runs(bridge):
     response = _send(
-        bridge, {"token": "guess", "tool": "add_node",
-                 "args": {"node_path": BULK, "label": "al"}}
+        bridge,
+        {
+            "token": "guess",
+            "tool": "add_node",
+            "args": {"node_path": BULK, "label": "al"},
+        },
     )
 
     assert response == {"ok": False, "error": "bad token"}

@@ -115,7 +115,7 @@ def test_the_repair_turn_is_told_the_tier_that_actually_failed():
 
 
 def test_it_gives_up_at_the_repair_budget_and_reports_the_last_error():
-    backend = ScriptedBackend(fixture("bad_syntax.py"))       # never improves
+    backend = ScriptedBackend(fixture("bad_syntax.py"))  # never improves
     emit = Recorder()
     config = AssistantConfig(verify="executes", max_repairs=2)
 
@@ -262,6 +262,7 @@ def test_a_canvas_that_turns_the_workflow_down_gets_a_repair_turn():
     rejected there — and that has to reach the model, which is the only thing
     that can fix it.
     """
+
     class PickyCanvas:
         def __init__(self):
             self.refusals = 0
@@ -475,7 +476,9 @@ def test_a_backend_that_produces_nothing_is_reported_not_raised():
     emit = Recorder()
 
     result = run_assistant(
-        "x", EXECUTES, ScriptedBackend(Reply(text="", error="claude CLI not found")),
+        "x",
+        EXECUTES,
+        ScriptedBackend(Reply(text="", error="claude CLI not found")),
         emit=emit,
     )
 
@@ -512,10 +515,10 @@ def test_config_from_dict_drops_unknown_keys_and_repairs_bad_values():
         {"backend": "openai", "verify": "vibes", "max_repairs": 5, "colour": "blue"}
     )
 
-    assert config.backend == "openai"       # kept
-    assert config.verify == "executes"      # invalid → default
-    assert config.max_repairs == 5          # kept
-    assert not hasattr(config, "colour")    # dropped
+    assert config.backend == "openai"  # kept
+    assert config.verify == "executes"  # invalid → default
+    assert config.max_repairs == 5  # kept
+    assert not hasattr(config, "colour")  # dropped
 
 
 def test_config_round_trips_through_a_dict():
@@ -595,7 +598,7 @@ def test_a_repair_turn_continues_the_same_session(tmp_path, fake_claude):
     backend.repair("executes_fail", "ValueError: bad port")
 
     assert fake_claude[0]["resume"] is None
-    assert fake_claude[1]["resume"] == "s-1"      # it still remembers what it wrote
+    assert fake_claude[1]["resume"] == "s-1"  # it still remembers what it wrote
     assert "bad port" in fake_claude[1]["prompt"]
 
 
@@ -613,12 +616,16 @@ def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_c
     assert (tmp_path / "workflow.py").read_text() != ""
 
 
-def test_the_node_index_is_seeded_next_to_the_workflow(tmp_path, fake_claude, toy_library):
+def test_the_node_index_is_seeded_next_to_the_workflow(
+    tmp_path, fake_claude, toy_library
+):
     from aiflow.ai.node_library import NODE_INDEX_NAME, resolve_library
     from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     library = resolve_library(toy_library)
-    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path / "w", library=library)
+    backend = ClaudeCodeBackend(
+        AssistantConfig(), workdir=tmp_path / "w", library=library
+    )
     backend.generate("x")
 
     index = (tmp_path / "w" / NODE_INDEX_NAME).read_text()
@@ -657,7 +664,9 @@ def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_lib
         name="toy_nodes", root=toy_library, guide=guide, description="toy physics"
     )
 
-    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path / "w", library=library).generate("x")
+    ClaudeCodeBackend(
+        AssistantConfig(), workdir=tmp_path / "w", library=library
+    ).generate("x")
 
     assert str(guide) in fake_claude[0]["prompt"]
     assert "toy physics" in fake_claude[0]["prompt"]
@@ -672,7 +681,9 @@ def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_c
 
     config_file = tmp_path / "mcp.json"
     ClaudeCodeBackend(
-        AssistantConfig(), workdir=tmp_path, mcp_config=config_file,
+        AssistantConfig(),
+        workdir=tmp_path,
+        mcp_config=config_file,
         env={"AIFLOW_TOOL_SOCKET": "/tmp/s"},
     ).generate("x")
     assert fake_claude[1]["mcp_config"] == config_file
@@ -688,7 +699,9 @@ def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypat
     monkeypatch.setattr(
         claude_cli,
         "run_claude_code",
-        lambda *a, **k: ClaudeRun(is_error=True, error="`claude` CLI not found on PATH"),
+        lambda *a, **k: ClaudeRun(
+            is_error=True, error="`claude` CLI not found on PATH"
+        ),
     )
 
     reply = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
@@ -721,7 +734,9 @@ def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
 
     assert wa._model_for(AssistantConfig(backend="openai", model="sonnet")) == MODEL
     assert (
-        wa._model_for(AssistantConfig(backend="claude_code", model="openai-gpt-oss-120b"))
+        wa._model_for(
+            AssistantConfig(backend="claude_code", model="openai-gpt-oss-120b")
+        )
         == "sonnet"
     )
 
@@ -824,9 +839,10 @@ def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatc
     verdict = wa.check_model(config)
     assert verdict["status"] == "invalid"
     assert "gpt-4o-mini" in verdict["message"]
-    assert wa.check_model(
-        AssistantConfig(backend="openai", model="qwen3-32b")
-    )["status"] == "ok"
+    assert (
+        wa.check_model(AssistantConfig(backend="openai", model="qwen3-32b"))["status"]
+        == "ok"
+    )
 
 
 def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
@@ -931,8 +947,10 @@ def test_a_tool_call_is_described_by_the_thing_it_acts_on():
 
 def test_thinking_blocks_are_shown_and_long_ones_are_trimmed():
     lines = wa.describe_stream_event(
-        {"type": "assistant", "message": {"content": [{"type": "thinking",
-                                                       "thinking": "x" * 5000}]}}
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "thinking", "thinking": "x" * 5000}]},
+        }
     )
 
     assert len(lines) == 1
@@ -945,8 +963,11 @@ def test_a_failing_tool_is_reported_under_the_name_that_failed():
     wa.describe_stream_event(
         {
             "type": "assistant",
-            "message": {"content": [{"type": "tool_use", "id": "t7",
-                                     "name": "add_edge", "input": {}}]},
+            "message": {
+                "content": [
+                    {"type": "tool_use", "id": "t7", "name": "add_edge", "input": {}}
+                ]
+            },
         },
         names,
     )
@@ -968,8 +989,12 @@ def test_a_failing_tool_is_reported_under_the_name_that_failed():
         names,
     )
 
-    assert lines == [("add_edge failed: no output port 'atoms'",
-                      {"tool": "add_edge", "status": "error"})]
+    assert lines == [
+        (
+            "add_edge failed: no output port 'atoms'",
+            {"tool": "add_edge", "status": "error"},
+        )
+    ]
 
 
 def test_a_successful_tool_result_is_not_repeated_back():
@@ -977,8 +1002,15 @@ def test_a_successful_tool_result_is_not_repeated_back():
     lines = wa.describe_stream_event(
         {
             "type": "user",
-            "message": {"content": [{"type": "tool_result", "tool_use_id": "t7",
-                                     "content": "…600 lines of node index…"}]},
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t7",
+                        "content": "…600 lines of node index…",
+                    }
+                ]
+            },
         }
     )
 
@@ -1001,8 +1033,12 @@ def test_the_backend_streams_its_progress_into_the_chat(tmp_path, fake_claude):
 
     listener = fake_claude[0]["on_event"]
     assert listener is not None
-    listener({"type": "assistant",
-              "message": {"content": [{"type": "text", "text": "Reading the index."}]}})
+    listener(
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "Reading the index."}]},
+        }
+    )
     assert ("thinking", "Reading the index.") in seen
 
     quiet = wa.ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
@@ -1045,7 +1081,7 @@ def test_a_conversation_survives_a_round_trip(ai_storage):
     assert path.name == "al energy.json"
     loaded = wa.load_conversation("al energy")
     assert loaded["messages"] == messages
-    assert loaded["config"]["mode"] == "edit"      # reloading restores the setup
+    assert loaded["config"]["mode"] == "edit"  # reloading restores the setup
     assert loaded["saved"]
 
 

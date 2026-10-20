@@ -953,6 +953,7 @@ class Graph:
         group_node:
             The :class:`GroupNode` whose exposed inputs should be synced.
         """
+
         def _forward_port_value(group_port, child_node, child_port_name):
             """Copy group surface value + source hash into one child port."""
             child_port = child_node.inputs.ports.get(child_port_name)
@@ -962,9 +963,14 @@ class Graph:
             child_port.ready = group_port.ready
             _src_hash = None
             _src_node = None
-            if group_port.connected and hasattr(group_port, "connections") and group_port.connections:
+            if (
+                group_port.connected
+                and hasattr(group_port, "connections")
+                and group_port.connections
+            ):
                 try:
                     import aiflow.database as _pyd
+
                     conn = group_port.connections[0]
                     _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
                     _src_node = conn.owner
@@ -1325,6 +1331,7 @@ class Graph:
                     # They have no inner boundary target, so there is nowhere to
                     # rewire the edge on ungroup — drop it silently.
                     from .node import RESERVED_PORTS as _RESERVED
+
                     if edge.targetHandle in _RESERVED:
                         continue
                     raise ValueError(
@@ -1446,8 +1453,7 @@ class Graph:
                 return
 
         raise ValueError(
-            f"Edge from {source}.{sourceHandle} to "
-            f"{target}.{targetHandle} not found"
+            f"Edge from {source}.{sourceHandle} to {target}.{targetHandle} not found"
         )
 
     def delete_node(self, node_name: str):
@@ -1508,7 +1514,7 @@ class Graph:
         if is_input:
             if port_name not in node.inputs.ports:
                 raise ValueError(
-                    f"Input port '{port_name}' not found on node " f"'{node_name}'"
+                    f"Input port '{port_name}' not found on node '{node_name}'"
                 )
             for edge in self.edges:
                 if edge.target == node_name and edge.targetHandle == port_name:
@@ -1516,7 +1522,7 @@ class Graph:
         else:
             if port_name not in node.outputs.ports:
                 raise ValueError(
-                    f"Output port '{port_name}' not found on node " f"'{node_name}'"
+                    f"Output port '{port_name}' not found on node '{node_name}'"
                 )
             for edge in self.edges:
                 if edge.source == node_name and edge.sourceHandle == port_name:
@@ -1557,8 +1563,7 @@ class Graph:
                 # collections so the mirrored name is free on either side.
                 surface_list = get_port_list(node.inputs.ports[parent])
                 label = surface_list.next_label(
-                    node.inputs.reserved_names()
-                    | inner_node.inputs.reserved_names(),
+                    node.inputs.reserved_names() | inner_node.inputs.reserved_names(),
                     parent,
                 )
             added = inner_node.inputs.add_port_list_port(inner_parent, label)
@@ -1603,9 +1608,9 @@ class Graph:
         owner = self._port_list_owner(node, parent)
         # Read before delete_port: the surface port and its boundary record are
         # what map the outer label back to the inner one.
-        inner_label = getattr(node, "_exposed_input_map", {}).get(
-            label, (None, label)
-        )[1]
+        inner_label = getattr(node, "_exposed_input_map", {}).get(label, (None, label))[
+            1
+        ]
         self.delete_port(node_name, label, is_input=True)
         # delete_port already removed the Port; drop the label and re-order.
         port_list = get_port_list(node.inputs.ports[parent])
@@ -1619,10 +1624,7 @@ class Graph:
             node._drop_boundary_port(label)
             inner_node.inputs.remove_port_list_port(inner_parent, inner_label)
             for edge in list(node.subgraph.edges):
-                if (
-                    edge.target == inner_node.label
-                    and edge.targetHandle == inner_label
-                ):
+                if edge.target == inner_node.label and edge.targetHandle == inner_label:
                     node.subgraph.edges.remove(edge)
             node._sync_port_list_boundary(parent)
 
@@ -1973,8 +1975,7 @@ class Graph:
         else:
             if input_port_label not in node.inputs:
                 raise ValueError(
-                    f"Input port '{input_port_label}' not found on "
-                    f"node '{node_label}'"
+                    f"Input port '{input_port_label}' not found on node '{node_label}'"
                 )
             port = node.inputs[input_port_label]
             port_name = input_port_label
@@ -2070,9 +2071,7 @@ class Graph:
 
         if len(ordered) != len(self.nodes):
             if dangling:
-                missing = ", ".join(
-                    f"{src} → {tgt}" for src, tgt in sorted(dangling)
-                )
+                missing = ", ".join(f"{src} → {tgt}" for src, tgt in sorted(dangling))
                 raise ValueError(
                     "Cannot perform topological sort: edge(s) whose source "
                     f"node is not in the graph: {missing}"
@@ -2353,6 +2352,7 @@ class Graph:
                             # restore_node_outputs expects the parent directory and
                             # recomputes the filename from the node hash itself.
                             import pathlib as _pl
+
                             _output_dir = _pl.Path(db_result.output_path).parent
                             restored = database.restore_node_outputs(
                                 node, _output_dir, verbose=verbose
@@ -2369,7 +2369,10 @@ class Graph:
                                 # want its output stored (e.g. a plot node
                                 # returning an unpicklable Figure). Skip
                                 # execution — there are no outputs to restore.
-                                log("info", f"✓ Skipping terminal node (metadata-only DB entry): {node.label}")
+                                log(
+                                    "info",
+                                    f"✓ Skipping terminal node (metadata-only DB entry): {node.label}",
+                                )
                                 return True
                             # wants_storage=True but output_path is None: the
                             # HDF5 was never written (the auto-record predates
@@ -2396,7 +2399,11 @@ class Graph:
                         log("info", f"DB restore returned: False (node not found)")
                 except Exception as e:
                     import traceback as _tb
-                    log("error", f"✗ DB restore FAILED for '{node.label}': {type(e).__name__}: {e}")
+
+                    log(
+                        "error",
+                        f"✗ DB restore FAILED for '{node.label}': {type(e).__name__}: {e}",
+                    )
                     log("error", _tb.format_exc())
 
             # Try file-based storage
@@ -2410,16 +2417,18 @@ class Graph:
 
                     if output_path.exists():
                         log("info", "Restoring from file...")
-                        database.restore_node_outputs(
-                            node, store_path, verbose=True
-                        )
+                        database.restore_node_outputs(node, store_path, verbose=True)
                         log("info", f"✓ ✓ Restored from FILE: {node.label}")
                         return True
                     else:
                         log("info", "File not found, will execute node")
                 except Exception as e:
                     import traceback as _tb
-                    log("error", f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}")
+
+                    log(
+                        "error",
+                        f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}",
+                    )
                     log("error", _tb.format_exc())
             else:
                 log("info", "No store_path available for file-based restoration")
@@ -2461,7 +2470,11 @@ class Graph:
                     )
                 except Exception as e:
                     import traceback as _tb
-                    log("error", f"✗ DB store FAILED for '{node.label}': {type(e).__name__}: {e}")
+
+                    log(
+                        "error",
+                        f"✗ DB store FAILED for '{node.label}': {type(e).__name__}: {e}",
+                    )
                     log("error", _tb.format_exc())
             else:
                 # No database - try file-only storage
@@ -2473,16 +2486,18 @@ class Graph:
                         output_path = store_path / f"{node_hash}.hdf5"
                         log("info", f"Output path: {output_path}")
                         log("info", "Storing to file...")
-                        database.store_node_outputs(
-                            node, store_path, verbose=True
-                        )
+                        database.store_node_outputs(node, store_path, verbose=True)
                         log(
                             "info",
                             f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
                         )
                     except Exception as e:
                         import traceback as _tb
-                        log("error", f"✗ File store FAILED for '{node.label}': {type(e).__name__}: {e}")
+
+                        log(
+                            "error",
+                            f"✗ File store FAILED for '{node.label}': {type(e).__name__}: {e}",
+                        )
                         log("error", _tb.format_exc())
                 else:
                     log("info", "No store_path available, skipping storage entirely")
@@ -2578,9 +2593,7 @@ class Graph:
         # Seed with leaf nodes (nodes with no successors inside the subset)
         for node in ordered_nodes:
             has_successor = any(
-                e.target in subset_labels
-                for e in self.edges
-                if e.source == node.label
+                e.target in subset_labels for e in self.edges if e.source == node.label
             )
             if not has_successor:
                 needs_processing.add(node.label)
@@ -2732,6 +2745,7 @@ class Graph:
             ) or getattr(node.inputs.ports.get("executor"), "connected", False):
                 try:
                     import aiflow.database as _pyd
+
                     _pre_exec_hash = _pyd.get_hash(node)
                 except Exception:
                     pass
@@ -2859,13 +2873,14 @@ class Graph:
                     continue
                 self._set_status(node, NodeStatus.FAILED)
                 raise ValueError(
-                    f"Node '{node.label}' has unready input " f"port '{port_label}'"
+                    f"Node '{node.label}' has unready input port '{port_label}'"
                 )
 
             # Execute.
             try:
-                with self._status_reporting_subgraph_of(node), publish_run_node(
-                    self, node
+                with (
+                    self._status_reporting_subgraph_of(node),
+                    publish_run_node(self, node),
                 ):
                     out = node.run(db=self._db)
             except GraphCancelled:
@@ -2944,7 +2959,10 @@ class Graph:
             _is_terminal = node.label not in _has_outgoing
             try:
                 self._handle_node_storage(
-                    node, db=self._db, before_execution=False, logger=logger,
+                    node,
+                    db=self._db,
+                    before_execution=False,
+                    logger=logger,
                     precomputed_hash=_pre_exec_hash,
                     is_terminal=_is_terminal,
                 )
@@ -2959,9 +2977,8 @@ class Graph:
             # Auto-record every executed node in the DB when a db is available.
             # Nodes with store=True are already handled by _handle_node_storage;
             # this covers all others (metadata-only row, no HDF5 output).
-            _wants_storage = (
-                "store" in node.inputs
-                and getattr(node.inputs.ports.get("store"), "value", False)
+            _wants_storage = "store" in node.inputs and getattr(
+                node.inputs.ports.get("store"), "value", False
             )
             if (
                 self._db is not None
@@ -2970,6 +2987,7 @@ class Graph:
             ):
                 try:
                     import aiflow.database as _pyd
+
                     _pyd.store_node_in_database(
                         self._db,
                         node,
@@ -3093,9 +3111,12 @@ class Graph:
         beside the cache entry, so retrying never destroys the evidence of the
         attempt it replaces.
         """
-        with self._status_reporting(status_cb), self._cancellation(cancel), (
-            publish_non_modal(wait)
-        ), publish_retry(retry):
+        with (
+            self._status_reporting(status_cb),
+            self._cancellation(cancel),
+            publish_non_modal(wait),
+            publish_retry(retry),
+        ):
             return self._execute_nodes(node_subset=None)
 
     def pull(self, status_cb=None, cancel=None) -> Any:
@@ -3186,9 +3207,12 @@ class Graph:
             force_execute = node_name
 
         deps = self._collect_deps(node_name)
-        with self._status_reporting(status_cb), self._cancellation(cancel), (
-            publish_non_modal(wait)
-        ), publish_retry(retry):
+        with (
+            self._status_reporting(status_cb),
+            self._cancellation(cancel),
+            publish_non_modal(wait),
+            publish_retry(retry),
+        ):
             self._execute_nodes(
                 node_subset=deps, force_execute=force_execute, logger=logger
             )
@@ -3257,7 +3281,7 @@ class Graph:
                     "type": getattr(
                         node,
                         "_module_path",
-                        f"{node.__class__.__module__}." f"{node.__class__.__name__}",
+                        f"{node.__class__.__module__}.{node.__class__.__name__}",
                     ),
                     "label": label,
                     "parent": parent_label,
@@ -3354,7 +3378,7 @@ class Graph:
             "label": self.label,
             "description": self.description,
             "force_module_reload": self.force_module_reload,
-            "_db": None, # self._db,
+            "_db": None,  # self._db,
             "nodes": nodes_state,
             "edges": unique_edges,
         }
@@ -3438,8 +3462,7 @@ class Graph:
                     node = get_node_from_path(nstate["type"], graph=self)
                     if node is None:
                         raise ImportError(
-                            f"get_node_from_path returned None for "
-                            f"'{nstate['type']}'"
+                            f"get_node_from_path returned None for '{nstate['type']}'"
                         )
                 except Exception:
                     node = Node(label)
@@ -3695,6 +3718,7 @@ class Graph:
         )
         try:
             import black
+
             code = black.format_str(code, mode=black.Mode())
         except ImportError:
             pass

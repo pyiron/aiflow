@@ -55,7 +55,6 @@ def _send(widget: PyironFlowWidget, command: str, payload: str = "") -> None:
 
 
 class TestAddPortListPort(unittest.TestCase):
-
     def setUp(self):
         self.wf = Workflow("wf")
         self.wf.j = JoinValues(items=["a", "b"])
@@ -73,9 +72,7 @@ class TestAddPortListPort(unittest.TestCase):
     def test_new_port_sits_next_to_its_siblings(self):
         _send(self.widget, "add_portlist_port:items", "j")
 
-        self.assertEqual(
-            list(self.wf.j.inputs.ports), ["items", "a", "b", "items_1"]
-        )
+        self.assertEqual(list(self.wf.j.inputs.ports), ["items", "a", "b", "items_1"])
 
     def test_pushes_the_canvas_update(self):
         _send(self.widget, "add_portlist_port:items", "j")
@@ -123,7 +120,6 @@ class TestAddPortListPort(unittest.TestCase):
 
 
 class TestRemovePortListPort(unittest.TestCase):
-
     def setUp(self):
         self.wf = Workflow("wf")
         self.wf.up = JoinValues(items={"x": 1})
@@ -134,16 +130,13 @@ class TestRemovePortListPort(unittest.TestCase):
         _send(self.widget, "remove_portlist_port:b", "j")
 
         self.assertNotIn("b", self.wf.j.inputs.ports)
-        self.assertEqual(
-            get_port_list(self.wf.j.inputs.ports["items"]).labels, ["a"]
-        )
+        self.assertEqual(get_port_list(self.wf.j.inputs.ports["items"]).labels, ["a"])
 
     def test_removes_the_incoming_edge(self):
         _send(self.widget, "remove_portlist_port:a", "j")
 
         self.assertFalse(
-            any(e.target == "j" and e.targetHandle == "a"
-                for e in self.wf._graph.edges)
+            any(e.target == "j" and e.targetHandle == "a" for e in self.wf._graph.edges)
         )
 
     def test_refuses_to_remove_a_static_port(self):
@@ -169,7 +162,6 @@ class TestRemovePortListPort(unittest.TestCase):
 
 
 class TestRenamePort(unittest.TestCase):
-
     def setUp(self):
         self.wf = Workflow("wf")
         self.wf.up = JoinValues(items={"x": 1})
@@ -229,7 +221,6 @@ class TestRenamePort(unittest.TestCase):
 
 
 class TestGuiData(unittest.TestCase):
-
     def test_declaration_is_absent_from_target_labels(self):
         node = JoinValues(items=["a", "b"])
 
@@ -254,8 +245,12 @@ class TestGuiData(unittest.TestCase):
         data = gui_data(node, key="c")
 
         n = len(data.target_labels)
-        for name in ("target_values", "target_types", "target_connected",
-                     "target_portlist"):
+        for name in (
+            "target_values",
+            "target_types",
+            "target_connected",
+            "target_portlist",
+        ):
             self.assertEqual(len(getattr(data, name)), n, name)
 
     def test_children_appear_in_declared_order(self):

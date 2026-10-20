@@ -11,6 +11,7 @@ from aiflow.core.node import Node, as_function_node, as_out_dataclass_node
 @dataclasses.dataclass
 class SimpleData:
     """Simple dataclass used for testing."""
+
     a: int
     b: str
     c: float = 0.0  # default value should be respected
@@ -32,8 +33,8 @@ def test_inputs_and_outputs_match_dataclass_fields():
     instance = OutNode(SimpleData(a=1, b="test", c=0.0))
 
     # Verify that the node has a single input port named 'input' of the dataclass type.
-    assert 'input' in instance.inputs
-    assert instance.inputs['input'].type == SimpleData
+    assert "input" in instance.inputs
+    assert instance.inputs["input"].type == SimpleData
 
     # Verify that each dataclass field appears as an output port.
     assert set(instance.outputs.keys()) == expected_fields
@@ -47,8 +48,8 @@ def test_node_initialisation_with_dataclass_instance():
     node = OutNode(data_instance)
 
     # The node should have the 'input' port set to the dataclass instance.
-    assert node.inputs['input'].value is data_instance
-    assert node.inputs['input'].ready is True
+    assert node.inputs["input"].value is data_instance
+    assert node.inputs["input"].ready is True
 
 
 def test_node_run_returns_original_dataclass():
@@ -77,6 +78,7 @@ def test_node_run_returns_original_dataclass():
 @dataclasses.dataclass
 class CopyProbeData:
     """Out-dataclass node used by the copy tests below."""
+
     energy: float = 0.0
     tag: str = ""
 

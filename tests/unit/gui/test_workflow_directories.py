@@ -189,9 +189,7 @@ def test_deletes_a_workflow_subdirectory(widget):
     target.mkdir()
     (target / "Flow.py").write_text("")
 
-    widget._dispatch_command(
-        "deleteTreeItem", json.dumps({"path": str(target)})
-    )
+    widget._dispatch_command("deleteTreeItem", json.dumps({"path": str(target)}))
 
     assert not target.exists()
 
@@ -201,9 +199,7 @@ def test_deletes_a_subdirectory_of_an_extra_root(widget):
     target = extra / "team"
     target.mkdir()
 
-    widget._dispatch_command(
-        "deleteTreeItem", json.dumps({"path": str(target)})
-    )
+    widget._dispatch_command("deleteTreeItem", json.dumps({"path": str(target)}))
 
     assert not target.exists()
 
@@ -212,9 +208,7 @@ def test_refuses_to_delete_outside_the_allowed_roots(widget, tmp_path):
     outside = tmp_path / "elsewhere"
     outside.mkdir()
 
-    widget._dispatch_command(
-        "deleteTreeItem", json.dumps({"path": str(outside)})
-    )
+    widget._dispatch_command("deleteTreeItem", json.dumps({"path": str(outside)}))
 
     assert outside.exists()
     assert "outside allowed paths" in _errors(widget)

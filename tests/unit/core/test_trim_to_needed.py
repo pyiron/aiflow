@@ -36,7 +36,6 @@ from fixtures.nodes import Add
 
 
 class TestCanRestoreNode(unittest.TestCase):
-
     def setUp(self):
         self.g = Graph("test")
 
@@ -72,7 +71,6 @@ class TestCanRestoreNode(unittest.TestCase):
 
 
 class TestTrimToNeeded(unittest.TestCase):
-
     # ── Helpers ───────────────────────────────────────────────────────────────
 
     def _chain(self, length: int) -> tuple[Graph, list[Node]]:
@@ -107,7 +105,9 @@ class TestTrimToNeeded(unittest.TestCase):
         # Expected after trim: [B, C]  — A is pruned
         g, (a, b, c) = self._chain(3)
         ordered = g.topological_sort()
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == b.label):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == b.label
+        ):
             result = g._trim_to_needed(ordered)
         labels = [n.label for n in result]
         self.assertNotIn(a.label, labels)
@@ -119,7 +119,9 @@ class TestTrimToNeeded(unittest.TestCase):
         # C is the target — only C needs to run (restoring it is the whole point).
         g, (a, b, c) = self._chain(3)
         ordered = g.topological_sort()
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == c.label):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == c.label
+        ):
             result = g._trim_to_needed(ordered)
         labels = [n.label for n in result]
         self.assertNotIn(a.label, labels)
@@ -135,17 +137,23 @@ class TestTrimToNeeded(unittest.TestCase):
         #   A → B(restorable) → C
         #   A → D             → C
         g = Graph("shared")
-        a = Add(); g.add_node(a)
-        b = Add(); g.add_node(b)   # will be patched as restorable
-        d = Add(); g.add_node(d)
-        c = Add(); g.add_node(c)
+        a = Add()
+        g.add_node(a)
+        b = Add()
+        g.add_node(b)  # will be patched as restorable
+        d = Add()
+        g.add_node(d)
+        c = Add()
+        g.add_node(c)
         g.add_edge(Edge(a.label, "result", b.label, "x"))
         g.add_edge(Edge(a.label, "result", d.label, "x"))
         g.add_edge(Edge(b.label, "result", c.label, "x"))
         g.add_edge(Edge(d.label, "result", c.label, "y"))
 
         ordered = g.topological_sort()
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == b.label):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == b.label
+        ):
             result = g._trim_to_needed(ordered)
         labels = [n.label for n in result]
         self.assertIn(a.label, labels, "A must be kept — D (non-restorable) needs it")
@@ -157,14 +165,19 @@ class TestTrimToNeeded(unittest.TestCase):
         # A feeds only B (restorable). A has no other successors in the subset.
         # A must be pruned.
         g = Graph("exclusive")
-        a = Add(); g.add_node(a)
-        b = Add(); g.add_node(b)  # patched as restorable
-        c = Add(); g.add_node(c)
+        a = Add()
+        g.add_node(a)
+        b = Add()
+        g.add_node(b)  # patched as restorable
+        c = Add()
+        g.add_node(c)
         g.add_edge(Edge(a.label, "result", b.label, "x"))
         g.add_edge(Edge(b.label, "result", c.label, "x"))
 
         ordered = g.topological_sort()
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == b.label):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == b.label
+        ):
             result = g._trim_to_needed(ordered)
         labels = [n.label for n in result]
         self.assertNotIn(a.label, labels, "A is exclusive to B — should be pruned")
@@ -179,11 +192,17 @@ class TestTrimToNeeded(unittest.TestCase):
         g, (a, b, c) = self._chain(3)
         ordered = g.topological_sort()
         restorable = {a.label, b.label}
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label in restorable):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label in restorable
+        ):
             result = g._trim_to_needed(ordered)
         labels = [n.label for n in result]
-        self.assertNotIn(a.label, labels, "A must be pruned — B is restorable and won't need A")
-        self.assertIn(b.label, labels, "B stays in list so _handle_node_storage can restore it")
+        self.assertNotIn(
+            a.label, labels, "A must be pruned — B is restorable and won't need A"
+        )
+        self.assertIn(
+            b.label, labels, "B stays in list so _handle_node_storage can restore it"
+        )
         self.assertIn(c.label, labels)
 
     # ── Topological order preserved ───────────────────────────────────────────
@@ -193,13 +212,17 @@ class TestTrimToNeeded(unittest.TestCase):
         # Patch middle node (index 1) as restorable — nodes 0 excluded
         mid = nodes[1]
         ordered = g.topological_sort()
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == mid.label):
+        with patch.object(
+            g, "_can_restore_node", side_effect=lambda n: n.label == mid.label
+        ):
             result = g._trim_to_needed(ordered)
         # Verify result is a subsequence of the topological order
         order_labels = [n.label for n in ordered]
         result_labels = [n.label for n in result]
         positions = [order_labels.index(lbl) for lbl in result_labels]
-        self.assertEqual(positions, sorted(positions), "Output must preserve topological order")
+        self.assertEqual(
+            positions, sorted(positions), "Output must preserve topological order"
+        )
 
 
 # =========================================================================== #
@@ -208,14 +231,16 @@ class TestTrimToNeeded(unittest.TestCase):
 
 
 class TestPullNodeSkipsUpstream(unittest.TestCase):
-
     def test_upstream_execute_not_called_when_middle_node_restorable(self):
         # Chain: A → B(store=True, patched as restorable) → C
         # pull_node(C) should execute C and restore B but never execute A.
         g = Graph("pull_test")
-        a = Add(); g.add_node(a)
-        b = Add(store=True); g.add_node(b)
-        c = Add(); g.add_node(c)
+        a = Add()
+        g.add_node(a)
+        b = Add(store=True)
+        g.add_node(b)
+        c = Add()
+        g.add_node(c)
         g.add_edge(Edge(a.label, "result", b.label, "x"))
         g.add_edge(Edge(b.label, "result", c.label, "x"))
 
@@ -237,14 +262,26 @@ class TestPullNodeSkipsUpstream(unittest.TestCase):
 
         # Patch _can_restore_node so B appears restorable, and
         # _handle_node_storage so B's "restore" sets its output directly.
-        def fake_restore(node, db=None, before_execution=True, verbose=False, logger=None, precomputed_hash=None, is_terminal=False):
+        def fake_restore(
+            node,
+            db=None,
+            before_execution=True,
+            verbose=False,
+            logger=None,
+            precomputed_hash=None,
+            is_terminal=False,
+        ):
             if node.label == b.label:
                 node.outputs.ports["result"].set_value(3.0)
                 return True
             return False
 
-        with patch.object(g, "_can_restore_node", side_effect=lambda n: n.label == b.label), \
-             patch.object(g, "_handle_node_storage", side_effect=fake_restore):
+        with (
+            patch.object(
+                g, "_can_restore_node", side_effect=lambda n: n.label == b.label
+            ),
+            patch.object(g, "_handle_node_storage", side_effect=fake_restore),
+        ):
             g.pull_node(c.label)
 
         self.assertEqual(
@@ -286,14 +323,18 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db = MagicMock()
         mock_db.create = MagicMock()
 
-        with patch(
-            "aiflow.database.instance_database.node.store_node_outputs",
-            side_effect=StorageSkippedWarning("cannot pickle"),
-        ), patch(
-            "aiflow.database.instance_database.node.get_hash",
-            return_value="deadbeef" * 8,
+        with (
+            patch(
+                "aiflow.database.instance_database.node.store_node_outputs",
+                side_effect=StorageSkippedWarning("cannot pickle"),
+            ),
+            patch(
+                "aiflow.database.instance_database.node.get_hash",
+                return_value="deadbeef" * 8,
+            ),
         ):
             import warnings
+
             with warnings.catch_warnings(record=True):
                 warnings.simplefilter("always")
                 store_node_in_database(mock_db, node, store_outputs=True)
@@ -459,4 +500,8 @@ class TestTerminalNodeStorage(unittest.TestCase):
 
         labels = [n.label for n in result]
         self.assertNotIn(a.label, labels, "Upstream A must be pruned")
-        self.assertIn(b.label, labels, "Terminal B stays so it can be 'skipped' by _handle_node_storage")
+        self.assertIn(
+            b.label,
+            labels,
+            "Terminal B stays so it can be 'skipped' by _handle_node_storage",
+        )

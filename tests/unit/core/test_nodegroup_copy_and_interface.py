@@ -45,6 +45,7 @@ def LoadData(path: str = "data.csv"):
 @as_function_node
 def Sqrt(data: list = None):
     import math
+
     result = [math.sqrt(x) for x in (data or [])]
     return result
 
@@ -79,7 +80,10 @@ def _rebind_warnings(copy_fn):
 
     class _Catcher(logging.Handler):
         def emit(self, record):
-            if record.levelno == logging.WARNING and "could not rebind" in record.getMessage():
+            if (
+                record.levelno == logging.WARNING
+                and "could not rebind" in record.getMessage()
+            ):
                 seen.append(record.getMessage())
 
     handler = _Catcher()
@@ -129,7 +133,7 @@ class TestGroupNodeInterface(unittest.TestCase):
 
         # path was set to a non-default value so it is exposed as an input boundary
         wf2 = Workflow("wf2")
-        wf2.load = LoadData(path="custom.csv")   # non-default → exposed
+        wf2.load = LoadData(path="custom.csv")  # non-default → exposed
         wf2.mean = Mean(data=wf2.load.outputs.data)
         wf2.report = Report(report_label="r", value=wf2.mean.outputs.mean)
         wf2.preprocessing = [wf2.load, wf2.mean]
@@ -165,7 +169,7 @@ class TestGroupNodeInterface(unittest.TestCase):
         wf.mean = Mean(data=wf.load.outputs.data)
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
@@ -173,7 +177,7 @@ class TestGroupNodeInterface(unittest.TestCase):
 
         iface = wf2.prep.interface
         # Named aliases must map to the internal subgraph node, not "preprocessing"
-        self.assertEqual(iface["inputs"]["file_path"],   ("load", "path"))
+        self.assertEqual(iface["inputs"]["file_path"], ("load", "path"))
         self.assertEqual(iface["outputs"]["mean_value"], ("mean", "mean"))
 
     def test_interface_via_group_node_decorator(self):
@@ -259,7 +263,7 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         """
         wf = Workflow("wf")
         wf.source = Scale(x=1.0, factor=3.0)
-        wf.mean   = Mean(data=wf.source.outputs.result)
+        wf.mean = Mean(data=wf.source.outputs.result)
 
         # source.outputs.result → mean.inputs.data is an internal edge;
         # source is inside the group, nothing feeds source from outside.
@@ -284,13 +288,13 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         No "could not rebind" warnings should be emitted.
         """
         wf = Workflow("wf")
-        wf.load   = LoadData(path="data.csv")
-        wf.sqrt   = Sqrt(data=wf.load.outputs.data)
-        wf.mean   = Mean(data=wf.sqrt.outputs.result)
+        wf.load = LoadData(path="data.csv")
+        wf.sqrt = Sqrt(data=wf.load.outputs.data)
+        wf.mean = Mean(data=wf.sqrt.outputs.result)
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.sqrt, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
@@ -298,8 +302,8 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         wf2.prep = gn
 
         self.assertEqual(warnings, [])
-        self.assertIn("file_path",   wf2.prep.inputs.ports)
-        self.assertIn("mean_value",  wf2.prep.outputs.ports)
+        self.assertIn("file_path", wf2.prep.inputs.ports)
+        self.assertIn("mean_value", wf2.prep.outputs.ports)
 
     # ── Correctness: run the copied group ─────────────────────────────────────
 
@@ -309,16 +313,16 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         via the named output alias.
         """
         wf = Workflow("wf")
-        wf.load   = LoadData(path="data.csv")
-        wf.mean   = Mean(data=wf.load.outputs.data)
+        wf.load = LoadData(path="data.csv")
+        wf.mean = Mean(data=wf.load.outputs.data)
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
-        wf2.prep   = wf.preprocessing.copy()
+        wf2.prep = wf.preprocessing.copy()
         wf2.scaler = Scale(x=wf2.prep.outputs.mean_value, factor=2.0)
 
         result = wf2.run()
@@ -336,7 +340,7 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
@@ -361,7 +365,7 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf2 = Workflow("wf2")
@@ -383,7 +387,7 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
         wf.report = Report(report_label="r", value=wf.mean.outputs.mean)
 
         wf.preprocessing = [wf.load, wf.mean]
-        wf.preprocessing.input_aliases.file_path   = wf.load.inputs.path
+        wf.preprocessing.input_aliases.file_path = wf.load.inputs.path
         wf.preprocessing.output_aliases.mean_value = wf.mean.outputs.mean
 
         wf3 = Workflow("wf3")

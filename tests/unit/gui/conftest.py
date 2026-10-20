@@ -18,7 +18,7 @@ from fixtures.nodes import Add, Mul
 from aiflow.gui import node_catalog_client
 from aiflow.gui.sim_atlas_index import NodeIndex
 
-OPS = '''
+OPS = """
 from aiflow.core import as_function_node, as_inp_dataclass_node
 
 
@@ -41,12 +41,12 @@ class Settings:
 
 def not_a_node(x):
     return x
-'''
+"""
 
 #: A CamelCase node beside a snake_case one of the same words.  sim-atlas
 #: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
 #: single token — which is exactly where ``filter`` and ``search`` part ways.
-STRUCTURE = '''
+STRUCTURE = """
 from aiflow.core import as_function_node
 
 
@@ -60,15 +60,15 @@ def BuildMgGrainBoundary(size: int = 1):
 def build_mg_grain_boundary(size: int = 2):
     structure = size
     return structure
-'''
+"""
 
-REEXPORT = '''
+REEXPORT = """
 from {pkg}.ops import Multiply
-'''
+"""
 
-BROKEN = '''
+BROKEN = """
 import a_module_that_does_not_exist
-'''
+"""
 
 
 @pytest.fixture

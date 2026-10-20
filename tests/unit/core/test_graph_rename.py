@@ -24,7 +24,6 @@ from aiflow.core import Graph, Node, Edge, GroupNode
 
 
 class TestGraphRenameNode(unittest.TestCase):
-
     def setUp(self):
         """Create a simple graph with two nodes and an edge."""
         self.graph = Graph()

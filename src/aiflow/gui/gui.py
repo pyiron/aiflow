@@ -1,5 +1,5 @@
 # BSD 3-Clause License
-# 
+#
 # Copyright (c) 2025, Jörg Neugebauer
 # All rights reserved.
 
@@ -53,7 +53,7 @@ class PyironFlow:
     ):
         # Load settings from config file
         self._settings = load_settings()
-        
+
         # Use provided parameters if given, otherwise use loaded settings
         if workflow_path is None:
             workflow_path = self._settings.workflow_path or paths.WORKFLOW_STORAGE
@@ -81,7 +81,9 @@ class PyironFlow:
         else:
             self.extra_workflow_paths = list(extra_workflow_paths)
         self.node_store_path = node_store_path
-        self.hash_nodes = hash_nodes if hash_nodes is not False else self._settings.hash_nodes
+        self.hash_nodes = (
+            hash_nodes if hash_nodes is not False else self._settings.hash_nodes
+        )
         # A db passed in code wins.  Otherwise the saved database settings are
         # honoured, so a user who configured a connection in the settings panel
         # gets it back on the next PyironFlow() without a setup cell.
@@ -89,7 +91,11 @@ class PyironFlow:
         self.db = db if db is not None else self._connect_configured_db()
         db = self.db
         self.gui_layout = gui_layout
-        self.force_module_reload = force_module_reload if force_module_reload is not None else self._settings.force_module_reload
+        self.force_module_reload = (
+            force_module_reload
+            if force_module_reload is not None
+            else self._settings.force_module_reload
+        )
         self.debug = debug if debug is not False else self._settings.debug
         self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.recording_enabled: bool = self._settings.recording_enabled
@@ -159,12 +165,11 @@ class PyironFlow:
 
         # Initialise active tab
         self.wf_widgets[self.active_tab_index].initialize()
-        
+
         # Push initial settings to frontend.  Routed through the widget so the
         # payload carries the same extras the panel gets on every later push
         # (notably whether a database password is stored).
         self.wf_widgets[self.active_tab_index]._cmd_get_settings()
-
 
         self.wf_widgets[self.active_tab_index].update_gui(
             export_data=True, sleep_time=0
@@ -255,7 +260,9 @@ class PyironFlow:
         new tab appears in the bar, but the canvas in front stays put.
         """
         label = f"Workflow_{len(self.wf_widgets)}"
-        new_wf = Graph(label=label, force_module_reload=self.force_module_reload, db=self.db)
+        new_wf = Graph(
+            label=label, force_module_reload=self.force_module_reload, db=self.db
+        )
         w = PyironFlowWidget(
             wf=new_wf,
             gui_layout=self.gui_layout,
@@ -521,7 +528,9 @@ class PyironFlow:
             try:
                 os.makedirs(self.workflow_path)
             except Exception as e:
-                logging.warning(f"Failed to create workflow_path {self.workflow_path}: {e}")
+                logging.warning(
+                    f"Failed to create workflow_path {self.workflow_path}: {e}"
+                )
 
         # Update nodes_path in sys.path if needed
         if self.nodes_path:
@@ -575,7 +584,9 @@ class PyironFlow:
         # off app_state.
         self._broadcast_app_state()
 
-        logging.info(f"Settings updated: debug={self.debug}, force_module_reload={self.force_module_reload}")
+        logging.info(
+            f"Settings updated: debug={self.debug}, force_module_reload={self.force_module_reload}"
+        )
         return db_ok, db_message
 
     # -----------------------------------------------------------------------

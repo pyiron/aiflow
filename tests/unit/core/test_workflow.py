@@ -7,6 +7,7 @@ from aiflow.core import Graph
 # Function-based nodes used across tests
 # ---------------------------------------------------------------------------
 
+
 @as_function_node
 def Square(x):
     result = x * x
@@ -22,10 +23,11 @@ def Constant(x):
 # Tests
 # ---------------------------------------------------------------------------
 
-class TestFunctionNode(unittest.TestCase):
 
+class TestFunctionNode(unittest.TestCase):
     def test_single_output_inference(self):
         """Test automatic output port naming from simple return statement."""
+
         @as_function_node
         def square(x: float) -> float:
             result = x * x
@@ -43,6 +45,7 @@ class TestFunctionNode(unittest.TestCase):
 
     def test_multi_output_inference(self):
         """Test automatic output port naming from tuple return."""
+
         @as_function_node
         def calculate(a: int, b: int):
             sum_val = a + b
@@ -61,6 +64,7 @@ class TestFunctionNode(unittest.TestCase):
 
     def test_explicit_output_labels(self):
         """Test explicit output labeling for complex return statements."""
+
         @as_function_node(output_label=["sum", "product"])
         def calc(a, b):
             return a + b, a * b
@@ -100,12 +104,14 @@ def dynamic(x):
     def test_inference_failure(self):
         """Test proper error when output labels cannot be inferred."""
         with self.assertRaises(ValueError):
+
             @as_function_node
             def invalid(a, b):
                 return a + b
 
     def test_graph_integration(self):
         """Test FunctionNode within a graph execution."""
+
         @as_function_node
         def square(x):
             squared = x * x
@@ -124,6 +130,7 @@ def dynamic(x):
         graph.add_node(input_node_inst)
 
         from aiflow.core import Edge
+
         graph.add_edge(Edge("input", "value", "square", "x"))
 
         graph.run()
@@ -132,6 +139,7 @@ def dynamic(x):
     def test_default_values(self):
         """Test input ports with default values and proper error handling."""
         with self.assertRaises(ValueError):
+
             @as_function_node
             def add(a: int, b: int = 5) -> int:
                 return a + b
@@ -233,6 +241,7 @@ def dynamic(x):
 
     def test_optional_literal_type_handling(self):
         """Test handling of Optional[Literal] type annotations."""
+
         @as_function_node
         def dummy(
             crystalstructure: "Optional[Literal['fcc', 'bcc', 'hcp', 'diamond', 'rocksalt']]",

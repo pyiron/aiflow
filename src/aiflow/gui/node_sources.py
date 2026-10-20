@@ -247,8 +247,7 @@ def availability(hit: CatalogHit) -> tuple[str, str]:
     if prints_local & prints_remote:
         return (
             "synced",
-            f"In your node library and in {names} — same code, different "
-            f"catalog id.",
+            f"In your node library and in {names} — same code, different catalog id.",
         )
     return (
         "differs",
@@ -384,9 +383,7 @@ class HttpAtlasSource(NodeSource):
             # always folds.  Narrowing here can only drop rows the user did not
             # ask for; it can never invent a match the catalog did not return.
             hits = [
-                hit
-                for hit in hits
-                if query in hit.python_import or query in hit.name
+                hit for hit in hits if query in hit.python_import or query in hit.name
             ]
         return hits
 

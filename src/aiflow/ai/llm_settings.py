@@ -23,7 +23,7 @@ import keyring
 
 _CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
 
-MODEL = "openai-gpt-oss-120b" # "gpt-oss:120b" for Ollama
+MODEL = "openai-gpt-oss-120b"  # "gpt-oss:120b" for Ollama
 
 #: Endpoint used when neither the config file nor the environment names one.
 DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
@@ -209,7 +209,7 @@ def _openai_generate(
     if api_key is not None:
         client_kwargs["api_key"] = api_key
     if api_base is not None:
-        client_kwargs["base_url"] = api_base.rstrip("/")   # no trailing slash
+        client_kwargs["base_url"] = api_base.rstrip("/")  # no trailing slash
 
     client = openai.OpenAI(**client_kwargs)
 
@@ -221,14 +221,16 @@ def _openai_generate(
     # ------------------------------------------------------------------
     # 4️⃣  Helper to pull both content and reasoning from a response object
     # ------------------------------------------------------------------
-    def _extract_content_and_reasoning(choice: Any) -> tuple[Optional[str], Optional[str]]:
+    def _extract_content_and_reasoning(
+        choice: Any,
+    ) -> tuple[Optional[str], Optional[str]]:
         """
         Extract both content and reasoning from a choice object.
         Returns (content, reasoning) tuple.
         """
         content = None
         reasoning = None
-        
+
         # Extract chat-style: message.content
         try:
             content = choice.message.content
@@ -240,7 +242,9 @@ def _openai_generate(
             # ``choice.message`` may be a pydantic model or a dict‑like object.
             msg = choice.message
             # attribute access first
-            reasoning = getattr(msg, "reasoning", None) or getattr(msg, "reasoning_content", None)
+            reasoning = getattr(msg, "reasoning", None) or getattr(
+                msg, "reasoning_content", None
+            )
             if reasoning is None and isinstance(msg, dict):
                 # fallback to dict-style access
                 for key in ("reasoning", "reasoning_content"):
@@ -278,7 +282,10 @@ def _openai_generate(
 
         for chunk in chunk_iter:
             if debug:
-                print("🔹 streaming chunk →", json.dumps(chunk.model_dump(), ensure_ascii=False))
+                print(
+                    "🔹 streaming chunk →",
+                    json.dumps(chunk.model_dump(), ensure_ascii=False),
+                )
 
             # Each chunk is a ``ChatCompletionChunk`` with ``choices`` list.
             try:

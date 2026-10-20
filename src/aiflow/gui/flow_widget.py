@@ -105,8 +105,7 @@ def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
         )
     return (
         "error",
-        f"{titled} could not be stored — set {env_hint} in the "
-        f"environment instead.",
+        f"{titled} could not be stored — set {env_hint} in the environment instead.",
     )
 
 
@@ -166,7 +165,9 @@ def _merge_graph_into_target(source: Graph, target: Graph) -> None:
         new_src = label_map.get(edge.source, edge.source)
         new_tgt = label_map.get(edge.target, edge.target)
         try:
-            target.add_edge(Edge(new_src, edge.sourceHandle, new_tgt, edge.targetHandle))
+            target.add_edge(
+                Edge(new_src, edge.sourceHandle, new_tgt, edge.targetHandle)
+            )
         except (ValueError, KeyError):
             pass
 
@@ -245,29 +246,50 @@ _TAB_TRAITS = {
 #: gets through anyway.  Read-only commands (tree refresh, settings, log and
 #: output panels, database queries) are deliberately absent — keeping them
 #: working is the whole reason the run moved off the IOLoop.
-_RUN_BLOCKED_COMMANDS = frozenset({
-    "run",
-    "expand", "collapse", "ungroup", "groupSelectedNodes",
-    "add_node", "delete_node", "add_edge", "delete_edge",
-    "change_node_value", "renameNode", "renamePort",
-    "dropNode",
-    "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
-    "applyWorkflowCode", "runWorkflowCode",
-    # ``open_workflow_file`` is deliberately *not* here.  It is also how the
-    # file links in a job report are opened, and the whole point of those is
-    # to read ``log.lammps`` or ``error.out`` while the job is still out — a
-    # modal submission keeps the run thread alive for the entire queue wait,
-    # so blocking the command would make the links dead exactly when they
-    # matter.  Its one unsafe half, loading a ``.py`` onto the canvas, guards
-    # itself in ``_cmd_open_workflow_file``.
-    "db_open_workflow", "db_add_as_group", "db_recover",
-    # Reading a job report is harmless mid-run; clearing a cache entry the
-    # running graph may be about to submit to is not.
-    "db_retry", "db_collect_ready", "retry",
-    "ai_send", "ai_request", "ai_apply_code",
-    "toggle_isolate",
-    "undo", "redo",
-})
+_RUN_BLOCKED_COMMANDS = frozenset(
+    {
+        "run",
+        "expand",
+        "collapse",
+        "ungroup",
+        "groupSelectedNodes",
+        "add_node",
+        "delete_node",
+        "add_edge",
+        "delete_edge",
+        "change_node_value",
+        "renameNode",
+        "renamePort",
+        "dropNode",
+        "loadWorkflow",
+        "loadWorkflowFile:",
+        "clearFlow",
+        "restoreFlow",
+        "applyWorkflowCode",
+        "runWorkflowCode",
+        # ``open_workflow_file`` is deliberately *not* here.  It is also how the
+        # file links in a job report are opened, and the whole point of those is
+        # to read ``log.lammps`` or ``error.out`` while the job is still out — a
+        # modal submission keeps the run thread alive for the entire queue wait,
+        # so blocking the command would make the links dead exactly when they
+        # matter.  Its one unsafe half, loading a ``.py`` onto the canvas, guards
+        # itself in ``_cmd_open_workflow_file``.
+        "db_open_workflow",
+        "db_add_as_group",
+        "db_recover",
+        # Reading a job report is harmless mid-run; clearing a cache entry the
+        # running graph may be about to submit to is not.
+        "db_retry",
+        "db_collect_ready",
+        "retry",
+        "ai_send",
+        "ai_request",
+        "ai_apply_code",
+        "toggle_isolate",
+        "undo",
+        "redo",
+    }
+)
 
 #: Command *prefixes* refused while a run is in flight — the ``"cmd:arg"``
 #: family, which carries its argument in the command string itself.
@@ -280,9 +302,7 @@ _RUN_BLOCKED_PREFIXES = (
 
 def _is_blocked_during_run(command: str) -> bool:
     """True if *command* must not run concurrently with a graph execution."""
-    return command in _RUN_BLOCKED_COMMANDS or command.startswith(
-        _RUN_BLOCKED_PREFIXES
-    )
+    return command in _RUN_BLOCKED_COMMANDS or command.startswith(_RUN_BLOCKED_PREFIXES)
 
 
 #: Commands recorded on the undo stack (see ``_cmd_undo``/``_cmd_redo``).
@@ -298,15 +318,28 @@ def _is_blocked_during_run(command: str) -> bool:
 #: on ``self.graph`` from a background thread via ``GraphToolContext`` rather
 #: than through this dispatch path, so a before/after snapshot taken here
 #: would not reliably bracket them.
-_UNDOABLE_COMMANDS = frozenset({
-    "add_node", "delete_node", "add_edge", "delete_edge",
-    "change_node_value", "renameNode", "renamePort",
-    "dropNode", "toggle_isolate",
-    "groupSelectedNodes", "ungroup",
-    "pasteNodes", "cutNodes",
-    "loadWorkflow", "loadWorkflowFile:", "clearFlow", "restoreFlow",
-    "applyWorkflowCode",
-})
+_UNDOABLE_COMMANDS = frozenset(
+    {
+        "add_node",
+        "delete_node",
+        "add_edge",
+        "delete_edge",
+        "change_node_value",
+        "renameNode",
+        "renamePort",
+        "dropNode",
+        "toggle_isolate",
+        "groupSelectedNodes",
+        "ungroup",
+        "pasteNodes",
+        "cutNodes",
+        "loadWorkflow",
+        "loadWorkflowFile:",
+        "clearFlow",
+        "restoreFlow",
+        "applyWorkflowCode",
+    }
+)
 
 #: Command *prefixes* recorded on the undo stack — the ``"cmd:arg"`` family.
 _UNDOABLE_PREFIXES = (
@@ -431,7 +464,9 @@ class PyironFlowWidget:
         self.db = db
         self.workflow_path = workflow_path
         self.nodes_path = nodes_path
-        self.extra_workflow_paths = [pathlib.Path(p) for p in (extra_workflow_paths or [])]
+        self.extra_workflow_paths = [
+            pathlib.Path(p) for p in (extra_workflow_paths or [])
+        ]
         #: Kept for callers that pass it; it no longer enables anything.  The
         #: remote catalog is switched on by ``Settings → Node catalog`` — see
         #: ``_cmd_search_catalog``.
@@ -479,8 +514,8 @@ class PyironFlowWidget:
         # --- AI assistant -------------------------------------------------
         self._ai_thread: Optional[threading.Thread] = None
         self._ai_cancel: Optional[threading.Event] = None
-        self._ai_ctx = None            # GraphToolContext of the running assistant
-        self._ai_bridge = None         # ToolBridge, when Claude Code has tools
+        self._ai_ctx = None  # GraphToolContext of the running assistant
+        self._ai_bridge = None  # ToolBridge, when Claude Code has tools
         #: Conversation file this chat is being written to, once it has one.
         #: Allocated on the first autosave and kept until the chat is cleared,
         #: so every run of one session updates one file instead of piling up.
@@ -734,8 +769,7 @@ class PyironFlowWidget:
         entries.append(
             _e(
                 "info",
-                f"backend_api   : "
-                f"{getattr(backend_api, '__file__', 'unknown')}",
+                f"backend_api   : {getattr(backend_api, '__file__', 'unknown')}",
             )
         )
         entries.append(_e("info", f"  get_file_tree available: {has_fn}"))
@@ -884,16 +918,24 @@ class PyironFlowWidget:
             from aiflow import database
 
             from aiflow.core.node import NodeStatus
+
             # is_outstanding_submission, not is_checkpoint_row: the badge
             # claims there is a job in the queue, which is true only of the
             # node that was actually submitted.
             from aiflow.core.remote_cache import is_outstanding_submission
 
             for node in self.graph.nodes.values():
-                port = node.inputs.ports.get("executor") if hasattr(node, "inputs") else None
+                port = (
+                    node.inputs.ports.get("executor")
+                    if hasattr(node, "inputs")
+                    else None
+                )
                 if port is None or not getattr(port, "connected", False):
                     continue
-                if getattr(node, "last_run_status", NodeStatus.NOT_RUN) != NodeStatus.NOT_RUN:
+                if (
+                    getattr(node, "last_run_status", NodeStatus.NOT_RUN)
+                    != NodeStatus.NOT_RUN
+                ):
                     # This session ran it; what it saw beats what the row says.
                     continue
                 try:
@@ -1150,6 +1192,7 @@ class PyironFlowWidget:
             return
         try:
             import markdown as _md
+
             body = _md.markdown(description, extensions=["fenced_code", "tables"])
         except Exception:
             body = f"<pre>{description}</pre>"
@@ -1171,16 +1214,28 @@ class PyironFlowWidget:
             "</style></head>"
             f"<body>{body}</body></html>"
         )
-        self._set_mime_output([{"mime_type": "application/x-widget-html", "data": html, "metadata": {"content_type": "description"}}])
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "application/x-widget-html",
+                    "data": html,
+                    "metadata": {"content_type": "description"},
+                }
+            ]
+        )
 
     def _cmd_edit_workflow_description(self):
         """Send the current description text to the frontend for editing."""
         desc = getattr(self.graph, "description", "") or ""
-        self._set_mime_output([{
-            "mime_type": "text/plain",
-            "data": desc,
-            "metadata": {"content_type": "description_edit"},
-        }])
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/plain",
+                    "data": desc,
+                    "metadata": {"content_type": "description_edit"},
+                }
+            ]
+        )
 
     def _cmd_save_workflow_description(self, text: str):
         """Save description text received from the frontend editor."""
@@ -1272,9 +1327,7 @@ class PyironFlowWidget:
         on what "Workflows" and each extra root mean.
         """
         roots = [{"name": "Workflows", "path": str(self.workflow_path)}]
-        roots += [
-            {"name": p.name, "path": str(p)} for p in self.extra_workflow_paths
-        ]
+        roots += [{"name": p.name, "path": str(p)} for p in self.extra_workflow_paths]
         return roots
 
     def _allowed_workflow_roots(self) -> list[pathlib.Path]:
@@ -1374,9 +1427,7 @@ class PyironFlowWidget:
             }
         else:
             state = {
-                "tabs": [
-                    self._tab_entry(w) for w in self.main_widget.wf_widgets
-                ],
+                "tabs": [self._tab_entry(w) for w in self.main_widget.wf_widgets],
                 "activeTabIndex": self.main_widget.active_tab_index,
             }
         state["storage"] = front._storage_state()
@@ -1489,7 +1540,8 @@ class PyironFlowWidget:
         if self.extra_workflow_paths:
             ep_resolved = {str(ep.resolve()) for ep in self.extra_workflow_paths}
             node_tree = [
-                n for n in node_tree
+                n
+                for n in node_tree
                 if str(pathlib.Path(n["path"]).resolve()) not in ep_resolved
             ]
 
@@ -1530,9 +1582,7 @@ class PyironFlowWidget:
             tree = [self._results_section]
         elif self._active_filter is not None:
             query, case_sensitive = self._active_filter
-            tree = self._prune_tree(
-                tree, query, case_sensitive, self._filter_matches
-            )
+            tree = self._prune_tree(tree, query, case_sensitive, self._filter_matches)
         self.flow_widget.tree_data = json.dumps(tree)
 
     def _set_results_section(self, header_name: str, items: list) -> None:
@@ -1620,7 +1670,8 @@ class PyironFlowWidget:
             if not getattr(self, "_node_index_import_logged", False):
                 self._node_index_import_logged = True
                 self._add_log_entry(
-                    "error", f"[tree] sim-atlas is not available, nodes cannot be listed: {e}"
+                    "error",
+                    f"[tree] sim-atlas is not available, nodes cannot be listed: {e}",
                 )
             return None
         return sim_atlas_index.get_index(np_)
@@ -1703,8 +1754,7 @@ class PyironFlowWidget:
             if not found:
                 self._add_log_entry(
                     "warning",
-                    f"_reload_file_functions_in_tree: "
-                    f"'{file_path}' not found in tree",
+                    f"_reload_file_functions_in_tree: '{file_path}' not found in tree",
                 )
 
             if self._active_filter is not None:
@@ -1839,6 +1889,7 @@ class PyironFlowWidget:
             return None
         try:
             import os
+
             return os.path.getsize(path)
         except OSError:
             return None
@@ -1934,7 +1985,9 @@ class PyironFlowWidget:
                 rows.append(
                     {
                         "id": int(i),
-                        "status": str(row.get("status", "") or "") if _has_status else "",
+                        "status": str(row.get("status", "") or "")
+                        if _has_status
+                        else "",
                         "queue_id": report.get("queue_id"),
                         "queue_status": report.get("queue_status", ""),
                         "final_state": report.get("final_state", ""),
@@ -1945,8 +1998,12 @@ class PyironFlowWidget:
                         "module": str(row.get("module", "") or ""),
                         "version": str(row.get("version", "") or ""),
                         "user": str(row.get("user", "") or ""),
-                        "start_time": st.isoformat() if hasattr(st, "isoformat") else str(st or ""),
-                        "cpu_time": 0.0 if pd.isna(row.get("cpu_time")) else float(row.get("cpu_time")),
+                        "start_time": st.isoformat()
+                        if hasattr(st, "isoformat")
+                        else str(st or ""),
+                        "cpu_time": 0.0
+                        if pd.isna(row.get("cpu_time"))
+                        else float(row.get("cpu_time")),
                         "has_output": bool(row.get("output_path")),
                         "file_size": self._output_file_size(row.get("output_path")),
                         "is_terminal": bool(row.get("is_terminal", False)),
@@ -2029,7 +2086,9 @@ class PyironFlowWidget:
                     )
                 reports[node_hash] = report
             except Exception as e:
-                self._add_log_entry("warning", f"queue status for {node_hash[:12]}: {e}")
+                self._add_log_entry(
+                    "warning", f"queue status for {node_hash[:12]}: {e}"
+                )
         return reports
 
     @staticmethod
@@ -2097,17 +2156,22 @@ class PyironFlowWidget:
             full_df = self._db_table_dataframe()
 
             all_rows_by_hash = {
-                str(r.get("hash", "") or ""): r
-                for _, r in full_df.iterrows()
+                str(r.get("hash", "") or ""): r for _, r in full_df.iterrows()
             }
 
             filtered = full_df
             if qualname:
-                filtered = filtered[filtered["qualname"].str.contains(qualname, case=False, na=False)]
+                filtered = filtered[
+                    filtered["qualname"].str.contains(qualname, case=False, na=False)
+                ]
             if module:
-                filtered = filtered[filtered["module"].str.contains(module, case=False, na=False)]
+                filtered = filtered[
+                    filtered["module"].str.contains(module, case=False, na=False)
+                ]
             if user:
-                filtered = filtered[filtered["user"].str.contains(user, case=False, na=False)]
+                filtered = filtered[
+                    filtered["user"].str.contains(user, case=False, na=False)
+                ]
             if has_output:
                 filtered = filtered[filtered["output_path"].notna()]
             if is_terminal:
@@ -2133,12 +2197,18 @@ class PyironFlowWidget:
 
             result_df = pd.DataFrame(records)
             if len(result_df) > 1:
+
                 def _nunique(s):
                     try:
                         return s.nunique()
                     except TypeError:
                         return s.apply(str).nunique()
-                keep = [c for c in result_df.columns if c == "id" or _nunique(result_df[c]) > 1]
+
+                keep = [
+                    c
+                    for c in result_df.columns
+                    if c == "id" or _nunique(result_df[c]) > 1
+                ]
                 result_df = result_df[keep]
 
             # Serialise as {columns, rows} — to_json handles NaN → null cleanly.
@@ -2227,7 +2297,9 @@ class PyironFlowWidget:
 
             # Work on the copy the canvas is showing, not the original: only
             # values written there become visible to the user.
-            widget = self if self.main_widget is None else self.main_widget.wf_widgets[-1]
+            widget = (
+                self if self.main_widget is None else self.main_widget.wf_widgets[-1]
+            )
             live_graph = widget.graph
             live_node = live_graph.nodes.get(label)
             if live_node is None:
@@ -2655,8 +2727,8 @@ class PyironFlowWidget:
             markdown += (
                 f'\n<a href="#" data-pf-cmd="db_delete_confirm" '
                 f'data-pf-arg="{token}">Delete '
-                f'{len(plan["delete"])} row(s), their outputs and working '
-                f'directories permanently{freed}</a>\n'
+                f"{len(plan['delete'])} row(s), their outputs and working "
+                f"directories permanently{freed}</a>\n"
             )
             self._hide_ipy_output()
             self._set_mime_output(
@@ -2834,14 +2906,20 @@ class PyironFlowWidget:
             group_label = upstream_graph.label or f"Upstream_{node_index}"
 
             if not upstream_graph.nodes:
-                self._add_log_entry("error", "db_add_as_group: restored graph has no nodes.")
+                self._add_log_entry(
+                    "error", "db_add_as_group: restored graph has no nodes."
+                )
                 return
 
-            upstream_graph.group_nodes(list(upstream_graph.nodes.keys()), group_name=group_label)
+            upstream_graph.group_nodes(
+                list(upstream_graph.nodes.keys()), group_name=group_label
+            )
             gn = next(iter(upstream_graph.nodes.values()))
             self.graph.add_node(gn)
             self.update_gui()
-            self._add_log_entry("info", f"db_add_as_group: added '{gn.label}' to current graph.")
+            self._add_log_entry(
+                "info", f"db_add_as_group: added '{gn.label}' to current graph."
+            )
         except Exception as e:
             self._add_log_entry("error", f"db_add_as_group: {e}")
 
@@ -2878,9 +2956,7 @@ class PyironFlowWidget:
         self._hide_ipy_output()
         opened.update_gui(export_data=True, sleep_time=0)
         main_gui._broadcast_app_state()
-        self._add_log_entry(
-            "info", f"Graph added as new tab: {label or graph.label}"
-        )
+        self._add_log_entry("info", f"Graph added as new tab: {label or graph.label}")
 
     def _cmd_open_workflow_file(self, path_str: str):
         """
@@ -2905,9 +2981,7 @@ class PyironFlowWidget:
                 if self._reshow_job_report_for(path):
                     return
             if not path.is_file():
-                self._add_log_entry(
-                    "error", f"open_workflow_file: not a file: {path}"
-                )
+                self._add_log_entry("error", f"open_workflow_file: not a file: {path}")
                 return
             if path.suffix != ".py":
                 # Snapshot the current output before overwriting it, so the
@@ -3068,7 +3142,9 @@ class PyironFlowWidget:
         body = f"```\n{text}\n```{suffix}" if raw else "*(empty file)*"
         md = f"{back}**`{path.name}`**\n{body}"
         self._hide_ipy_output()
-        self._set_mime_output([{"mime_type": "text/markdown", "data": md, "metadata": {}}])
+        self._set_mime_output(
+            [{"mime_type": "text/markdown", "data": md, "metadata": {}}]
+        )
         from aiflow.core.db_prune import human_bytes
 
         self._add_log_entry(
@@ -3336,7 +3412,7 @@ class PyironFlowWidget:
         """
         lock = self.__dict__.get("_cmd_lock_obj")
         if lock is None:
-            with _CMD_LOCK_INIT:      # so two threads cannot make two locks
+            with _CMD_LOCK_INIT:  # so two threads cannot make two locks
                 lock = self.__dict__.setdefault("_cmd_lock_obj", threading.RLock())
         return lock
 
@@ -3448,9 +3524,7 @@ class PyironFlowWidget:
                 # port name are user-supplied and may contain anything.
                 try:
                     d = json.loads(payload)
-                    self._cmd_rename_port(
-                        d["label"], d["oldPort"], d["newPort"]
-                    )
+                    self._cmd_rename_port(d["label"], d["oldPort"], d["newPort"])
                 except Exception as e:
                     self._add_log_entry("error", f"renamePort: {e}")
 
@@ -3577,7 +3651,9 @@ class PyironFlowWidget:
 
             elif command == "treeClipboardCopy":
                 name = pathlib.Path(payload).name
-                self._add_log_entry("info", f"Copied '{name}' — press Ctrl+V to duplicate")
+                self._add_log_entry(
+                    "info", f"Copied '{name}' — press Ctrl+V to duplicate"
+                )
 
             elif command == "editNodeSource":
                 if payload in self.graph.nodes:
@@ -3890,7 +3966,9 @@ class PyironFlowWidget:
     def _restore_graph_from_code(self, code: str) -> None:
         from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
-        new_graph = workflow_code_to_graph(code, force_module_reload=self._force_reload())
+        new_graph = workflow_code_to_graph(
+            code, force_module_reload=self._force_reload()
+        )
         new_graph.label = self.graph.label
         new_graph._db = self.db
         self._seed_recording(new_graph)
@@ -4067,8 +4145,9 @@ class PyironFlowWidget:
 
             if not db_ok:
                 self._add_log_entry("error", f"Settings: {db_message}")
-                self._push_settings_status("save", "error", db_message,
-                                           warnings=warnings_list)
+                self._push_settings_status(
+                    "save", "error", db_message, warnings=warnings_list
+                )
             else:
                 # A password that could only be kept somewhere exposed or
                 # temporary is worth saying even when everything connected.
@@ -4078,7 +4157,10 @@ class PyironFlowWidget:
                     message = f"{message} {cred_message}"
                     status = cred_status
                 self._push_settings_status(
-                    "save", status, message, warnings=warnings_list,
+                    "save",
+                    status,
+                    message,
+                    warnings=warnings_list,
                 )
         except Exception as e:
             self._add_log_entry("error", f"Failed to update settings: {e}")
@@ -4139,8 +4221,14 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"browse_dir failed: {e}")
             self.flow_widget.browse_data = json.dumps(
-                {"field": field, "path": "", "parent": "", "dirs": [],
-                 "error": str(e), "nonce": time.time()}
+                {
+                    "field": field,
+                    "path": "",
+                    "parent": "",
+                    "dirs": [],
+                    "error": str(e),
+                    "nonce": time.time(),
+                }
             )
 
     # -----------------------------------------------------------------------
@@ -4239,7 +4327,9 @@ class PyironFlowWidget:
             value = str(request.get("value", "") or "").strip()
         except Exception as e:
             self._clear_command_channel()
-            self._push_settings_status("credential", "error", f"Unreadable request: {e}")
+            self._push_settings_status(
+                "credential", "error", f"Unreadable request: {e}"
+            )
             return
 
         self._clear_command_channel()
@@ -4257,7 +4347,9 @@ class PyironFlowWidget:
         stored = credentials.set_slot(slot, value)
         env_vars = credentials.SLOTS[slot][2]
         status, message = _stored_verdict(
-            stored, _slot_label(slot), env_vars[0] if env_vars else "the matching variable"
+            stored,
+            _slot_label(slot),
+            env_vars[0] if env_vars else "the matching variable",
         )
         self._add_log_entry("info" if status == "ok" else status, message)
         self._push_settings_status("credential", status, message, slot=slot)
@@ -4276,7 +4368,9 @@ class PyironFlowWidget:
         cfg = DatabaseConfig.from_dict(db_data)
         if cfg is None or not cfg.enabled:
             self._push_settings_status(
-                "credential", "error", "Configure the database before saving a password.",
+                "credential",
+                "error",
+                "Configure the database before saving a password.",
                 slot=_DB_PASSWORD_SLOT,
             )
             return
@@ -4284,7 +4378,9 @@ class PyironFlowWidget:
         if not value:
             clear_db_password(cfg.secret_key())
             self._push_settings_status(
-                "credential", "ok", "Database password cleared.",
+                "credential",
+                "ok",
+                "Database password cleared.",
                 slot=_DB_PASSWORD_SLOT,
             )
             # Re-push settings so the panel's "stored / not set" line follows.
@@ -4292,9 +4388,7 @@ class PyironFlowWidget:
             return
 
         stored = set_db_password(cfg.secret_key(), value)
-        status, message = _stored_verdict(
-            stored, "the database password", "PGPASSWORD"
-        )
+        status, message = _stored_verdict(stored, "the database password", "PGPASSWORD")
         self._add_log_entry("info" if status == "ok" else status, message)
         self._push_settings_status(
             "credential", status, message, slot=_DB_PASSWORD_SLOT
@@ -4335,7 +4429,9 @@ class PyironFlowWidget:
             request = json.loads(payload)
             slot = str(request.get("slot", ""))
         except Exception as e:
-            self._push_settings_status("credential", "error", f"Unreadable request: {e}")
+            self._push_settings_status(
+                "credential", "error", f"Unreadable request: {e}"
+            )
             return
 
         if slot == _DB_PASSWORD_SLOT:
@@ -4540,16 +4636,28 @@ class PyironFlowWidget:
                     if _is_nglview_widget(run_result):
                         html, err = _nglview_to_html(run_result)
                         if html:
-                            self._add_log_entry("info", "[nglview] HTML export succeeded, rendering in Output panel.")
+                            self._add_log_entry(
+                                "info",
+                                "[nglview] HTML export succeeded, rendering in Output panel.",
+                            )
                             if parts:
                                 self._set_mime_output(parts)
                             self._set_mime_output(
-                                [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                                [
+                                    {
+                                        "mime_type": "application/x-widget-html",
+                                        "data": html,
+                                        "metadata": {},
+                                    }
+                                ]
                             )
                             self._hide_ipy_output()
                             return
                         else:
-                            self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                            self._add_log_entry(
+                                "warning",
+                                f"[nglview] HTML export failed, falling back to ipy_output: {err}",
+                            )
                             if parts:
                                 self._set_mime_output(parts)
                             self._show_widget_in_ipy_output(run_result)
@@ -4656,16 +4764,28 @@ class PyironFlowWidget:
                     if _is_nglview_widget(result):
                         html, err = _nglview_to_html(result)
                         if html:
-                            self._add_log_entry("info", "[nglview] HTML export succeeded, rendering in Output panel.")
+                            self._add_log_entry(
+                                "info",
+                                "[nglview] HTML export succeeded, rendering in Output panel.",
+                            )
                             if parts:
                                 self._set_mime_output(parts)
                             self._set_mime_output(
-                                [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                                [
+                                    {
+                                        "mime_type": "application/x-widget-html",
+                                        "data": html,
+                                        "metadata": {},
+                                    }
+                                ]
                             )
                             self._hide_ipy_output()
                             return
                         else:
-                            self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                            self._add_log_entry(
+                                "warning",
+                                f"[nglview] HTML export failed, falling back to ipy_output: {err}",
+                            )
                             if parts:
                                 self._set_mime_output(parts)
                             self._show_widget_in_ipy_output(result)
@@ -4905,7 +5025,9 @@ class PyironFlowWidget:
             )
 
             if not existing_code.strip():
-                full_code = "from aiflow.core import as_function_node\n" + new_func_template
+                full_code = (
+                    "from aiflow.core import as_function_node\n" + new_func_template
+                )
             elif "as_function_node" not in existing_code:
                 full_code = (
                     existing_code.rstrip()
@@ -5047,8 +5169,7 @@ class PyironFlowWidget:
             except Exception as reload_err:
                 self._add_log_entry(
                     "warning",
-                    f"deleteNodeFromFile: reload failed (non-critical): "
-                    f"{reload_err}",
+                    f"deleteNodeFromFile: reload failed (non-critical): {reload_err}",
                 )
 
             self._refresh_tree_data()
@@ -5156,13 +5277,16 @@ class PyironFlowWidget:
             src_err = None
             if source and allow_remote_exec:
                 from aiflow.core.node import create_node_from_source
+
                 # `name` may arrive as a fully dotted path (e.g. some catalog
                 # entries return "nodes.math.Adder" as-is); exec()'d source
                 # only ever defines the bare identifier, so reduce to that.
                 qualname = name.rsplit(".", 1)[-1]
                 node_from_source, src_err = create_node_from_source(source, qualname)
                 if node_from_source is not None:
-                    self._add_log_entry("info", f"dropNode: '{name}' created from source")
+                    self._add_log_entry(
+                        "info", f"dropNode: '{name}' created from source"
+                    )
                     node_from_source.label = qualname
                     self.graph.add_node(node_from_source)
                     self.update_gui()
@@ -5505,7 +5629,8 @@ class PyironFlowWidget:
                     return
                 if not dest_dir.is_dir():
                     self._add_log_entry(
-                        "error", f"duplicateWorkflowFile: target '{dest_dir}' is not a directory"
+                        "error",
+                        f"duplicateWorkflowFile: target '{dest_dir}' is not a directory",
                     )
                     return
             else:
@@ -5526,7 +5651,10 @@ class PyironFlowWidget:
                     dst = dest_dir / f"{stem}_{counter}{ext}"
                     counter += 1
             shutil.copy2(src, dst)
-            self._add_log_entry("info", f"Duplicated '{src.name}' → '{dst.relative_to(wp.parent) if dst.is_relative_to(wp.parent) else dst.name}'")
+            self._add_log_entry(
+                "info",
+                f"Duplicated '{src.name}' → '{dst.relative_to(wp.parent) if dst.is_relative_to(wp.parent) else dst.name}'",
+            )
             self._refresh_tree_data()
         except Exception as e:
             self._add_log_entry("error", f"duplicateWorkflowFile: {e}")
@@ -5636,7 +5764,11 @@ class PyironFlowWidget:
             # The canvas half of the Database panel's 🔍 and ↻ buttons: a node
             # left ``Submitted`` or ``Failed`` is where the user is looking, so
             # the job behind it has to be reachable from there too.
-            from aiflow.core.remote_cache import clear_submission, job_report, recovery_hash
+            from aiflow.core.remote_cache import (
+                clear_submission,
+                job_report,
+                recovery_hash,
+            )
 
             node_hash = recovery_hash(node) or ""
             cache_dir = node._queue_cache_directory()
@@ -5765,7 +5897,9 @@ class PyironFlowWidget:
                             )
                         elif failure is not None:
                             self._report_run_failed(node, *failure)
-                        elif self.graph.last_submissions or self.graph.last_job_failures:
+                        elif (
+                            self.graph.last_submissions or self.graph.last_job_failures
+                        ):
                             # Non-modal: the run ended because the work is in
                             # the queue, not because it is done.  Rendering
                             # out_dict here would show empty ports as results.
@@ -5899,9 +6033,7 @@ class PyironFlowWidget:
                         )
                     else:
                         # No matching tab yet — create one with the given label.
-                        self._open_graph_in_new_tab(
-                            out, label=target_workflow
-                        )
+                        self._open_graph_in_new_tab(out, label=target_workflow)
                 else:
                     # Default: always open a fresh tab.
                     self._open_graph_in_new_tab(out)
@@ -5909,16 +6041,30 @@ class PyironFlowWidget:
                 self.graph = out.copy()
                 self.update_gui()
         elif _is_nglview_widget(out):
-            self._add_log_entry("info", f"[nglview] detected {type(out).__name__}, exporting to HTML.")
+            self._add_log_entry(
+                "info", f"[nglview] detected {type(out).__name__}, exporting to HTML."
+            )
             html, err = _nglview_to_html(out)
             if html:
-                self._add_log_entry("info", f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.")
+                self._add_log_entry(
+                    "info",
+                    f"[nglview] HTML export succeeded ({len(html)} bytes), rendering in Output panel.",
+                )
                 self._set_mime_output(
-                    [{"mime_type": "application/x-widget-html", "data": html, "metadata": {}}]
+                    [
+                        {
+                            "mime_type": "application/x-widget-html",
+                            "data": html,
+                            "metadata": {},
+                        }
+                    ]
                 )
                 self._hide_ipy_output()
             else:
-                self._add_log_entry("warning", f"[nglview] HTML export failed, falling back to ipy_output: {err}")
+                self._add_log_entry(
+                    "warning",
+                    f"[nglview] HTML export failed, falling back to ipy_output: {err}",
+                )
                 self._clear_output()
                 self._show_widget_in_ipy_output(out)
         elif _is_ipywidget(out):
@@ -5935,10 +6081,7 @@ class PyironFlowWidget:
                 else []
             )
             exec_time_str = f"\n\n⏱️ Execution time: {execution_time:.2f}s"
-            if (
-                current_output
-                and current_output[-1].get("mime_type") == "text/plain"
-            ):
+            if current_output and current_output[-1].get("mime_type") == "text/plain":
                 current_output[-1]["data"] += exec_time_str
             else:
                 current_output.append(
@@ -5950,9 +6093,7 @@ class PyironFlowWidget:
                 )
             self._set_mime_output(current_output)
         except Exception:
-            self._add_log_entry(
-                "info", f"⏱️ Execution time: {execution_time:.2f}s"
-            )
+            self._add_log_entry("info", f"⏱️ Execution time: {execution_time:.2f}s")
 
     def _report_run_failed(self, node, exc: Exception, tb: str):
         """Put a failed run's traceback in the log and the Output panel."""
@@ -6029,7 +6170,9 @@ class PyironFlowWidget:
             self._add_log_entry("warning", line)
             failure_lines.append(line)
             if failure.working_directory:
-                failure_lines.append(f"  working directory: {failure.working_directory}")
+                failure_lines.append(
+                    f"  working directory: {failure.working_directory}"
+                )
             failure_lines.append(
                 "  Press Queue on the node (or 🔍 in the Database panel) for the "
                 "full job report."
@@ -6087,9 +6230,7 @@ class PyironFlowWidget:
             parent = pathlib.Path(opts["parent_path"])
             name = opts["name"].strip()
             if not name:
-                self._add_log_entry(
-                    "warning", "createWorkflowDirectory: empty name"
-                )
+                self._add_log_entry("warning", "createWorkflowDirectory: empty name")
                 return
             if not any(
                 parent.resolve().is_relative_to(a)
@@ -6124,9 +6265,11 @@ class PyironFlowWidget:
     def _cmd_set_save_root(self, payload: str):
         """Point Save/Load at one of the configured workflow roots."""
         try:
-            opts = json.loads(payload) if payload.strip().startswith("{") else {
-                "path": payload
-            }
+            opts = (
+                json.loads(payload)
+                if payload.strip().startswith("{")
+                else {"path": payload}
+            )
             target = pathlib.Path(str(opts.get("path", "")).strip()).expanduser()
             if not target.is_dir():
                 self._add_log_entry(
@@ -6188,7 +6331,9 @@ class PyironFlowWidget:
 
         if p is not None:
             try:
-                self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
+                self.graph = backend_api.load_workflow(
+                    p, force_module_reload=self._force_reload()
+                )
                 self.graph._db = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
@@ -6204,7 +6349,9 @@ class PyironFlowWidget:
                     self._show_file_source(p)
         else:
             searched = ", ".join(str(d) for d in candidate_dirs)
-            self._add_log_entry("warning", f"No file '{label}.py/.json' found in: {searched}")
+            self._add_log_entry(
+                "warning", f"No file '{label}.py/.json' found in: {searched}"
+            )
         self.update_gui()
 
     def _cmd_load_workflow(self, filename: str):
@@ -6218,7 +6365,9 @@ class PyironFlowWidget:
                     break
         if p.is_file():
             try:
-                self.graph = backend_api.load_workflow(p, force_module_reload=self._force_reload())
+                self.graph = backend_api.load_workflow(
+                    p, force_module_reload=self._force_reload()
+                )
                 self.graph._db = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
@@ -6247,16 +6396,22 @@ class PyironFlowWidget:
 
         port_name = command.split(":", 1)[1]
         if port_name not in RESERVED_PORTS:
-            self._add_log_entry("warning", f"toggle_reserved_port: unknown port '{port_name}'")
+            self._add_log_entry(
+                "warning", f"toggle_reserved_port: unknown port '{port_name}'"
+            )
             return
         node = self.graph.nodes.get(node_label)
         if node is None:
-            self._add_log_entry("warning", f"toggle_reserved_port: node '{node_label}' not found")
+            self._add_log_entry(
+                "warning", f"toggle_reserved_port: node '{node_label}' not found"
+            )
             return
 
         if port_name in node.inputs.keys():
             del node.inputs.ports[port_name]
-            self._add_log_entry("info", f"Removed reserved port '{port_name}' from '{node_label}'")
+            self._add_log_entry(
+                "info", f"Removed reserved port '{port_name}' from '{node_label}'"
+            )
         else:
             _port_defaults = {
                 "store": (bool, False),
@@ -6271,7 +6426,9 @@ class PyironFlowWidget:
                 value=default,
                 has_explicit_default=True,
             )
-            self._add_log_entry("info", f"Added reserved port '{port_name}' to '{node_label}'")
+            self._add_log_entry(
+                "info", f"Added reserved port '{port_name}' to '{node_label}'"
+            )
         self.update_gui()
 
     def _cmd_toggle_isolate(self, node_label: str):
@@ -6284,7 +6441,9 @@ class PyironFlowWidget:
         """
         node = self.graph.nodes.get(node_label)
         if node is None:
-            self._add_log_entry("warning", f"toggle_isolate: node '{node_label}' not found")
+            self._add_log_entry(
+                "warning", f"toggle_isolate: node '{node_label}' not found"
+            )
             return
         if not hasattr(node, "func"):
             # A GroupNode runs its children one at a time through the graph, and
@@ -6339,9 +6498,7 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"add_portlist_port: {e}")
             return
-        self._add_log_entry(
-            "info", f"Added port '{label}' to '{node_label}.{parent}'"
-        )
+        self._add_log_entry("info", f"Added port '{label}' to '{node_label}.{parent}'")
         self.update_gui()
 
     def _cmd_remove_portlist_port(self, child: str, node_label: str):
@@ -6370,9 +6527,7 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"renamePort: {e}")
             return
-        self._add_log_entry(
-            "info", f"Renamed port '{node_label}.{old}' to '{new}'"
-        )
+        self._add_log_entry("info", f"Renamed port '{node_label}.{old}' to '{new}'")
         self.update_gui()
 
     def _cmd_migrate(self, payload: str):
@@ -6413,14 +6568,21 @@ class PyironFlowWidget:
 
             if kind == "node_type":
                 report = rename_node_type(
-                    d["old_path"], d["new_path"],
-                    targets=targets, db=db, dry_run=dry_run,
+                    d["old_path"],
+                    d["new_path"],
+                    targets=targets,
+                    db=db,
+                    dry_run=dry_run,
                 )
             elif kind == "port":
                 report = rename_port(
-                    d["node_path"], d["old_port"], d["new_port"],
+                    d["node_path"],
+                    d["old_port"],
+                    d["new_port"],
                     is_input=bool(d.get("is_input", True)),
-                    targets=targets, db=db, dry_run=dry_run,
+                    targets=targets,
+                    db=db,
+                    dry_run=dry_run,
                 )
             else:
                 self._add_log_entry("error", f"migrate: unknown kind {kind!r}")
@@ -6661,7 +6823,11 @@ class PyironFlowWidget:
 
     def _cmd_ai_stop(self):
         """Ask a running assistant to stop at its next turn boundary."""
-        if self._ai_cancel is None or self._ai_thread is None or not self._ai_thread.is_alive():
+        if (
+            self._ai_cancel is None
+            or self._ai_thread is None
+            or not self._ai_thread.is_alive()
+        ):
             self._push_ai_state(running=False)
             return
         self._ai_cancel.set()
@@ -6677,7 +6843,9 @@ class PyironFlowWidget:
         try:
             data = json.loads(payload)
         except json.JSONDecodeError:
-            self._add_log_entry("warning", f"ai_confirm: unreadable payload {payload[:80]}")
+            self._add_log_entry(
+                "warning", f"ai_confirm: unreadable payload {payload[:80]}"
+            )
             return
         pending_id, approve = data.get("id", ""), bool(data.get("approve"))
         ctx = self._ai_ctx
@@ -6686,9 +6854,7 @@ class PyironFlowWidget:
                 "warning", f"ai_confirm: nothing waiting on '{pending_id}'"
             )
             return
-        self._mark_ai_message(
-            pending_id, status="approved" if approve else "declined"
-        )
+        self._mark_ai_message(pending_id, status="approved" if approve else "declined")
 
     def _cmd_ai_apply_code(self, payload: str):
         """Put a workflow from further up the chat back on the canvas.
@@ -6784,9 +6950,7 @@ class PyironFlowWidget:
         models = {}
         for backend in BACKENDS:
             try:
-                models[backend] = available_models(
-                    backend, refresh=backend == refresh
-                )
+                models[backend] = available_models(backend, refresh=backend == refresh)
             except Exception as e:
                 self._add_log_entry(
                     "warning", f"[AI] cannot list {backend} models: {e}"
@@ -7006,8 +7170,10 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("warning", f"[AI] ai_open_workflow: {e}")
             self._ai_emit(
-                "system", f"Could not read '{name}': {e}",
-                status="error", ephemeral=True,
+                "system",
+                f"Could not read '{name}': {e}",
+                status="error",
+                ephemeral=True,
             )
             return
 
@@ -7045,8 +7211,10 @@ class PyironFlowWidget:
         messages = self._ai_persistable()
         if not messages:
             self._ai_emit(
-                "system", "There is nothing to save yet.",
-                status="warn", ephemeral=True,
+                "system",
+                "There is nothing to save yet.",
+                status="warn",
+                ephemeral=True,
             )
             return
         try:
@@ -7059,8 +7227,12 @@ class PyironFlowWidget:
             )
         except Exception as e:
             self._add_log_entry("error", f"[AI] save_conversation: {e}")
-            self._ai_emit("system", f"Could not save the conversation: {e}",
-                          status="error", ephemeral=True)
+            self._ai_emit(
+                "system",
+                f"Could not save the conversation: {e}",
+                status="error",
+                ephemeral=True,
+            )
             return
         self._add_log_entry("info", f"[AI] conversation saved to {path}")
         self._ai_emit("system", f"Saved as **{path.stem}**.", ephemeral=True)
@@ -7113,8 +7285,10 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("warning", f"[AI] load_conversation: {e}")
             self._ai_emit(
-                "system", f"Could not load '{name}': {e}",
-                status="error", ephemeral=True,
+                "system",
+                f"Could not load '{name}': {e}",
+                status="error",
+                ephemeral=True,
             )
             return
 
@@ -7134,10 +7308,12 @@ class PyironFlowWidget:
         # a name on disk already — not one this widget is free to tidy away.
         self._ai_conversation_named = True
         self._ai_session_dir = payload_data.get("session_dir") or None
-        self._push_ai_state(config=config.to_dict(),
-                            conversations=self._ai_conversations(),
-                            conversation=self._ai_conversation,
-                            history=self._ai_history())
+        self._push_ai_state(
+            config=config.to_dict(),
+            conversations=self._ai_conversations(),
+            conversation=self._ai_conversation,
+            history=self._ai_history(),
+        )
         self._add_log_entry(
             "info", f"[AI] loaded conversation '{name}' ({len(messages)} messages)"
         )
@@ -7180,9 +7356,7 @@ class PyironFlowWidget:
         save_config(config)
         # The panel sends this on every control-bar edit, which makes it the
         # right place to answer "can the engine use that model?".
-        self._push_ai_state(
-            config=config.to_dict(), model_check=check_model(config)
-        )
+        self._push_ai_state(config=config.to_dict(), model_check=check_model(config))
 
     def _cmd_ai_send(self, message: str):
         """The original chat entry point, kept for compatibility.
@@ -7205,7 +7379,8 @@ class PyironFlowWidget:
                 return
         except Exception as e:
             self._add_log_entry(
-                "warning", f"[AI] custom node_store.py not usable ({e}); using the built-in assistant"
+                "warning",
+                f"[AI] custom node_store.py not usable ({e}); using the built-in assistant",
             )
 
         self._cmd_ai_request(message)

@@ -25,7 +25,9 @@ def log_messages(widget) -> list[str]:
     return [e["message"] for e in json.loads(widget.flow_widget.log_data or "[]")]
 
 
-def edge_string(source: str, source_handle: str, target: str, target_handle: str) -> str:
+def edge_string(
+    source: str, source_handle: str, target: str, target_handle: str
+) -> str:
     return f"{source}/{source_handle} > {target}/{target_handle}"
 
 
@@ -73,9 +75,7 @@ def test_undo_reverts_an_added_edge(widget):
     # together the other way around would close a cycle, since c already
     # depends on b.)
     widget.dispatch_command("add_edge", edge_string("a", "result", "c", "y"))
-    assert any(
-        e.source == "a" and e.target == "c" for e in widget.graph.edges
-    )
+    assert any(e.source == "a" and e.target == "c" for e in widget.graph.edges)
 
     widget.dispatch_command("undo", "")
 
@@ -245,7 +245,9 @@ def set_frontend_positions(widget, **positions: dict) -> None:
 
 def test_undo_restores_the_full_pre_edit_layout(widget):
     # a/b/c sit at their "pre-delete" spots...
-    set_frontend_positions(widget, a={"x": 0, "y": 0}, b={"x": 100, "y": 0}, c={"x": 200, "y": 0})
+    set_frontend_positions(
+        widget, a={"x": 0, "y": 0}, b={"x": 100, "y": 0}, c={"x": 200, "y": 0}
+    )
     widget.dispatch_command("delete_node", "c")
     # ...then a/b get auto-laid-out into new spots once c is gone, exactly
     # the way a live delete_node already re-lays-out the survivors — the
@@ -264,7 +266,9 @@ def test_undo_restores_the_full_pre_edit_layout(widget):
 
 
 def test_redo_restores_the_post_edit_layout(widget):
-    set_frontend_positions(widget, a={"x": 0, "y": 0}, b={"x": 100, "y": 0}, c={"x": 200, "y": 0})
+    set_frontend_positions(
+        widget, a={"x": 0, "y": 0}, b={"x": 100, "y": 0}, c={"x": 200, "y": 0}
+    )
     widget.dispatch_command("delete_node", "c")
     set_frontend_positions(widget, a={"x": 0, "y": 0}, b={"x": 50, "y": 0})
 

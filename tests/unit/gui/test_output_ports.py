@@ -112,8 +112,8 @@ def test_each_output_port_gets_its_own_tagged_group(two_port_widget):
     assert by_port["low"], "the 'low' port produced no part, so it gets no tab"
     assert by_port["high"], "the 'high' port produced no part, so it gets no tab"
 
-    assert "3.0" in by_port["low"][0]["data"]    # 5.0 - 2.0
-    assert "7.0" in by_port["high"][0]["data"]   # 5.0 + 2.0
+    assert "3.0" in by_port["low"][0]["data"]  # 5.0 - 2.0
+    assert "7.0" in by_port["high"][0]["data"]  # 5.0 + 2.0
 
 
 def test_the_execution_time_stays_out_of_the_port_tabs(two_port_widget):

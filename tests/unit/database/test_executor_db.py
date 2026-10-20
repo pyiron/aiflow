@@ -39,6 +39,7 @@ from aiflow.core.graph import Graph, Edge
 # In-memory mock DB (mirrors the one in test_graph_edge_storage.py)
 # ---------------------------------------------------------------------------
 
+
 class MockDB(InstanceDatabase):
     def __init__(self, storage_path=None):
         self._data = {}
@@ -70,6 +71,7 @@ class MockDB(InstanceDatabase):
 # Helpers
 # ---------------------------------------------------------------------------
 
+
 def _add_executor_port(node):
     """Dynamically add an executor input port, mirroring what the GUI does."""
     node.inputs.add(
@@ -87,17 +89,20 @@ def _wire_executor(graph, src_node, src_handle, tgt_node):
 
     add_edge sets tgt_port._connected=True and tgt_port.connections[0].owner=src_node.
     """
-    graph.add_edge(Edge(
-        source=src_node.label,
-        sourceHandle=src_handle,
-        target=tgt_node.label,
-        targetHandle="executor",
-    ))
+    graph.add_edge(
+        Edge(
+            source=src_node.label,
+            sourceHandle=src_handle,
+            target=tgt_node.label,
+            targetHandle="executor",
+        )
+    )
 
 
 # ---------------------------------------------------------------------------
 # 1. Plain executor — store / restore roundtrip
 # ---------------------------------------------------------------------------
+
 
 def test_plain_executor_hash_stored(tmp_path):
     """executor column holds the hash of the directly-connected executor node."""
@@ -226,6 +231,7 @@ def test_plain_executor_restore_wires_edge(tmp_path):
 #    IS the GroupNode → fix is a no-op; must not regress.
 # ---------------------------------------------------------------------------
 
+
 def test_groupnode_executor_connect_after_group_hash(tmp_path):
     """When the GroupNode is connected AFTER grouping (the normal path),
     the executor hash is the GroupNode hash and restore works correctly."""
@@ -289,6 +295,7 @@ def test_groupnode_executor_connect_after_group_restore(tmp_path):
     restored_executor = graph.nodes.get(src_label)
     assert restored_executor is not None, f"Executor node '{src_label}' not in graph"
     from aiflow.core.node import GroupNode
+
     assert isinstance(restored_executor, GroupNode), (
         f"Restored executor should be a GroupNode, got {type(restored_executor)}"
     )
@@ -299,6 +306,7 @@ def test_groupnode_executor_connect_after_group_restore(tmp_path):
 #    plain executor wired first → group_nodes() called → port.connections[0].owner
 #    stays as inner node → our fix must substitute with the GroupNode.
 # ---------------------------------------------------------------------------
+
 
 def _setup_group_after_connect(tmp_path):
     """Return (db, main_node, exec_group, exec_group_hash) for the group-after-connect
@@ -363,6 +371,7 @@ def test_groupnode_group_after_connect_stores_groupnode_hash(tmp_path):
 def test_groupnode_group_after_connect_not_inner_hash(tmp_path):
     """group-after-connect: executor column must NOT be the inner node's hash."""
     from fixtures.nodes import AddGroup
+
     db, main_node, exec_group, exec_group_hash = _setup_group_after_connect(tmp_path)
 
     inner_node = list(exec_group.subgraph.nodes.values())[0]

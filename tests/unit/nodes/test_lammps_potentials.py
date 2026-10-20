@@ -122,7 +122,9 @@ def test_every_offered_potential_yields_an_intact_pair_style(al_potentials):
                 corrupted.append((name, line[:120]))
                 break
 
-    assert not corrupted, f"{len(corrupted)} potential(s) corrupted, e.g. {corrupted[:2]}"
+    assert not corrupted, (
+        f"{len(corrupted)} potential(s) corrupted, e.g. {corrupted[:2]}"
+    )
 
 
 @requires_catalogue

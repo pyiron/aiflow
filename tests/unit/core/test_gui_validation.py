@@ -1,5 +1,6 @@
 import pytest
 
+
 def test_validate_gui_consistency_success():
     """
     A simple graph with matching node labels and ports should pass validation.
@@ -60,5 +61,9 @@ def test_validate_gui_consistency_invalid_handles():
     graph.add_edge(Edge("A", "invalid_out", "B", "invalid_in"))
 
     errors = validate_gui_consistency(graph)
-    assert any("source handle" in e for e in errors), "Invalid source handle not reported"
-    assert any("target handle" in e for e in errors), "Invalid target handle not reported"
+    assert any("source handle" in e for e in errors), (
+        "Invalid source handle not reported"
+    )
+    assert any("target handle" in e for e in errors), (
+        "Invalid target handle not reported"
+    )

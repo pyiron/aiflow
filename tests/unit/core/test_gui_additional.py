@@ -116,7 +116,7 @@
 #     group.subgraph.add_node(child1)
 #     group.subgraph.add_node(child2)
 #     # Children will be shown automatically when the group is expanded
- 
+
 #     # internal edge within group (use positional arguments for Edge)
 #     group.subgraph.add_edge(Edge(child1.label, "out", child2.label, "inp"))
 #     group.expanded = True

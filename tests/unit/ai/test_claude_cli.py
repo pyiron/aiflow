@@ -36,7 +36,10 @@ def _fake_claude(monkeypatch, payload=None, record=None):
         if record is not None:
             record.append((cmd, kwargs))
         return subprocess.CompletedProcess(
-            cmd, 0, stdout=json.dumps(payload if payload is not None else CLAUDE_JSON), stderr=""
+            cmd,
+            0,
+            stdout=json.dumps(payload if payload is not None else CLAUDE_JSON),
+            stderr="",
         )
 
     monkeypatch.setattr(cc.shutil, "which", lambda _: "/usr/bin/claude")
@@ -55,7 +58,9 @@ def test_run_claude_code_parses_the_json_result(monkeypatch, tmp_path):
     assert not run.is_error
 
 
-def test_run_claude_code_withholds_bash_and_passes_the_prompt_on_stdin(monkeypatch, tmp_path):
+def test_run_claude_code_withholds_bash_and_passes_the_prompt_on_stdin(
+    monkeypatch, tmp_path
+):
     calls = []
     _fake_claude(monkeypatch, record=calls)
 
@@ -144,7 +149,9 @@ def test_agent_env_hands_over_a_keyring_key(monkeypatch, tmp_path):
     assert cc.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
 
 
-def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(monkeypatch, tmp_path):
+def test_agent_env_adds_nothing_when_the_environment_already_has_the_key(
+    monkeypatch, tmp_path
+):
     """The subprocess inherits os.environ, so passing it again is noise."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-already-here")
@@ -245,13 +252,17 @@ def test_claude_bin_falls_back_to_the_path_when_unset(monkeypatch):
 def test_run_claude_code_reports_unparsable_output(monkeypatch, tmp_path):
     monkeypatch.setattr(cc.shutil, "which", lambda _: "/usr/bin/claude")
     monkeypatch.setattr(
-        cc.subprocess, "run",
-        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stdout="not json", stderr="boom"),
+        cc.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(
+            cmd, 1, stdout="not json", stderr="boom"
+        ),
     )
 
     run = cc.run_claude_code("x", workdir=tmp_path)
 
     assert run.is_error and "unparsable" in run.error
+
 
 # --------------------------------------------------------------------------- #
 #  Streaming: the run reported while it happens                                #
@@ -276,10 +287,10 @@ def test_streaming_hands_over_each_event_as_it_lands(monkeypatch, tmp_path):
     seen, timestamps = [], []
     launcher = _fake_cli(
         tmp_path,
-        'sys.stdin.read()\n'
-        'for i in range(3):\n'
+        "sys.stdin.read()\n"
+        "for i in range(3):\n"
         '    print(json.dumps({"type": "assistant", "n": i}), flush=True)\n'
-        '    time.sleep(0.05)\n'
+        "    time.sleep(0.05)\n"
         'print(json.dumps({"type": "result", "is_error": False, '
         '"result": "done", "session_id": "s-9", "total_cost_usd": 0.5}), flush=True)\n',
     )
@@ -317,7 +328,7 @@ def test_streaming_is_only_asked_for_when_someone_is_listening(monkeypatch, tmp_
 def test_a_listener_that_throws_does_not_take_the_agent_down(monkeypatch, tmp_path):
     launcher = _fake_cli(
         tmp_path,
-        'sys.stdin.read()\n'
+        "sys.stdin.read()\n"
         'print(json.dumps({"type": "assistant"}), flush=True)\n'
         'print(json.dumps({"type": "result", "is_error": False, '
         '"result": "finished anyway"}), flush=True)\n',
@@ -335,9 +346,9 @@ def test_a_listener_that_throws_does_not_take_the_agent_down(monkeypatch, tmp_pa
 def test_a_stop_ends_the_run_without_waiting_for_the_agent(monkeypatch, tmp_path):
     launcher = _fake_cli(
         tmp_path,
-        'sys.stdin.read()\n'
+        "sys.stdin.read()\n"
         'print(json.dumps({"type": "assistant"}), flush=True)\n'
-        'time.sleep(60)\n',
+        "time.sleep(60)\n",
     )
     monkeypatch.setattr(cc.shutil, "which", lambda _: str(launcher))
     stop = {"now": False}
@@ -357,7 +368,7 @@ def test_a_stop_ends_the_run_without_waiting_for_the_agent(monkeypatch, tmp_path
 
 @pytest.mark.slow
 def test_a_streamed_run_still_honours_its_timeout(monkeypatch, tmp_path):
-    launcher = _fake_cli(tmp_path, 'sys.stdin.read()\ntime.sleep(60)\n')
+    launcher = _fake_cli(tmp_path, "sys.stdin.read()\ntime.sleep(60)\n")
     monkeypatch.setattr(cc.shutil, "which", lambda _: str(launcher))
 
     run = cc.run_claude_code(

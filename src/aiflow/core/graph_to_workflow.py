@@ -157,9 +157,9 @@ def _get_node_source(node: Node) -> Optional[str]:
 # used when emitting `inputs.add(...)` restore lines.  Both type names are
 # Python builtins so they can appear in generated code without an extra import.
 _RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
-    "store":    ("bool",   "False"),
+    "store": ("bool", "False"),
     "executor": ("object", "None"),
-    "debug":    ("bool",   "False"),
+    "debug": ("bool", "False"),
 }
 
 
@@ -229,9 +229,9 @@ def _dynamic_port_restore_lines(
         )
         value_str = repr(port.value)
         result.append(
-            f'{prefix}.{label}.inputs.add('
+            f"{prefix}.{label}.inputs.add("
             f'"{port_name}", port_type={type_str}, default={default_str}, '
-            f'value={value_str}, has_explicit_default=True)'
+            f"value={value_str}, has_explicit_default=True)"
         )
 
     # PortList declarations: restore the labels, then any literal child values
@@ -254,7 +254,7 @@ def _dynamic_port_restore_lines(
             )
         else:
             result.append(
-                f'{prefix}.{label}.inputs.set_port_list('
+                f"{prefix}.{label}.inputs.set_port_list("
                 f'"{port_name}", {list(port_list.labels)!r})'
             )
         for child_label in port_list.labels:
@@ -270,7 +270,7 @@ def _dynamic_port_restore_lines(
             # like "items", so inputs.items would resolve to the method.
             result.append(
                 f'{prefix}.{label}.inputs["{child_label}"].value = '
-                f'{_format_literal(value)}'
+                f"{_format_literal(value)}"
             )
     return result
 
@@ -425,7 +425,7 @@ def _stub_source_from_node(node: Node) -> str:
     lines = [
         decorator,
         f"def {func_name}({param_str}):",
-        f'    # Source unavailable — re-implement this function.',
+        f"    # Source unavailable — re-implement this function.",
         f'    raise NotImplementedError("{func_name}: source could not be recovered")',
     ]
     return "\n".join(lines)
@@ -474,6 +474,7 @@ def _collect_local_node_sources(
 # =========================================================================== #
 
 import builtins as _builtins_module
+
 _BUILTIN_ANNOTATION_NAMES: frozenset = frozenset(dir(_builtins_module))
 _SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})
 
@@ -716,8 +717,10 @@ def _node_args(
                 arg_parts.append(f"{port_name}={labels_arg}")
             continue
 
-        if port._portlist_parent and boundary_inputs and boundary_inputs.get(
-            f"{node.label}/{port._portlist_parent}"
+        if (
+            port._portlist_parent
+            and boundary_inputs
+            and boundary_inputs.get(f"{node.label}/{port._portlist_parent}")
         ):
             # Inside a @group_node body the declaration arrives as a parameter,
             # so this child does not exist yet when the constructor runs.  Its
@@ -825,7 +828,8 @@ def _group_node_list_code(
     for gport, (nl, pl) in getattr(group_node, "_exposed_input_map", {}).items():
         if gport not in emitted_in:
             lines.append(
-                f"{wf_var}.{group_label}.input_aliases.{gport} = " f"{wf_var}.{nl}.inputs.{pl}"
+                f"{wf_var}.{group_label}.input_aliases.{gport} = "
+                f"{wf_var}.{nl}.inputs.{pl}"
             )
 
     emitted_out: Set[str] = set()
@@ -999,8 +1003,7 @@ def _group_node_decorator_fn_only(
         body.append(f"return {_return_expr(ret_node, ret_port)}")
     elif len(output_aliases) > 1:
         ret_parts = ", ".join(
-            _return_expr(ret_node, ret_port)
-            for _, ret_node, ret_port in output_aliases
+            _return_expr(ret_node, ret_port) for _, ret_node, ret_port in output_aliases
         )
         body.append(f"return {ret_parts}")
 
@@ -1118,7 +1121,7 @@ def graph_to_workflow_code(
     lines: List[str] = []
 
     if getattr(graph, "description", ""):
-        escaped = graph.description.replace('"""', r'\"\"\"')
+        escaped = graph.description.replace('"""', r"\"\"\"")
         lines.append(f'"""\n{escaped}\n"""')
         lines.append("")
 
@@ -1216,9 +1219,7 @@ def graph_to_workflow_code(
             continue
         if isinstance(node, GroupNode):
             if group_style == "list":
-                group_lines = _group_node_list_code(
-                    node, node.label, wf_var=wf_var
-                )
+                group_lines = _group_node_list_code(node, node.label, wf_var=wf_var)
                 lines.extend(group_lines)
                 lines.append("")
             else:
@@ -1226,8 +1227,8 @@ def graph_to_workflow_code(
                     node,
                     node.label,
                     wf_var=wf_var,
-                    edge_lookup=edge_lookup,      # pass top-level edge lookup
-                    nodes=top_level_nodes,        # pass top-level nodes dict
+                    edge_lookup=edge_lookup,  # pass top-level edge lookup
+                    nodes=top_level_nodes,  # pass top-level nodes dict
                 )
                 lines.append(inst_line)
                 lines.append("")
@@ -1238,10 +1239,7 @@ def graph_to_workflow_code(
                 wf_prefix=wf_var,
                 nodes=top_level_nodes,
             )
-            lines.append(
-                f"{wf_var}.{node.label} = "
-                f"{node.__class__.__name__}({args})"
-            )
+            lines.append(f"{wf_var}.{node.label} = {node.__class__.__name__}({args})")
             lines.extend(_isolate_restore_lines(node, wf_var, node.label))
             lines.append("")
 
@@ -1316,8 +1314,7 @@ def _group_node_instantiation_line(
                             )
                     else:
                         call_args.append(
-                            f"{gport}={wf_var}.{source_label}"
-                            f".outputs.{source_handle}"
+                            f"{gport}={wf_var}.{source_label}.outputs.{source_handle}"
                         )
                 return  # edge handled — skip literal check
 
@@ -1345,6 +1342,7 @@ def _group_node_instantiation_line(
     # a separate pass.  Connected ports (e.g. executor=wf.foo) go via _maybe_add
     # which already handles the edge lookup; literal ports are emitted directly.
     from .node import RESERVED_PORTS
+
     for pname, port in group_node.inputs.ports.items():
         if pname not in RESERVED_PORTS or pname in emitted:
             continue

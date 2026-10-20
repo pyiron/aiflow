@@ -1,4 +1,5 @@
 """Tests for aiflow.core.migration — workflow file rename/migration utilities."""
+
 import sys
 import os
 import textwrap
@@ -77,6 +78,7 @@ def test_same_module_import_line_rewritten(tmp_path):
     assert "from pyiron_nodes.foo import AseStatic" in text
     # Old bare "Static" name must not appear (AseStatic is the new name — substring check OK)
     import re
+
     assert not re.search(r"\bStatic\b", text)
     assert len(report.changes) > 0
 
@@ -159,7 +161,7 @@ def test_dry_run_does_not_write(tmp_path):
         dry_run=True,
     )
     assert p.read_text() == original  # file unchanged
-    assert len(report.changes) > 0   # report still populated
+    assert len(report.changes) > 0  # report still populated
 
 
 def test_unrelated_file_not_modified(tmp_path):
@@ -306,4 +308,7 @@ def test_report_str(tmp_path):
 def test_invalid_path_returns_error():
     report = rename_node_type("NoModule", "pyiron_nodes.bar.New")
     assert len(report.errors) == 1
-    assert "module.ClassName" in report.errors[0].lower() or "expected" in report.errors[0].lower()
+    assert (
+        "module.ClassName" in report.errors[0].lower()
+        or "expected" in report.errors[0].lower()
+    )

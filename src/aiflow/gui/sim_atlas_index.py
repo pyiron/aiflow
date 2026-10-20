@@ -171,7 +171,9 @@ class LocalSimAtlas(NodeStore):
         return None
 
 
-def module_name_for(file_path: str | pathlib.Path, nodes_path: str | pathlib.Path) -> str:
+def module_name_for(
+    file_path: str | pathlib.Path, nodes_path: str | pathlib.Path
+) -> str:
     """Dotted module name of *file_path*, rooted at the ``nodes_path`` package."""
     nodes_root = pathlib.Path(nodes_path).resolve()
     rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
@@ -357,7 +359,10 @@ class NodeIndex:
         functions: list[dict] = []
         for obj in collect_objects(module, recursive="no"):
             # Imports from sibling modules are listed where they are defined.
-            if not _is_node_object(obj) or getattr(obj, "__module__", None) != module.__name__:
+            if (
+                not _is_node_object(obj)
+                or getattr(obj, "__module__", None) != module.__name__
+            ):
                 continue
             obj_name = _object_name(obj)
             item = {
@@ -376,7 +381,7 @@ class NodeIndex:
             node = results[0].node
             prefix = module.__name__ + "."
             if (node.python_import or "").startswith(prefix):
-                item["name"] = node.python_import[len(prefix):]
+                item["name"] = node.python_import[len(prefix) :]
                 item["importPath"] = node.python_import
             item["nodeType"], item["decorator"] = node_kind(node.keywords)
             item["atlasId"] = node.id
@@ -572,9 +577,7 @@ class LocalIndexSource(NodeSource):
     def filter(
         self, query: str, limit: int, *, case_sensitive: bool = False
     ) -> list[CatalogHit]:
-        return self.index.filter_nodes(
-            query, limit, case_sensitive=case_sensitive
-        )
+        return self.index.filter_nodes(query, limit, case_sensitive=case_sensitive)
 
     def start(self, on_ready=None) -> None:
         if self.index.built_once and not self.index.is_building:

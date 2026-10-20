@@ -137,7 +137,11 @@ def test_a_partially_filled_column_links_only_the_rows_that_have_a_path():
 
 def test_a_large_frame_is_not_linked():
     df = pd.DataFrame(
-        {"workflow_path": [f"/runs/{i}/workflow.py" for i in range(MAX_LINKED_ROWS + 1)]}
+        {
+            "workflow_path": [
+                f"/runs/{i}/workflow.py" for i in range(MAX_LINKED_ROWS + 1)
+            ]
+        }
     )
 
     assert _dataframe_html_with_links(df) is None
@@ -274,8 +278,7 @@ def test_a_missing_file_is_reported_not_raised(tmp_path):
     widget.dispatch_command("open_workflow_file", str(tmp_path / "nope.py"))
 
     assert any(
-        level == "error" and "not a file" in message
-        for level, message in _log(widget)
+        level == "error" and "not a file" in message for level, message in _log(widget)
     )
 
 
@@ -351,8 +354,7 @@ def test_a_directory_that_is_not_the_job_is_still_an_error(tmp_path):
     widget.dispatch_command("open_workflow_file", str(plain))
 
     assert any(
-        level == "error" and "not a file" in message
-        for level, message in _log(widget)
+        level == "error" and "not a file" in message for level, message in _log(widget)
     )
 
 

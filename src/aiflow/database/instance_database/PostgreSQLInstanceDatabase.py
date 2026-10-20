@@ -118,6 +118,7 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
         # Set up storage path for HDF5 files
         try:
             from aiflow.core.config import paths as _cfg_paths
+
             base_storage = _cfg_paths.DATA_STORAGE
         except ImportError:
             base_storage = pathlib.Path.home() / "pyiron_core_data" / ".storage"
@@ -161,7 +162,9 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
                 "executor", String, nullable=True
             ),  # server info including number of cores
             Column("user", String, nullable=True),
-            Column("definition", Text, nullable=True),  # JSON of GroupNode.__getstate__()
+            Column(
+                "definition", Text, nullable=True
+            ),  # JSON of GroupNode.__getstate__()
             Column("is_terminal", Boolean, nullable=True, default=False),
             # NULL means "finished" — see InstanceDatabase.STATUS_SUBMITTED.
             # init() migrates this onto an existing table automatically.

@@ -145,7 +145,10 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
                     "description": "Full import path, e.g. "
                     "'my_nodes.structure.build.Bulk'",
                 },
-                "label": {**_STR, "description": "Label for the new node on the canvas"},
+                "label": {
+                    **_STR,
+                    "description": "Label for the new node on the canvas",
+                },
             }
         ),
     ),
@@ -155,16 +158,22 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         _schema(
             {
                 "source": {**_STR, "description": "Label of the upstream node"},
-                "source_port": {**_STR, "description": "Output port on the upstream node"},
+                "source_port": {
+                    **_STR,
+                    "description": "Output port on the upstream node",
+                },
                 "target": {**_STR, "description": "Label of the downstream node"},
-                "target_port": {**_STR, "description": "Input port on the downstream node"},
+                "target_port": {
+                    **_STR,
+                    "description": "Input port on the downstream node",
+                },
             }
         ),
     ),
     ToolSpec(
         "set_node_input",
         "Set a literal value on a node's input port. The value is given as JSON "
-        "(e.g. 4.05, \"Al\", [1, 2, 3], true).",
+        '(e.g. 4.05, "Al", [1, 2, 3], true).',
         _schema(
             {
                 "label": _STR,
@@ -233,7 +242,9 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "load_workflow",
         "Load a saved workflow onto the canvas, discarding what is there now.",
-        _schema({"name": {**_STR, "description": "File name, with or without extension"}}),
+        _schema(
+            {"name": {**_STR, "description": "File name, with or without extension"}}
+        ),
         destructive=True,
     ),
     ToolSpec(
@@ -246,16 +257,18 @@ TOOL_SPECS: tuple[ToolSpec, ...] = (
         "(e.g. 'math_utils' or 'atomistic.structure.custom'). "
         "After writing, NODE_INDEX.md is refreshed so the node appears in "
         "search_node_library immediately.",
-        _schema({
-            "module": {
-                **_STR,
-                "description": "Target module, e.g. 'math_utils' or 'atomistic.structure.custom'",
-            },
-            "code": {
-                **_STR,
-                "description": "Full @as_function_node decorated function source",
-            },
-        }),
+        _schema(
+            {
+                "module": {
+                    **_STR,
+                    "description": "Target module, e.g. 'math_utils' or 'atomistic.structure.custom'",
+                },
+                "code": {
+                    **_STR,
+                    "description": "Full @as_function_node decorated function source",
+                },
+            }
+        ),
         destructive=True,
     ),
 )
@@ -270,15 +283,17 @@ TOOLS_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}
 #: Listed as the *allowed* set rather than the blocked one so a tool added later
 #: is refused by default: a new reader is a one-line addition here, whereas a new
 #: mutator that silently raced the runner would be a bug nobody sees.
-READ_ONLY_TOOLS: frozenset[str] = frozenset({
-    "get_workflow_code",
-    "list_nodes",
-    "list_edges",
-    "get_node_source",
-    "search_node_library",
-    "list_saved_workflows",
-    "validate_workflow",
-})
+READ_ONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "get_workflow_code",
+        "list_nodes",
+        "list_edges",
+        "get_node_source",
+        "search_node_library",
+        "list_saved_workflows",
+        "validate_workflow",
+    }
+)
 
 
 def openai_tool_schema() -> list[dict[str, Any]]:
@@ -542,7 +557,9 @@ class GraphToolContext:
         if self._confirm is None:
             # No one to ask.  Refusing is the safe answer for a destructive call.
             return False
-        pending = PendingConfirmation(id=f"cf{self._n_calls}-{tool}", tool=tool, args=args)
+        pending = PendingConfirmation(
+            id=f"cf{self._n_calls}-{tool}", tool=tool, args=args
+        )
         self.pending[pending.id] = pending
         try:
             self._confirm(pending)
@@ -584,14 +601,17 @@ class GraphToolContext:
         lines = []
         for label, node in nodes.items():
             cls = getattr(
-                node, "_module_path",
+                node,
+                "_module_path",
                 f"{node.__class__.__module__}.{node.__class__.__name__}",
             )
             inputs = []
             for pname, port in node.inputs.ports.items():
                 value = getattr(port, "value", None)
-                if value is None or (hasattr(value, "__class__") and
-                                     value.__class__.__name__ == "NotData"):
+                if value is None or (
+                    hasattr(value, "__class__")
+                    and value.__class__.__name__ == "NotData"
+                ):
                     inputs.append(pname)
                 else:
                     inputs.append(f"{pname}={value!r:.60}")
@@ -665,7 +685,9 @@ class GraphToolContext:
         for directory in self._workflow_dirs():
             if not directory.is_dir():
                 continue
-            for path in sorted(directory.glob("*.py")) + sorted(directory.glob("*.json")):
+            for path in sorted(directory.glob("*.py")) + sorted(
+                directory.glob("*.json")
+            ):
                 names.append(path.stem)
         unique = sorted(set(names))
         return "\n".join(unique) if unique else "No saved workflows found."
@@ -739,7 +761,7 @@ class GraphToolContext:
         try:
             parsed = json.loads(value) if isinstance(value, str) else value
         except (json.JSONDecodeError, TypeError):
-            parsed = value          # a bare string the model did not quote
+            parsed = value  # a bare string the model did not quote
         self.graph.change_node_input(label, port, parsed)
         self._refresh()
         return f"Set {label}.{port} = {parsed!r}."

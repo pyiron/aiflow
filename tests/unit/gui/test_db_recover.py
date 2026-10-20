@@ -58,9 +58,7 @@ class FakeDB:
     def dataframe(self):
         import pandas as pd
 
-        return pd.DataFrame(
-            [dataclasses.asdict(self.rows[h]) for h in self.order]
-        )
+        return pd.DataFrame([dataclasses.asdict(self.rows[h]) for h in self.order])
 
 
 @pytest.fixture
@@ -322,9 +320,7 @@ def test_collecting_keeps_the_submission_s_start_time_and_user(widget, db, tmp_p
     assert row.user == "someone_else"
 
 
-def test_the_cpu_time_of_a_collected_job_is_the_job_s_own_runtime(
-    widget, db, tmp_path
-):
+def test_the_cpu_time_of_a_collected_job_is_the_job_s_own_runtime(widget, db, tmp_path):
     """Reading ``_o.h5`` takes milliseconds; the job took nineteen minutes.
     Timing the collection would record the wrong one of the two."""
     cache = tmp_path / "cache"

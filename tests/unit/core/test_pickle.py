@@ -55,7 +55,6 @@ def pickle_roundtrip(obj):
 
 
 class TestFunctionNodePickle:
-
     def test_basic_roundtrip(self):
         node = Add(x=3.0, y=4.0)
         restored = pickle_roundtrip(node)
@@ -79,7 +78,7 @@ class TestFunctionNodePickle:
         assert result == 15.0
 
     def test_default_values_preserved(self):
-        node = Add()   # uses defaults x=0.0, y=0.0
+        node = Add()  # uses defaults x=0.0, y=0.0
         restored = pickle_roundtrip(node)
         assert restored.inputs.ports["x"].default == 0.0
         assert restored.inputs.ports["y"].default == 0.0
@@ -147,7 +146,6 @@ class TestFunctionNodePickle:
 
 
 class TestGroupNodePickle:
-
     def _make_graph_with_group(self):
         graph = Graph()
         a = Add(x=2.0, y=3.0)
@@ -206,7 +204,6 @@ class TestGroupNodePickle:
 
 
 class TestWorkflowGroupPickle:
-
     def test_basic_roundtrip(self):
         wg = AddGroup(x=5.0, y=3.0)
         restored = pickle_roundtrip(wg)
@@ -262,9 +259,7 @@ class TestWorkflowGroupPickle:
         wg = AddGroup(x=5.0, y=3.0)
         restored = pickle_roundtrip(wg)
         # x and y should be in input boundaries or exposed input map
-        all_inputs = set(restored._input_boundaries) | set(
-            restored._exposed_input_map
-        )
+        all_inputs = set(restored._input_boundaries) | set(restored._exposed_input_map)
         assert "x" in all_inputs
         assert "y" in all_inputs
 
@@ -283,7 +278,7 @@ class TestWorkflowGroupPickle:
         assert result == 8.0
 
     def test_default_values_used_when_no_input_given(self):
-        wg = AddGroup()   # x=0.0, y=0.0 defaults
+        wg = AddGroup()  # x=0.0, y=0.0 defaults
         restored = pickle_roundtrip(wg)
         result = restored.run()
         assert result == 0.0
@@ -304,7 +299,7 @@ class TestWorkflowGroupPickle:
         wg = MulAddGroup(x=3.0, y=4.0, z=1.0)
         restored = pickle_roundtrip(wg)
         assert "product" in restored.outputs.ports
-        assert "total"   in restored.outputs.ports
+        assert "total" in restored.outputs.ports
 
     def test_multiple_outputs_execution(self):
         wg = MulAddGroup(x=3.0, y=4.0, z=1.0)
@@ -313,12 +308,12 @@ class TestWorkflowGroupPickle:
         restored.inputs.ports["x"]._value = 3.0
         restored.inputs.ports["y"]._value = 4.0
         restored.inputs.ports["z"]._value = 1.0
-        restored.inputs.ports["x"].ready  = True
-        restored.inputs.ports["y"].ready  = True
-        restored.inputs.ports["z"].ready  = True
+        restored.inputs.ports["x"].ready = True
+        restored.inputs.ports["y"].ready = True
+        restored.inputs.ports["z"].ready = True
         restored.run()
         assert restored.outputs.ports["product"]._value == 12.0
-        assert restored.outputs.ports["total"]._value   == 13.0
+        assert restored.outputs.ports["total"]._value == 13.0
 
     def test_multiple_roundtrips(self):
         wg = AddGroup(x=2.0, y=8.0)
@@ -356,7 +351,6 @@ class TestWorkflowGroupPickle:
 
 
 class TestWorkflowGroupInWorkflowPickle:
-
     def test_workflow_with_workflowgroup_roundtrip(self):
         wf = Workflow("test")
         wf.grp = AddGroup(x=5.0, y=3.0)
@@ -367,14 +361,14 @@ class TestWorkflowGroupInWorkflowPickle:
         wf = Workflow("test")
         wf.grp = AddGroup(x=5.0, y=3.0)
         # Pickle the graph
-        graph    = wf._graph
+        graph = wf._graph
         restored = pickle_roundtrip(graph)
         assert "grp" in restored.nodes
 
     def test_workflowgroup_in_graph_has_subgraph(self):
         wf = Workflow("test")
         wf.grp = AddGroup(x=5.0, y=3.0)
-        graph    = wf._graph
+        graph = wf._graph
         restored = pickle_roundtrip(graph)
         grp_node = restored.nodes["grp"]
         assert hasattr(grp_node, "subgraph")
@@ -384,7 +378,7 @@ class TestWorkflowGroupInWorkflowPickle:
         wf = Workflow("test")
         wf.grp = AddGroup(x=5.0, y=3.0)
         wf.mul = Mul(x=wf.grp.outputs.sum, y=2.0)
-        graph    = wf._graph
+        graph = wf._graph
         restored = pickle_roundtrip(graph)
         edge_sources = [e.source for e in restored.edges]
         assert "grp" in edge_sources
@@ -393,9 +387,9 @@ class TestWorkflowGroupInWorkflowPickle:
         wf = Workflow("test")
         wf.grp = AddGroup(x=5.0, y=3.0)
         wf.mul = Mul(x=wf.grp.outputs.sum, y=2.0)
-        graph    = wf._graph
+        graph = wf._graph
         restored = pickle_roundtrip(graph)
-        result   = restored.run()
+        result = restored.run()
         # (5 + 3) * 2 = 16
         assert result == 16.0
 
@@ -406,7 +400,6 @@ class TestWorkflowGroupInWorkflowPickle:
 
 
 class TestPickleEdgeCases:
-
     def test_workflowgroup_with_none_input(self):
         wg = AddGroup(x=None, y=3.0)
         restored = pickle_roundtrip(wg)
@@ -430,9 +423,9 @@ class TestPickleEdgeCases:
         """
         node = Add.__new__(Add)
         state = {
-            "label":    "test",
+            "label": "test",
             "expanded": False,
-            "inputs":   {"x": {"value": 1.0}},
+            "inputs": {"x": {"value": 1.0}},
         }
         # Should not raise
         node.__setstate__(state)
@@ -443,8 +436,8 @@ class TestPickleEdgeCases:
         WorkflowGroup created via __new__ + __setstate__ must have subgraph.
         This is exactly the path pickle takes.
         """
-        wg       = AddGroup(x=5.0, y=3.0)
-        state    = wg.__getstate__()
+        wg = AddGroup(x=5.0, y=3.0)
+        state = wg.__getstate__()
         restored = object.__new__(WorkflowGroup)
         restored.__setstate__(state)
         assert hasattr(restored, "subgraph")
@@ -452,20 +445,27 @@ class TestPickleEdgeCases:
         assert hasattr(restored, "outputs")
 
     def test_getstate_contains_required_keys(self):
-        wg    = AddGroup(x=5.0, y=3.0)
+        wg = AddGroup(x=5.0, y=3.0)
         state = wg.__getstate__()
         for key in (
-            "type", "label", "parent", "expanded",
-            "input_ports", "output_ports",
-            "input_boundaries", "output_boundaries",
-            "exposed_input_map", "exposed_output_map",
-            "input_aliases", "output_aliases",
+            "type",
+            "label",
+            "parent",
+            "expanded",
+            "input_ports",
+            "output_ports",
+            "input_boundaries",
+            "output_boundaries",
+            "exposed_input_map",
+            "exposed_output_map",
+            "input_aliases",
+            "output_aliases",
             "subgraph",
         ):
             assert key in state, f"Missing key '{key}' in __getstate__ output"
 
     def test_getstate_subgraph_is_serialisable(self):
-        wg    = AddGroup(x=5.0, y=3.0)
+        wg = AddGroup(x=5.0, y=3.0)
         state = wg.__getstate__()
         # subgraph state must itself be a dict (from Graph.__getstate__)
         assert isinstance(state["subgraph"], dict)
@@ -474,15 +474,15 @@ class TestPickleEdgeCases:
 
     def test_pickle_protocol_2(self):
         """Older pickle protocol should also work."""
-        wg       = AddGroup(x=5.0, y=3.0)
-        data     = pickle.dumps(wg, protocol=2)
+        wg = AddGroup(x=5.0, y=3.0)
+        data = pickle.dumps(wg, protocol=2)
         restored = pickle.loads(data)
         assert restored.label == "AddGroup"
         assert restored.run() == 8.0
 
     def test_pickle_protocol_highest(self):
-        wg       = AddGroup(x=5.0, y=3.0)
-        data     = pickle.dumps(wg, protocol=pickle.HIGHEST_PROTOCOL)
+        wg = AddGroup(x=5.0, y=3.0)
+        data = pickle.dumps(wg, protocol=pickle.HIGHEST_PROTOCOL)
         restored = pickle.loads(data)
         assert restored.run() == 8.0
 
@@ -492,13 +492,13 @@ class TestPickleEdgeCases:
         round-trip (both must call __init__ or equivalent).
         """
         import copy
-        wg        = AddGroup(x=5.0, y=3.0)
-        pickled   = pickle_roundtrip(wg)
+
+        wg = AddGroup(x=5.0, y=3.0)
+        pickled = pickle_roundtrip(wg)
         deepcopied = copy.deepcopy(wg)
-        assert pickled.run()   == deepcopied.run()
-        assert list(pickled.inputs.ports.keys()) == list(
-            deepcopied.inputs.ports.keys()
-        )
+        assert pickled.run() == deepcopied.run()
+        assert list(pickled.inputs.ports.keys()) == list(deepcopied.inputs.ports.keys())
+
 
 # ---------------------------------------------------------------------------
 # Array-valued ports

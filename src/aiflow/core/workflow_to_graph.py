@@ -103,6 +103,7 @@ def workflow_code_to_graph(
     graph = _extract_graph(namespace)
     if graph is not None:
         import ast as _ast
+
         _doc = _ast.get_docstring(_ast.parse(clean_code))
         if _doc:
             graph.description = _doc
@@ -351,7 +352,7 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                     start = node.lineno - 1  # 0-indexed
                     if node.decorator_list:
                         start = node.decorator_list[0].lineno - 1
-                    end = node.end_lineno   # 1-indexed, inclusive
+                    end = node.end_lineno  # 1-indexed, inclusive
                     raw = "\n".join(_src_lines[start:end])
                     _source_cache[node.name] = textwrap.dedent(raw)
         except SyntaxError:
@@ -433,8 +434,7 @@ def _make_exec_safe_as_function_node(workflow_source: str = ""):
                                 port.value = val
                         else:
                             raise ValueError(
-                                f'Input port "{key}" does not exist on '
-                                f'"{self.label}"'
+                                f'Input port "{key}" does not exist on "{self.label}"'
                             )
 
                 def __reduce__(self):

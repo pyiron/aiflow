@@ -75,13 +75,23 @@ def test_a_run_announces_itself_and_then_clears(widget):
 
     # Announced against the node whose Run button was pressed — "c" — not the
     # node currently executing.  That is the button that has to become Stop.
-    assert run_state(widget) == {"running": True, "node": "c", "executing": "b", "stopping": False}
+    assert run_state(widget) == {
+        "running": True,
+        "node": "c",
+        "executing": "b",
+        "stopping": False,
+    }
     assert widget._run_active is True
 
     release.set()
     join_run(widget)
 
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
     assert widget._run_active is False
 
 
@@ -91,7 +101,12 @@ def test_the_button_reverts_even_when_the_run_fails(widget):
     widget._dispatch_node_command("run", "c")
     join_run(widget)
 
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
     assert any(
         "ZeroDivisionError" in e.get("message", "")
         for e in json.loads(widget.flow_widget.log_data or "[]")
@@ -176,7 +191,12 @@ def test_stopping_leaves_finished_work_and_cancels_the_rest(widget):
     statuses = json.loads(widget.flow_widget.node_status or "{}")
     assert statuses["c"] == NodeStatus.CANCELLED
 
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
 
 
 def test_a_stopped_run_is_reported_as_stopped_not_as_an_error(widget):
@@ -202,13 +222,16 @@ def test_a_stopped_run_is_reported_as_stopped_not_as_an_error(widget):
 def test_stopping_when_nothing_runs_just_resets_the_button(widget):
     """Self-healing: if the frontend thinks a run is in flight and it is not,
     Stop is what un-sticks its button."""
-    widget._push_run_state(
-        running=True, node="c", executing="b", stopping=False
-    )
+    widget._push_run_state(running=True, node="c", executing="b", stopping=False)
 
     widget.dispatch_command("stop", "")
 
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
 
 
 def test_a_stopped_run_can_be_started_again(widget):
@@ -225,7 +248,12 @@ def test_a_stopped_run_can_be_started_again(widget):
     join_run(widget)
 
     assert widget.graph.nodes["c"].last_run_status == NodeStatus.SUCCESS
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -326,12 +354,22 @@ def test_pressing_stop_is_acknowledged_before_anything_stops(widget):
     # "b" is still running — nothing has stopped yet — but the request is
     # already visible to the frontend.
     assert widget._run_active is True
-    assert run_state(widget) == {"running": True, "node": "c", "executing": "b", "stopping": True}
+    assert run_state(widget) == {
+        "running": True,
+        "node": "c",
+        "executing": "b",
+        "stopping": True,
+    }
 
     release.set()
     join_run(widget)
 
-    assert run_state(widget) == {"running": False, "node": None, "executing": None, "stopping": False}
+    assert run_state(widget) == {
+        "running": False,
+        "node": None,
+        "executing": None,
+        "stopping": False,
+    }
 
 
 def test_stop_is_offered_on_the_node_that_is_executing(widget):

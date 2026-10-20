@@ -23,7 +23,9 @@ import pytest
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
 
-LONG_DOCSTRING = '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
+LONG_DOCSTRING = (
+    '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
+)
 
 BODY = (
     "from aiflow.core import Workflow, as_function_node\n"
@@ -157,7 +159,8 @@ _WRAP = (
 
 
 @pytest.mark.parametrize(
-    "module", ["aiflow.core", "core"]  # "core": saved before the move (legacy core shim)
+    "module",
+    ["aiflow.core", "core"],  # "core": saved before the move (legacy core shim)
 )
 def test_from_imports_get_the_exec_safe_decorator(module):
     """Only the exec-safe ``as_function_node`` captures the definition, which

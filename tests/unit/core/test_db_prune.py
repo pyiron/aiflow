@@ -165,7 +165,11 @@ def test_freeing_one_row_frees_what_only_it_referenced():
 
 
 def test_an_executor_chain_is_collected_too():
-    rows = [row("a", executor="slurm"), row("slurm", deps=["settings"]), row("settings")]
+    rows = [
+        row("a", executor="slurm"),
+        row("slurm", deps=["settings"]),
+        row("settings"),
+    ]
 
     plan = plan_deletion(rows, h("a"))
 

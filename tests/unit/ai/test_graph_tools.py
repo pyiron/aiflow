@@ -90,7 +90,7 @@ def test_add_node_reports_the_ports_the_model_can_wire(ctx):
     out = ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     assert "Added 'al'" in out
-    assert "name" in out                     # Bulk's element input
+    assert "name" in out  # Bulk's element input
     assert "al" in ctx.graph.nodes
 
 
@@ -162,8 +162,12 @@ def test_rename_node_keeps_the_connection(ctx):
     )
     ctx.call(
         "add_edge",
-        {"source": "al", "source_port": "structure",
-         "target": "energy", "target_port": "structure"},
+        {
+            "source": "al",
+            "source_port": "structure",
+            "target": "energy",
+            "target_port": "structure",
+        },
     )
 
     assert "Renamed" in ctx.call(
@@ -205,8 +209,12 @@ def test_a_wrong_port_lists_the_ports_that_are_there(ctx):
 
     out = ctx.call(
         "add_edge",
-        {"source": "al", "source_port": "atoms",
-         "target": "energy", "target_port": "structure"},
+        {
+            "source": "al",
+            "source_port": "atoms",
+            "target": "energy",
+            "target_port": "structure",
+        },
     )
 
     assert "no output port 'atoms'" in out
@@ -349,15 +357,21 @@ NEW_NODE = (
 )
 
 
-def test_a_node_written_to_the_library_is_found_straight_away(widget, toy_library, tmp_path):
+def test_a_node_written_to_the_library_is_found_straight_away(
+    widget, toy_library, tmp_path
+):
     session = tmp_path / "session"
     ctx = GraphToolContext(widget, auto_approve=True, session_dir=session)
     assert "No node matches" in ctx.call("search_node_library", {"query": "Volume"})
 
-    out = ctx.call("create_node_in_library", {"module": "analysis.geometry", "code": NEW_NODE})
+    out = ctx.call(
+        "create_node_in_library", {"module": "analysis.geometry", "code": NEW_NODE}
+    )
 
     assert "Node written to" in out, out
-    assert (toy_library / "analysis" / "geometry.py").read_text().strip() == NEW_NODE.strip()
+    assert (
+        toy_library / "analysis" / "geometry.py"
+    ).read_text().strip() == NEW_NODE.strip()
     assert "toy_nodes.analysis.geometry.`Volume(" in ctx.call(
         "search_node_library", {"query": "Volume"}
     )
@@ -457,7 +471,7 @@ def test_a_declined_call_leaves_the_graph_alone(widget):
 
 
 def test_without_anyone_to_ask_a_destructive_call_is_refused(widget):
-    ctx = GraphToolContext(widget)          # no confirm callback, no auto_approve
+    ctx = GraphToolContext(widget)  # no confirm callback, no auto_approve
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     assert "declined" in ctx.call("clear_workflow", {})
@@ -488,10 +502,10 @@ def test_saving_a_new_name_is_not_destructive_but_overwriting_is(widget, tmp_pat
 
     ctx.call("save_workflow", {"name": "demo"})
     assert (tmp_path / "demo.py").is_file()
-    assert asked == []                       # nothing existed, nothing to lose
+    assert asked == []  # nothing existed, nothing to lose
 
     ctx.call("save_workflow", {"name": "demo"})
-    assert asked == ["save_workflow"]         # second time it would overwrite
+    assert asked == ["save_workflow"]  # second time it would overwrite
 
 
 def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
@@ -522,7 +536,7 @@ def test_replacing_a_canvas_the_user_brought_does_ask(widget):
         ctx.resolve(pending.id, True)
 
     ctx = GraphToolContext(widget, confirm=confirm)
-    widget.add_node(BULK, "cu")          # already there when the run started
+    widget.add_node(BULK, "cu")  # already there when the run started
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
@@ -530,7 +544,7 @@ def test_replacing_a_canvas_the_user_brought_does_ask(widget):
 
 
 def test_cancel_all_releases_a_waiting_call(widget):
-    ctx = GraphToolContext(widget, confirm=lambda p: None)   # never answered
+    ctx = GraphToolContext(widget, confirm=lambda p: None)  # never answered
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     result: list[str] = []
@@ -543,8 +557,10 @@ def test_cancel_all_releases_a_waiting_call(widget):
     ctx.cancel_all()
     worker.join(timeout=5)
 
-    assert result == ["The user declined clear_workflow. Do not retry it; ask "
-                      "what they would like instead."]
+    assert result == [
+        "The user declined clear_workflow. Do not retry it; ask "
+        "what they would like instead."
+    ]
     assert "al" in ctx.graph.nodes
 
 

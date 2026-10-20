@@ -58,7 +58,7 @@ from aiflow.ai.validation import (
 #  Repository locations                                                        #
 # --------------------------------------------------------------------------- #
 
-AIFLOW_ROOT = Path(__file__).resolve().parents[3]          # …/aiflow
+AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
 DOCS_DIR = AIFLOW_ROOT / "docs"
 WORKFLOW_GUIDE = DOCS_DIR / "llm_workflow_guide.md"
 WORKFLOW_OPT_GUIDE = DOCS_DIR / "workflow_optimization_guide.md"
@@ -121,7 +121,9 @@ class AssistantConfig:
         known = set(cls.__dataclass_fields__)
         clean = {k: v for k, v in (data or {}).items() if k in known}
         for field_name, allowed in (
-            ("backend", BACKENDS), ("mode", MODES), ("verify", VERIFY_LEVELS)
+            ("backend", BACKENDS),
+            ("mode", MODES),
+            ("verify", VERIFY_LEVELS),
         ):
             if clean.get(field_name) not in allowed:
                 clean.pop(field_name, None)
@@ -312,7 +314,9 @@ def _library_parts(library: Optional[NodeLibrary]) -> dict[str, str]:
     if library is None:
         return {
             "gen_steps": _steps(guide_step),
-            "edit_steps": _steps(f"Read `{WORKFLOW_GUIDE}` in full for any API question."),
+            "edit_steps": _steps(
+                f"Read `{WORKFLOW_GUIDE}` in full for any API question."
+            ),
             "library": (
                 "No node library is configured, so there is nothing to import "
                 "nodes from.\n"
@@ -509,25 +513,40 @@ def check_model(config: AssistantConfig) -> dict[str, str]:
     """
     wanted = (config.model or "").strip()
     effective = _model_for(config)
-    verdict = {"model": config.model or "", "backend": config.backend,
-               "effective": effective}
+    verdict = {
+        "model": config.model or "",
+        "backend": config.backend,
+        "effective": effective,
+    }
 
     if not wanted:
-        return {**verdict, "status": "replaced",
-                "message": f"No model set — {effective} will be used."}
+        return {
+            **verdict,
+            "status": "replaced",
+            "message": f"No model set — {effective} will be used.",
+        }
     if effective != wanted:
-        return {**verdict, "status": "replaced",
-                "message": f"{config.backend} cannot use '{wanted}'. "
-                           f"{effective} will be used instead."}
+        return {
+            **verdict,
+            "status": "replaced",
+            "message": f"{config.backend} cannot use '{wanted}'. "
+            f"{effective} will be used instead.",
+        }
     if wanted in available_models(config.backend):
         return {**verdict, "status": "ok", "message": f"{wanted} is available."}
     if config.backend == "openai" and _openai_models:
         # The endpoint has listed what it serves, and this is not on it.
-        return {**verdict, "status": "invalid",
-                "message": f"The endpoint does not offer '{wanted}'."}
-    return {**verdict, "status": "unchecked",
-            "message": f"'{wanted}' is not in the list and cannot be checked "
-                       "here; it will be sent as typed."}
+        return {
+            **verdict,
+            "status": "invalid",
+            "message": f"The endpoint does not offer '{wanted}'.",
+        }
+    return {
+        **verdict,
+        "status": "unchecked",
+        "message": f"'{wanted}' is not in the list and cannot be checked "
+        "here; it will be sent as typed.",
+    }
 
 
 class ClaudeCodeBackend:
@@ -565,7 +584,7 @@ class ClaudeCodeBackend:
             try:
                 library.write_index(self.workdir)
             except Exception:
-                pass                  # the prompt still names the library root
+                pass  # the prompt still names the library root
 
     def _readable_dirs(self) -> tuple[str, ...]:
         """What the agent may read besides its working directory."""
@@ -611,7 +630,9 @@ class ClaudeCodeBackend:
         )
         if run.session_id:
             self.session_id = run.session_id
-        code = self.artifact.read_text(encoding="utf-8") if self.artifact.is_file() else ""
+        code = (
+            self.artifact.read_text(encoding="utf-8") if self.artifact.is_file() else ""
+        )
         return Reply(
             text=run.text or "",
             code=code,
@@ -709,7 +730,9 @@ class OpenAIBackend:
         # This backend cannot read files, so replace the "go and read them"
         # steps with the content itself.
         body = body.replace("MANDATORY FIRST STEPS", "CANDIDATE NODES")
-        return f"{body}\n{self._node_context()}\nReturn the module in one ```python block."
+        return (
+            f"{body}\n{self._node_context()}\nReturn the module in one ```python block."
+        )
 
     def _node_context(self) -> str:
         """How to find nodes, given that this backend cannot read the index."""
@@ -1191,7 +1214,9 @@ def _checking(config: AssistantConfig) -> str:
 def _verdict(stage: str, error: str, cycle: int) -> str:
     if stage == "complete":
         return f"Attempt {cycle}: passed."
-    return f"Attempt {cycle}: failed at {stage.replace('_fail', '')} — {_one_line(error)}"
+    return (
+        f"Attempt {cycle}: failed at {stage.replace('_fail', '')} — {_one_line(error)}"
+    )
 
 
 def _one_line(error: str, limit: int = 200) -> str:
@@ -1246,8 +1271,7 @@ def handle_ai_request(
         if not getattr(ctx.graph, "nodes", None):
             emit(
                 "system",
-                "The canvas is empty — nothing to edit. "
-                "Switching to 'create' mode.",
+                "The canvas is empty — nothing to edit. Switching to 'create' mode.",
                 status="warn",
             )
             config = AssistantConfig(**{**config.to_dict(), "mode": "create"})
@@ -1307,8 +1331,11 @@ def handle_ai_request(
         )
     except Exception as exc:
         widget._add_log_entry("error", f"[AI] {traceback.format_exc()[:2000]}")
-        emit("system", f"The assistant failed: {type(exc).__name__}: {exc}",
-             status="error")
+        emit(
+            "system",
+            f"The assistant failed: {type(exc).__name__}: {exc}",
+            status="error",
+        )
         return AssistantResult(stage="error", error=str(exc))
     finally:
         bridge = getattr(widget, "_ai_bridge", None)

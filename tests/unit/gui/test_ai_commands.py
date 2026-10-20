@@ -172,9 +172,7 @@ def test_a_failing_assistant_is_reported_in_the_chat_not_raised(widget, monkeypa
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
 
-    assert wait_for(
-        lambda: any("no API key" in m["content"] for m in messages(widget))
-    )
+    assert wait_for(lambda: any("no API key" in m["content"] for m in messages(widget)))
     assert wait_for(lambda: ai_state(widget).get("running") is False)
 
 
@@ -198,15 +196,23 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
     widget.dispatch_command(
         "ai_request",
         json.dumps(
-            {"prompt": "x", "backend": "openai", "mode": "edit",
-             "verify": "constructs", "max_repairs": 1}
+            {
+                "prompt": "x",
+                "backend": "openai",
+                "mode": "edit",
+                "verify": "constructs",
+                "max_repairs": 1,
+            }
         ),
     )
 
     assert wait_for(lambda: "config" in seen)
     config = seen["config"]
     assert (config.backend, config.mode, config.verify, config.max_repairs) == (
-        "openai", "edit", "constructs", 1
+        "openai",
+        "edit",
+        "constructs",
+        1,
     )
 
 
@@ -257,11 +263,11 @@ def test_an_empty_canvas_opens_the_panel_on_new_workflow(widget):
     widget.dispatch_command("ai_get_config", "")
 
     assert ai_state(widget)["config"]["mode"] == "create"
-    assert wa.load_config().mode == "create"       # and it stays that way
+    assert wa.load_config().mode == "create"  # and it stays that way
 
 
 def test_a_canvas_with_work_on_it_leaves_the_task_setting_alone(widget):
-    """"New workflow" over an existing canvas is a real choice, not a mistake."""
+    """ "New workflow" over an existing canvas is a real choice, not a mistake."""
     wa.save_config(AssistantConfig(mode="create"))
     widget.add_node("toy_nodes.structure.Bulk", "cu")
 
@@ -278,9 +284,7 @@ def test_a_request_on_an_empty_canvas_runs_as_a_new_workflow(widget, monkeypatch
         lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
     )
 
-    widget.dispatch_command(
-        "ai_request", json.dumps({"prompt": "x", "mode": "edit"})
-    )
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "edit"}))
 
     assert wait_for(lambda: "config" in seen)
     assert seen["config"].mode == "create"
@@ -321,12 +325,10 @@ def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
 
     models = ai_state(widget)["models"]
     assert "sonnet" in models["claude_code"]
-    assert models["openai"]                      # at least the default
+    assert models["openai"]  # at least the default
 
 
-def test_listing_models_asks_the_engine_and_publishes_what_it_says(
-    widget, monkeypatch
-):
+def test_listing_models_asks_the_engine_and_publishes_what_it_says(widget, monkeypatch):
     from aiflow.ai import llm_settings
 
     monkeypatch.setattr(wa, "_openai_models", ())
@@ -336,8 +338,9 @@ def test_listing_models_asks_the_engine_and_publishes_what_it_says(
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
 
-    assert wait_for(lambda: ai_state(widget).get("models", {}).get("openai")
-                    == ["qwen3-32b"])
+    assert wait_for(
+        lambda: ai_state(widget).get("models", {}).get("openai") == ["qwen3-32b"]
+    )
 
 
 def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
@@ -398,9 +401,7 @@ def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
 
-    assert wait_for(
-        lambda: ai_state(widget)["model_check"]["status"] == "invalid"
-    )
+    assert wait_for(lambda: ai_state(widget)["model_check"]["status"] == "invalid")
 
 
 # --------------------------------------------------------------------------- #
@@ -443,8 +444,7 @@ def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     def fake(widget_, prompt, config, cancel):
         ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
         widget_._ai_ctx = ctx
-        ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk",
-                              "label": "al"})
+        ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk", "label": "al"})
         outcome["result"] = ctx.call("clear_workflow", {})
         return AssistantResult()
 
@@ -493,7 +493,7 @@ def test_a_destructive_tool_asks_in_the_chat_and_runs_once_approved(
     assert ask["tool"] == "delete_node"
     assert json.loads(ask["toolArgs"]) == {"label": "al"}
     assert ask["status"] == "pending"
-    assert "al" in widget.graph.nodes          # nothing happened yet
+    assert "al" in widget.graph.nodes  # nothing happened yet
 
     widget.dispatch_command(
         "ai_confirm", json.dumps({"id": ask["pendingId"], "approve": True})
@@ -503,7 +503,10 @@ def test_a_destructive_tool_asks_in_the_chat_and_runs_once_approved(
     assert "Deleted 'al'" in outcome["result"]
     assert "al" not in widget.graph.nodes
     # The chat message is marked, so the buttons stop being live.
-    assert next(m for m in messages(widget) if m["role"] == "confirm")["status"] == "approved"
+    assert (
+        next(m for m in messages(widget) if m["role"] == "confirm")["status"]
+        == "approved"
+    )
 
 
 def test_declining_leaves_the_graph_alone_and_tells_the_model_so(widget, monkeypatch):
@@ -520,7 +523,10 @@ def test_declining_leaves_the_graph_alone_and_tells_the_model_so(widget, monkeyp
     assert wait_for(lambda: "result" in outcome)
     assert "declined" in outcome["result"]
     assert "al" in widget.graph.nodes
-    assert next(m for m in messages(widget) if m["role"] == "confirm")["status"] == "declined"
+    assert (
+        next(m for m in messages(widget) if m["role"] == "confirm")["status"]
+        == "declined"
+    )
 
 
 def test_confirming_an_unknown_id_is_logged_not_raised(widget):
@@ -576,8 +582,12 @@ def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
     widget.dispatch_command(
         "ai_request",
         json.dumps(
-            {"prompt": "give me aluminium", "verify": "constructs",
-             "backend": "openai", "use_tools": False}
+            {
+                "prompt": "give me aluminium",
+                "verify": "constructs",
+                "backend": "openai",
+                "use_tools": False,
+            }
         ),
     )
 
@@ -604,8 +614,13 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
 
     widget.dispatch_command(
         "ai_request",
-        json.dumps({"prompt": "give me aluminium", "backend": "claude_code",
-                    "verify": "constructs"}),
+        json.dumps(
+            {
+                "prompt": "give me aluminium",
+                "backend": "claude_code",
+                "verify": "constructs",
+            }
+        ),
     )
 
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
@@ -635,8 +650,13 @@ def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch)
     widget.dispatch_command(
         "ai_request",
         json.dumps(
-            {"prompt": "swap it for aluminium", "mode": "edit",
-             "verify": "constructs", "backend": "openai", "use_tools": False}
+            {
+                "prompt": "swap it for aluminium",
+                "mode": "edit",
+                "verify": "constructs",
+                "backend": "openai",
+                "use_tools": False,
+            }
         ),
     )
 
@@ -667,8 +687,7 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
         for i in range(15):
             ctx.call(
                 "add_node",
-                {"node_path": "toy_nodes.structure.Bulk",
-                 "label": f"ai{i}"},
+                {"node_path": "toy_nodes.structure.Bulk", "label": f"ai{i}"},
             )
         return AssistantResult()
 
@@ -744,9 +763,11 @@ def test_loading_restores_the_settings_the_conversation_was_held_under(
 
     config = ai_state(widget)["config"]
     assert (config["mode"], config["verify"], config["backend"]) == (
-        "edit", "constructs", "openai",
+        "edit",
+        "constructs",
+        "openai",
     )
-    assert wa.load_config().mode == "edit"       # and it is what the next run uses
+    assert wa.load_config().mode == "edit"  # and it is what the next run uses
 
 
 def test_the_panel_is_told_which_conversations_it_can_offer(widget, ai_storage):
@@ -804,7 +825,9 @@ def finished_run(monkeypatch):
     return run
 
 
-def test_a_finished_run_leaves_the_chat_on_disk_unasked(widget, ai_storage, finished_run):
+def test_a_finished_run_leaves_the_chat_on_disk_unasked(
+    widget, ai_storage, finished_run
+):
     finished_run(widget, "bulk energy of aluminium")
 
     (entry,) = ai_state(widget)["history"]
@@ -884,8 +907,14 @@ def test_the_saved_chat_remembers_the_directory_its_run_worked_in(
 
     widget.dispatch_command(
         "ai_request",
-        json.dumps({"prompt": "give me aluminium", "verify": "constructs",
-                    "backend": "openai", "use_tools": False}),
+        json.dumps(
+            {
+                "prompt": "give me aluminium",
+                "verify": "constructs",
+                "backend": "openai",
+                "use_tools": False,
+            }
+        ),
     )
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
 
@@ -994,8 +1023,14 @@ def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(
 
     widget.dispatch_command(
         "ai_request",
-        json.dumps({"prompt": "give me aluminium", "verify": "constructs",
-                    "backend": "openai", "use_tools": False}),
+        json.dumps(
+            {
+                "prompt": "give me aluminium",
+                "verify": "constructs",
+                "backend": "openai",
+                "use_tools": False,
+            }
+        ),
     )
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
 
@@ -1010,8 +1045,10 @@ def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(
 def test_a_workflow_from_a_past_session_opens_as_its_own_tab(widget, ai_storage):
     wa.save_conversation(
         "last week",
-        [{"role": "user", "content": "a question"},
-         {"role": "tool", "content": "applied", "code": WORKFLOW}],
+        [
+            {"role": "user", "content": "a question"},
+            {"role": "tool", "content": "applied", "code": WORKFLOW},
+        ],
     )
     opened = []
     widget._open_graph_in_new_tab = lambda graph, label=None: opened.append(

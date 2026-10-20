@@ -69,7 +69,6 @@ def _local(group):
 
 
 class TestCompileAndExec(unittest.TestCase):
-
     def _build_simple(self):
         wf = Workflow("simple")
         wf.add = Add(x=1.0, y=2.0)
@@ -85,9 +84,7 @@ class TestCompileAndExec(unittest.TestCase):
             set(regenerated._graph.nodes.keys()),
             set(wf._graph.nodes.keys()),
         )
-        self.assertEqual(
-            len(regenerated._graph.edges), len(wf._graph.edges)
-        )
+        self.assertEqual(len(regenerated._graph.edges), len(wf._graph.edges))
 
     def test_decorator_mode_parses_and_runs(self):
         wf = self._build_simple()
@@ -107,7 +104,6 @@ class TestCompileAndExec(unittest.TestCase):
 
 
 class TestRoundtripEquivalence(unittest.TestCase):
-
     def test_no_group_roundtrip_preserves_outputs(self):
         wf = Workflow("compute")
         wf.add = Add(x=1.0, y=2.0)
@@ -126,9 +122,7 @@ class TestRoundtripEquivalence(unittest.TestCase):
         wf.run()
         original_sum = wf.grp.outputs["sum"].value
 
-        _, ns = regenerate(
-            wf._graph, workflow_name="grp_demo", group_style="decorator"
-        )
+        _, ns = regenerate(wf._graph, workflow_name="grp_demo", group_style="decorator")
         regenerated = ns["wf"]
         regenerated.run()
         self.assertEqual(regenerated.grp.outputs["sum"].value, original_sum)
@@ -201,7 +195,12 @@ def _extract_group_function_block(code: str, group_label: str) -> str:
     end = start + 1
     while end < len(lines):
         ln = lines[end]
-        if ln == "" or ln.startswith(" ") or ln.startswith("@group_node") or ln.startswith(f"def {group_label}"):
+        if (
+            ln == ""
+            or ln.startswith(" ")
+            or ln.startswith("@group_node")
+            or ln.startswith(f"def {group_label}")
+        ):
             end += 1
             continue
         break
@@ -209,7 +208,6 @@ def _extract_group_function_block(code: str, group_label: str) -> str:
 
 
 class TestDecoratorModeImports(unittest.TestCase):
-
     def test_group_only_leaf_import_lives_inside_function_body(self):
         # Add is used only inside AddGroup. It must NOT appear at file level
         # and MUST appear inside the AddGroup function body.
@@ -251,9 +249,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         wf.grp = AddGroup(x=3.0, y=4.0)
         wf.run()
 
-        code, ns = regenerate(
-            wf._graph, workflow_name="imp", group_style="decorator"
-        )
+        code, ns = regenerate(wf._graph, workflow_name="imp", group_style="decorator")
         self.assertIn("from fixtures.nodes import AddGroup", code)
         self.assertNotIn("def AddGroup(", code)
 
@@ -335,7 +331,6 @@ class TestDecoratorModeImports(unittest.TestCase):
 
 
 class TestListModeUnchanged(unittest.TestCase):
-
     def test_list_mode_imports_at_file_level_and_no_function_def(self):
         wf = Workflow("lst")
         wf.grp = AddGroup(x=1.0, y=2.0)
@@ -356,7 +351,6 @@ class TestListModeUnchanged(unittest.TestCase):
 
 
 class TestPortabilityOfGroupBody(unittest.TestCase):
-
     def test_extracted_group_function_runs_in_empty_namespace(self):
         wf = Workflow("portable")
         wf.grp = _local(AddGroup(x=5.0, y=6.0))
@@ -374,6 +368,7 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
         # (the decorator name itself must be resolvable — that's the only
         # name the extracted block references but does not import).
         from aiflow.core import group_node
+
         ns: dict = {"group_node": group_node}
         exec(compile(block, "<extracted>", "exec"), ns)
         self.assertIn("AddGroup", ns)
@@ -429,7 +424,6 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 
 
 class TestWorkflowSaveLoadCode(unittest.TestCase):
-
     def test_save_creates_py_file(self, tmp_path=None):
         import tempfile, pathlib
 
@@ -455,9 +449,7 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             saved = wf.save(td)
             wf2 = Workflow.load(saved)
-            self.assertEqual(
-                set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys())
-            )
+            self.assertEqual(set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys()))
             self.assertEqual(len(wf2._graph.edges), len(wf._graph.edges))
 
     def test_roundtrip_py_run_output_matches(self):
@@ -495,9 +487,7 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             saved = wf.save(td, format="json")
             wf2 = Workflow.load(saved)
-            self.assertEqual(
-                set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys())
-            )
+            self.assertEqual(set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys()))
 
     def test_graph_save_as_code_and_load_from_code(self):
         import tempfile, pathlib
@@ -548,10 +538,13 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             saved = wf.save(td)
             # Check the factory body: x=x must appear for both inner nodes.
             import pathlib
+
             code = pathlib.Path(saved).read_text()
             # Extract just the factory function body (after the def line, before
             # the outer wf = Workflow(...) call that follows it).
-            factory_body = code.split("def BroadcastGroup")[1].split("\nwf = Workflow")[0]
+            factory_body = code.split("def BroadcastGroup")[1].split("\nwf = Workflow")[
+                0
+            ]
             # Both shifted and scaled must reference x as a parameter, not as 7.0
             self.assertNotIn("x=7.0", factory_body)
             # Round-trip must produce the same answer
@@ -571,20 +564,44 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
         # x is changed away from default; y stays at default 0.0
         wf.grp = AddGroup(x=3.0)
 
-        code, ns = regenerate(wf._graph, workflow_name="grp_alias_rt", group_style="list")
+        code, ns = regenerate(
+            wf._graph, workflow_name="grp_alias_rt", group_style="list"
+        )
         grp = ns["wf"].grp
 
         # Both aliases must appear — y is the one that was silently lost before
-        self.assertIn("x", grp.input_aliases._aliases, "x alias missing after first round-trip")
-        self.assertIn("y", grp.input_aliases._aliases, "y alias (default value) missing after first round-trip")
-        self.assertIn("sum", grp.output_aliases._aliases, "sum output alias missing after first round-trip")
+        self.assertIn(
+            "x", grp.input_aliases._aliases, "x alias missing after first round-trip"
+        )
+        self.assertIn(
+            "y",
+            grp.input_aliases._aliases,
+            "y alias (default value) missing after first round-trip",
+        )
+        self.assertIn(
+            "sum",
+            grp.output_aliases._aliases,
+            "sum output alias missing after first round-trip",
+        )
 
         # Second round-trip: alias maps must be non-empty so next codegen can re-emit them
-        code2, ns2 = regenerate(ns["wf"]._graph, workflow_name="grp_alias_rt", group_style="list")
+        code2, ns2 = regenerate(
+            ns["wf"]._graph, workflow_name="grp_alias_rt", group_style="list"
+        )
         grp2 = ns2["wf"].grp
-        self.assertIn("x", grp2.input_aliases._aliases, "x alias missing after second round-trip")
-        self.assertIn("y", grp2.input_aliases._aliases, "y alias (default value) missing after second round-trip")
-        self.assertIn("sum", grp2.output_aliases._aliases, "sum output alias missing after second round-trip")
+        self.assertIn(
+            "x", grp2.input_aliases._aliases, "x alias missing after second round-trip"
+        )
+        self.assertIn(
+            "y",
+            grp2.input_aliases._aliases,
+            "y alias (default value) missing after second round-trip",
+        )
+        self.assertIn(
+            "sum",
+            grp2.output_aliases._aliases,
+            "sum output alias missing after second round-trip",
+        )
 
         # The generated code must use input_aliases / output_aliases (not bare .inputs.)
         self.assertIn(".input_aliases.", code)
@@ -597,11 +614,15 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
 
 
 class TestReservedPortPersistence(unittest.TestCase):
-
     def _add_store_port(self, node, value: bool):
         """Dynamically add a 'store' reserved port (mirrors the GUI toggle)."""
-        node.inputs.add("store", port_type=bool, default=False,
-                        value=value, has_explicit_default=True)
+        node.inputs.add(
+            "store",
+            port_type=bool,
+            default=False,
+            value=value,
+            has_explicit_default=True,
+        )
 
     def test_reserved_port_inline_in_constructor(self):
         """store=True is emitted inline in the constructor, not via inputs.add."""
@@ -610,8 +631,10 @@ class TestReservedPortPersistence(unittest.TestCase):
         self._add_store_port(wf.add, True)
 
         from aiflow.core.graph_to_workflow import graph_to_workflow_code
-        code = graph_to_workflow_code(wf._graph, workflow_name="rp_no_arg",
-                                       group_style="decorator")
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="rp_no_arg", group_style="decorator"
+        )
         # store=True must appear inline in the constructor call
         self.assertIn("store=True", code)
         # No fallback inputs.add for leaf nodes
@@ -624,8 +647,10 @@ class TestReservedPortPersistence(unittest.TestCase):
         self._add_store_port(wf.add, False)
 
         from aiflow.core.graph_to_workflow import graph_to_workflow_code
-        code = graph_to_workflow_code(wf._graph, workflow_name="rp_default",
-                                       group_style="decorator")
+
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="rp_default", group_style="decorator"
+        )
         self.assertIn("store=False", code)
         self.assertNotIn('inputs.add("store"', code)
 
@@ -709,8 +734,9 @@ class TestReservedPortPersistence(unittest.TestCase):
 
         outer = Workflow("outer")
         outer.grp = my_group(x=3.0, store=True)
-        code = graph_to_workflow_code(outer._graph, workflow_name="outer",
-                                      group_style="decorator")
+        code = graph_to_workflow_code(
+            outer._graph, workflow_name="outer", group_style="decorator"
+        )
         self.assertIn("store=True", code)
         self.assertNotIn('inputs.add("store"', code)
 
@@ -749,18 +775,29 @@ class TestExecutorPort(unittest.TestCase):
     def test_node_with_dynamically_added_executor_port_none(self):
         """executor port present but None → still runs synchronously."""
         node = Add(x=3.0, y=4.0)
-        node.inputs.add("executor", port_type=object, default=None,
-                        value=None, has_explicit_default=True)
+        node.inputs.add(
+            "executor",
+            port_type=object,
+            default=None,
+            value=None,
+            has_explicit_default=True,
+        )
         node.execute()
         self.assertAlmostEqual(node.outputs["result"].value, 7.0)
 
     def test_node_with_thread_pool_executor(self):
         """executor port wired to a real ThreadPoolExecutor runs via submit()."""
         from concurrent.futures import ThreadPoolExecutor
+
         node = Add(x=5.0, y=6.0)
         executor = ThreadPoolExecutor(max_workers=1)
-        node.inputs.add("executor", port_type=object, default=None,
-                        value=executor, has_explicit_default=True)
+        node.inputs.add(
+            "executor",
+            port_type=object,
+            default=None,
+            value=executor,
+            has_explicit_default=True,
+        )
         node.execute()
         executor.shutdown(wait=False)
         self.assertAlmostEqual(node.outputs["result"].value, 11.0)
@@ -768,11 +805,22 @@ class TestExecutorPort(unittest.TestCase):
     def test_reserved_ports_not_passed_to_function(self):
         """Dynamically-added store/debug/executor never reach self.func."""
         import inspect
+
         node = Add(x=1.0, y=2.0)
-        node.inputs.add("store", port_type=bool, default=False,
-                        value=True, has_explicit_default=True)
-        node.inputs.add("debug", port_type=bool, default=False,
-                        value=False, has_explicit_default=True)
+        node.inputs.add(
+            "store",
+            port_type=bool,
+            default=False,
+            value=True,
+            has_explicit_default=True,
+        )
+        node.inputs.add(
+            "debug",
+            port_type=bool,
+            default=False,
+            value=False,
+            has_explicit_default=True,
+        )
         # Should not raise TypeError for unexpected keyword arguments
         node.execute()
         self.assertAlmostEqual(node.outputs["result"].value, 3.0)
@@ -802,8 +850,9 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
             outer.grp.inputs.ports["x"]._has_explicit_default = False
             outer.grp.inputs.ports["x"].default = None
 
-        code = graph_to_workflow_code(outer._graph, workflow_name="outer",
-                                      group_style="decorator")
+        code = graph_to_workflow_code(
+            outer._graph, workflow_name="outer", group_style="decorator"
+        )
         # Must compile without SyntaxError
         try:
             compile(code, "<generated>", "exec")
@@ -920,8 +969,9 @@ class TestPortListPersistence(unittest.TestCase):
             wf2 = Workflow.load(saved)
 
         node = wf2._graph.nodes["j"]
-        self.assertEqual(list(node.inputs.ports),
-                         ["items", "first", "second", "items_1"])
+        self.assertEqual(
+            list(node.inputs.ports), ["items", "first", "second", "items_1"]
+        )
         self.assertEqual(node.run(), ["first=1", "second=2", "items_1=3"])
 
     def test_portlist_import_only_when_needed(self):
@@ -982,8 +1032,13 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
 
         for item_type in (str, int, float, bool, Literal["x", "y"]):
             with self.subTest(item_type=item_type):
-                ns = {"PortList": PortList, "str": str, "int": int,
-                      "float": float, "bool": bool}
+                ns = {
+                    "PortList": PortList,
+                    "str": str,
+                    "int": int,
+                    "float": float,
+                    "bool": bool,
+                }
                 rebuilt = eval(self._format(item_type), ns)
                 self.assertEqual(rebuilt.item_type, item_type)
 

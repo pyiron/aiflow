@@ -339,9 +339,10 @@ def run_external(
         cancel = current_cancel()
 
     mode = "w+" if text else "w+b"
-    with tempfile.TemporaryFile(mode=mode) as out, tempfile.TemporaryFile(
-        mode=mode
-    ) as err:
+    with (
+        tempfile.TemporaryFile(mode=mode) as out,
+        tempfile.TemporaryFile(mode=mode) as err,
+    ):
         proc = subprocess.Popen(
             command,
             cwd=cwd,
@@ -576,7 +577,8 @@ class ForkExecutor:
         _blas_ctx = None
         try:
             from threadpoolctl import threadpool_limits as _tpl
-            _blas_ctx = _tpl(limits=1)        # applies in __init__, not __enter__
+
+            _blas_ctx = _tpl(limits=1)  # applies in __init__, not __enter__
         except ImportError:
             pass
 
@@ -584,6 +586,7 @@ class ForkExecutor:
         _torch_mod = None
         try:
             import torch as _torch_mod
+
             _torch_n = _torch_mod.get_num_threads()
             _torch_mod.set_num_threads(1)
         except (ImportError, RuntimeError):
@@ -591,10 +594,10 @@ class ForkExecutor:
 
         pid = os.fork()
 
-        if pid != 0:                          # parent only — restore thread pools
+        if pid != 0:  # parent only — restore thread pools
             if _blas_ctx is not None:
                 try:
-                    _blas_ctx.unregister()    # restores original per-library counts
+                    _blas_ctx.unregister()  # restores original per-library counts
                 except AttributeError:
                     pass
             if _torch_n is not None:
@@ -755,7 +758,9 @@ def submit_detached(executor, fn, kwargs, *, label: str, submit_kwargs=None):
     :func:`aiflow.core.remote_cache.run_on_executor` is what decides that, and waits
     instead when the result would only live in memory.
     """
-    logger.debug("Submitting '%s' to %s without waiting", label, type(executor).__name__)
+    logger.debug(
+        "Submitting '%s' to %s without waiting", label, type(executor).__name__
+    )
     return _submit(executor, fn, kwargs, submit_kwargs)
 
 

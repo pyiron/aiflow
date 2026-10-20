@@ -188,7 +188,9 @@ def load_workflow(
     """
     workflow_path = pathlib.Path(workflow_path)
     if workflow_path.suffix == ".py":
-        return Graph.load_from_code(workflow_path, force_module_reload=force_module_reload)
+        return Graph.load_from_code(
+            workflow_path, force_module_reload=force_module_reload
+        )
     return Graph.load(str(workflow_path), force_module_reload=force_module_reload)
 
 
@@ -522,6 +524,7 @@ def convert_graph_to_code(graph: Graph, workflow_name: str) -> str:
     code = graph_to_workflow_code(graph, workflow_name=workflow_name)
     try:
         import black
+
         code = black.format_str(code, mode=black.Mode())
     except ImportError:
         pass

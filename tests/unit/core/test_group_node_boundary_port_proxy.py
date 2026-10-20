@@ -31,7 +31,7 @@ from aiflow.core.ports import PortCollection
 def _make_function_node(label: str, inputs: list[str], outputs: list[str]) -> Node:
     """Create a plain Node with named input and output ports."""
     node = Node(label)
-    node.inputs  = PortCollection(node)
+    node.inputs = PortCollection(node)
     node.outputs = PortCollection(node)
     for inp in inputs:
         node.inputs.add(inp)
@@ -62,7 +62,7 @@ def _make_group_node(
         gport: BoundaryPort(gport, node_lbl, port_lbl, is_input=False)
         for gport, (node_lbl, port_lbl) in output_boundaries.items()
     }
-    grp._exposed_input_map  = {}
+    grp._exposed_input_map = {}
     grp._exposed_output_map = {}
     return grp
 
@@ -98,7 +98,7 @@ def simple_graph() -> Graph:
     g.add_node(load)
     g.add_node(sqrt)
     g.add_node(mean)
-    g.add_edge(Edge("load", "data",   "sqrt", "data"))
+    g.add_edge(Edge("load", "data", "sqrt", "data"))
     g.add_edge(Edge("sqrt", "result", "mean", "data"))
     return g
 
@@ -127,7 +127,6 @@ def expanded_graph(grouped_graph: Graph) -> Graph:
 
 
 class TestMakeBoundaryProxyNodes:
-
     def test_input_proxy_generated(self):
         from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
 
@@ -140,12 +139,12 @@ class TestMakeBoundaryProxyNodes:
 
         assert len(proxies) == 1
         p = proxies[0]
-        assert p["id"]       == "grp::input::path"
-        assert p["type"]     == "boundaryPortNode"
+        assert p["id"] == "grp::input::path"
+        assert p["type"] == "boundaryPortNode"
         assert p["parentId"] == "grp"
-        assert p["extent"]   == "parent"
-        assert p["data"]["is_input"]      is True
-        assert p["data"]["label"]         == "path"
+        assert p["extent"] == "parent"
+        assert p["data"]["is_input"] is True
+        assert p["data"]["label"] == "path"
         assert p["data"]["internal_node"] == "load"
         assert p["data"]["internal_port"] == "path"
 
@@ -161,9 +160,9 @@ class TestMakeBoundaryProxyNodes:
 
         assert len(proxies) == 1
         p = proxies[0]
-        assert p["id"]                  == "grp::output::mean"
-        assert p["data"]["is_input"]    is False
-        assert p["data"]["label"]       == "mean"
+        assert p["id"] == "grp::output::mean"
+        assert p["data"]["is_input"] is False
+        assert p["data"]["label"] == "mean"
 
     def test_multiple_boundaries(self):
         from aiflow.gui.gui_utilities import _make_boundary_proxy_nodes
@@ -171,8 +170,8 @@ class TestMakeBoundaryProxyNodes:
         grp = _make_group_node(
             "grp",
             input_boundaries={
-                "path":    ("load",  "path"),
-                "n_steps": ("calc",  "n"),
+                "path": ("load", "path"),
+                "n_steps": ("calc", "n"),
             },
             output_boundaries={
                 "result": ("calc", "result"),
@@ -181,7 +180,7 @@ class TestMakeBoundaryProxyNodes:
         proxies = _make_boundary_proxy_nodes(grp, "grp")
         ids = [p["id"] for p in proxies]
 
-        assert "grp::input::path"    in ids
+        assert "grp::input::path" in ids
         assert "grp::input::n_steps" in ids
         assert "grp::output::result" in ids
         assert len(proxies) == 3
@@ -216,7 +215,7 @@ class TestMakeBoundaryProxyNodes:
             output_boundaries={},
         )
         proxies = _make_boundary_proxy_nodes(grp, "grp", node_width=200)
-        assert proxies[0]["width"]          == 200
+        assert proxies[0]["width"] == 200
         assert proxies[0]["style"]["width"] == 200
 
 
@@ -226,7 +225,6 @@ class TestMakeBoundaryProxyNodes:
 
 
 class TestMakeBoundaryProxyEdges:
-
     def test_input_proxy_edge(self):
         from aiflow.gui.gui_utilities import _make_boundary_proxy_edges
 
@@ -242,9 +240,9 @@ class TestMakeBoundaryProxyEdges:
 
         assert len(syn) == 1
         e = syn[0]
-        assert e["source"]       == "grp::input::path"
+        assert e["source"] == "grp::input::path"
         assert e["sourceHandle"] == "out"
-        assert e["target"]       == "load"
+        assert e["target"] == "load"
         assert e["targetHandle"] == "path"
 
     def test_output_proxy_edge(self):
@@ -263,9 +261,9 @@ class TestMakeBoundaryProxyEdges:
 
         assert len(syn) == 1
         e = syn[0]
-        assert e["source"]       == "mean_node"
+        assert e["source"] == "mean_node"
         assert e["sourceHandle"] == "mean"
-        assert e["target"]       == "grp::output::mean"
+        assert e["target"] == "grp::output::mean"
         assert e["targetHandle"] == "in"
 
     def test_base_id_applied(self):
@@ -315,7 +313,7 @@ class TestMakeBoundaryProxyEdges:
         assert len(syn) == 1
         e = syn[0]
         # Target must be the child group's input proxy, not "inner" directly
-        assert e["target"]       == "inner::input::path"
+        assert e["target"] == "inner::input::path"
         assert e["targetHandle"] == "in"
 
     def test_expanded_child_output_redirects_to_proxy(self):
@@ -350,7 +348,7 @@ class TestMakeBoundaryProxyEdges:
 
         assert len(syn) == 1
         e = syn[0]
-        assert e["source"]       == "inner::output::result"
+        assert e["source"] == "inner::output::result"
         assert e["sourceHandle"] == "out"
 
 
@@ -360,7 +358,6 @@ class TestMakeBoundaryProxyEdges:
 
 
 class TestMakeExposedPortEdges:
-
     def test_no_exposed_edges_for_plain_child(self):
         """Plain (non-GroupNode) children produce no exposed edges."""
         from aiflow.gui.gui_utilities import _make_exposed_port_edges
@@ -400,9 +397,9 @@ class TestMakeExposedPortEdges:
 
         assert len(syn) == 1
         e = syn[0]
-        assert e["source"]       == "outer::input::path"
+        assert e["source"] == "outer::input::path"
         assert e["sourceHandle"] == "out"
-        assert e["target"]       == "inner::input::path"
+        assert e["target"] == "inner::input::path"
         assert e["targetHandle"] == "in"
 
     def test_exposed_output_edge_for_expanded_child_group(self):
@@ -430,9 +427,9 @@ class TestMakeExposedPortEdges:
 
         assert len(syn) == 1
         e = syn[0]
-        assert e["source"]       == "inner::output::y"
+        assert e["source"] == "inner::output::y"
         assert e["sourceHandle"] == "out"
-        assert e["target"]       == "outer::output::y"
+        assert e["target"] == "outer::output::y"
         assert e["targetHandle"] == "in"
 
 
@@ -442,7 +439,6 @@ class TestMakeExposedPortEdges:
 
 
 class TestNodesGuiProxyNodes:
-
     def test_no_proxy_nodes_when_collapsed(self, grouped_graph: Graph):
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
@@ -457,15 +453,15 @@ class TestNodesGuiProxyNodes:
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(expanded_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
-        assert "preprocessing::input::path"  in ids
+        assert "preprocessing::input::path" in ids
         assert "preprocessing::output::mean" in ids
 
     def test_proxy_nodes_have_correct_type(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
-        nodes    = _nodes_to_gui(expanded_graph)
+        nodes = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
 
         for proxy_id in ["preprocessing::input::path", "preprocessing::output::mean"]:
@@ -474,19 +470,19 @@ class TestNodesGuiProxyNodes:
     def test_proxy_nodes_parented_to_group(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
-        nodes    = _nodes_to_gui(expanded_graph)
+        nodes = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
 
         for proxy_id in ["preprocessing::input::path", "preprocessing::output::mean"]:
             assert node_map[proxy_id]["parentId"] == "preprocessing"
-            assert node_map[proxy_id]["extent"]   == "parent"
+            assert node_map[proxy_id]["extent"] == "parent"
 
     def test_group_node_has_no_boundary_handles_when_expanded(
         self, expanded_graph: Graph
     ):
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
-        nodes    = _nodes_to_gui(expanded_graph)
+        nodes = _nodes_to_gui(expanded_graph)
         node_map = {n["id"]: n for n in nodes}
 
         grp_data = node_map["preprocessing"]["data"]
@@ -498,7 +494,7 @@ class TestNodesGuiProxyNodes:
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(expanded_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
         assert "load" in ids
         assert "sqrt" in ids
@@ -508,20 +504,18 @@ class TestNodesGuiProxyNodes:
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
         nodes = _nodes_to_gui(grouped_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
         assert "load" not in ids
         assert "sqrt" not in ids
         assert "mean" not in ids
 
-    def test_proxy_nodes_absent_after_collapse(
-        self, expanded_graph: Graph
-    ):
+    def test_proxy_nodes_absent_after_collapse(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _nodes_to_gui
 
         expanded_graph.collapse("preprocessing")
         nodes = _nodes_to_gui(expanded_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
         proxy_ids = [i for i in ids if "::" in i]
         assert proxy_ids == []
@@ -533,7 +527,6 @@ class TestNodesGuiProxyNodes:
 
 
 class TestEdgesGuiRouting:
-
     def test_no_proxy_edges_when_collapsed(self, grouped_graph: Graph):
         from aiflow.gui.gui_utilities import _edges_to_gui
 
@@ -549,7 +542,7 @@ class TestEdgesGuiRouting:
     def test_proxy_edges_present_when_expanded(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _edges_to_gui
 
-        edges  = _edges_to_gui(expanded_graph)
+        edges = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
 
         # Proxy-to-child: input proxy → load.path
@@ -561,16 +554,16 @@ class TestEdgesGuiRouting:
     def test_internal_edges_present_when_expanded(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _edges_to_gui
 
-        edges  = _edges_to_gui(expanded_graph)
+        edges = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
 
-        assert ("load", "data",   "sqrt", "data") in tuples
+        assert ("load", "data", "sqrt", "data") in tuples
         assert ("sqrt", "result", "mean", "data") in tuples
 
     def test_no_duplicate_edges(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import _edges_to_gui
 
-        edges  = _edges_to_gui(expanded_graph)
+        edges = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
 
         assert len(tuples) == len(set(tuples)), (
@@ -587,11 +580,9 @@ class TestEdgesGuiRouting:
         # Add a downstream node connected to preprocessing's output
         report = _make_function_node("report", ["value"], ["msg"])
         expanded_graph.add_node(report)
-        expanded_graph.add_edge(
-            Edge("preprocessing", "mean", "report", "value")
-        )
+        expanded_graph.add_edge(Edge("preprocessing", "mean", "report", "value"))
 
-        edges  = _edges_to_gui(expanded_graph)
+        edges = _edges_to_gui(expanded_graph)
         tuples = _edge_tuples(edges)
 
         # The rerouted external edge must use the proxy as source
@@ -622,7 +613,6 @@ class TestEdgesGuiRouting:
 
 
 class TestNestedGroupExpansion:
-
     @pytest.fixture()
     def nested_graph(self) -> Graph:
         """
@@ -647,13 +637,14 @@ class TestNestedGroupExpansion:
         g.add_node(mean)
         g.add_node(report)
 
-        g.add_edge(Edge("load",   "data",   "sqrt",   "data"))
-        g.add_edge(Edge("sqrt",   "result", "mean",   "data"))
-        g.add_edge(Edge("mean",   "mean",   "report", "value"))
+        g.add_edge(Edge("load", "data", "sqrt", "data"))
+        g.add_edge(Edge("sqrt", "result", "mean", "data"))
+        g.add_edge(Edge("mean", "mean", "report", "value"))
 
         g.group_nodes(["load", "sqrt", "mean"], group_name="preprocessing")
-        g.group_nodes(["preprocessing", "report"],
-                      group_name="group_preprocessing_report")
+        g.group_nodes(
+            ["preprocessing", "report"], group_name="group_preprocessing_report"
+        )
         return g
 
     def test_outer_expanded_inner_collapsed(self, nested_graph: Graph):
@@ -662,10 +653,10 @@ class TestNestedGroupExpansion:
         nested_graph.expand("group_preprocessing_report")
 
         nodes = _nodes_to_gui(nested_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
         # Outer proxy nodes present
-        assert any("group_preprocessing_report::input::"  in i for i in ids)
+        assert any("group_preprocessing_report::input::" in i for i in ids)
         assert any("group_preprocessing_report::output::" in i for i in ids)
 
         # Inner group visible but collapsed — no inner proxy nodes
@@ -677,7 +668,7 @@ class TestNestedGroupExpansion:
         assert "load" not in ids
 
         # No duplicate edges
-        edges  = _edges_to_gui(nested_graph)
+        edges = _edges_to_gui(nested_graph)
         tuples = _edge_tuples(edges)
         assert len(tuples) == len(set(tuples))
 
@@ -688,28 +679,27 @@ class TestNestedGroupExpansion:
         nested_graph.expand("preprocessing")
 
         nodes = _nodes_to_gui(nested_graph)
-        ids   = _node_ids(nodes)
+        ids = _node_ids(nodes)
 
         # Outer proxy nodes
-        assert any("group_preprocessing_report::input::"  in i for i in ids)
+        assert any("group_preprocessing_report::input::" in i for i in ids)
         assert any("group_preprocessing_report::output::" in i for i in ids)
 
         # Inner proxy nodes
-        assert "preprocessing::input::path"  in ids
+        assert "preprocessing::input::path" in ids
         assert "preprocessing::output::mean" in ids
 
         # Leaf nodes visible
-        assert "load"   in ids
-        assert "sqrt"   in ids
-        assert "mean"   in ids
+        assert "load" in ids
+        assert "sqrt" in ids
+        assert "mean" in ids
         assert "report" in ids
 
         # No duplicates in edges
-        edges  = _edges_to_gui(nested_graph)
+        edges = _edges_to_gui(nested_graph)
         tuples = _edge_tuples(edges)
         assert len(tuples) == len(set(tuples)), (
-            f"Duplicate edges: "
-            f"{[t for t in tuples if tuples.count(t) > 1]}"
+            f"Duplicate edges: {[t for t in tuples if tuples.count(t) > 1]}"
         )
 
     def test_inner_proxy_connected_to_outer_proxy(self, nested_graph: Graph):
@@ -723,28 +713,26 @@ class TestNestedGroupExpansion:
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
 
-        edges  = _edges_to_gui(nested_graph)
+        edges = _edges_to_gui(nested_graph)
         tuples = _edge_tuples(edges)
 
         # Outer input proxy must NOT connect directly to "preprocessing"
         bad = [
-            t for t in tuples
+            t
+            for t in tuples
             if t[0].startswith("group_preprocessing_report::input::")
             and t[2] == "preprocessing"
         ]
-        assert bad == [], (
-            f"Outer proxy connects directly to inner group node: {bad}"
-        )
+        assert bad == [], f"Outer proxy connects directly to inner group node: {bad}"
 
         # Outer input proxy MUST connect to inner input proxy
         ok = [
-            t for t in tuples
+            t
+            for t in tuples
             if t[0].startswith("group_preprocessing_report::input::")
             and t[2].startswith("preprocessing::input::")
         ]
-        assert len(ok) >= 1, (
-            "No outer-proxy → inner-proxy edge found"
-        )
+        assert len(ok) >= 1, "No outer-proxy → inner-proxy edge found"
 
     def test_no_elk_invalid_edges(self, nested_graph: Graph):
         """
@@ -756,8 +744,8 @@ class TestNestedGroupExpansion:
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
 
-        nodes    = _nodes_to_gui(nested_graph)
-        edges    = _edges_to_gui(nested_graph)
+        nodes = _nodes_to_gui(nested_graph)
+        edges = _edges_to_gui(nested_graph)
         node_map = {n["id"]: n for n in nodes}
 
         for e in edges:
@@ -792,7 +780,6 @@ class TestNestedGroupExpansion:
 
 
 class TestValidateGuiConsistencyWithProxies:
-
     def test_expanded_graph_is_consistent(self, expanded_graph: Graph):
         from aiflow.gui.gui_utilities import validate_gui_consistency
 
@@ -814,7 +801,8 @@ class TestValidateGuiConsistencyWithProxies:
 
         edges = _edges_to_gui(expanded_graph)
         proxy_edges = [
-            e for e in edges
+            e
+            for e in edges
             if "::" in e.get("source", "") or "::" in e.get("target", "")
         ]
         assert len(proxy_edges) > 0, "No proxy edges found — test precondition failed"
@@ -829,22 +817,21 @@ class TestValidateGuiConsistencyWithProxies:
 
 
 class TestGuiDataExpandedGroup:
-
     def test_no_boundary_handles_on_expanded_group(self, grouped_graph: Graph):
         from aiflow.gui.gui_utilities import gui_data_expanded_group
 
-        grp  = grouped_graph.nodes["preprocessing"]
+        grp = grouped_graph.nodes["preprocessing"]
         data = gui_data_expanded_group(grp, key="preprocessing")
 
         assert data.target_labels == []
         assert data.source_labels == ["self"]
-        assert data.expanded      is True
-        assert data.is_group      is True
+        assert data.expanded is True
+        assert data.is_group is True
 
     def test_self_handle_present(self, grouped_graph: Graph):
         from aiflow.gui.gui_utilities import gui_data_expanded_group
 
-        grp  = grouped_graph.nodes["preprocessing"]
+        grp = grouped_graph.nodes["preprocessing"]
         data = gui_data_expanded_group(grp, key="preprocessing")
 
         assert "self" in data.source_labels
@@ -857,52 +844,94 @@ class TestGuiDataExpandedGroup:
 
 
 class TestIsPrimitiveType:
-
-    @pytest.mark.parametrize("type_str", [
-        "str", "int", "float", "bool",
-        "STR", "INT", "FLOAT", "BOOL",
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            "str",
+            "int",
+            "float",
+            "bool",
+            "STR",
+            "INT",
+            "FLOAT",
+            "BOOL",
+        ],
+    )
     def test_direct_primitives(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is True
 
-    @pytest.mark.parametrize("type_str", [
-        "Optional[str]", "Optional[int]", "Optional[float]",
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            "Optional[str]",
+            "Optional[int]",
+            "Optional[float]",
+        ],
+    )
     def test_optional_primitives(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is True
 
-    @pytest.mark.parametrize("type_str", [
-        "Union[str, int]", "Union[float, bool]", "Union[str, None]",
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            "Union[str, int]",
+            "Union[float, bool]",
+            "Union[str, None]",
+        ],
+    )
     def test_union_primitives(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is True
 
-    @pytest.mark.parametrize("type_str", [
-        "str | int", "str | int | float", "str | None", "int | None",
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            "str | int",
+            "str | int | float",
+            "str | None",
+            "int | None",
+        ],
+    )
     def test_pipe_syntax_primitives(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is True
 
-    @pytest.mark.parametrize("type_str", [
-        'Literal["a", "b"]', 'Literal[1, 2, 3]',
-        'literal["volume", "full"]',
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            'Literal["a", "b"]',
+            "Literal[1, 2, 3]",
+            'literal["volume", "full"]',
+        ],
+    )
     def test_literal_types(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is True
 
-    @pytest.mark.parametrize("type_str", [
-        "list", "dict", "np.ndarray", "Node",
-        "Optional[list]", "Union[str, list]",
-    ])
+    @pytest.mark.parametrize(
+        "type_str",
+        [
+            "list",
+            "dict",
+            "np.ndarray",
+            "Node",
+            "Optional[list]",
+            "Union[str, list]",
+        ],
+    )
     def test_non_primitive_types(self, type_str: str):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type(type_str) is False
 
     def test_empty_string(self):
         from aiflow.gui.gui_utilities import _is_primitive_type
+
         assert _is_primitive_type("") is False

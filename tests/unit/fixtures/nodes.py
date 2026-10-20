@@ -96,8 +96,9 @@ def UpperBoundGroup(x: float = 0.0, width: float = 1.0):
 
 
 @as_function_node("result")
-def Combine(c: str, inputs_list: PortList = PortList(["a", "b"]),
-            d: str = "test") -> list:
+def Combine(
+    c: str, inputs_list: PortList = PortList(["a", "b"]), d: str = "test"
+) -> list:
     # inputs_list arrives as an ordered dict {label: value}
     result = list(inputs_list.values())
     return result
@@ -110,8 +111,9 @@ def JoinValues(items: PortList = PortList(["a", "b"])) -> list:
 
 
 @as_function_node("result")
-def TwoPortLists(left: PortList = PortList(["l1", "l2"]),
-                 right: PortList = PortList(["r1", "r2"])) -> list:
+def TwoPortLists(
+    left: PortList = PortList(["l1", "l2"]), right: PortList = PortList(["r1", "r2"])
+) -> list:
     result = list(left.values()) + list(right.values())
     return result
 
@@ -140,7 +142,7 @@ def JoinTexts(parts: PortList = PortList(["a", "b"], item_type=str)) -> str:
 
 @as_function_node("result")
 def OptionalFloats(
-    nums: PortList = PortList[float](["a", "b"], required=False)
+    nums: PortList = PortList[float](["a", "b"], required=False),
 ) -> list:
     result = [v for v in nums.values() if v is not None]
     return result

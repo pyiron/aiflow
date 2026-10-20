@@ -624,16 +624,14 @@ def format_deletion_result(result, *, dropped=0) -> str:
 
     if deleted:
         lines = [
-            f"## Deleted {len(deleted)} row"
-            f"{'' if len(deleted) == 1 else 's'}",
+            f"## Deleted {len(deleted)} row{'' if len(deleted) == 1 else 's'}",
             "",
         ]
         lines += [f"- {name}" for name in deleted]
         lines.append("")
         if files:
             lines += [
-                f"Removed {len(files)} output file"
-                f"{'' if len(files) == 1 else 's'}.",
+                f"Removed {len(files)} output file{'' if len(files) == 1 else 's'}.",
                 "",
             ]
         if cache:

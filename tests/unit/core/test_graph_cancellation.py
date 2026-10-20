@@ -130,9 +130,7 @@ def test_a_pull_can_be_cancelled_the_same_way(chain):
     event = threading.Event()
 
     with pytest.raises(GraphCancelled):
-        chain._graph.pull_node(
-            "c", cancel=event, status_cb=stop_after(event, "a")
-        )
+        chain._graph.pull_node("c", cancel=event, status_cb=stop_after(event, "a"))
 
     assert statuses(chain)["a"] == NodeStatus.SUCCESS
     assert statuses(chain)["c"] == NodeStatus.CANCELLED

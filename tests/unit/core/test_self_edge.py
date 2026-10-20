@@ -3,8 +3,10 @@ import pytest
 from aiflow.core.graph import Graph, Edge
 from aiflow.core.node import Node, Port
 
+
 class SimpleNode(Node):
     """A minimal node with an integer output and a Node‑type input."""
+
     def __init__(self, label):
         super().__init__(label)
         # Output port named "out" of type int with a default value.
@@ -15,6 +17,7 @@ class SimpleNode(Node):
     def execute(self):
         # No operation needed for this test.
         pass
+
 
 def test_self_edge_wiring():
     # Create two distinct nodes.

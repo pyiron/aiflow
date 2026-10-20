@@ -12,49 +12,49 @@ class TestGroupPortRegistryValueAssignment:
 
     def test_workflowgroup_input_value_assignment(self):
         """Test that we can assign scalar values to WorkflowGroup input ports."""
-        
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Simple_Add_Group(x: int, y: int = 10):
             wf = Workflow("inner_add")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         # Create workflow and group
         wf = Workflow("test")
         wf.my_group = Simple_Add_Group(x=5, y=3)
-        
+
         # Test 1: Direct value assignment
         original_x = wf.my_group.inputs.x.value
         assert original_x == 5
-        
+
         wf.my_group.inputs.x = 100
         assert wf.my_group.inputs.x.value == 100
         assert wf.my_group.inputs.x.ready == True
-        
+
         # Reset
         wf.my_group.inputs.x = original_x
         assert wf.my_group.inputs.x.value == original_x
 
     def test_workflowgroup_multiple_value_assignments(self):
         """Test that we can assign multiple values in succession (simulating iteration)."""
-        
+
         @as_function_node("result")
         def Multiply(x: int, y: int) -> int:
             return x * y
-        
+
         @group_node("product")
         def Multiply_Group(x: int, y: int = 2):
             wf = Workflow("inner_mult")
             wf.mult = Multiply(x=x, y=y)
             return wf.mult
-        
+
         wf = Workflow("test")
         wf.my_group = Multiply_Group(x=1, y=10)
-        
+
         # Simulate iteration
         values = [10, 20, 30, 40, 50]
         for i, val in enumerate(values):
@@ -111,103 +111,103 @@ class TestGroupPortRegistryValueAssignment:
 
     def test_workflowgroup_value_assignment_with_different_types(self):
         """Test that value assignment works with different scalar types."""
-        
+
         @as_function_node("result")
         def Process(name: str, value: float, count: int) -> str:
             return f"{name}: {value * count}"
-        
+
         @group_node("result")
         def Process_Group(name: str, value: float = 1.0, count: int = 2):
             wf = Workflow("inner")
             wf.process = Process(name=name, value=value, count=count)
             return wf.process
-        
+
         wf = Workflow("test")
         wf.group = Process_Group(name="test", value=2.5, count=3)
-        
+
         # Test string assignment
         wf.group.inputs.name = "new_name"
         assert wf.group.inputs.name.value == "new_name"
-        
+
         # Test float assignment
         wf.group.inputs.value = 5.5
         assert wf.group.inputs.value.value == 5.5
-        
+
         # Test int assignment
         wf.group.inputs.count = 10
         assert wf.group.inputs.count.value == 10
 
     def test_workflowgroup_value_assignment_doesnt_affect_other_instances(self):
         """Test that value assignment to one group doesn't affect other instances."""
-        
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group1 = Add_Group(x=5, y=3)
         wf.group2 = Add_Group(x=10, y=20)
-        
+
         # Change group1's x value
         wf.group1.inputs.x = 999
-        
+
         # group2 should be unaffected
         assert wf.group1.inputs.x.value == 999
         assert wf.group2.inputs.x.value == 10
 
     def test_workflowgroup_port_readback_after_value_assignment(self):
         """Test that we can read port values back after assignment."""
-        
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group = Add_Group(x=5, y=3)
-        
+
         # Assign value
         wf.group.inputs.x = 123
-        
+
         # Read back via port access
         port = wf.group.inputs.x
         assert port.value == 123
         assert port.ready == True
-        
+
         # Read back via .value property
         assert wf.group.inputs.x.value == 123
 
     def test_workflowgroup_value_assignment_then_run(self):
         """Test that value assignment persists through node execution."""
-        
+
         @as_function_node("result")
         def Add(x: int, y: int) -> int:
             return x + y
-        
+
         @group_node("sum")
         def Add_Group(x: int, y: int):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         wf = Workflow("test")
         wf.group = Add_Group(x=5, y=3)
-        
+
         # Change value
         wf.group.inputs.x = 100
         wf.group.inputs.y = 200
-        
+
         # Execute and check result
         wf.run()
         result = wf.group.outputs.sum.value

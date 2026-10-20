@@ -138,8 +138,7 @@ class GroupPortRegistry:
         if port.label in node.outputs.ports:
             return "outputs"
         raise ValueError(
-            f"Port '{port.label}' not found in inputs or outputs "
-            f"of node '{node.label}'"
+            f"Port '{port.label}' not found in inputs or outputs of node '{node.label}'"
         )
 
     # ── Read-back ─────────────────────────────────────────────────────── #
@@ -166,8 +165,7 @@ class GroupPortRegistry:
             )
         else:
             raise AttributeError(
-                f"No {self._kind} alias '{alias}' in "
-                f"group '{self._group.label}'"
+                f"No {self._kind} alias '{alias}' in group '{self._group.label}'"
             )
 
     # ── Inspection ────────────────────────────────────────────────────── #
@@ -436,8 +434,11 @@ class WorkflowGroupFactory:
         for pname, pval in reserved_overrides.items():
             port_type, default = _RESERVED_PORT_DEFAULTS[pname]
             wg.inputs.add(
-                pname, port_type=port_type, default=default,
-                value=pval, has_explicit_default=True,
+                pname,
+                port_type=port_type,
+                default=default,
+                value=pval,
+                has_explicit_default=True,
             )
 
         # _clear_sentinels marks every factory parameter that has a default as
@@ -543,7 +544,10 @@ class WorkflowGroupFactory:
                 logging.warning(
                     "group_node '%s': input alias '%s' = %r could not be "
                     "bound to any internal port.\n  Reason: %s",
-                    self.group_name, alias, value, reason,
+                    self.group_name,
+                    alias,
+                    value,
+                    reason,
                 )
 
     def _find_port_by_value(
@@ -668,7 +672,7 @@ class WorkflowGroupFactory:
                 )
 
         current = get_port_list(port)
-        per_node = (current.copy() if current is not None else base.copy())
+        per_node = current.copy() if current is not None else base.copy()
         per_node.labels = [
             lbl
             for lbl, p in collection.ports.items()
@@ -726,8 +730,7 @@ class WorkflowGroupFactory:
                 f"return wf.node.outputs.port_name"
             )
         raise TypeError(
-            f"Return value must be a Node or Port, "
-            f"got {type(retval).__name__}"
+            f"Return value must be a Node or Port, got {type(retval).__name__}"
         )
 
     def _find_wired_port(
@@ -735,14 +738,10 @@ class WorkflowGroupFactory:
         wg: GroupNode,
         source: Union[Port, Node],
     ) -> Optional[Port]:
-        source_label = (
-            source.node.label if isinstance(source, Port) else source.label
-        )
+        source_label = source.node.label if isinstance(source, Port) else source.label
         for edge in wg.subgraph.edges:
             if getattr(edge, "source", None) == source_label:
-                target_node = wg.subgraph.nodes.get(
-                    getattr(edge, "target", None)
-                )
+                target_node = wg.subgraph.nodes.get(getattr(edge, "target", None))
                 if target_node is not None:
                     return target_node.inputs.ports.get(
                         getattr(edge, "targetHandle", None)

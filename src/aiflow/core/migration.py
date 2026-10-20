@@ -12,6 +12,7 @@ rename_port(node_path, old_port, new_port, is_input=True, targets=None, db=None,
 Both functions return a MigrationReport listing every change made (or that
 would be made when dry_run=True).
 """
+
 from __future__ import annotations
 
 import ast
@@ -68,11 +69,14 @@ def _split_path(dotted_path: str) -> tuple[str, str]:
     return module, qualname
 
 
-_SKIP_DIRS = frozenset({"__pycache__", ".venv", "venv", "site-packages", ".git", "node_modules"})
+_SKIP_DIRS = frozenset(
+    {"__pycache__", ".venv", "venv", "site-packages", ".git", "node_modules"}
+)
 
 
 def _discover_targets(targets: list[str | Path] | None) -> list[Path]:
     """Collect .py files from *targets* (or cwd when None)."""
+
     def _walk(root: Path) -> list[Path]:
         result = []
         for p in root.rglob("*.py"):
@@ -121,13 +125,18 @@ def _migrate_py_node_type(
 
     # Step 1 — rename the class name everywhere (imports + call sites)
     if old_qualname != new_qualname:
-        new_source = re.sub(r"\b" + re.escape(old_qualname) + r"\b", new_qualname, source)
+        new_source = re.sub(
+            r"\b" + re.escape(old_qualname) + r"\b", new_qualname, source
+        )
         if new_source != source:
-            changes.append(ChangeRecord(
-                path_str,
-                f"rename class {old_qualname!r} → {new_qualname!r}",
-                old_qualname, new_qualname,
-            ))
+            changes.append(
+                ChangeRecord(
+                    path_str,
+                    f"rename class {old_qualname!r} → {new_qualname!r}",
+                    old_qualname,
+                    new_qualname,
+                )
+            )
             source = new_source
 
     # Step 2 — update the import module if it changed
@@ -190,12 +199,14 @@ def _update_import_module(
         new_line = (
             f"from {old_module} import {', '.join(remaining)}\n" if remaining else ""
         )
-        changes.append(ChangeRecord(
-            path_str,
-            f"update import for {qualname!r}: module {old_module!r} → {new_module!r}",
-            old_line.rstrip(),
-            new_line.rstrip(),
-        ))
+        changes.append(
+            ChangeRecord(
+                path_str,
+                f"update import for {qualname!r}: module {old_module!r} → {new_module!r}",
+                old_line.rstrip(),
+                new_line.rstrip(),
+            )
+        )
         lines[idx] = new_line
 
     # Add qualname to the new_module import (merge or insert)
@@ -203,22 +214,26 @@ def _update_import_module(
         idx = new_module_lineno - 1
         merged_names = new_module_names + [qualname]
         new_line = f"from {new_module} import {', '.join(merged_names)}\n"
-        changes.append(ChangeRecord(
-            path_str,
-            f"merge {qualname!r} into existing import from {new_module!r}",
-            lines[idx].rstrip(),
-            new_line.rstrip(),
-        ))
+        changes.append(
+            ChangeRecord(
+                path_str,
+                f"merge {qualname!r} into existing import from {new_module!r}",
+                lines[idx].rstrip(),
+                new_line.rstrip(),
+            )
+        )
         lines[idx] = new_line
     else:
         # Insert a new import line after the last modified old import
         new_import = f"from {new_module} import {qualname}\n"
-        changes.append(ChangeRecord(
-            path_str,
-            f"add 'from {new_module} import {qualname}'",
-            "",
-            new_import.rstrip(),
-        ))
+        changes.append(
+            ChangeRecord(
+                path_str,
+                f"add 'from {new_module} import {qualname}'",
+                "",
+                new_import.rstrip(),
+            )
+        )
         lines.insert(last_old_lineno, new_import)
 
     return "".join(lines), changes
@@ -268,8 +283,10 @@ def _migrate_py_port(
         if not isinstance(node, ast.Call):
             continue
         func = node.func
-        func_name = func.id if isinstance(func, ast.Name) else (
-            func.attr if isinstance(func, ast.Attribute) else None
+        func_name = (
+            func.id
+            if isinstance(func, ast.Name)
+            else (func.attr if isinstance(func, ast.Attribute) else None)
         )
         if func_name != node_qualname:
             continue
@@ -281,16 +298,21 @@ def _migrate_py_port(
         expected = old_port + "="
         for line_idx, col_offset in sorted(kwarg_positions, reverse=True):
             line = source_lines[line_idx]
-            if line[col_offset: col_offset + len(expected)] == expected:
+            if line[col_offset : col_offset + len(expected)] == expected:
                 source_lines[line_idx] = (
-                    line[:col_offset] + new_port + "=" + line[col_offset + len(expected):]
+                    line[:col_offset]
+                    + new_port
+                    + "="
+                    + line[col_offset + len(expected) :]
                 )
-        changes.append(ChangeRecord(
-            path_str,
-            f"rename kwarg {old_port!r} → {new_port!r} in {node_qualname}() call(s)",
-            old_port,
-            new_port,
-        ))
+        changes.append(
+            ChangeRecord(
+                path_str,
+                f"rename kwarg {old_port!r} → {new_port!r} in {node_qualname}() call(s)",
+                old_port,
+                new_port,
+            )
+        )
         source = "\n".join(source_lines)
         if original.endswith("\n") and not source.endswith("\n"):
             source += "\n"
@@ -303,12 +325,14 @@ def _migrate_py_port(
         replacement = f"{label}.outputs.{new_port}"
         new_source = re.sub(pattern, replacement, source)
         if new_source != source:
-            changes.append(ChangeRecord(
-                path_str,
-                f"rename {label}.outputs.{old_port!r} → {label}.outputs.{new_port!r}",
-                f"{label}.outputs.{old_port}",
-                f"{label}.outputs.{new_port}",
-            ))
+            changes.append(
+                ChangeRecord(
+                    path_str,
+                    f"rename {label}.outputs.{old_port!r} → {label}.outputs.{new_port!r}",
+                    f"{label}.outputs.{old_port}",
+                    f"{label}.outputs.{new_port}",
+                )
+            )
             source = new_source
 
     # Step 4 — rename string literals in restore lines for known instances
@@ -321,12 +345,14 @@ def _migrate_py_port(
             )
             new_source = label_pattern.sub(new_str, source)
             if new_source != source:
-                changes.append(ChangeRecord(
-                    path_str,
-                    f"rename .{method}({old_port!r}, ...) on {label!r}",
-                    old_str,
-                    new_str,
-                ))
+                changes.append(
+                    ChangeRecord(
+                        path_str,
+                        f"rename .{method}({old_port!r}, ...) on {label!r}",
+                        old_str,
+                        new_str,
+                    )
+                )
                 source = new_source
 
     if not dry_run and source != original:
@@ -342,8 +368,11 @@ def _rewrite_type_in_definition(obj: Any, old_type: str, new_type: str) -> Any:
     """Recursively rewrite 'type' values in a parsed GroupNode definition."""
     if isinstance(obj, dict):
         return {
-            k: (new_type if k == "type" and v == old_type else
-                _rewrite_type_in_definition(v, old_type, new_type))
+            k: (
+                new_type
+                if k == "type" and v == old_type
+                else _rewrite_type_in_definition(v, old_type, new_type)
+            )
             for k, v in obj.items()
         }
     if isinstance(obj, list):
@@ -361,11 +390,16 @@ def _rewrite_port_in_definition(
             new_v = _rewrite_port_in_definition(v, old_port, new_port, is_input)
             # Rename keys in 'inputs' sub-dicts when migrating input ports
             if k == "inputs" and isinstance(v, dict) and is_input and old_port in v:
-                new_v = {(new_port if pk == old_port else pk): pv for pk, pv in new_v.items()}
+                new_v = {
+                    (new_port if pk == old_port else pk): pv for pk, pv in new_v.items()
+                }
             result[k] = new_v
         return result
     if isinstance(obj, list):
-        return [_rewrite_port_in_definition(item, old_port, new_port, is_input) for item in obj]
+        return [
+            _rewrite_port_in_definition(item, old_port, new_port, is_input)
+            for item in obj
+        ]
     # Scalar string values inside 'outputs' / 'connected_inputs' lists
     if isinstance(obj, str) and obj == old_port:
         return new_port
@@ -407,12 +441,14 @@ def _migrate_db_node_type(
                 except Exception:
                     pass
 
-            changes.append(ChangeRecord(
-                f"db:{h}",
-                f"rename {old_qualname!r} → {new_qualname!r} in {old_module!r}",
-                old_full,
-                new_full,
-            ))
+            changes.append(
+                ChangeRecord(
+                    f"db:{h}",
+                    f"rename {old_qualname!r} → {new_qualname!r} in {old_module!r}",
+                    old_full,
+                    new_full,
+                )
+            )
 
             if not dry_run:
                 with db.engine.begin() as conn:
@@ -447,8 +483,11 @@ def _migrate_db_port(
         with db.engine.connect() as conn:
             rows = conn.execute(
                 select(
-                    tbl.c.hash, tbl.c.inputs, tbl.c.outputs,
-                    tbl.c.connected_inputs, tbl.c.definition,
+                    tbl.c.hash,
+                    tbl.c.inputs,
+                    tbl.c.outputs,
+                    tbl.c.connected_inputs,
+                    tbl.c.definition,
                 ).where(
                     (tbl.c.qualname == node_qualname) & (tbl.c.module == node_module)
                 )
@@ -468,7 +507,9 @@ def _migrate_db_port(
             modified = False
 
             if is_input and old_port in inputs:
-                new_inputs = {(new_port if k == old_port else k): v for k, v in inputs.items()}
+                new_inputs = {
+                    (new_port if k == old_port else k): v for k, v in inputs.items()
+                }
                 modified = True
 
             if not is_input and old_port in outputs:
@@ -476,13 +517,17 @@ def _migrate_db_port(
                 modified = True
 
             if old_port in connected_inputs:
-                new_connected = [new_port if v == old_port else v for v in connected_inputs]
+                new_connected = [
+                    new_port if v == old_port else v for v in connected_inputs
+                ]
                 modified = True
 
             if definition:
                 try:
                     def_obj = json.loads(definition)
-                    def_obj = _rewrite_port_in_definition(def_obj, old_port, new_port, is_input)
+                    def_obj = _rewrite_port_in_definition(
+                        def_obj, old_port, new_port, is_input
+                    )
                     new_def = json.dumps(def_obj)
                     if new_def != definition:
                         modified = True
@@ -490,12 +535,14 @@ def _migrate_db_port(
                     pass
 
             if modified:
-                changes.append(ChangeRecord(
-                    f"db:{h}",
-                    f"rename port {old_port!r} → {new_port!r} on {node_qualname}",
-                    old_port,
-                    new_port,
-                ))
+                changes.append(
+                    ChangeRecord(
+                        f"db:{h}",
+                        f"rename port {old_port!r} → {new_port!r} on {node_qualname}",
+                        old_port,
+                        new_port,
+                    )
+                )
                 if not dry_run:
                     with db.engine.begin() as conn:
                         conn.execute(
@@ -626,7 +673,13 @@ def rename_port(
         try:
             report.changes.extend(
                 _migrate_db_port(
-                    db, node_module, node_qualname, old_port, new_port, is_input, dry_run
+                    db,
+                    node_module,
+                    node_qualname,
+                    old_port,
+                    new_port,
+                    is_input,
+                    dry_run,
                 )
             )
         except Exception as exc:

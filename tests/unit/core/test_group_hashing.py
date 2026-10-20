@@ -36,7 +36,6 @@ from aiflow.database.instance_database.node import (
 
 
 class TestWorkflowGroupHashing:
-
     def test_basic_workflowgroup_hash(self):
         """Test that a WorkflowGroup can be hashed."""
         wg = AddGroup(x=5.0, y=3.0)
@@ -98,7 +97,6 @@ class TestWorkflowGroupHashing:
 
 
 class TestGroupNodeHashing:
-
     def _make_graph_with_group(self):
         """Helper to create a graph with a grouped subgraph."""
         graph = Graph()
@@ -132,7 +130,7 @@ class TestGroupNodeHashing:
         """Test that hash includes internal structure."""
         _, gn = self._make_graph_with_group()
         hash_before = get_hash(gn)
-        
+
         # The hash should be based on internal structure
         # We can't easily modify internal structure after grouping,
         # but we can verify the hash is computed
@@ -145,19 +143,18 @@ class TestGroupNodeHashing:
 
 
 class TestHashPropagation:
-
     def test_node_connected_to_workflowgroup(self):
         """Test that a node connected to a WorkflowGroup includes the group's hash."""
         wf = Workflow("test")
         wg = AddGroup(x=5.0, y=3.0)
         wg.label = "add_group"
         wf.add_group = wg
-        
+
         # Add a node that consumes the group's output
         mul = Mul(x=wf.add_group.outputs.sum, y=2.0)
         mul.label = "multiply"
         wf.multiply = mul
-        
+
         # Hash the multiply node - it should include the group's hash
         hash_value = get_hash(wf.multiply)
         assert hash_value is not None
@@ -172,15 +169,15 @@ class TestHashPropagation:
         graph.add_node(a)
         graph.add_node(b)
         graph.add_edge(Edge("A", "result", "B", "x"))
-        
+
         group_node = graph.group_nodes(["A", "B"], group_name="MyGroup")
-        
+
         # Add a node that connects to the group
         c = Mul(x=group_node.outputs.result, y=10.0)
         c.label = "C"
         graph.add_node(c)
         graph.add_edge(Edge("MyGroup", "result", "C", "x"))
-        
+
         # Hash node C - it should include the group's hash
         hash_value = get_hash(c)
         assert hash_value is not None
@@ -199,23 +196,23 @@ class TestHashPropagation:
 
 
 class TestNestedGroupHashing:
-
     def test_nested_workflowgroup_hash(self):
         """Test that nested WorkflowGroups hash correctly."""
+
         # Create an outer workflow group that contains an inner workflow group
         @group_node("inner_result")
         def InnerGroup(x: float = 1.0, y: float = 1.0):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=y)
             return wf.add
-        
+
         @group_node("outer_result")
         def OuterGroup(a: float = 0.0, b: float = 0.0):
             wf = Workflow("outer")
             wf.inner = InnerGroup(x=a, y=b)
             wf.mul = Mul(x=wf.inner.outputs.inner_result, y=2.0)
             return wf.mul
-        
+
         og = OuterGroup(a=5.0, b=3.0)
         hash_value = get_hash(og)
         assert hash_value is not None
@@ -227,12 +224,12 @@ class TestNestedGroupHashing:
         wg = AddGroup(x=5.0, y=3.0)
         wg.label = "inner_group"
         wf.inner = wg
-        
+
         # Add a node after the inner group
         mul = Mul(x=wf.inner.outputs.sum, y=2.0)
         mul.label = "multiply"
         wf.multiply = mul
-        
+
         # Create an outer group (if supported)
         # For now, just test that the workflow with a group can be hashed
         assert get_hash(wf.inner) is not None
@@ -245,7 +242,6 @@ class TestNestedGroupHashing:
 
 
 class TestJsonGroupConversion:
-
     def test_workflowgroup_to_jsongroup(self):
         """Test that WorkflowGroups can be converted to JSONGroup."""
         wg = AddGroup(x=5.0, y=3.0)
@@ -292,7 +288,6 @@ class TestJsonGroupConversion:
 
 
 class TestEdgeCases:
-
     def test_workflowgroup_with_none_input(self):
         """Test that WorkflowGroups with None inputs can be hashed."""
         wg = AddGroup(x=None, y=3.0)
@@ -301,36 +296,39 @@ class TestEdgeCases:
 
     def test_workflowgroup_with_boolean_input(self):
         """Test that WorkflowGroups with boolean inputs can be hashed."""
+
         @group_node("result")
         def BoolGroup(flag: bool = False):
             wf = Workflow("inner")
             wf.toggle = Toggle(flag=flag)
             return wf.toggle
-        
+
         bg = BoolGroup(flag=True)
         hash_value = get_hash(bg)
         assert hash_value is not None
 
     def test_workflowgroup_with_string_input(self):
         """Test that WorkflowGroups with string inputs can be hashed."""
+
         @group_node("result")
         def StringGroup(name: str = "world"):
             wf = Workflow("inner")
             wf.greet = Greet(name=name)
             return wf.greet
-        
+
         sg = StringGroup(name="alice")
         hash_value = get_hash(sg)
         assert hash_value is not None
 
     def test_workflowgroup_with_list_input(self):
         """Test that WorkflowGroups with list inputs can be hashed."""
+
         @group_node("result")
         def ListGroup(values: list = None):
             wf = Workflow("inner")
             wf.mean = Mean(values=values)
             return wf.mean
-        
+
         lg = ListGroup(values=[1.0, 2.0, 3.0, 4.0, 5.0])
         hash_value = get_hash(lg)
         assert hash_value is not None
@@ -340,11 +338,11 @@ class TestEdgeCases:
         # Regular node
         node = Add(x=5.0, y=3.0)
         node_hash = get_hash(node)
-        
+
         # WorkflowGroup that does the same thing
         wg = AddGroup(x=5.0, y=3.0)
         wg_hash = get_hash(wg)
-        
+
         # Hashes should be different (different node types)
         assert node_hash != wg_hash
 
@@ -364,7 +362,6 @@ class TestEdgeCases:
 
 
 class TestHashDeterminism:
-
     def test_hash_stable_across_calls(self):
         """Test that hash is stable across multiple function calls."""
         wg = AddGroup(x=5.0, y=3.0)
@@ -375,15 +372,15 @@ class TestHashDeterminism:
         """Test that hash changes after modification and restoration."""
         wg = AddGroup(x=5.0, y=3.0)
         hash1 = get_hash(wg)
-        
+
         # Change input
         wg.inputs.ports["x"]._value = 10.0
         hash2 = get_hash(wg)
-        
+
         # Restore input
         wg.inputs.ports["x"]._value = 5.0
         hash3 = get_hash(wg)
-        
+
         # Hash3 should match hash1 (restored to original state)
         assert hash1 == hash3
         # Hash2 should be different (modified state)
@@ -391,24 +388,25 @@ class TestHashDeterminism:
 
     def test_different_workflowgroups_different_hashes(self):
         """Test that different WorkflowGroups have different hashes."""
+
         @group_node("result")
         def Group1(x: float = 1.0):
             wf = Workflow("inner")
             wf.mul = Mul(x=x, y=2.0)
             return wf.mul
-        
+
         @group_node("result")
         def Group2(x: float = 1.0):
             wf = Workflow("inner")
             wf.add = Add(x=x, y=2.0)
             return wf.add
-        
+
         g1 = Group1(x=5.0)
         g2 = Group2(x=5.0)
-        
+
         hash1 = get_hash(g1)
         hash2 = get_hash(g2)
-        
+
         # Different internal structure should produce different hashes
         assert hash1 != hash2
 
@@ -419,22 +417,21 @@ class TestHashDeterminism:
 
 
 class TestHashIntegration:
-
     def test_workflowgroup_hash_in_dict(self):
         """Test that WorkflowGroup hashes can be used as dict keys."""
         wg1 = AddGroup(x=5.0, y=3.0)
         wg2 = AddGroup(x=5.0, y=3.0)
         wg3 = AddGroup(x=2.0, y=7.0)
-        
+
         hash1 = get_hash(wg1)
         hash2 = get_hash(wg2)
         hash3 = get_hash(wg3)
-        
+
         # Same inputs -> same hash
         assert hash1 == hash2
         # Different inputs -> different hash
         assert hash1 != hash3
-        
+
         # Can use as dict keys
         cache = {hash1: "first", hash3: "third"}
         assert cache[hash2] == "first"  # Same as hash1
@@ -444,10 +441,10 @@ class TestHashIntegration:
         """Test that WorkflowGroup hashes can be compared."""
         wg1 = AddGroup(x=5.0, y=3.0)
         wg2 = AddGroup(x=5.0, y=3.0)
-        
+
         hash1 = get_hash(wg1)
         hash2 = get_hash(wg2)
-        
+
         # Hashes should be equal
         assert hash1 == hash2
         # Should be comparable

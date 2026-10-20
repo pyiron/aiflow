@@ -82,7 +82,6 @@ def _make_widget(
 
 
 class TestLoadedFromPathInitialState(unittest.TestCase):
-
     def test_loaded_from_path_is_none_after_fresh_widget(self):
         w = _make_widget()
         self.assertIsNone(w._loaded_from_path)
@@ -94,19 +93,22 @@ class TestLoadedFromPathInitialState(unittest.TestCase):
 
 
 class TestCmdLoadWorkflow(unittest.TestCase):
-
     def test_sets_loaded_from_path_on_success(self, tmp_path=None):
         w = _make_widget()
 
         # Create a real temporary file so the `is_file()` check passes
         import tempfile, os
+
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)
 
         try:
             fake_graph = MagicMock()
             fake_graph._db = None
-            with patch("aiflow.gui.flow_widget.backend_api.load_workflow", return_value=fake_graph):
+            with patch(
+                "aiflow.gui.flow_widget.backend_api.load_workflow",
+                return_value=fake_graph,
+            ):
                 w._cmd_load_workflow(str(file_path))
 
             self.assertEqual(w._loaded_from_path, file_path)
@@ -126,6 +128,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         original = w._loaded_from_path
 
         import tempfile, os
+
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)
 
@@ -147,9 +150,10 @@ class TestCmdLoadWorkflow(unittest.TestCase):
 
 
 class TestCmdSaveFlow(unittest.TestCase):
-
     def test_saves_to_workflow_path_when_loaded_from_path_is_none(self):
-        w = _make_widget(workflow_path="/base/wf", loaded_from=None, graph_label="MyFlow")
+        w = _make_widget(
+            workflow_path="/base/wf", loaded_from=None, graph_label="MyFlow"
+        )
         w._cmd_save_flow()
 
         expected = pathlib.Path("/base/wf") / "MyFlow.py"
@@ -208,13 +212,15 @@ class TestCmdSaveFlow(unittest.TestCase):
 
 
 class TestCmdClearFlow(unittest.TestCase):
-
     def test_clear_resets_loaded_from_path(self):
         w = _make_widget(loaded_from="/extra/wfs/SomeFlow.py")
         self.assertIsNotNone(w._loaded_from_path)
 
         from aiflow.core import Graph as _Graph
-        with patch("aiflow.gui.flow_widget.Graph", return_value=MagicMock(label="Workflow")):
+
+        with patch(
+            "aiflow.gui.flow_widget.Graph", return_value=MagicMock(label="Workflow")
+        ):
             w._cmd_clear_flow()
 
         self.assertIsNone(w._loaded_from_path)
@@ -284,7 +290,6 @@ class TestSaveRootPrecedence(unittest.TestCase):
 
 
 class TestCmdSetSaveRoot(unittest.TestCase):
-
     def test_accepts_a_directory_inside_the_workflow_root(self, tmp_path=None):
         import tempfile
 
@@ -309,7 +314,10 @@ class TestCmdSetSaveRoot(unittest.TestCase):
     def test_accepts_a_directory_inside_an_extra_root(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as extra:
+        with (
+            tempfile.TemporaryDirectory() as base,
+            tempfile.TemporaryDirectory() as extra,
+        ):
             sub = pathlib.Path(extra) / "shared"
             sub.mkdir()
             w = _make_widget(workflow_path=base)
@@ -322,7 +330,10 @@ class TestCmdSetSaveRoot(unittest.TestCase):
     def test_refuses_a_directory_outside_every_root(self):
         import tempfile
 
-        with tempfile.TemporaryDirectory() as base, tempfile.TemporaryDirectory() as other:
+        with (
+            tempfile.TemporaryDirectory() as base,
+            tempfile.TemporaryDirectory() as other,
+        ):
             w = _make_widget(workflow_path=base)
 
             w._cmd_set_save_root(json.dumps({"path": other}))
@@ -351,9 +362,7 @@ class TestCmdSetSaveRoot(unittest.TestCase):
         import tempfile
 
         with tempfile.TemporaryDirectory() as base:
-            w = _make_widget(
-                workflow_path=base, loaded_from="/extra/wfs/MyFlow.py"
-            )
+            w = _make_widget(workflow_path=base, loaded_from="/extra/wfs/MyFlow.py")
 
             w._cmd_set_save_root(json.dumps({"path": base}))
 
@@ -361,7 +370,6 @@ class TestCmdSetSaveRoot(unittest.TestCase):
 
 
 class TestRestoreFlowSearchOrder(unittest.TestCase):
-
     def test_save_root_is_searched_first(self):
         import tempfile
 

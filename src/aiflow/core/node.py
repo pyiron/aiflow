@@ -301,7 +301,9 @@ def create_node_from_source_or_path(
     if source is not None:
         node, src_err = create_node_from_source(source, name)
         if node is not None:
-            logging.info(f"create_node_from_source_or_path: '{name}' created from source")
+            logging.info(
+                f"create_node_from_source_or_path: '{name}' created from source"
+            )
             return node
         logging.warning(
             f"create_node_from_source_or_path: source exec failed for '{name}': {src_err}"
@@ -342,9 +344,9 @@ RESERVED_PORTS: frozenset[str] = frozenset({"store", "executor", "debug"})
 #: Canonical (port_type, default) for each reserved port, used when auto-creating
 #: a reserved port that was not declared in the function/dataclass signature.
 _RESERVED_PORT_DEFAULTS: dict[str, tuple] = {
-    "store":    (bool,   False),
+    "store": (bool, False),
     "executor": (object, None),
-    "debug":    (bool,   False),
+    "debug": (bool, False),
 }
 
 
@@ -374,6 +376,7 @@ def set_reserved_port(node: "Node", name: str, value: Any) -> None:
         value=value,
         has_explicit_default=True,
     )
+
 
 # ---------------------------------------------------------------------------
 # Port default comparison
@@ -801,7 +804,9 @@ class Node:
             "parent": (
                 self.parent
                 if isinstance(self.parent, str)
-                else getattr(self.parent, "label", None) if self.parent else None
+                else getattr(self.parent, "label", None)
+                if self.parent
+                else None
             ),
             "expanded": getattr(self, "expanded", None),
             "inputs": {
@@ -1062,7 +1067,6 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-
 class GroupNode(Node):
     """Node wrapping an executable subgraph with boundary port propagation.
 
@@ -1099,6 +1103,7 @@ class GroupNode(Node):
                 subgraph = graph
             else:
                 from .graph import Graph as _Graph
+
                 subgraph = _Graph()
 
         super().__init__(label, parent)
@@ -1116,6 +1121,7 @@ class GroupNode(Node):
 
         # Named alias registries — lazy import to avoid circular dependency
         from .groups import GroupPortRegistry
+
         self.input_aliases = GroupPortRegistry("inputs", self)
         self.output_aliases = GroupPortRegistry("outputs", self)
 
@@ -1161,7 +1167,8 @@ class GroupNode(Node):
                 # Stored as a boundary port — resolve back to internal node/port
                 internal = self._exposed_input_map.get(pl) or (
                     (bp.internal_node_label, bp.internal_port_name)
-                    if (bp := self._input_boundaries.get(pl)) else None
+                    if (bp := self._input_boundaries.get(pl))
+                    else None
                 )
                 if internal:
                     nl, pl = internal
@@ -1179,7 +1186,8 @@ class GroupNode(Node):
             if nl == self.label:
                 internal = self._exposed_output_map.get(pl) or (
                     (bp.internal_node_label, bp.internal_port_name)
-                    if (bp := self._output_boundaries.get(pl)) else None
+                    if (bp := self._output_boundaries.get(pl))
+                    else None
                 )
                 if internal:
                     nl, pl = internal
@@ -1289,9 +1297,7 @@ class GroupNode(Node):
 
         self._sync_port_list_boundary(alias, child_port)
 
-    def _sync_port_list_boundary(
-        self, alias: str, inner_parent: "Port" = None
-    ) -> None:
+    def _sync_port_list_boundary(self, alias: str, inner_parent: "Port" = None) -> None:
         """Mirror an inner PortList's dynamic ports onto the group surface.
 
         A PortList declaration carries labels rather than a value, so binding it
@@ -1487,6 +1493,7 @@ class GroupNode(Node):
             def _subgraph_runner(g_state, d_inputs):
                 from aiflow.core.graph import Graph as _Graph
                 from aiflow.core.ports import NotData as _NotData
+
                 _graph = _Graph()
                 _graph.__setstate__(g_state)
                 _graph._required_labels = _required_labels
@@ -1739,9 +1746,7 @@ class GroupNode(Node):
         import json
 
         exposed_child_ports = set(self._exposed_input_map.values()) | {
-            pair
-            for extras in self._extra_exposed_input_map.values()
-            for pair in extras
+            pair for extras in self._extra_exposed_input_map.values() for pair in extras
         }
 
         def _node_identity(n):
@@ -1894,9 +1899,12 @@ class GroupNode(Node):
                 wg._bind_input_alias(alias, node_map[node_lbl].inputs.ports[port_lbl])
             else:
                 import logging
+
                 logging.warning(
                     "copy: could not rebind input alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
+                    alias,
+                    node_lbl,
+                    port_lbl,
                 )
 
         # Re-bind named output aliases (same dual-lookup pattern)
@@ -1915,9 +1923,12 @@ class GroupNode(Node):
                 wg._bind_output_alias(alias, node_map[node_lbl].outputs.ports[port_lbl])
             else:
                 import logging
+
                 logging.warning(
                     "copy: could not rebind output alias '%s' → %s/%s",
-                    alias, node_lbl, port_lbl,
+                    alias,
+                    node_lbl,
+                    port_lbl,
                 )
 
         # Copy auto-exposed boundary input ports
@@ -1968,10 +1979,14 @@ class GroupNode(Node):
                 copy_port.ready = orig_port.ready
 
         import logging
+
         logging.info(
             "GroupNode '%s' copied → '%s' (%d nodes, %d inputs, %d outputs)",
-            self.label, wg_name, len(node_map),
-            len(wg.inputs), len(wg.outputs),
+            self.label,
+            wg_name,
+            len(node_map),
+            len(wg.inputs),
+            len(wg.outputs),
         )
         return wg
 
@@ -1986,7 +2001,9 @@ class GroupNode(Node):
             "parent": (
                 self.parent
                 if isinstance(self.parent, str)
-                else getattr(self.parent, "label", None) if self.parent else None
+                else getattr(self.parent, "label", None)
+                if self.parent
+                else None
             ),
             "expanded": getattr(self, "expanded", False),
             # Group surface ports
@@ -2339,7 +2356,9 @@ class FunctionNode(Node):
 
     def _resolve_port_arg(self, port: Port) -> Any:
         """Return the value to pass to the wrapped function for *port*."""
-        if _is_plain_node_type(port.type) or (isinstance(port.type, str) and port.type == "Node"):
+        if _is_plain_node_type(port.type) or (
+            isinstance(port.type, str) and port.type == "Node"
+        ):
             val = (
                 port.value.copy()
                 if hasattr(port.value, "copy")
@@ -2376,9 +2395,7 @@ class FunctionNode(Node):
             if (pl := get_port_list(port)) is not None
         }
         child_of = {
-            label: parent
-            for parent, pl in port_lists.items()
-            for label in pl.labels
+            label: parent for parent, pl in port_lists.items() for label in pl.labels
         }
         collected: dict[str, dict[str, Any]] = {name: {} for name in port_lists}
 
@@ -2435,9 +2452,7 @@ class FunctionNode(Node):
         for parent, port_list in port_lists.items():
             values = collected[parent]
             inputs[parent] = {
-                label: values[label]
-                for label in port_list.labels
-                if label in values
+                label: values[label] for label in port_list.labels if label in values
             }
         return inputs, external_executor
 
@@ -2450,9 +2465,9 @@ class FunctionNode(Node):
 
         effective_executor = self._executor_for_this_run(external_executor)
         if effective_executor is not None:
-            executor_kwargs = (
-                getattr(effective_executor, "info", None) or {}
-            ).get("executor_kwargs", {})
+            executor_kwargs = (getattr(effective_executor, "info", None) or {}).get(
+                "executor_kwargs", {}
+            )
             for key, val in executor_kwargs.items():
                 if key in func_params:
                     inputs[key] = val
@@ -2682,7 +2697,9 @@ def _reconstruct_dataclass_node(
     """Reconstruct an :func:`as_inp_dataclass_node`-produced node during unpickling."""
     node = get_node_from_path(module_path)
     if node is None:
-        raise ImportError(f"Cannot reconstruct dataclass node from path: {module_path!r}")
+        raise ImportError(
+            f"Cannot reconstruct dataclass node from path: {module_path!r}"
+        )
     if label is not None:
         node.label = label
     for key, val in kwargs.items():
@@ -2860,8 +2877,11 @@ def as_function_node(output_label=None, *, isolate: bool = False):
                     elif key in RESERVED_PORTS:
                         port_type, default = _RESERVED_PORT_DEFAULTS[key]
                         self.inputs.add(
-                            key, port_type=port_type, default=default,
-                            value=val, has_explicit_default=True,
+                            key,
+                            port_type=port_type,
+                            default=default,
+                            value=val,
+                            has_explicit_default=True,
                         )
                     else:
                         raise ValueError(
@@ -2879,9 +2899,7 @@ def as_function_node(output_label=None, *, isolate: bool = False):
                     for name, port in self.inputs.ports.items()
                     if (pl := get_port_list(port)) is not None
                 }
-                children = {
-                    label for pl in port_lists.values() for label in pl.labels
-                }
+                children = {label for pl in port_lists.values() for label in pl.labels}
                 for name, port in self.inputs.ports.items():
                     if name in port_lists:
                         kwargs[name] = {
@@ -2956,7 +2974,10 @@ def as_inp_dataclass_node(cls):
     def _original_cls_reduce(self):
         return (
             _reconstruct_original_dataclass_instance,
-            (_original_module_path, {f.name: getattr(self, f.name) for f in fields(cls)}),
+            (
+                _original_module_path,
+                {f.name: getattr(self, f.name) for f in fields(cls)},
+            ),
         )
 
     cls.__reduce__ = _original_cls_reduce
@@ -3014,8 +3035,11 @@ def as_inp_dataclass_node(cls):
                 elif key in RESERVED_PORTS:
                     port_type, default = _RESERVED_PORT_DEFAULTS[key]
                     self.inputs.add(
-                        key, port_type=port_type, default=default,
-                        value=val, has_explicit_default=True,
+                        key,
+                        port_type=port_type,
+                        default=default,
+                        value=val,
+                        has_explicit_default=True,
                     )
                 else:
                     raise ValueError(
@@ -3104,6 +3128,7 @@ def as_out_dataclass_node(cls):
     # Storing the raw class under a mangled name keeps it reachable for
     # pickle.loads on the other side of a ForkExecutor boundary.
     import sys as _sys
+
     # inspect.getsource locates a class by its __qualname__, so read the
     # source before the rename below makes the definition unfindable.
     try:
@@ -3138,7 +3163,7 @@ def as_out_dataclass_node(cls):
             if kwargs:
                 raise ValueError(
                     f'Unexpected keyword arguments for "{self.label}": '
-                    f'{", ".join(kwargs)}'
+                    f"{', '.join(kwargs)}"
                 )
 
         def execute(self) -> None:

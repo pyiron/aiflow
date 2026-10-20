@@ -6,6 +6,7 @@ from aiflow.core.edge import Edge
 from aiflow.core.node import Node
 from aiflow.database.instance_database.node import node_to_jsongroup
 
+
 def test_node_to_jsongroup_connected_inputs():
     # Create a simple graph with two nodes and connect them
     graph = Graph()

@@ -614,6 +614,7 @@ class Port:
         # promoted to port_type when no explicit type was provided, preserving the
         # dropdown hint for the GUI.
         from typing import get_origin, get_args, Literal as _Literal
+
         _lit_origin = get_origin(default)
         if _lit_origin is _Literal:
             _lit_args = get_args(default)
@@ -726,7 +727,6 @@ class Port:
                 state = v["__getstate__"]
 
                 if Cls is not None:
-
                     # ── pandas DataFrame ──────────────────────────────────
                     # pd.DataFrame.__setstate__ expects the internal pandas
                     # state dict (_mgr, _typ, etc.) produced by __getstate__.
@@ -781,7 +781,11 @@ class Port:
         # The GUI sends JSON numbers, so a float port typed as "1" arrives as
         # int.  json.dumps(1) != json.dumps(1.0), which would change the node
         # hash and lose the cache match for an otherwise unchanged value.
-        if self.type is float and isinstance(value, int) and not isinstance(value, bool):
+        if (
+            self.type is float
+            and isinstance(value, int)
+            and not isinstance(value, bool)
+        ):
             return float(value)
         return value
 

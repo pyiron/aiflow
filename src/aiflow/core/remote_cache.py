@@ -488,7 +488,11 @@ def live_submission(node, db=None, node_hash=None) -> dict | None:
         logger.debug("Could not check for a live submission", exc_info=True)
         return None
 
-    alive = report["result_ready"] or report["queue_status"] not in ("", "gone", "unknown")
+    alive = report["result_ready"] or report["queue_status"] not in (
+        "",
+        "gone",
+        "unknown",
+    )
     if not alive:
         return None
     return {"hash": node_hash, "cache_directory": cache_directory, **report}
@@ -856,11 +860,13 @@ def format_job_report(report: dict) -> str:
         )
         rows.append(("**Scheduler**", sched))
         if history.get("req_mem") or history.get("max_rss"):
-            rows.append((
-                "**Memory**",
-                f"requested {history.get('req_mem', '?')}, "
-                f"used {history.get('max_rss', '?')}",
-            ))
+            rows.append(
+                (
+                    "**Memory**",
+                    f"requested {history.get('req_mem', '?')}, "
+                    f"used {history.get('max_rss', '?')}",
+                )
+            )
         if history.get("reason") and history["reason"] not in ("None", ""):
             rows.append(("**Reason**", history["reason"]))
     elif report["verdict"] in ("failed", "vanished"):
@@ -1196,7 +1202,11 @@ class NodeSubmitted(Exception):
     def describe(self) -> str:
         """One line naming the job, for a log or the GUI's output panel."""
         where = f"job {self.queue_id}" if self.queue_id else "job id not yet assigned"
-        verb = "submitted to the queue as" if self.resubmitted else "is already in the queue as"
+        verb = (
+            "submitted to the queue as"
+            if self.resubmitted
+            else "is already in the queue as"
+        )
         return f"'{self.label}' {verb} {where}"
 
 
@@ -1663,9 +1673,7 @@ def run_on_executor(node, executor, fn, kwargs, *, label: str, node_hash=None):
 
     record_submission(node, node_hash=hash_)
     try:
-        submit_detached(
-            executor, fn, kwargs, label=label, submit_kwargs=submit_kwargs
-        )
+        submit_detached(executor, fn, kwargs, label=label, submit_kwargs=submit_kwargs)
     except RuntimeError as error:
         raise RuntimeError(
             f"Cannot submit '{label}': this executor has already been released "

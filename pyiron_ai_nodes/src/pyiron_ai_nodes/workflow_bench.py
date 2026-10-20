@@ -134,7 +134,7 @@ from pyiron_ai_nodes import library
 #  Repository locations                                                        #
 # --------------------------------------------------------------------------- #
 
-AIFLOW_ROOT = Path(__file__).resolve().parents[3]          # …/aiflow
+AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
 WORKFLOW_GUIDE = AIFLOW_ROOT / "docs" / "llm_workflow_guide.md"
 WORKFLOW_OPT_GUIDE = AIFLOW_ROOT / "docs" / "workflow_optimization_guide.md"
 
@@ -161,6 +161,7 @@ ARM_ARTIFACT = {"aiflow": "workflow.py", "scratch": "solution.py"}
 # --------------------------------------------------------------------------- #
 #  Task suite                                                                  #
 # --------------------------------------------------------------------------- #
+
 
 @dataclass(frozen=True)
 class TaskSpec:
@@ -212,93 +213,147 @@ def _t(prompt: str, **kwargs) -> TaskSpec:
 #: groups, then the atomistic node stack, then real simulation protocols.
 TASK_SPECS: dict[str, list[TaskSpec]] = {
     "generic": [
-        _t("Sample sin(x) at 50 points between 0 and 2*pi, compute the mean of the "
-           "samples, and plot the samples against x."),
-        _t("Build a linear ramp of 100 values from -5 to 5, square every value, and "
-           "plot the result as a scatter plot."),
-        _t("Create an array of the integers from 1 to 20, compute their sum and their "
-           "mean, and print both."),
-        _t("Generate 200 points between 0 and 4*pi, compute sin(x) and cos(x), and "
-           "show both curves in a single plot."),
-        _t("Take a linspace of 30 values between 1 and 10, apply a natural logarithm, "
-           "and report the mean of the transformed values."),
+        _t(
+            "Sample sin(x) at 50 points between 0 and 2*pi, compute the mean of the "
+            "samples, and plot the samples against x."
+        ),
+        _t(
+            "Build a linear ramp of 100 values from -5 to 5, square every value, and "
+            "plot the result as a scatter plot."
+        ),
+        _t(
+            "Create an array of the integers from 1 to 20, compute their sum and their "
+            "mean, and print both."
+        ),
+        _t(
+            "Generate 200 points between 0 and 4*pi, compute sin(x) and cos(x), and "
+            "show both curves in a single plot."
+        ),
+        _t(
+            "Take a linspace of 30 values between 1 and 10, apply a natural logarithm, "
+            "and report the mean of the transformed values."
+        ),
     ],
     "pyiron_nodes": [
-        _t("Sweep a scalar parameter x over the integers 1 to 10, computing x**3 for "
-           "each, and collect the results into a pandas DataFrame."),
-        _t("Define a group node that shifts a number by an offset and then squares it, "
-           "and sweep the input over 10 values, collecting the results in a DataFrame."),
-        _t("Sweep the standard deviation of a Gaussian over 8 values, computing the "
-           "full width at half maximum for each, collect into a DataFrame and plot "
-           "FWHM against the standard deviation."),
-        _t("Fit a straight line to a noisy synthetic dataset and report the fitted "
-           "slope and intercept."),
-        _t("Sweep a damping coefficient over 6 values, computing the decay time of a "
-           "damped harmonic oscillator for each, and run the sweep in parallel with a "
-           "thread pool executor, collecting results into a DataFrame."),
+        _t(
+            "Sweep a scalar parameter x over the integers 1 to 10, computing x**3 for "
+            "each, and collect the results into a pandas DataFrame."
+        ),
+        _t(
+            "Define a group node that shifts a number by an offset and then squares it, "
+            "and sweep the input over 10 values, collecting the results in a DataFrame."
+        ),
+        _t(
+            "Sweep the standard deviation of a Gaussian over 8 values, computing the "
+            "full width at half maximum for each, collect into a DataFrame and plot "
+            "FWHM against the standard deviation."
+        ),
+        _t(
+            "Fit a straight line to a noisy synthetic dataset and report the fitted "
+            "slope and intercept."
+        ),
+        _t(
+            "Sweep a damping coefficient over 6 values, computing the decay time of a "
+            "damped harmonic oscillator for each, and run the sweep in parallel with a "
+            "thread pool executor, collecting results into a DataFrame."
+        ),
     ],
     "atomistic": [
-        _t("Build a bulk fcc aluminium structure and report its number of atoms and "
-           "cell volume."),
-        _t("Compute an energy-volume curve for bulk fcc aluminium using the ASE EMT "
-           "calculator by scaling the lattice constant over 9 values, and plot energy "
-           "against volume."),
-        _t("Build a 2x2x2 fcc copper supercell, remove one atom to create a vacancy, "
-           "and report the number of atoms before and after."),
-        _t("Construct an fcc aluminium (111) surface slab with 4 layers and 10 "
-           "angstrom of vacuum, and report the cell dimensions."),
+        _t(
+            "Build a bulk fcc aluminium structure and report its number of atoms and "
+            "cell volume."
+        ),
+        _t(
+            "Compute an energy-volume curve for bulk fcc aluminium using the ASE EMT "
+            "calculator by scaling the lattice constant over 9 values, and plot energy "
+            "against volume."
+        ),
+        _t(
+            "Build a 2x2x2 fcc copper supercell, remove one atom to create a vacancy, "
+            "and report the number of atoms before and after."
+        ),
+        _t(
+            "Construct an fcc aluminium (111) surface slab with 4 layers and 10 "
+            "angstrom of vacuum, and report the cell dimensions."
+        ),
     ],
     # Real simulation protocols.  Every one of these is a multi-step study that a
     # researcher would recognise as a day of work, and every one is scored.
     "atomistic_hard": [
-        _t("Compute the migration barrier for an interstitial hydrogen atom in fcc "
-           "aluminum. Use an EAM potential. Report the barrier in "
-           "electronvolts as `barrier_eV`.",
-           expect={"barrier_eV": (0.05, 0.5)}, timeout_s=900,
-           variant="Now compute the same barrier in fcc palladium instead of aluminium, "
-                   "but this time use the GRACE universal machine-learning potential "
-                   "instead of EAM. Report it again as `barrier_eV`."),
-        _t("Estimate the melting temperature of aluminium using "
-           "an EAM potential. Report "
-           "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
-           expect={"melting_temperature_K": (300.0, 1400.0)}, timeout_s=1800,
-           variant="Now do the same for copper instead of aluminium. Report the value "
-                   "again as `melting_temperature_K`."),
-        _t("Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
-           "the gallium chemical potential. Use a GRACE universal "
-           "machine-learning interatomic potential. Report the number of distinct stable configurations as "
-           "`n_stable_phases`.",
-           expect={"n_stable_phases": (2, 6)}, timeout_s=1800,
-           variant="Now do the same for AlN"),
-        _t("Compute the vacancy formation energy of fcc aluminium with a LAMMPS EAM "
-           "potential. Report the value in electronvolts as "
-           "`vacancy_formation_energy_eV`.",
-           expect={"vacancy_formation_energy_eV": (0.4, 1.1)}, timeout_s=600,
-           variant="Now converge the result with respect to supercell size starting from a "
-                   "2×2×2 supercell until the vacancy formation energy changes by less than "
-                   "0.1 meV between consecutive sizes. Report the converged value as "
-                   "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
-           variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)}),
-        _t("Compute the intrinsic stacking fault energy of fcc aluminium with an "
-           "EAM potential. Report the result in "
-           "millijoule per square metre as `isf_energy_mJ_per_m2`.",
-           expect={"isf_energy_mJ_per_m2": (50.0, 300.0)}, timeout_s=600,
-           variant="Now compute the generalised stacking fault energy curve: evaluate "
-                   "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
-                   "[11-2] direction. Report the intrinsic and unstable stacking fault "
-                   "energy in `mJ_per_m2`.",
-           variant_expect={"isf_energy_mJ_per_m2": (50.0, 300.0),
-                           "usf_energy_mJ_per_m2": (40.0, 1800.0)}),
-        _t("Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with an "
-           "EAM potential. Report them in gigapascal as "
-           "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
-           expect={"C11_GPa": (90.0, 140.0), "C12_GPa": (45.0, 85.0),
-                   "C44_GPa": (20.0, 45.0)}, timeout_s=600,
-           variant="Now compute the same three elastic constants for fcc copper as "
-                   "well. "
-                   "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
-           variant_expect={"C11_GPa": (140.0, 200.0), "C12_GPa": (90.0, 160.0),
-                           "C44_GPa": (55.0, 100.0)}),
+        _t(
+            "Compute the migration barrier for an interstitial hydrogen atom in fcc "
+            "aluminum. Use an EAM potential. Report the barrier in "
+            "electronvolts as `barrier_eV`.",
+            expect={"barrier_eV": (0.05, 0.5)},
+            timeout_s=900,
+            variant="Now compute the same barrier in fcc palladium instead of aluminium, "
+            "but this time use the GRACE universal machine-learning potential "
+            "instead of EAM. Report it again as `barrier_eV`.",
+        ),
+        _t(
+            "Estimate the melting temperature of aluminium using "
+            "an EAM potential. Report "
+            "the melting temperature in kelvin as `melting_temperature_K` and the potential used.",
+            expect={"melting_temperature_K": (300.0, 1400.0)},
+            timeout_s=1800,
+            variant="Now do the same for copper instead of aluminium. Report the value "
+            "again as `melting_temperature_K`.",
+        ),
+        _t(
+            "Compute and visualize a surface phase diagram for the GaN (0001) surface as a function of "
+            "the gallium chemical potential. Use a GRACE universal "
+            "machine-learning interatomic potential. Report the number of distinct stable configurations as "
+            "`n_stable_phases`.",
+            expect={"n_stable_phases": (2, 6)},
+            timeout_s=1800,
+            variant="Now do the same for AlN",
+        ),
+        _t(
+            "Compute the vacancy formation energy of fcc aluminium with a LAMMPS EAM "
+            "potential. Report the value in electronvolts as "
+            "`vacancy_formation_energy_eV`.",
+            expect={"vacancy_formation_energy_eV": (0.4, 1.1)},
+            timeout_s=600,
+            variant="Now converge the result with respect to supercell size starting from a "
+            "2×2×2 supercell until the vacancy formation energy changes by less than "
+            "0.1 meV between consecutive sizes. Report the converged value as "
+            "`vacancy_formation_energy_eV` and plot the energy vs supercell size convergence.",
+            variant_expect={"vacancy_formation_energy_eV": (0.4, 1.1)},
+        ),
+        _t(
+            "Compute the intrinsic stacking fault energy of fcc aluminium with an "
+            "EAM potential. Report the result in "
+            "millijoule per square metre as `isf_energy_mJ_per_m2`.",
+            expect={"isf_energy_mJ_per_m2": (50.0, 300.0)},
+            timeout_s=600,
+            variant="Now compute the generalised stacking fault energy curve: evaluate "
+            "the GSFE at 21 evenly spaced shift fractions from 0 to 1 along the "
+            "[11-2] direction. Report the intrinsic and unstable stacking fault "
+            "energy in `mJ_per_m2`.",
+            variant_expect={
+                "isf_energy_mJ_per_m2": (50.0, 300.0),
+                "usf_energy_mJ_per_m2": (40.0, 1800.0),
+            },
+        ),
+        _t(
+            "Compute the cubic elastic constants C11, C12 and C44 of fcc aluminium with an "
+            "EAM potential. Report them in gigapascal as "
+            "`C11_GPa`, `C12_GPa` and `C44_GPa`.",
+            expect={
+                "C11_GPa": (90.0, 140.0),
+                "C12_GPa": (45.0, 85.0),
+                "C44_GPa": (20.0, 45.0),
+            },
+            timeout_s=600,
+            variant="Now compute the same three elastic constants for fcc copper as "
+            "well. "
+            "Report the copper values as `C11_GPa`, `C12_GPa` and `C44_GPa`.",
+            variant_expect={
+                "C11_GPa": (140.0, 200.0),
+                "C12_GPa": (90.0, 160.0),
+                "C44_GPa": (55.0, 100.0),
+            },
+        ),
     ],
 }
 
@@ -319,7 +374,9 @@ def get_tasks(tier: str = "all", limit: int = 0) -> list[str]:
     elif tier in TASK_SUITE:
         tasks = list(TASK_SUITE[tier])
     else:
-        raise ValueError(f"Unknown tier {tier!r}. Use one of {list(TASK_SUITE)} or 'all'.")
+        raise ValueError(
+            f"Unknown tier {tier!r}. Use one of {list(TASK_SUITE)} or 'all'."
+        )
     return tasks[:limit] if limit and limit > 0 else tasks
 
 
@@ -360,7 +417,12 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 
 #: Modules the from-scratch arm is not allowed to touch.  The point of that arm
 #: is to measure what the agent achieves *without* the framework.
-FRAMEWORK_MODULES = ("aiflow", "core", "pyiron_nodes", "pyiron_ai_nodes")  # "core": legacy core shim
+FRAMEWORK_MODULES = (
+    "aiflow",
+    "core",
+    "pyiron_nodes",
+    "pyiron_ai_nodes",
+)  # "core": legacy core shim
 
 #: Installed in the same ``site-packages`` the scratch arm reads from, and the
 #: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.
@@ -513,6 +575,7 @@ def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
     return _write_node_index(
         lib_dir, workdir, exclude=MIRROR_EXCLUDE, example_import=library.EXAMPLE_IMPORT
     )
+
 
 POTENTIALS_NAME = "POTENTIALS.md"
 _POTENTIALS_CACHE: list[str] = []
@@ -978,8 +1041,11 @@ def _turn_summary(event: dict) -> str:
 
 
 _STAGE_LABELS = {
-    "syntax": "syntax", "constructs": "imports", "executes": "run",
-    "plausible": "plausible", "roundtrip": "save/reload",
+    "syntax": "syntax",
+    "constructs": "imports",
+    "executes": "run",
+    "plausible": "plausible",
+    "roundtrip": "save/reload",
 }
 
 
@@ -1030,10 +1096,16 @@ def _attempt_diff(task_dir: Path, n: int, max_lines: int = 60) -> list[str]:
         before = task_dir / f"{stem}_attempt_{n - 1}.py"
         after = task_dir / f"{stem}_attempt_{n}.py"
         if before.is_file() and after.is_file():
-            diff = list(difflib.unified_diff(
-                _read_text(before).splitlines(), _read_text(after).splitlines(),
-                before.name, after.name, lineterm="", n=1,
-            ))
+            diff = list(
+                difflib.unified_diff(
+                    _read_text(before).splitlines(),
+                    _read_text(after).splitlines(),
+                    before.name,
+                    after.name,
+                    lineterm="",
+                    n=1,
+                )
+            )
             if len(diff) > max_lines:
                 diff = diff[:max_lines] + [f"… {len(diff) - max_lines} more diff lines"]
             return diff
@@ -1046,7 +1118,9 @@ def _measured_in_error(text: str) -> str:
     found = re.findall(r"`(\w+)` = ([-+0-9.eE]+)", text or "")
     if found:
         return ", ".join(f"{k}={v}" for k, v in found)
-    last = next((ln.strip() for ln in reversed((text or "").splitlines()) if ln.strip()), "")
+    last = next(
+        (ln.strip() for ln in reversed((text or "").splitlines()) if ln.strip()), ""
+    )
     return _clip(last.replace("|", "/"), 70)
 
 
@@ -1077,7 +1151,9 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
     repair_cycles = g("repair_cycles") or 0
     if repair_cycles:
         parts.append(f"first attempt={g('stage_first') or '?'}")
-        parts.append(f"repairs={repair_cycles}" + (" (cap hit)" if g("hit_repair_cap") else ""))
+        parts.append(
+            f"repairs={repair_cycles}" + (" (cap hit)" if g("hit_repair_cap") else "")
+        )
     if g("cost_usd") is not None:
         parts.append(f"cost=${g('cost_usd'):.4f}")
     if g("total_seconds") is not None:
@@ -1091,7 +1167,9 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
 
     if g("n_nodes"):
         if g("arm") == "scratch":
-            lines.append(f"Code: {g('n_nodes')} top-level definitions, {g('loc') or 0} lines")
+            lines.append(
+                f"Code: {g('n_nodes')} top-level definitions, {g('loc') or 0} lines"
+            )
         else:
             lines.append(
                 f"Graph: {g('n_nodes')} nodes, {g('n_edges') or 0} edges — "
@@ -1113,8 +1191,10 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
     if g("optimize_attempted"):
         o = f"Optimize: {'PASS' if g('optimize_ok') else 'FAIL'}  stage={g('optimize_stage') or '?'}"
         o += f"  cost=${g('optimize_cost_usd') or 0:.4f}  edit={g('optimize_diff_loc') or 0} lines"
-        o += (f"  C1 {g('c1_violations')}→{g('c1_violations_after')}"
-              f"  C2 {g('c2_violations')}→{g('c2_violations_after')}")
+        o += (
+            f"  C1 {g('c1_violations')}→{g('c1_violations_after')}"
+            f"  C2 {g('c2_violations')}→{g('c2_violations_after')}"
+        )
         lines.append(o)
     lines.append("")
 
@@ -1129,7 +1209,9 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
             if after == "complete":
                 result = _measured_text(_loads(g("measured_json")))
             elif task_dir is not None and c.get("error_file"):
-                result = _measured_in_error(_read_text(Path(task_dir) / c["error_file"]))
+                result = _measured_in_error(
+                    _read_text(Path(task_dir) / c["error_file"])
+                )
             else:
                 result = ""
             lines.append(
@@ -1198,7 +1280,9 @@ def _chat_log_order(path) -> tuple:
     return (rank, int(digits[0]) if digits else 0, stem)
 
 
-def arm_dirs(arm: str = "aiflow", lib_dir: Optional[str | Path] = None) -> tuple[str, ...]:
+def arm_dirs(
+    arm: str = "aiflow", lib_dir: Optional[str | Path] = None
+) -> tuple[str, ...]:
     """Directories an arm is allowed to read, beyond its own scratch directory.
 
     The two arms get deliberately symmetric access: the aiflow arm may read the
@@ -1256,9 +1340,14 @@ def run_claude_code(
 
     if arm != "scratch":
         return _run_claude_code(
-            prompt, workdir, model=model, resume=resume,
-            max_budget_usd=max_budget_usd, timeout_s=timeout_s,
-            add_dirs=add_dirs, **kwargs,
+            prompt,
+            workdir,
+            model=model,
+            resume=resume,
+            max_budget_usd=max_budget_usd,
+            timeout_s=timeout_s,
+            add_dirs=add_dirs,
+            **kwargs,
         )
 
     artifact = ARM_ARTIFACT["scratch"]
@@ -1268,9 +1357,15 @@ def run_claude_code(
         shutil.copy2(workdir / artifact, scratch_cwd / artifact)
     try:
         return _run_claude_code(
-            prompt, workdir, model=model, resume=resume,
-            max_budget_usd=max_budget_usd, timeout_s=timeout_s,
-            add_dirs=add_dirs, cwd=scratch_cwd, **kwargs,
+            prompt,
+            workdir,
+            model=model,
+            resume=resume,
+            max_budget_usd=max_budget_usd,
+            timeout_s=timeout_s,
+            add_dirs=add_dirs,
+            cwd=scratch_cwd,
+            **kwargs,
         )
     finally:
         # Copy the artifact back to workdir (where the rest of the pipeline
@@ -1278,6 +1373,7 @@ def run_claude_code(
         if (scratch_cwd / artifact).is_file():
             shutil.copy2(scratch_cwd / artifact, workdir / artifact)
         shutil.rmtree(scratch_cwd, ignore_errors=True)
+
 
 def _quoted_names(names) -> str:
     """``['a', 'b']`` → ``` `a` and `b` ```, for prose inside a prompt."""
@@ -1298,7 +1394,9 @@ def generation_prompt(
     names = list(expect or expect_of(task))
 
     if arm == "scratch":
-        contract = SCRATCH_RESULT_CONTRACT.format(names=_quoted_names(names)) if names else ""
+        contract = (
+            SCRATCH_RESULT_CONTRACT.format(names=_quoted_names(names)) if names else ""
+        )
         return SCRATCH_GEN_PROMPT.format(
             task=task.strip(),
             timeout=exec_timeout_s,
@@ -1506,7 +1604,9 @@ def validate_workflow_file(
         timeout_s=timeout_s,
         expect=expect,
         stop_after=stop_after,
-        child_module=__name__ if __name__ != "__main__" else "pyiron_ai_nodes.workflow_bench",
+        child_module=__name__
+        if __name__ != "__main__"
+        else "pyiron_ai_nodes.workflow_bench",
         child_args=("--arm", arm),
         static_check=check_no_framework_imports if arm == "scratch" else None,
     )
@@ -1530,6 +1630,7 @@ def validate_workflow_source(
     return validate_workflow_file(
         target, timeout_s=timeout_s, arm=arm, expect=expect, stop_after=stop_after
     )
+
 
 # ---- child-process side ---------------------------------------------------- #
 
@@ -1661,7 +1762,7 @@ def _comparable(values: Any):
             try:
                 out.append(float(values[key]))
             except (TypeError, ValueError):
-                return None       # non-numeric → _results_equal returns None → pass
+                return None  # non-numeric → _results_equal returns None → pass
         return out
     return values
 
@@ -1748,7 +1849,9 @@ def count_node_reuse(source: str) -> tuple[int, int]:
     }
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("pyiron_nodes"):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+            "pyiron_nodes"
+        ):
             reused.update(alias.asname or alias.name for alias in node.names)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for dec in node.decorator_list:
@@ -1789,8 +1892,7 @@ def count_edit(before: str, after: str) -> int:
         before.splitlines(), after.splitlines(), n=0, lineterm=""
     )
     return sum(
-        1 for line in diff
-        if line[:1] in "+-" and not line.startswith(("+++", "---"))
+        1 for line in diff if line[:1] in "+-" and not line.startswith(("+++", "---"))
     )
 
 
@@ -1906,10 +2008,10 @@ class BenchOutcome:
     #: cost of the generation turn alone (excluding repairs and variant)
     gen_cost_usd: float = 0.0
     #: token breakdown for the generation turn
-    gen_tokens_in: int = 0            # fresh (non-cached) input tokens
+    gen_tokens_in: int = 0  # fresh (non-cached) input tokens
     gen_tokens_cache_created: int = 0  # tokens written to prompt cache
-    gen_tokens_cache_read: int = 0     # tokens read from prompt cache
-    gen_tokens_out: int = 0            # output tokens
+    gen_tokens_cache_read: int = 0  # tokens read from prompt cache
+    gen_tokens_out: int = 0  # output tokens
     #: cumulative token breakdown across all turns (generation + repairs + variant)
     total_tokens_in: int = 0
     total_tokens_cache_created: int = 0
@@ -2194,9 +2296,13 @@ def write_freeze_manifest(
 
     def _git_rev(cwd: Path) -> str:
         try:
-            return subprocess.check_output(
-                ["git", "rev-parse", "HEAD"], cwd=cwd, stderr=subprocess.DEVNULL
-            ).decode().strip()
+            return (
+                subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=cwd, stderr=subprocess.DEVNULL
+                )
+                .decode()
+                .strip()
+            )
         except Exception:
             return "unknown"
 
@@ -2375,7 +2481,9 @@ def summarize(df, max_repairs: int = 3):
 
         # The plausibility tier only means something for range-checked tasks;
         # everything else auto-passes it and would inflate the rate.
-        scored = sub[sub["scored"] == True] if "scored" in sub.columns else sub.iloc[0:0]  # noqa: E712
+        scored = (
+            sub[sub["scored"] == True] if "scored" in sub.columns else sub.iloc[0:0]
+        )  # noqa: E712
         row["n_scored"] = len(scored)
 
         for stage in STAGES:
@@ -2397,7 +2505,9 @@ def summarize(df, max_repairs: int = 3):
         if "repair_cycles" in sub:
             solved = sub[sub.get("executes_ok", False) == True]  # noqa: E712
             row["mean_repairs_when_solved"] = (
-                round(float(solved["repair_cycles"].mean()), 2) if len(solved) else float("nan")
+                round(float(solved["repair_cycles"].mean()), 2)
+                if len(solved)
+                else float("nan")
             )
             row["median_repairs_when_solved"] = (
                 float(solved["repair_cycles"].median()) if len(solved) else float("nan")
@@ -2407,9 +2517,14 @@ def summarize(df, max_repairs: int = 3):
             row["hit_repair_cap"] = int(sub["hit_repair_cap"].sum())
 
         if {"n_reused_nodes", "n_new_nodes"} <= set(sub.columns):
-            reused, new = float(sub["n_reused_nodes"].sum()), float(sub["n_new_nodes"].sum())
+            reused, new = (
+                float(sub["n_reused_nodes"].sum()),
+                float(sub["n_new_nodes"].sum()),
+            )
             total = reused + new
-            row["node_reuse_pct"] = round(100.0 * reused / total, 1) if total else float("nan")
+            row["node_reuse_pct"] = (
+                round(100.0 * reused / total, 1) if total else float("nan")
+            )
         if "loc" in sub:
             row["mean_loc"] = round(float(sub["loc"].mean()), 1)
         if "composed" in sub:
@@ -2440,7 +2555,10 @@ def summarize(df, max_repairs: int = 3):
                         float(tried["variant_seconds"].mean()), 1
                     )
 
-        for col, label in (("total_seconds", "total_seconds"), ("cost_usd", "cost_usd")):
+        for col, label in (
+            ("total_seconds", "total_seconds"),
+            ("cost_usd", "cost_usd"),
+        ):
             if col in sub:
                 row[label] = round(float(sub[col].sum()), 2)
         if "total_seconds" in sub:
@@ -2461,7 +2579,9 @@ def summarize(df, max_repairs: int = 3):
                 "total_tokens_cache_created", 0
             )
             row["cache_read_pct"] = (
-                round(100.0 * read / (read + fresh), 1) if read + fresh else float("nan")
+                round(100.0 * read / (read + fresh), 1)
+                if read + fresh
+                else float("nan")
             )
         if "num_turns" in sub:
             row["mean_turns"] = round(float(sub["num_turns"].mean()), 1)
@@ -2535,8 +2655,10 @@ def format_provenance(df) -> list[str]:
     lines = ["", "Provenance:"]
     for label, value in (
         ("run started", manifest.get("timestamp_utc")),
-        ("model requested / resolved",
-         f"{manifest.get('model_alias')} / {manifest.get('model_id_actual')}"),
+        (
+            "model requested / resolved",
+            f"{manifest.get('model_alias')} / {manifest.get('model_id_actual')}",
+        ),
         ("effort", manifest.get("effort")),
         ("claude code", manifest.get("claude_code_version")),
         ("aiflow commit", _short("aiflow_commit")),
@@ -2565,7 +2687,11 @@ def format_summary(stats, df=None) -> str:
         "Agentic aiflow workflow generation — benchmark summary",
         "=" * 78,
         f"tasks: {int(overall['n_tasks'])}"
-        + (f"   models: {', '.join(sorted(set(df['model'])))}" if df is not None and "model" in df else ""),
+        + (
+            f"   models: {', '.join(sorted(set(df['model'])))}"
+            if df is not None and "model" in df
+            else ""
+        ),
         "",
         "Pass rate by ladder tier (first attempt → after repair):",
     ]
@@ -2620,6 +2746,7 @@ def format_summary(stats, df=None) -> str:
     # Per-arm repair curve (first-attempt → after each repair)
     if df is not None and {"arm", "executes_ok", "repair_cycles"} <= set(df.columns):
         from pyiron_ai_nodes.bench_stats import repair_curve
+
         arm_vals = sorted(df["arm"].dropna().unique())
         if len(arm_vals) > 1:
             lines += ["", "Cumulative completion vs. repair budget by arm:"]
@@ -2643,7 +2770,11 @@ def format_summary(stats, df=None) -> str:
 
     arm_rows = stats[stats["group"].str.startswith("arm=")]
     if len(arm_rows):
-        lines += ["", "aiflow vs. from scratch (same tasks, same model, same budget):", ""]
+        lines += [
+            "",
+            "aiflow vs. from scratch (same tasks, same model, same budget):",
+            "",
+        ]
         metrics = [
             ("n_tasks", "tasks", "{:.0f}"),
             ("executes_final_pct", "executes", "{:.1f}%"),
@@ -2673,23 +2804,40 @@ def format_summary(stats, df=None) -> str:
                 continue
             cells = []
             for value in arm_rows[key]:
-                cells.append(f"{fmt.format(value):>12}" if value == value else f"{'—':>12}")
+                cells.append(
+                    f"{fmt.format(value):>12}" if value == value else f"{'—':>12}"
+                )
             lines.append(f"  {label:<16}" + "".join(cells))
 
     model_rows = stats[stats["group"].str.startswith("model=")]
     if len(model_rows):
         lines += ["", "Per model:"]
-        cols = ["group", "n_tasks", "executes_first_pct", "executes_final_pct",
-                "plausible_final_pct", "mean_repairs_when_solved", "cost_usd"]
+        cols = [
+            "group",
+            "n_tasks",
+            "executes_first_pct",
+            "executes_final_pct",
+            "plausible_final_pct",
+            "mean_repairs_when_solved",
+            "cost_usd",
+        ]
         cols = [c for c in cols if c in model_rows.columns]
         lines.append(model_rows[cols].to_string(index=False))
 
     per_tier = stats[~stats["group"].str.startswith(("overall", "arm=", "model="))]
     if len(per_tier):
         lines += ["", "Per tier:"]
-        cols = ["group", "n_tasks", "n_scored", "syntax_final_pct", "constructs_final_pct",
-                "executes_final_pct", "plausible_final_pct", "roundtrip_final_pct",
-                "mean_repairs_when_solved"]
+        cols = [
+            "group",
+            "n_tasks",
+            "n_scored",
+            "syntax_final_pct",
+            "constructs_final_pct",
+            "executes_final_pct",
+            "plausible_final_pct",
+            "roundtrip_final_pct",
+            "mean_repairs_when_solved",
+        ]
         cols = [c for c in cols if c in per_tier.columns]
         lines.append(per_tier[cols].to_string(index=False))
 
@@ -2824,8 +2972,7 @@ def task_table(df):
     if present:
         out["tokens_total"] = out[present].fillna(0).sum(axis=1).astype(int)
     measured = sorted(
-        c for c in out.columns
-        if c.startswith(MEASURED_PREFIX) and c != "measured_json"
+        c for c in out.columns if c.startswith(MEASURED_PREFIX) and c != "measured_json"
     )
     columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns] + measured
     return out[columns].reset_index(drop=True)
@@ -2839,63 +2986,120 @@ def task_table(df):
 def _main(argv: list[str]) -> int:
     import argparse
 
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--validate", metavar="FILE", help="internal: run tiers 2-5 on FILE")
-    parser.add_argument("--out", metavar="JSON", help="internal: where to write the verdict")
-    parser.add_argument("--arm", default="aiflow", choices=list(ARMS),
-                        help="internal: which ladder to apply to --validate FILE")
-    parser.add_argument("--expect", metavar="JSON", default="",
-                        help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier")
-    parser.add_argument("--stop-after", default="roundtrip", choices=list(STAGES),
-                        help="internal: highest tier to check on --validate FILE")
-    parser.add_argument("--run", "--smoke", dest="smoke", action="store_true",
-                        help="live end-to-end run")
-    parser.add_argument("--arms", default="aiflow", choices=[*ARMS, "both"],
-                        help="which arm(s) to run")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--validate", metavar="FILE", help="internal: run tiers 2-5 on FILE"
+    )
+    parser.add_argument(
+        "--out", metavar="JSON", help="internal: where to write the verdict"
+    )
+    parser.add_argument(
+        "--arm",
+        default="aiflow",
+        choices=list(ARMS),
+        help="internal: which ladder to apply to --validate FILE",
+    )
+    parser.add_argument(
+        "--expect",
+        metavar="JSON",
+        default="",
+        help="internal: {name: [lo, hi]} acceptance ranges for the plausible tier",
+    )
+    parser.add_argument(
+        "--stop-after",
+        default="roundtrip",
+        choices=list(STAGES),
+        help="internal: highest tier to check on --validate FILE",
+    )
+    parser.add_argument(
+        "--run",
+        "--smoke",
+        dest="smoke",
+        action="store_true",
+        help="live end-to-end run",
+    )
+    parser.add_argument(
+        "--arms", default="aiflow", choices=[*ARMS, "both"], help="which arm(s) to run"
+    )
     parser.add_argument("--tier", default="generic", choices=[*TASK_SUITE, "all"])
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--model", default="sonnet")
     parser.add_argument("--max-repairs", type=int, default=3)
     parser.add_argument("--exec-timeout", type=int, default=300)
     parser.add_argument("--workdir", default="bench_runs")
-    parser.add_argument("--no-variant", action="store_true",
-                        help="skip the follow-up-edit turn on solved tasks")
-    parser.add_argument("--no-chat", action="store_true",
-                        help="skip saving per-turn chat logs (chat_gen.jsonl etc.)")
-    parser.add_argument("--allow-reference-workflows", action="store_true",
-                        help="do NOT hide pyiron_nodes/Workflows/ from the agent")
-    parser.add_argument("--effort", default=None,
-                        choices=["low", "medium", "high", "max"],
-                        help="reasoning effort level forwarded as --effort to claude "
-                             "(default: omitted — CLI uses its own default)")
-    parser.add_argument("--repeats", type=int, default=1, metavar="N",
-                        help="number of independent repetitions per cell (default: 1); "
-                             "each rep is saved to <workdir>/<config>/rep_NNN/ and "
-                             "results are aggregated across all reps at the end; "
-                             "raising it later only pays for the new repetitions")
-    parser.add_argument("--rep-index", type=int, default=None, metavar="N",
-                        help="run only repetition N into <workdir>/<config>/rep_NNN; "
-                             "this is how a Slurm array fans repetitions out, one "
-                             "array task per repetition, all sharing one config "
-                             "directory so --aggregate can find them afterwards")
-    parser.add_argument("--no-resume", action="store_true",
-                        help="re-run every task even if its directory already holds a "
-                             "finished result; by default a completed task is reused "
-                             "and costs nothing, so growing --repeats only pays for "
-                             "the new repetitions")
-    parser.add_argument("--aggregate", metavar="DIR",
-                        help="post-hoc: load rep_*/results.csv under DIR and write "
-                             "stats_per_cell.csv; does not run any tasks")
-    parser.add_argument("--optimize", action="store_true",
-                        help="after a task reaches complete, run one LLM turn applying "
-                             "workflow_optimization_guide.md, then re-validate "
-                             "(aiflow arm only; scratch arm is skipped)")
+    parser.add_argument(
+        "--no-variant",
+        action="store_true",
+        help="skip the follow-up-edit turn on solved tasks",
+    )
+    parser.add_argument(
+        "--no-chat",
+        action="store_true",
+        help="skip saving per-turn chat logs (chat_gen.jsonl etc.)",
+    )
+    parser.add_argument(
+        "--allow-reference-workflows",
+        action="store_true",
+        help="do NOT hide pyiron_nodes/Workflows/ from the agent",
+    )
+    parser.add_argument(
+        "--effort",
+        default=None,
+        choices=["low", "medium", "high", "max"],
+        help="reasoning effort level forwarded as --effort to claude "
+        "(default: omitted — CLI uses its own default)",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        metavar="N",
+        help="number of independent repetitions per cell (default: 1); "
+        "each rep is saved to <workdir>/<config>/rep_NNN/ and "
+        "results are aggregated across all reps at the end; "
+        "raising it later only pays for the new repetitions",
+    )
+    parser.add_argument(
+        "--rep-index",
+        type=int,
+        default=None,
+        metavar="N",
+        help="run only repetition N into <workdir>/<config>/rep_NNN; "
+        "this is how a Slurm array fans repetitions out, one "
+        "array task per repetition, all sharing one config "
+        "directory so --aggregate can find them afterwards",
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="re-run every task even if its directory already holds a "
+        "finished result; by default a completed task is reused "
+        "and costs nothing, so growing --repeats only pays for "
+        "the new repetitions",
+    )
+    parser.add_argument(
+        "--aggregate",
+        metavar="DIR",
+        help="post-hoc: load rep_*/results.csv under DIR and write "
+        "stats_per_cell.csv; does not run any tasks",
+    )
+    parser.add_argument(
+        "--optimize",
+        action="store_true",
+        help="after a task reaches complete, run one LLM turn applying "
+        "workflow_optimization_guide.md, then re-validate "
+        "(aiflow arm only; scratch arm is skipped)",
+    )
     args = parser.parse_args(argv)
 
     if args.validate:
         try:
             expect = json.loads(args.expect) if args.expect else {}
-            child = _validate_child_scratch if args.arm == "scratch" else _validate_child
+            child = (
+                _validate_child_scratch if args.arm == "scratch" else _validate_child
+            )
             verdict = child(Path(args.validate), expect, args.stop_after)
         except BaseException:
             verdict = failed_verdict(_short_traceback())
@@ -2904,6 +3108,7 @@ def _main(argv: list[str]) -> int:
 
     if args.aggregate:
         from pyiron_ai_nodes.bench_stats import aggregate_repeats
+
         agg_dir = Path(args.aggregate).resolve()
         print(f"aggregating repetitions under {agg_dir} …")
         stats = aggregate_repeats(agg_dir)
@@ -2943,10 +3148,25 @@ def _main(argv: list[str]) -> int:
         )
 
         DISPLAY_COLS = [
-            "arm", "tier", "stage_first", "final_stage", "repair_cycles",
-            "n_nodes", "n_edges", "composed", "n_reused_nodes", "n_new_nodes",
-            "loc", "blamed_on", "timed_out", "variant_ok", "variant_diff_loc",
-            "measured_json", "total_seconds", "num_turns", "cost_usd",
+            "arm",
+            "tier",
+            "stage_first",
+            "final_stage",
+            "repair_cycles",
+            "n_nodes",
+            "n_edges",
+            "composed",
+            "n_reused_nodes",
+            "n_new_nodes",
+            "loc",
+            "blamed_on",
+            "timed_out",
+            "variant_ok",
+            "variant_diff_loc",
+            "measured_json",
+            "total_seconds",
+            "num_turns",
+            "cost_usd",
             "model_id_actual",
         ]
 
@@ -3029,6 +3249,7 @@ def _main(argv: list[str]) -> int:
             )
         elif n_reps > 1:
             from pyiron_ai_nodes.bench_stats import aggregate_repeats
+
             print(f"\n{'=' * 70}")
             print(f"  AGGREGATING {n_reps} REPETITIONS")
             print(f"{'=' * 70}\n")

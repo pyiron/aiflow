@@ -60,7 +60,7 @@ import aiflow.core as _real  # noqa: E402
 # later ones go through _AliasFinder.
 for _name, _mod in list(sys.modules.items()):
     if _name.startswith("aiflow.core."):
-        sys.modules.setdefault(_name[len("aiflow."):], _mod)
+        sys.modules.setdefault(_name[len("aiflow.") :], _mod)
 
 # Replace this module with the real package: ``import core`` returns it.
 sys.modules[__name__] = _real

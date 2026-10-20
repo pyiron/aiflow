@@ -60,7 +60,6 @@ class MockExecutorNullInfo:
 
 
 class TestExecutorResourceInjection(unittest.TestCase):
-
     def _make_echo_node(self):
         @as_function_node
         def EchoCores(cores: int = 1):
@@ -100,12 +99,16 @@ class TestExecutorResourceInjection(unittest.TestCase):
     def test_non_matching_executor_kwargs_ignored(self):
         """Keys in executor_kwargs that the function does not declare are silently ignored."""
         EchoCores = self._make_echo_node()
-        node = EchoCores(executor=MockExecutor({
-            "cores": 4,
-            "cwd": "/some/path",
-            "cache_directory": "/tmp/cache",
-            "threads_per_core": 2,
-        }))
+        node = EchoCores(
+            executor=MockExecutor(
+                {
+                    "cores": 4,
+                    "cwd": "/some/path",
+                    "cache_directory": "/tmp/cache",
+                    "threads_per_core": 2,
+                }
+            )
+        )
         node.run()
         self.assertEqual(node.outputs["result"].value, 4)
 
@@ -118,30 +121,40 @@ class TestExecutorResourceInjection(unittest.TestCase):
 
     def test_multiple_matching_params_all_injected(self):
         """All matching keys in executor_kwargs are injected, not just cores."""
+
         @as_function_node
         def EchoResources(cores: int = 1, threads_per_core: int = 1):
             result = cores * threads_per_core
             return result
 
-        node = EchoResources(executor=MockExecutor({
-            "cores": 4,
-            "threads_per_core": 2,
-            "gpus_per_core": 0,   # not declared — ignored
-        }))
+        node = EchoResources(
+            executor=MockExecutor(
+                {
+                    "cores": 4,
+                    "threads_per_core": 2,
+                    "gpus_per_core": 0,  # not declared — ignored
+                }
+            )
+        )
         node.run()
         self.assertEqual(node.outputs["result"].value, 8)  # 4 * 2
 
     def test_missing_executor_kwargs_key_in_info(self):
         """If executor.info exists but has no executor_kwargs key, no injection occurs."""
+
         class OddExecutor:
             @property
             def info(self):
-                return {"backend": "slurm"}   # no executor_kwargs key
+                return {"backend": "slurm"}  # no executor_kwargs key
 
             def submit(self, fn, **kwargs):
                 class _Future:
-                    def __init__(self, r): self._r = r
-                    def result(self): return self._r
+                    def __init__(self, r):
+                        self._r = r
+
+                    def result(self):
+                        return self._r
+
                 return _Future(fn(**kwargs))
 
         EchoCores = self._make_echo_node()

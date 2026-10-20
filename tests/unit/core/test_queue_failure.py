@@ -210,7 +210,7 @@ def test_a_job_still_in_the_queue_is_not_touched(cache, queue):
 
 
 def test_a_result_that_arrives_just_in_time_is_collected(cache, queue, monkeypatch):
-    """"Gone from the queue" and "result on disk" race; the result wins.
+    """ "Gone from the queue" and "result on disk" race; the result wins.
 
     The compute job writes ``_o.h5`` as it ends, so a run that asks the
     scheduler a moment too early sees a job that is gone and a result that is

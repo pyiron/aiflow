@@ -8,6 +8,7 @@ from aiflow.core.workflow import Workflow
 
 class SimpleNode(Node):
     """Node that outputs a mutable dictionary."""
+
     def __init__(self, label: str):
         super().__init__(label)
         self.add_output("data", port_type=dict)
@@ -21,6 +22,7 @@ class SimpleNode(Node):
 
 class ConsumerNode(Node):
     """Node that receives a whole Node as input via the 'self' handle."""
+
     def __init__(self, label: str):
         super().__init__(label)
         # expect a Node (any subclass) as input
@@ -41,7 +43,14 @@ def test_node_input_is_copied():
     wf.consumer = ConsumerNode("consumer")
 
     # Connect the whole source node to the consumer's input
-    wf._graph.add_edge(Edge(source="simple", sourceHandle="self", target="consumer", targetHandle="src_node"))
+    wf._graph.add_edge(
+        Edge(
+            source="simple",
+            sourceHandle="self",
+            target="consumer",
+            targetHandle="src_node",
+        )
+    )
 
     # Execute the workflow
     # wf.run()

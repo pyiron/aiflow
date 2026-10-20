@@ -57,7 +57,6 @@ def DoubleScale(x, factor):
 
 
 class TestGroupNodeMultiChildAlias(unittest.TestCase):
-
     # ------------------------------------------------------------------
     # Scalar call — both children get the value baked in at construction
     # ------------------------------------------------------------------
@@ -149,8 +148,8 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         """Build: src.result → a.x  AND  src.result → b.x (same source, same port name)."""
         wf = Workflow("fanout")
         wf.src = Constant(value=5.0)
-        wf.a = Scale(x=wf.src, factor=2.0)   # src.out → a.x
-        wf.b = Scale(x=wf.src, factor=3.0)   # src.out → b.x  (fan-out)
+        wf.a = Scale(x=wf.src, factor=2.0)  # src.out → a.x
+        wf.b = Scale(x=wf.src, factor=3.0)  # src.out → b.x  (fan-out)
         return wf
 
     def test_single_boundary_port_created(self):
@@ -181,9 +180,7 @@ class TestGroupNodesFanOutDeduplication(unittest.TestCase):
         wf = self._make_fanout_workflow()
         wf._graph.group_nodes(["a", "b"], "grp")
 
-        edges_to_group = [
-            e for e in wf._graph.edges if e.target == "grp"
-        ]
+        edges_to_group = [e for e in wf._graph.edges if e.target == "grp"]
         self.assertEqual(len(edges_to_group), 1)
         self.assertEqual(edges_to_group[0].targetHandle, "x")
 

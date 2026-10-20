@@ -33,9 +33,7 @@ def test_a_single_pair_coeff_line_is_passed_through_untouched():
 def test_unused_species_are_not_dropped_from_a_single_line_potential():
     """A `* *` line names its own elements; the type list must keep matching it."""
     line = "pair_coeff * * /pot/NiAlH_jea.eam.alloy Ni Al H"
-    coeff, species = _single_pair_coeff(
-        "angelo", ["Ni", "Al", "H"], [line], {"Al"}
-    )
+    coeff, species = _single_pair_coeff("angelo", ["Ni", "Al", "H"], [line], {"Al"})
     assert coeff == line
     assert species == ["Ni", "Al", "H"]
 

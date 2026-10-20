@@ -112,10 +112,9 @@ def test_wiring_an_executor_does_not_change_the_cache_key():
     plain = Add(a=3, b=4)
     with_executor = Add(a=3, b=4, executor=FakeExecutorlibExecutor())
 
-    assert (
-        executorlib_submit_kwargs(with_executor, FakeExecutorlibExecutor())
-        == executorlib_submit_kwargs(plain, FakeExecutorlibExecutor())
-    )
+    assert executorlib_submit_kwargs(
+        with_executor, FakeExecutorlibExecutor()
+    ) == executorlib_submit_kwargs(plain, FakeExecutorlibExecutor())
 
 
 def test_a_pinned_pre_execution_hash_wins():
