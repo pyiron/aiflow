@@ -1,0 +1,56 @@
+name: Release
+
+# Builds the sdist and the wheel, with the GUI widget compiled into both, and
+# publishes them to PyPI when a GitHub release is published.  Run it by hand
+# (workflow_dispatch) to build and inspect the distributions without publishing.
+on:
+  release:
+    types: [ published ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    # The only place Node.js is needed: building the sdist compiles the widget,
+    # and the wheel is then built from the sdist without npm.
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "20"
+    - name: Build sdist and wheel
+      timeout-minutes: 10
+      run: |
+        pip install build
+        python -m build
+    - name: Check that both contain the widget
+      run: |
+        for f in widget.js widget.css; do
+          tar tzf dist/*.tar.gz | grep -q "src/aiflow/gui/static/$f"
+          python -m zipfile -l dist/*.whl | grep -q "aiflow/gui/static/$f"
+        done
+    - uses: actions/upload-artifact@v4
+      with:
+        name: dist
+        path: dist/
+
+  publish:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    # PyPI trusted publishing: register this repository, workflow and
+    # environment as a trusted publisher of the `aiflow` project on PyPI.
+    environment:
+      name: pypi
+      url: https://pypi.org/p/aiflow
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: dist
+        path: dist/
+    - uses: pypa/gh-action-pypi-publish@release/v1

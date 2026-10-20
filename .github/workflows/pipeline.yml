@@ -13,14 +13,33 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    # aiflow's build hook compiles the GUI widget with npm (widget.js is not checked in).
+    # No Node.js here: the Python tests don't need the built widget
+    # (ReactFlowWidget leaves its JS empty without it), so the npm build is
+    # skipped.  The frontend job builds and tests the widget.
+    - name: Install
+      timeout-minutes: 10
+      run: pip install -r requirements-dev.txt
+      env:
+        SKIP_JUPYTER_BUILDER: "1"
+    # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
+    - name: Test
+      run: |
+        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+    - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
         node-version: "20"
     - name: Install
       timeout-minutes: 10
-      run: pip install -r requirements-dev.txt
-    # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
+      run: npm install --no-audit --no-fund
     - name: Test
-      run: |
-        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
+      run: npm test
+    - name: Build
+      run: npm run build
