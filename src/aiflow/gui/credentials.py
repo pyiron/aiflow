@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Iterable, Optional
+from typing import Iterable
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,7 @@ def _config_key(service: str, username: str) -> str:
     return f"{service}/{username}"
 
 
-def _read_config_secret(service: str, username: str) -> Optional[str]:
+def _read_config_secret(service: str, username: str) -> str | None:
     """The plaintext secret stored in the config file, or ``None``."""
     try:
         from .settings_manager import load_section
@@ -122,7 +122,7 @@ def _read_config_secret(service: str, username: str) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
-def _write_config_secret(service: str, username: str, value: Optional[str]) -> bool:
+def _write_config_secret(service: str, username: str, value: str | None) -> bool:
     """Store (or, with *value* ``None``, remove) a secret in the config file.
 
     The file is re-secured to ``0600`` by ``save_section`` on every write, so a
@@ -173,7 +173,7 @@ def get_secret(
     service: str,
     username: str,
     env_vars: Iterable[str] = (),
-) -> tuple[Optional[str], str]:
+) -> tuple[str | None, str]:
     """The secret and where it came from.
 
     Returns ``(value, source)`` where *source* is ``"keyring"``, ``"config"``,
@@ -300,7 +300,7 @@ def delete_secret(service: str, username: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def get_slot(name: str) -> tuple[Optional[str], str]:
+def get_slot(name: str) -> tuple[str | None, str]:
     """:func:`get_secret` for one of the named :data:`SLOTS`."""
     coords = SLOTS.get(name)
     if coords is None:
@@ -339,7 +339,7 @@ def clear_slot(name: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def get_db_password(secret_key: str) -> tuple[Optional[str], str]:
+def get_db_password(secret_key: str) -> tuple[str | None, str]:
     """The password for the connection identified by *secret_key*."""
     return get_secret(DB_SERVICE, secret_key, DB_ENV_VARS)
 

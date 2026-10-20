@@ -15,7 +15,7 @@ import threading
 import time
 import traceback
 import uuid
-from typing import TYPE_CHECKING, List, Optional, Union
+from typing import TYPE_CHECKING, List
 
 import ipywidgets as ipyw
 import pygments
@@ -450,13 +450,13 @@ class PyironFlowWidget:
         self,
         workflow_path: str,
         nodes_path: str,
-        wf: Optional[Union[Workflow, Graph]] = None,
+        wf: Workflow | Graph | None = None,
         gui_layout: GUILayout | None = None,
-        main_widget: Optional["PyironFlow"] = None,
+        main_widget: PyironFlow | None = None,
         db=None,
         flow_widget: ReactFlowWidget = None,
-        extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
-        node_store_path: Optional[str] = None,
+        extra_workflow_paths: List[str | pathlib.Path] | None = None,
+        node_store_path: str | None = None,
     ):
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
@@ -471,11 +471,11 @@ class PyironFlowWidget:
         #: remote catalog is switched on by ``Settings → Node catalog`` — see
         #: ``_cmd_search_catalog``.
         self.node_store_path = node_store_path
-        self._loaded_from_path: Optional[pathlib.Path] = None
+        self._loaded_from_path: pathlib.Path | None = None
         #: Directory the next Save writes to, chosen from the root dropdown.
         #: Session-only on purpose: ``Settings → workflow_path`` stays the
         #: durable default, so picking a root here never edits the config file.
-        self._save_root: Optional[pathlib.Path] = None
+        self._save_root: pathlib.Path | None = None
         self._counter = 0
         self._selected_nodes: List[str] = []
 
@@ -487,13 +487,13 @@ class PyironFlowWidget:
         # from scratch and threw the mutation away.
         self._tree_full: list = []
         #: ``(query, case_sensitive)`` while filter mode is narrowing the tree.
-        self._active_filter: Optional[tuple] = None
+        self._active_filter: tuple | None = None
         #: ``{resolved module path: [function dicts]}`` for the active filter.
         #: Kept beside the tree rather than written into it, so clearing the
         #: filter gives every module all of its nodes back.
         self._filter_matches: dict = {}
         #: The "Sim-Atlas Results" section appended in search mode.
-        self._results_section: Optional[dict] = None
+        self._results_section: dict | None = None
         self.tab_id = str(uuid.uuid4())
         #: This tab's own value for every traitlet in ``_TAB_TRAITS``.  Written
         #: by ``_push_tab_trait`` whether or not the tab is in front; replayed
@@ -505,27 +505,27 @@ class PyironFlowWidget:
         # --- Node run ------------------------------------------------------
         # A run executes on its own thread so the kernel's IOLoop stays free to
         # receive the `stop` command that ends it.  Mirrors the AI fields below.
-        self._run_thread: Optional[threading.Thread] = None
-        self._run_cancel: Optional[threading.Event] = None
-        self._run_label: Optional[str] = None
+        self._run_thread: threading.Thread | None = None
+        self._run_cancel: threading.Event | None = None
+        self._run_label: str | None = None
         #: Label of the node executing right now — where Stop is offered.
-        self._run_executing: Optional[str] = None
+        self._run_executing: str | None = None
 
         # --- AI assistant -------------------------------------------------
-        self._ai_thread: Optional[threading.Thread] = None
-        self._ai_cancel: Optional[threading.Event] = None
+        self._ai_thread: threading.Thread | None = None
+        self._ai_cancel: threading.Event | None = None
         self._ai_ctx = None  # GraphToolContext of the running assistant
         self._ai_bridge = None  # ToolBridge, when Claude Code has tools
         #: Conversation file this chat is being written to, once it has one.
         #: Allocated on the first autosave and kept until the chat is cleared,
         #: so every run of one session updates one file instead of piling up.
-        self._ai_conversation: Optional[str] = None
+        self._ai_conversation: str | None = None
         #: True when a human chose ``_ai_conversation``, rather than autosave
         #: having made it up.  A name nobody chose can be tidied away when it
         #: is superseded; one the user typed is theirs to delete.
         self._ai_conversation_named: bool = False
         #: Scratch directory of the most recent run, filed with the transcript.
-        self._ai_session_dir: Optional[str] = None
+        self._ai_session_dir: str | None = None
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
@@ -1631,7 +1631,7 @@ class PyironFlowWidget:
             except OSError:
                 return ""
 
-        def prune(node: dict) -> Optional[dict]:
+        def prune(node: dict) -> dict | None:
             if node.get("type") == "directory":
                 kept = [p for p in map(prune, node.get("children") or []) if p]
                 if kept:
@@ -2922,7 +2922,7 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"db_add_as_group: {e}")
 
-    def _open_graph_in_new_tab(self, graph, label: Optional[str] = None) -> None:
+    def _open_graph_in_new_tab(self, graph, label: str | None = None) -> None:
         """
         Add *graph* as a new canvas tab, or replace this widget's graph when
         there is no tabbed parent GUI.
@@ -3852,7 +3852,7 @@ class PyironFlowWidget:
     def _redo_stack(self) -> list:
         return self.__dict__.setdefault("_redo_stack_list", [])
 
-    def _graph_code_snapshot(self) -> Optional[str]:
+    def _graph_code_snapshot(self) -> str | None:
         """Generated-code representation of the current graph, or ``None``.
 
         Reuses the same code-generation path as ``saveFlow``/``convert_to
@@ -3871,7 +3871,7 @@ class PyironFlowWidget:
             self._add_log_entry("warning", f"undo: could not snapshot graph: {e}")
             return None
 
-    def _focus_for_command(self, command: str, payload: str) -> Optional[dict]:
+    def _focus_for_command(self, command: str, payload: str) -> dict | None:
         """Where on the canvas *command* visibly lands, for undo/redo to jump
         back to.
 
@@ -3949,7 +3949,7 @@ class PyironFlowWidget:
             return {}
 
     def _record_undo_snapshot(
-        self, before: str, focus: Optional[dict], positions: dict
+        self, before: str, focus: dict | None, positions: dict
     ) -> None:
         """Push *(before, focus, positions)* onto the undo stack if the
         command actually changed anything, and drop the redo stack — a fresh
@@ -6318,7 +6318,7 @@ class PyironFlowWidget:
         candidate_dirs.append(pathlib.Path(self.workflow_path))
         candidate_dirs.extend(self.extra_workflow_paths)
 
-        p: Optional[pathlib.Path] = None
+        p: pathlib.Path | None = None
         for d in candidate_dirs:
             for ext in (".py", ".json"):
                 candidate = d / f"{label}{ext}"
@@ -7445,9 +7445,9 @@ class PyironFlowWidget:
         self,
         export_data=True,
         sleep_time=0.2,
-        source: Optional[str] = None,
-        focus: Optional[dict] = None,
-        positions: Optional[dict] = None,
+        source: str | None = None,
+        focus: dict | None = None,
+        positions: dict | None = None,
     ):
         """Push the current graph to the frontend.
 

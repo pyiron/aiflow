@@ -30,7 +30,7 @@ import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Sequence
 
 from aiflow.ai.claude_cli import _kill_group
 
@@ -206,12 +206,12 @@ CHILD_MODULE = "aiflow.ai.validation"
 def validate_workflow_file(
     path: str | Path,
     timeout_s: int = 300,
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
     *,
     child_module: str = CHILD_MODULE,
     child_args: Sequence[str] = (),
-    static_check: Optional[Callable[[str], tuple[bool, str]]] = None,
+    static_check: Callable[[str], tuple[bool, str]] | None = None,
 ) -> ValidationResult:
     """Run the ladder on *path*, up to and including *stop_after*.
 
@@ -327,7 +327,7 @@ def validate_workflow_file(
 def validate_workflow_source(
     code: str,
     timeout_s: int = 300,
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
     workdir: str | Path | None = None,
     filename: str = "workflow.py",
@@ -384,7 +384,7 @@ def _short_traceback(limit: int = 3000) -> str:
     return "\n".join([*head, marker, *reversed(tail)])
 
 
-def _results_equal(a: Any, b: Any) -> Optional[bool]:
+def _results_equal(a: Any, b: Any) -> bool | None:
     """Compare two ``wf.run()`` results; ``None`` when they are not comparable."""
     try:
         import numpy as np
@@ -467,7 +467,7 @@ def extract_named_results_aiflow(wf, names) -> dict[str, Any]:
 
 def _validate_child(
     path: Path,
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
 ) -> dict[str, Any]:
     """Tiers 2–5 for an aiflow workflow module, inside the throwaway child process.
@@ -682,7 +682,7 @@ def failed_verdict(error: str) -> dict[str, Any]:
     }
 
 
-def write_verdict(verdict: dict[str, Any], out: Optional[str]) -> None:
+def write_verdict(verdict: dict[str, Any], out: str | None) -> None:
     """Hand *verdict* back to the parent: to the *out* file, else stdout."""
     payload = json.dumps(verdict)
     if out:

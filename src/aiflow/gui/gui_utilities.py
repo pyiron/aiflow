@@ -5,7 +5,7 @@ import re
 import threading
 import typing
 from dataclasses import asdict, dataclass, field
-from typing import Any, List, Optional, get_args, get_origin
+from typing import Any, List, get_args, get_origin
 
 import ipywidgets as ipyw
 import numpy as np
@@ -749,7 +749,7 @@ def _collect_expanded_subgraph_nodes(group_node: "GroupNode") -> list:
     return result
 
 
-def _find_node_in_subgraphs(graph: "Graph", label, _GN) -> Optional[object]:
+def _find_node_in_subgraphs(graph: "Graph", label, _GN) -> object | None:
     """Search for a node by label inside all subgraphs recursively."""
     if isinstance(label, str):
         for grp in graph.nodes.values():
@@ -763,7 +763,7 @@ def _find_node_in_subgraphs(graph: "Graph", label, _GN) -> Optional[object]:
     return None
 
 
-def _resolve_parent_label(node, graph: "Graph", _GN) -> Optional[str]:
+def _resolve_parent_label(node, graph: "Graph", _GN) -> str | None:
     """
     Find the label of the nearest expanded ancestor GroupNode for a given
     node. Returns None if the node has no expanded parent.
@@ -1660,7 +1660,7 @@ def _link_columns(df) -> list:
     return [(name, title) for name, title in LINK_COLUMNS if name in columns]
 
 
-def _workflow_link_column(df) -> Optional[str]:
+def _workflow_link_column(df) -> str | None:
     """Return the first WORKFLOW_LINK_COLUMNS entry present in *df*, else None."""
     try:
         columns = list(df.columns)
@@ -1672,7 +1672,7 @@ def _workflow_link_column(df) -> Optional[str]:
     return None
 
 
-def _dataframe_html_with_links(obj) -> Optional[dict]:
+def _dataframe_html_with_links(obj) -> dict | None:
     """
     Render a DataFrame that carries file paths as HTML with clickable links.
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-from typing import Optional
 
 from aiflow.ai.node_library import NodeLibrary
 
@@ -41,7 +40,7 @@ DESCRIPTION = (
 )
 
 
-def package_root() -> Optional[Path]:
+def package_root() -> Path | None:
     """The ``pyiron_nodes`` source directory, or ``None`` when not installed."""
     try:
         spec = importlib.util.find_spec(PACKAGE)
@@ -53,7 +52,7 @@ def package_root() -> Optional[Path]:
     return root if root.is_dir() else None
 
 
-def library(root: Optional[str | Path] = None) -> Optional[NodeLibrary]:
+def library(root: str | Path | None = None) -> NodeLibrary | None:
     """The :class:`~aiflow.ai.node_library.NodeLibrary` for ``pyiron_nodes``.
 
     *root* overrides where the sources are, e.g. a mirror with the reference

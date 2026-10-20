@@ -79,7 +79,7 @@ import sysconfig
 import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from aiflow.ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
     AGENT_BUDGET_USD,
@@ -387,7 +387,7 @@ def tier_of(task: str) -> str:
     return "custom"
 
 
-def spec_of(task: str) -> Optional[TaskSpec]:
+def spec_of(task: str) -> TaskSpec | None:
     """Return the :class:`TaskSpec` for a curated *task*, or ``None`` if custom."""
     for specs in TASK_SPECS.values():
         for spec in specs:
@@ -464,7 +464,7 @@ MIRROR_EXCLUDE = (
 
 def build_node_library_mirror(
     allow_reference_workflows: bool = False,
-    dest: Optional[str | Path] = None,
+    dest: str | Path | None = None,
 ) -> Path:
     """Copy ``pyiron_nodes`` to a scratch location with reference solutions removed.
 
@@ -629,7 +629,7 @@ interstitial or solute added).
     return text
 
 
-def write_potential_index(workdir: str | Path) -> Optional[Path]:
+def write_potential_index(workdir: str | Path) -> Path | None:
     """Drop :func:`build_potential_index` into *workdir*; ``None`` if unavailable."""
     text = build_potential_index()
     if not text:
@@ -1132,7 +1132,7 @@ def _loads(value) -> Any:
     return value
 
 
-def _measured_text(measured, expect: Optional[dict] = None) -> str:
+def _measured_text(measured, expect: dict | None = None) -> str:
     expect = expect or {}
     parts = []
     for k, v in (measured or {}).items():
@@ -1279,9 +1279,7 @@ def _chat_log_order(path) -> tuple:
     return (rank, int(digits[0]) if digits else 0, stem)
 
 
-def arm_dirs(
-    arm: str = "aiflow", lib_dir: Optional[str | Path] = None
-) -> tuple[str, ...]:
+def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[str, ...]:
     """Directories an arm is allowed to read, beyond its own scratch directory.
 
     The two arms get deliberately symmetric access: the aiflow arm may read the
@@ -1306,12 +1304,12 @@ def run_claude_code(
     prompt: str,
     workdir: str | Path,
     model: str = "sonnet",
-    resume: Optional[str] = None,
+    resume: str | None = None,
     max_budget_usd: float = AGENT_BUDGET_USD,
     timeout_s: int = AGENT_TIMEOUT_S,
     extra_dirs: tuple[str, ...] = (),
     arm: str = "aiflow",
-    lib_dir: Optional[str | Path] = None,
+    lib_dir: str | Path | None = None,
     **kwargs: Any,
 ) -> ClaudeRun:
     """:func:`aiflow.ai.claude_cli.run_claude_code` for one benchmark arm.
@@ -1386,8 +1384,8 @@ def generation_prompt(
     task: str,
     exec_timeout_s: int = 300,
     arm: str = "aiflow",
-    lib_dir: Optional[str | Path] = None,
-    expect: Optional[dict] = None,
+    lib_dir: str | Path | None = None,
+    expect: dict | None = None,
 ) -> str:
     """Render the first-turn prompt for *task* in *arm*."""
     names = list(expect or expect_of(task))
@@ -1426,7 +1424,7 @@ def repair_prompt(
     stage: str,
     error: str,
     arm: str = "aiflow",
-    lib_dir: Optional[str | Path] = None,
+    lib_dir: str | Path | None = None,
 ) -> str:
     """Render the follow-up prompt for a failure at *stage* in *arm*."""
     error = normalise_error(error)
@@ -1523,7 +1521,7 @@ available, {each} a plain number.
 def variant_prompt(
     variant: str,
     arm: str = "aiflow",
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
 ) -> str:
     """Render the follow-up-edit turn.
 
@@ -1588,7 +1586,7 @@ def validate_workflow_file(
     path: str | Path,
     timeout_s: int = 300,
     arm: str = "aiflow",
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
 ) -> ValidationResult:
     """Run the ladder for *arm* on *path*, up to and including *stop_after*.
@@ -1615,7 +1613,7 @@ def validate_workflow_source(
     code: str,
     timeout_s: int = 300,
     arm: str = "aiflow",
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
     workdir: str | Path | None = None,
 ) -> ValidationResult:
@@ -1636,7 +1634,7 @@ def validate_workflow_source(
 
 def _validate_child_scratch(
     path: Path,
-    expect: Optional[dict] = None,
+    expect: dict | None = None,
     stop_after: str = "roundtrip",
 ) -> dict[str, Any]:
     """Tiers 2–5 for the **scratch** arm, inside the throwaway child process.
@@ -2105,7 +2103,7 @@ OUTCOME_NAME = "outcome.json"
 OUTCOME_SCHEMA = 1
 
 
-def save_outcome(task_dir, outcome: BenchOutcome) -> Optional[str]:
+def save_outcome(task_dir, outcome: BenchOutcome) -> str | None:
     """Record a finished task so a later run can reuse it instead of paying again.
 
     Harness failures are deliberately **not** recorded.  A task that never
@@ -2132,10 +2130,10 @@ def save_outcome(task_dir, outcome: BenchOutcome) -> Optional[str]:
 def load_outcome(
     task_dir,
     *,
-    task: Optional[str] = None,
-    arm: Optional[str] = None,
-    run_tag: Optional[str] = None,
-) -> Optional[BenchOutcome]:
+    task: str | None = None,
+    arm: str | None = None,
+    run_tag: str | None = None,
+) -> BenchOutcome | None:
     """Read back a recorded result, or ``None`` if there is nothing safe to reuse.
 
     Every mismatch — missing file, unreadable JSON, older schema, a different
@@ -2278,7 +2276,7 @@ def write_freeze_manifest(
     arms: list[str],
     max_repairs: int,
     exec_timeout: int,
-    effort: Optional[str] = None,
+    effort: str | None = None,
 ) -> dict:
     """Write ``freeze_manifest.json`` to *run_dir* before any tasks are launched.
 
@@ -2603,7 +2601,7 @@ def summarize(df, max_repairs: int = 3):
     return pd.DataFrame(rows)
 
 
-def find_freeze_manifest(df) -> Optional[Path]:
+def find_freeze_manifest(df) -> Path | None:
     """The ``freeze_manifest.json`` covering the rows of *df*, if there is one.
 
     A task directory is ``<run>/<arm>/<task>``, so the manifest is two levels

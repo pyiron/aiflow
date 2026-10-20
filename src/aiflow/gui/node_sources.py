@@ -47,7 +47,7 @@ import hashlib
 import textwrap
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
-from typing import Callable, Iterable, Optional, Sequence
+from typing import Callable, Iterable, Sequence
 
 from aiflow.gui import node_catalog_client
 
@@ -296,7 +296,7 @@ class NodeSource:
         return []
 
     @property
-    def status(self) -> Optional[str]:
+    def status(self) -> str | None:
         """A note for the user (e.g. "indexing…"), else ``None``."""
         return None
 
@@ -305,7 +305,7 @@ class NodeSource:
         """Whether :meth:`search` is worth calling now."""
         return self.status is None
 
-    def start(self, on_ready: Optional[Callable[["NodeSource"], None]] = None) -> None:
+    def start(self, on_ready: Callable[["NodeSource"], None] | None = None) -> None:
         """Begin any slow preparation in the background.
 
         *on_ready* is called — from a worker thread — once the source can
@@ -324,9 +324,9 @@ class HttpAtlasSource(NodeSource):
 
     def __init__(
         self,
-        base_url: Optional[str] = None,
+        base_url: str | None = None,
         *,
-        label: Optional[str] = None,
+        label: str | None = None,
         timeout: float = 5.0,
     ):
         self._base_url = base_url
@@ -334,7 +334,7 @@ class HttpAtlasSource(NodeSource):
         self.timeout = timeout
 
     @property
-    def base_url(self) -> Optional[str]:
+    def base_url(self) -> str | None:
         return self._base_url or node_catalog_client.get_base_url()
 
     @property
@@ -342,7 +342,7 @@ class HttpAtlasSource(NodeSource):
         return self._label or self.base_url or "Remote atlas"
 
     @property
-    def status(self) -> Optional[str]:
+    def status(self) -> str | None:
         return None if self.base_url else "no URL configured (SIM_ATLAS_API_URL)"
 
     def search(self, query: str, limit: int) -> list[CatalogHit]:

@@ -13,7 +13,6 @@ import pathlib
 import re
 import warnings
 from dataclasses import asdict, dataclass, field
-from typing import Optional
 
 
 def _as_path_list(value) -> list[str]:
@@ -59,12 +58,12 @@ class DatabaseConfig:
     """
 
     type: str = "none"
-    host: Optional[str] = None
-    port: Optional[int] = 5432
-    database: Optional[str] = None
-    user: Optional[str] = None
+    host: str | None = None
+    port: int | None = 5432
+    database: str | None = None
+    user: str | None = None
     table_name: str = "nodes"
-    storage_path: Optional[str] = None
+    storage_path: str | None = None
 
     @property
     def enabled(self) -> bool:
@@ -76,7 +75,7 @@ class DatabaseConfig:
         return {k: v for k, v in asdict(self).items() if v is not None}
 
     @classmethod
-    def from_dict(cls, data: dict | None) -> Optional["DatabaseConfig"]:
+    def from_dict(cls, data: dict | None) -> DatabaseConfig | None:
         """Create from dictionary, return None if empty or invalid.
 
         Tolerant of the older ``{type, host, port}`` shape this dataclass used
@@ -86,7 +85,7 @@ class DatabaseConfig:
         if not data:
             return None
 
-        def _int_or_none(value) -> Optional[int]:
+        def _int_or_none(value) -> int | None:
             try:
                 return int(value)
             except (TypeError, ValueError):
@@ -132,7 +131,7 @@ class ControlSettings:
     """Additional directories shown as their own roots in the sidebar tree and
     searched when a workflow file is opened.  Equivalent to the
     ``extra_workflow_paths`` argument of :class:`~aiflow.gui.gui.PyironFlow`."""
-    database: Optional[DatabaseConfig] = None
+    database: DatabaseConfig | None = None
     allow_remote_source_exec: bool = False
     """When True, dragging a catalog node onto the canvas is allowed to exec
     the remote source code it carries.  Defaults to False to prevent

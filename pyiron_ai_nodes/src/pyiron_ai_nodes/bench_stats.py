@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
-from typing import Optional
 
 import pandas as pd
 
@@ -183,8 +182,8 @@ def aggregate_repeats(parent_dir: Path | str) -> pd.DataFrame:
 
 def repair_curve(
     df: pd.DataFrame,
-    arm: Optional[str] = None,
-    model: Optional[str] = None,
+    arm: str | None = None,
+    model: str | None = None,
     max_k: int = 3,
     complete_col: str = "executes_ok",
 ) -> pd.DataFrame:

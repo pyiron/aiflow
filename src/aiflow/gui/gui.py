@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 import warnings
-from typing import List, Optional
+from typing import List
 
 import ipywidgets as ipyw
 from IPython.display import display
@@ -42,14 +42,14 @@ class PyironFlow:
         gui_layout: GUILayout | None = None,
         db=None,
         workflow_path: str | pathlib.Path = None,
-        nodes_path: Optional[str | pathlib.Path] = None,
+        nodes_path: str | pathlib.Path | None = None,
         force_module_reload: bool | None = None,
         debug: bool = False,
-        extra_workflow_paths: Optional[List[str | pathlib.Path]] = None,
+        extra_workflow_paths: List[str | pathlib.Path] | None = None,
         # Accepted for backwards compatibility only.  Remote catalog search is
         # switched on by the ``node_catalog_url`` setting (Settings → Node
         # catalog), not by this argument.
-        node_store_path: Optional[str] = None,
+        node_store_path: str | None = None,
     ):
         # Load settings from config file
         self._settings = load_settings()

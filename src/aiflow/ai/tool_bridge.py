@@ -27,7 +27,6 @@ import socketserver
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from aiflow.ai.graph_tools import GraphToolContext
 
@@ -53,7 +52,7 @@ class ToolBridge:
     mcp_config: Path
     env: dict[str, str]
     #: Set when the socket had to live outside the session directory.
-    tempdir: Optional[Path] = None
+    tempdir: Path | None = None
 
     def stop(self) -> None:
         """Shut the bridge down; safe to call more than once."""
@@ -168,7 +167,7 @@ def start_tool_bridge(ctx: GraphToolContext, session_dir: str | Path) -> ToolBri
     )
 
 
-def _socket_path(session_dir: Path) -> tuple[Optional[Path], Optional[Path]]:
+def _socket_path(session_dir: Path) -> tuple[Path | None, Path | None]:
     """Where the Unix socket can live, and the temp dir made for it if any.
 
     ``(None, None)`` means no usable Unix path — the caller falls back to TCP.
@@ -221,8 +220,8 @@ def _write_mcp_config(session_dir: Path, env: dict[str, str]) -> Path:
 def call_over_bridge(
     tool: str,
     args: dict,
-    address: Optional[str] = None,
-    token: Optional[str] = None,
+    address: str | None = None,
+    token: str | None = None,
     timeout: float = 600.0,
 ) -> str:
     """Ask the kernel to run *tool*, and return what it said.
