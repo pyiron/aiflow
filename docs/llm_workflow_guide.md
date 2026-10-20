@@ -97,17 +97,16 @@ literal into the GUI.  For parameters like `temperature`, `n_steps`, or
 - Annotate *all* scalar parameters (`str`, `int`, `float`, `bool`).  Complex
   objects (ASE `Atoms`, trajectories, node outputs) that are always connected
   via an edge may omit the annotation.
-- Use `Optional[T]` (or `T | None` on Python ≥ 3.10) when `None` is a valid
-  value; `Optional[str] = None` renders a text input that the user can leave
-  blank.
+- Use `T | None` when `None` is a valid value (`Optional[T]` works too);
+  `str | None = None` renders a text input that the user can leave blank.
 - **Do NOT add `from __future__ import annotations`** to any module that
   contains a `@group_node` factory or a `@as_function_node` with a `: Node`-typed
   parameter.  That future-import turns every annotation into a plain string at
   parse time.  A parameter annotated `: Node` (or any Node subclass) becomes the
   string `"Node"`, which breaks the self-edge injection that `IterToDataFrame` and
-  similar higher-order nodes depend on.  `Optional` and `Literal` resolve correctly
-  without the future import on all supported Python versions — just import them
-  from `typing` at the top of the module.
+  similar higher-order nodes depend on.  `T | None`, `Optional` and `Literal`
+  resolve correctly without the future import on all supported Python versions —
+  just import `Optional` and `Literal` from `typing` at the top of the module.
 - `@group_node` factory parameters follow the same rule — they become the
   outer boundary ports that users see on the canvas.
 
@@ -118,8 +117,6 @@ def MyNode(element, n_steps=1000, temperature=300.0):
     ...
 
 # CORRECT — GUI shows text box for element, spinners for the numbers
-from __future__ import annotations
-from typing import Optional
 from aiflow.core import as_function_node
 
 @as_function_node
@@ -1282,8 +1279,8 @@ class PotentialConfig:
 
 @as_inp_dataclass_node
 class RunConfig:
-    potential: Optional[PotentialConfig] = None
-    steps:     int                       = 1000
+    potential: PotentialConfig | None = None
+    steps:     int                    = 1000
 ```
 
 The nested field defaults to `None` and is filled by wiring the inner node in
