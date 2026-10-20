@@ -58,6 +58,8 @@ add new ones one family at a time, and keep the pyupgrade rules noted there
 off.  CI checks both, and the pre-commit hook installed above checks staged
 files on commit.  Prefer fixing a finding to `# noqa`; when a `noqa` is
 right (a pandas `== True` mask, an availability-check import), say why.
+Imports are sorted by the linter (isort rules): `ruff check --fix .` sorts
+them, and nothing else in a file may depend on their order.
 
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 
