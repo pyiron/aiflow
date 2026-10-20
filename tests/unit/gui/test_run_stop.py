@@ -15,7 +15,6 @@ import pytest
 
 from aiflow.core import NodeStatus, Workflow
 
-
 # --------------------------------------------------------------------------- #
 #  Fixtures                                                                    #
 # --------------------------------------------------------------------------- #
@@ -444,7 +443,6 @@ def test_a_group_says_why_it_cannot_be_isolated(tmp_path):
     subgraph would take the database handle with it."""
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
-
     from fixtures.nodes import AddGroup
 
     wf = Workflow("grouped")

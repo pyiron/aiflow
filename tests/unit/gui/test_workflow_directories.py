@@ -17,7 +17,6 @@ import pathlib
 import pytest
 
 from aiflow.core import Workflow
-
 from fixtures.nodes import Add
 
 
@@ -254,9 +253,10 @@ def test_tree_sections_are_marked_for_the_sidebar(widget):
 
 def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     """Removing a root from the settings must not leave Save pointed into it."""
+    from unittest.mock import patch
+
     from aiflow.gui.gui import PyironFlow
     from aiflow.gui.settings_manager import ControlSettings
-    from unittest.mock import patch
 
     _, extra, _ = _roots(widget)
     widget._save_root = extra.resolve()
@@ -290,9 +290,10 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
 
 
 def test_a_save_root_still_inside_the_roots_is_kept(widget):
+    from unittest.mock import patch
+
     from aiflow.gui.gui import PyironFlow
     from aiflow.gui.settings_manager import ControlSettings
-    from unittest.mock import patch
 
     wf_root, extra, _ = _roots(widget)
     sub = wf_root / "project_a"

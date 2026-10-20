@@ -22,7 +22,7 @@ import logging
 from functools import wraps
 from typing import Any, Optional, Union
 
-from .node import Node, GroupNode, Port
+from .node import GroupNode, Node, Port
 from .ports import NotData, PortList, declared_port_list, get_port_list
 
 __all__ = [
@@ -259,7 +259,7 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def __call__(self, **input_values: Any) -> GroupNode:
-        from .node import RESERVED_PORTS, _RESERVED_PORT_DEFAULTS
+        from .node import _RESERVED_PORT_DEFAULTS, RESERVED_PORTS
 
         # Pop reserved-port kwargs that are not declared as function parameters.
         # Declared reserved ports are handled normally; undeclared ones are

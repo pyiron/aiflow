@@ -1,5 +1,5 @@
-from aiflow.core.node import Node
 from aiflow.core.graph import Edge
+from aiflow.core.node import Node
 from aiflow.core.workflow import Workflow
 
 

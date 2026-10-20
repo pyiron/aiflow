@@ -20,7 +20,8 @@ implementation, child nodes of a GroupNode live *exclusively* inside
 """
 
 import unittest
-from aiflow.core import Graph, Node, Edge, GroupNode
+
+from aiflow.core import Edge, Graph, GroupNode, Node
 
 
 class TestGraphRenameNode(unittest.TestCase):

@@ -13,10 +13,9 @@ This test suite verifies:
 import pathlib
 
 from aiflow import database
+from aiflow.core import Graph
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from fixtures.nodes import Add, Mul
-from aiflow.core import Graph
-
 
 # =========================================================================== #
 # Mock Database Implementation for Isolated Testing
@@ -421,8 +420,9 @@ def _make_add_group():
 
 def test_groupnode_definition_stored_in_db(tmp_path):
     """store_node_in_database writes a JSON definition for GroupNodes."""
-    from aiflow.database.instance_database.node import store_node_in_database
     import json
+
+    from aiflow.database.instance_database.node import store_node_in_database
 
     db = MockInstanceDatabase(storage_path=tmp_path)
     grp = _make_add_group()
@@ -453,11 +453,11 @@ def test_groupnode_definition_not_stored_for_function_node(tmp_path):
 
 def test_groupnode_restored_with_subgraph(tmp_path):
     """restore_node_from_database rebuilds the GroupNode's inner structure."""
-    from aiflow.database.instance_database.node import (
-        store_node_in_database,
-        restore_node_from_database,
-    )
     from aiflow.core.node import GroupNode
+    from aiflow.database.instance_database.node import (
+        restore_node_from_database,
+        store_node_in_database,
+    )
 
     db = MockInstanceDatabase(storage_path=tmp_path)
     grp = _make_add_group()
@@ -472,8 +472,8 @@ def test_groupnode_restored_with_subgraph(tmp_path):
 def test_groupnode_restored_inner_node_values(tmp_path):
     """Inner node input values survive the DB round-trip."""
     from aiflow.database.instance_database.node import (
-        store_node_in_database,
         restore_node_from_database,
+        store_node_in_database,
     )
 
     db = MockInstanceDatabase(storage_path=tmp_path)
@@ -491,8 +491,8 @@ def test_groupnode_restored_inner_node_values(tmp_path):
 def test_shared_upstream_node_not_duplicated(tmp_path):
     """An upstream node referenced by two inputs must appear exactly once."""
     from aiflow.database.instance_database.node import (
-        store_node_in_database,
         restore_node_from_database,
+        store_node_in_database,
     )
     from fixtures.nodes import Add
 
@@ -549,11 +549,11 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     hash again → nonexistent path → restore always returned False → node
     always re-executed even when the DB had a valid cached entry.
     """
+    from aiflow import database
     from aiflow.database.instance_database.node import (
         store_node_in_database,
     )
     from fixtures.nodes import Add
-    from aiflow import database
 
     db = MockInstanceDatabase(storage_path=tmp_path)
 
@@ -659,8 +659,9 @@ def test_deserialize_obj_getstate_only_object():
     so deserialize_obj must handle it gracefully via __dict__.update (fix for
     Bug 1).
     """
-    from aiflow.database.obj_reconstruction.util import serialize_obj, deserialize_obj
     import types
+
+    from aiflow.database.obj_reconstruction.util import deserialize_obj, serialize_obj
 
     # Build a class with __getstate__ but NO __setstate__ — like ASE Atoms.
     GetStateOnly = type(

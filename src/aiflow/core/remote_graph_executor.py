@@ -7,9 +7,9 @@ standard ProcessPoolExecutor.
 """
 
 import json
+import traceback
 from concurrent.futures import ProcessPoolExecutor
 from typing import Any, Dict
-import traceback
 
 
 def _json_converter(obj: Any) -> Any:

@@ -11,9 +11,8 @@ import pytest
 
 from aiflow.core import as_function_node
 from aiflow.core.graph import Graph
+from aiflow.core.stdlib.controls import _iterate_node, branch
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-
-from aiflow.core.stdlib.controls import branch, _iterate_node
 
 
 class MemDB(InstanceDatabase):
@@ -143,8 +142,9 @@ class PicklingExecutor:
         self.submitted = 0
 
     def submit(self, fn, *args, **kwargs):
-        import cloudpickle
         from concurrent.futures import Future
+
+        import cloudpickle
 
         self.submitted += 1
         payload = cloudpickle.dumps((fn, args, kwargs))  # raises if unpicklable
@@ -253,7 +253,6 @@ class CacheExecutor:
 def _sweep_graph(template, executor=None, values=(1, 2, 3)):
     """Build like a workflow file, run like the GUI: a *copy* holds the db."""
     from aiflow.core import Workflow
-
     from aiflow.core.stdlib.controls import IterToDataFrame
 
     wf = Workflow("cells")

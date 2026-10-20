@@ -18,7 +18,6 @@ import pytest
 from aiflow.ai.graph_tools import GraphToolContext
 from aiflow.ai.tool_bridge import call_over_bridge, start_tool_bridge
 
-
 #: A node of the toy library (``tests/unit/fixtures/toy_nodes``).
 BULK = "toy_nodes.structure.Bulk"
 

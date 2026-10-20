@@ -74,10 +74,11 @@ import textwrap
 import types as _types
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
+from aiflow.core import Port
+
 from .graph import Graph, GroupNode
 from .node import Node, NotData
 from .ports import PortList, _item_type_to_str, get_port_list
-from aiflow.core import Port
 
 # =========================================================================== #
 #  Node classification                                                          #

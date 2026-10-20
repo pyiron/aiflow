@@ -24,11 +24,10 @@ Covers:
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
-from aiflow.core import Graph, Node, Edge
+from aiflow.core import Edge, Graph, Node
 from fixtures.nodes import Add
-
 
 # =========================================================================== #
 #  _can_restore_node                                                            #
@@ -311,8 +310,8 @@ class TestTerminalNodeStorage(unittest.TestCase):
         """When store_node_outputs raises StorageSkippedWarning, db.create()
         must still be called with output_path=None."""
         from aiflow.database.instance_database.node import (
-            store_node_in_database,
             StorageSkippedWarning,
+            store_node_in_database,
         )
 
         node = Add(store=True)

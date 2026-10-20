@@ -25,7 +25,6 @@ pytest.importorskip("ase")
 pytest.importorskip("pyiron_lammps")
 
 from ase.build import bulk  # noqa: E402
-
 from pyiron_nodes.atomistic.engine.lammps import (  # noqa: E402
     ListPotentials,
     _basenames_collide,

@@ -55,7 +55,7 @@ def recreate_obj(
 
 
 def serialize_obj(obj: Any) -> dict[str, Any]:
-    from dataclasses import is_dataclass, fields
+    from dataclasses import fields, is_dataclass
 
     # Handle dataclass instances: serialize each field recursively so that
     # nested dataclasses (e.g. OutputAtoms inside OutputCalcOpt) retain their

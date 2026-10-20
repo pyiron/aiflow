@@ -1,6 +1,6 @@
-from aiflow.core.workflow import Workflow
 from aiflow.core import as_function_node
 from aiflow.core.stdlib.controls import IterToDataFrame
+from aiflow.core.workflow import Workflow
 
 
 # Simple source node that returns a constant value

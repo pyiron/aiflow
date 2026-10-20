@@ -10,12 +10,13 @@ Tests cover:
 - Edge cases
 """
 
-import pytest
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from aiflow.core import Graph, Node, Edge
-from aiflow.core.executor import GraphExecutor, run_graph, execution_stats
+import pytest
+
+from aiflow.core import Edge, Graph, Node
+from aiflow.core.executor import GraphExecutor, execution_stats, run_graph
 
 
 class SimpleNode(Node):

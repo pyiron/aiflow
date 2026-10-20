@@ -2,10 +2,11 @@
 Unit tests for module reloading functionality.
 """
 
-import pytest
 import sys
-from aiflow.core import Graph, get_node_from_path
 
+import pytest
+
+from aiflow.core import Graph, get_node_from_path
 
 # Create a temporary test module
 TEST_MODULE_CODE = """

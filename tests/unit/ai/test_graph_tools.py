@@ -11,8 +11,7 @@ import threading
 import pytest
 
 from aiflow.ai import graph_tools as gt
-from aiflow.ai.graph_tools import GraphToolContext, TOOL_SPECS, TOOLS_BY_NAME
-
+from aiflow.ai.graph_tools import TOOL_SPECS, TOOLS_BY_NAME, GraphToolContext
 
 #: Nodes of the toy library (``tests/unit/fixtures/toy_nodes``).
 BULK = "toy_nodes.structure.Bulk"

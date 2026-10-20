@@ -28,7 +28,6 @@ from pyiron_nodes.atomistic.property.calphy import (  # noqa: E402
     _solid_fraction,
 )
 
-
 # ── the bisection ──────────────────────────────────────────────────────────
 
 

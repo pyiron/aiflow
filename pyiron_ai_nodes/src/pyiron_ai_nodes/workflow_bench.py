@@ -127,7 +127,6 @@ from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     write_verdict,
 )
 from aiflow.ai.validation import validate_workflow_file as _validate_workflow_file
-
 from pyiron_ai_nodes import library
 
 # --------------------------------------------------------------------------- #
@@ -1648,8 +1647,8 @@ def _validate_child_scratch(
     the persisted artifact reproduce the result — which is what makes the two
     ladders comparable.
     """
-    import io
     import contextlib
+    import io
 
     expect = expect or {}
     result: dict[str, Any] = {
@@ -2291,8 +2290,8 @@ def write_freeze_manifest(
     :func:`update_freeze_manifest_model_id` once the first Claude Code response
     arrives with the resolved model identifier.
     """
-    import hashlib
     import datetime
+    import hashlib
 
     def _git_rev(cwd: Path) -> str:
         try:

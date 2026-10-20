@@ -21,7 +21,6 @@ from aiflow.gui.gui_utilities import (
     _dataframe_html_with_links,
 )
 
-
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 

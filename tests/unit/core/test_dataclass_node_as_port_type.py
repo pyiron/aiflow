@@ -9,13 +9,12 @@ object itself was passed to the downstream function instead of the data value.
 
 import dataclasses
 
-
 from aiflow.core.node import (
     Node,
-    as_function_node,
-    as_out_dataclass_node,
-    as_inp_dataclass_node,
     _is_plain_node_type,
+    as_function_node,
+    as_inp_dataclass_node,
+    as_out_dataclass_node,
 )
 from aiflow.core.workflow import Workflow
 

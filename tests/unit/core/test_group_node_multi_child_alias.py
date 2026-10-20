@@ -17,7 +17,6 @@ import unittest
 from aiflow.core import Workflow, group_node
 from aiflow.core.node import as_function_node
 
-
 # ── Shared building blocks ────────────────────────────────────────────────────
 
 

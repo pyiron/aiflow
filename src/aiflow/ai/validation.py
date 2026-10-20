@@ -475,8 +475,8 @@ def _validate_child(
     *stop_after* names the highest tier to check; once it passes the verdict is
     ``"complete"`` and the remaining tiers are left ``False``.
     """
-    import io
     import contextlib
+    import io
 
     from aiflow.core import Workflow
 

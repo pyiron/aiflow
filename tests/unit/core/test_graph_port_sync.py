@@ -13,12 +13,10 @@ These tests verify that:
 import os
 import tempfile
 
-
-from aiflow.core.graph import Graph
-from aiflow.core.node import as_function_node, Port, NotData
-from aiflow.core.edge import Edge
 from aiflow.core import group_node
-
+from aiflow.core.edge import Edge
+from aiflow.core.graph import Graph
+from aiflow.core.node import NotData, Port, as_function_node
 
 # Helper functions -----------------------------------------------------------
 

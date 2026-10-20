@@ -369,6 +369,7 @@ def _ollama_generate(
         The concatenated generated text.
     """
     import json
+
     import requests
 
     payload = {

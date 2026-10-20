@@ -7,7 +7,8 @@ cheap.
 """
 
 from dataclasses import field
-from typing import Optional, Callable, Literal
+from typing import Callable, Literal, Optional
+
 from aiflow.core import as_function_node, as_inp_dataclass_node
 
 
@@ -82,10 +83,11 @@ def _make_stoppable(executor, cache_directory, config_directory, backend):
     interrupted, which is what happened before this existed.
     """
     try:
-        from aiflow.core import attach_stopper
         from executorlib.task_scheduler.file.spawner_pysqa import (
             terminate_tasks_in_cache,
         )
+
+        from aiflow.core import attach_stopper
     except ImportError:
         return
 

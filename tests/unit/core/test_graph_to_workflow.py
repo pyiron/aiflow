@@ -23,20 +23,18 @@ import unittest
 
 from aiflow.core import PortList, Workflow
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
-
 from fixtures.nodes import (
     Add,
-    Mul,
     AddGroup,
-    MulAddGroup,
     BroadcastGroup,
     Combine,
     JoinValues,
+    Mul,
+    MulAddGroup,
     SumInts,
     SumIntsGroup,
     UpperBoundGroup,
 )
-
 
 # =========================================================================== #
 #  Shared helpers                                                               #
@@ -423,8 +421,8 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 
 class TestWorkflowSaveLoadCode(unittest.TestCase):
     def test_save_creates_py_file(self, tmp_path=None):
-        import tempfile
         import pathlib
+        import tempfile
 
         wf = Workflow("save_test")
         wf.add = Add(x=1.0, y=2.0)
@@ -466,8 +464,8 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             self.assertEqual(wf2.add.outputs["result"].value, original)
 
     def test_save_format_json_creates_json_file(self):
-        import tempfile
         import pathlib
+        import tempfile
 
         wf = Workflow("json_test")
         wf.add = Add(x=1.0, y=2.0)
@@ -490,8 +488,9 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
             self.assertEqual(set(wf2._graph.nodes.keys()), set(wf._graph.nodes.keys()))
 
     def test_graph_save_as_code_and_load_from_code(self):
-        import tempfile
         import pathlib
+        import tempfile
+
         from aiflow.core.graph import Graph
 
         wf = Workflow("graph_code")
@@ -743,6 +742,7 @@ class TestReservedPortPersistence(unittest.TestCase):
     def test_group_factory_store_kwarg_roundtrip(self):
         """store=True on GroupNode survives save → load round-trip."""
         import tempfile
+
         from aiflow.core import group_node as _group_node
 
         @_group_node("result")

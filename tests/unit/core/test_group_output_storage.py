@@ -18,9 +18,9 @@ execute() produced.
 from __future__ import annotations
 
 import h5py
-from aiflow import database
 import pytest
 
+from aiflow import database
 from aiflow.core import Workflow, group_node
 from aiflow.core.node import as_function_node, set_reserved_port
 

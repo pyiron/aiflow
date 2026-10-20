@@ -15,9 +15,8 @@ import subprocess
 import pandas as pd
 import pytest
 
-from pyiron_ai_nodes import workflow_bench as wb
 from pyiron_ai_nodes import bench_stats as bs
-
+from pyiron_ai_nodes import workflow_bench as wb
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
@@ -3641,8 +3640,8 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
             target = dest / "pyiron_nodes"
             target.mkdir(exist_ok=True)
             return target
-        import tempfile
         import pathlib
+        import tempfile
 
         d = pathlib.Path(tempfile.mkdtemp()) / "pyiron_nodes"
         d.mkdir()
@@ -4102,9 +4101,9 @@ def test_sweep_demo_renders_on_the_canvas(bench_nodes):
 def test_a_wired_input_label_hides_nothing(bench_nodes):
     """Labels from an edge are unknown until the source runs: show every port."""
     gui = pytest.importorskip("aiflow.gui.gui_utilities")
-    from aiflow.core import Workflow, as_function_node
-
     from pyiron_nodes.controls import IterToDataFrame
+
+    from aiflow.core import Workflow, as_function_node
 
     @as_function_node("label")
     def Label(text: str = "tier,rep"):

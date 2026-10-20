@@ -18,10 +18,9 @@ from __future__ import annotations
 
 import pytest
 
-from aiflow.core import Graph, Node, Edge
-from aiflow.core.graph import GroupNode, BoundaryPort
+from aiflow.core import Edge, Graph, Node
+from aiflow.core.graph import BoundaryPort, GroupNode
 from aiflow.core.ports import PortCollection
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -648,7 +647,7 @@ class TestNestedGroupExpansion:
         return g
 
     def test_outer_expanded_inner_collapsed(self, nested_graph: Graph):
-        from aiflow.gui.gui_utilities import _nodes_to_gui, _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui, _nodes_to_gui
 
         nested_graph.expand("group_preprocessing_report")
 
@@ -673,7 +672,7 @@ class TestNestedGroupExpansion:
         assert len(tuples) == len(set(tuples))
 
     def test_both_groups_expanded(self, nested_graph: Graph):
-        from aiflow.gui.gui_utilities import _nodes_to_gui, _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui, _nodes_to_gui
 
         nested_graph.expand("group_preprocessing_report")
         nested_graph.expand("preprocessing")
@@ -797,7 +796,7 @@ class TestValidateGuiConsistencyWithProxies:
         Proxy node ids contain '::' and use non-standard handles ('in'/'out').
         validate_gui_consistency must skip them, not report them as missing.
         """
-        from aiflow.gui.gui_utilities import validate_gui_consistency, _edges_to_gui
+        from aiflow.gui.gui_utilities import _edges_to_gui, validate_gui_consistency
 
         edges = _edges_to_gui(expanded_graph)
         proxy_edges = [

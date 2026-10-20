@@ -4,7 +4,7 @@ Pure Python: nothing here imports a third-party package, so they work in any
 workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`.
 """
 
-from aiflow.core import as_function_node, PortList
+from aiflow.core import PortList, as_function_node
 
 
 @as_function_node("value")

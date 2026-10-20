@@ -928,7 +928,7 @@ def IterToDataFrame(
         field.  When the node returns a dataclass, each field of the
         dataclass is a separate column.
     """
-    from dataclasses import is_dataclass, fields
+    from dataclasses import fields, is_dataclass
 
     # Before anything runs or is queued: without pandas there is no result.
     pd = _pandas()

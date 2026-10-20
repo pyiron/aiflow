@@ -33,7 +33,6 @@ from unittest.mock import MagicMock, patch
 
 from aiflow.gui.flow_widget import PyironFlowWidget
 
-
 # =========================================================================== #
 #  Helpers                                                                      #
 # =========================================================================== #
@@ -97,8 +96,8 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         w = _make_widget()
 
         # Create a real temporary file so the `is_file()` check passes
-        import tempfile
         import os
+        import tempfile
 
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)
@@ -128,8 +127,8 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         w = _make_widget()
         original = w._loaded_from_path
 
-        import tempfile
         import os
+        import tempfile
 
         with tempfile.NamedTemporaryFile(suffix=".py", delete=False) as f:
             file_path = pathlib.Path(f.name)

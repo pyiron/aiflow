@@ -28,11 +28,9 @@ import tempfile
 import unittest
 
 from aiflow.core import Workflow
-from aiflow.core.node import Node, as_function_node
 from aiflow.core.groups import GroupNode
-
-from fixtures.nodes import Add, Mul, AddGroup, MulAddGroup
-
+from aiflow.core.node import Node, as_function_node
+from fixtures.nodes import Add, AddGroup, Mul, MulAddGroup
 
 # =========================================================================== #
 #  Reusable structural-isomorphism helper                                       #

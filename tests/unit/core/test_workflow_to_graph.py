@@ -22,7 +22,6 @@ import pytest
 
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
-
 LONG_DOCSTRING = (
     '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
 )

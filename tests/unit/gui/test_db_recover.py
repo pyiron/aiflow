@@ -21,7 +21,6 @@ import dataclasses
 import pytest
 
 from aiflow.core import Workflow
-
 from fixtures.nodes import Add, Square
 
 

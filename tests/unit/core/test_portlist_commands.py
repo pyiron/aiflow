@@ -23,8 +23,7 @@ from unittest.mock import MagicMock
 from aiflow.core import Workflow
 from aiflow.core.ports import get_port_list
 from aiflow.gui.flow_widget import PyironFlowWidget
-from aiflow.gui.gui_utilities import gui_data, _get_node_height
-
+from aiflow.gui.gui_utilities import _get_node_height, gui_data
 from fixtures.nodes import Combine, JoinValues
 
 

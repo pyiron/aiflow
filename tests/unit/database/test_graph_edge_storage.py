@@ -20,6 +20,8 @@ The three code paths that were fixed:
    the port is not marked as connected.
 """
 
+from aiflow.core import Workflow
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from aiflow.database.instance_database.node import (
     get_hash,
     node_inputs_to_jsongroup,
@@ -27,9 +29,6 @@ from aiflow.database.instance_database.node import (
     restore_node_from_database,
     store_node_in_database,
 )
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-from aiflow.core import Workflow
-
 
 # ---------------------------------------------------------------------------
 # Re-use the in-memory mock DB from the sibling test module
@@ -174,8 +173,8 @@ def test_node_to_jsongroup_plain_port_not_in_connected_inputs():
 def test_node_to_jsongroup_connected_inputs_includes_both_sources():
     """When both inputs of a node come from different graph-edge sources,
     both should appear in connected_inputs."""
-    from fixtures.nodes import Add, Mul
     from aiflow.core import Workflow
+    from fixtures.nodes import Add, Mul
 
     wf = Workflow("t2")
     wf.a = Add(x=1.0, y=2.0)
@@ -226,8 +225,8 @@ def test_store_node_without_recursion_does_not_store_source(tmp_path):
 
 def test_store_node_multiple_graph_edge_sources_stored(tmp_path):
     """All source nodes referenced via graph edges are stored recursively."""
-    from fixtures.nodes import Add, Mul
     from aiflow.core import Workflow
+    from fixtures.nodes import Add, Mul
 
     db = MockDB(storage_path=tmp_path)
 
@@ -279,8 +278,8 @@ def test_round_trip_restores_graph_edge_connection(tmp_path):
 
 def test_round_trip_two_sources_both_restored(tmp_path):
     """Both source nodes referenced via graph edges appear after restoration."""
-    from fixtures.nodes import Add, Mul
     from aiflow.core import Workflow
+    from fixtures.nodes import Add, Mul
 
     db = MockDB(storage_path=tmp_path)
 
@@ -411,8 +410,8 @@ def test_exec_group_node_module_normalized_to_main():
     The stored module must be '__main__', not None, so hashes are identical
     regardless of whether the workflow was constructed in a notebook or loaded
     from a .py file."""
-    from aiflow.core.node import GroupNode
     from aiflow.core.graph import Graph
+    from aiflow.core.node import GroupNode
 
     # Simulate an exec()'d GroupNode class by patching __module__ to None.
     class FakeExecGroupNode(GroupNode):
@@ -451,7 +450,7 @@ def test_node_to_jsongroup_normalizes_none_module():
 def test_hash_identical_for_none_and_main_module():
     """A node with _module_path='None.X' and one with _module_path='__main__.X'
     must produce the same hash after normalization in node_to_jsongroup."""
-    from aiflow.database.instance_database.node import node_to_jsongroup, get_hash
+    from aiflow.database.instance_database.node import get_hash, node_to_jsongroup
     from fixtures.nodes import Add
 
     node_main = Add(x=1.0, y=2.0)

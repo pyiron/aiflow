@@ -1,7 +1,6 @@
 import unittest
-from aiflow.core import Node, GroupNode, as_function_node
-from aiflow.core import Graph
 
+from aiflow.core import Graph, GroupNode, Node, as_function_node
 
 # ---------------------------------------------------------------------------
 # Function-based nodes used across tests

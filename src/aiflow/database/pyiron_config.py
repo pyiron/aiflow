@@ -95,7 +95,8 @@ def check_db_info(
     search_table:
         When provided, marks (with ◀) which databases contain this table name.
     """
-    from sqlalchemy import create_engine, inspect as sa_inspect, text
+    from sqlalchemy import create_engine, text
+    from sqlalchemy import inspect as sa_inspect
 
     with db.engine.connect() as conn:
         user, dbname = conn.execute(

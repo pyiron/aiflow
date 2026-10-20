@@ -38,7 +38,8 @@ def test_core_is_aiflow_core():
     import core
 
     assert core is aiflow.core
-    from core import Workflow as LegacyWorkflow, as_function_node
+    from core import Workflow as LegacyWorkflow
+    from core import as_function_node
 
     assert LegacyWorkflow is Workflow
     assert as_function_node is aiflow.core.as_function_node

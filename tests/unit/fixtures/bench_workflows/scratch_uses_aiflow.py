@@ -4,8 +4,9 @@ Tier 2 of the scratch ladder must reject this statically, before the file is
 ever imported — the whole point of the arm is that the framework is absent.
 """
 
-from aiflow.core import Workflow
 from pyiron_nodes.math_utils import Linspace
+
+from aiflow.core import Workflow
 
 
 def main() -> dict:

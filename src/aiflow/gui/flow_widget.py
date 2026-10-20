@@ -15,39 +15,39 @@ import threading
 import time
 import traceback
 import uuid
-from typing import TYPE_CHECKING, Optional, Union, List
+from typing import TYPE_CHECKING, List, Optional, Union
 
 import ipywidgets as ipyw
 import pygments
-import pygments.lexers
 import pygments.formatters
+import pygments.lexers
 
 from aiflow.core import (
     Edge,
-    GroupNode,
+    Graph,
     GraphCancelled,
+    GroupNode,
     Node,
     QueueJobFailed,
-    get_node_from_path,
-    Graph,
     Workflow,
+    get_node_from_path,
 )
 from aiflow.core.config import paths
-from aiflow.gui.reactflow import ReactFlowWidget
 from aiflow.gui import backend_api
 from aiflow.gui.gui_config import GUILayout
+from aiflow.gui.reactflow import ReactFlowWidget
 
 from .gui_utilities import (
-    _nodes_to_gui,
+    _capture_rich_output,
     _edges_to_gui,
-    validate_gui_consistency,
     _is_ipywidget,
     _is_nglview_widget,
     _nglview_to_html,
-    _capture_rich_output,
-    _try_widget_repr,
+    _nodes_to_gui,
     _run_on_main_thread,
+    _try_widget_repr,
     kernel_thread,
+    validate_gui_consistency,
 )
 
 if TYPE_CHECKING:
@@ -916,7 +916,6 @@ class PyironFlowWidget:
             return
         try:
             from aiflow import database
-
             from aiflow.core.node import NodeStatus
 
             # is_outstanding_submission, not is_checkpoint_row: the badge
@@ -4292,9 +4291,10 @@ class PyironFlowWidget:
     def _push_credential_status(self):
         """Push presence/origin of every credential — never a value."""
         try:
+            from aiflow.ai.claude_cli import claude_bin
+
             from . import credentials
             from .settings_manager import load_section
-            from aiflow.ai.claude_cli import claude_bin
 
             endpoint = load_section("AI_CREDENTIALS")
             self.flow_widget.settings_status = json.dumps(
@@ -7151,8 +7151,8 @@ class PyironFlowWidget:
         into an old session is usually to compare it with what is on screen
         now, and overwriting that would defeat it.
         """
-        from aiflow.core.workflow_to_graph import workflow_code_to_graph
         from aiflow.ai.workflow_assistant import conversation_workflows
+        from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
         try:
             data = json.loads(payload or "{}")

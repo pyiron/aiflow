@@ -11,11 +11,9 @@ import uuid
 import pytest
 
 from aiflow.core import Workflow
-
-from fixtures.nodes import Add, Mul
-
 from aiflow.gui import node_catalog_client
 from aiflow.gui.sim_atlas_index import NodeIndex
+from fixtures.nodes import Add, Mul
 
 OPS = """
 from aiflow.core import as_function_node, as_inp_dataclass_node

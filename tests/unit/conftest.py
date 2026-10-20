@@ -7,8 +7,8 @@ Adds the tests/ directory to sys.path so that test modules can import
 from tests.fixtures without needing an installed package.
 """
 
-import sys
 import pathlib
+import sys
 
 # Make `tests/` importable as a package root so that
 # `from tests.fixtures.nodes import Add` works in all test files.

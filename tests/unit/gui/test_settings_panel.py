@@ -33,8 +33,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from aiflow.gui import credentials
-from aiflow.gui import settings_manager
+from aiflow.gui import credentials, settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
 from aiflow.gui.gui import PyironFlow
 from aiflow.gui.settings_manager import (
@@ -42,7 +41,6 @@ from aiflow.gui.settings_manager import (
     DatabaseConfig,
     validate_settings,
 )
-
 
 # ---------------------------------------------------------------------------
 # Settings serialisation
@@ -1261,9 +1259,9 @@ class TestConnectingToAForeignTable(unittest.TestCase):
         self.assertEqual(str(caught.exception), "could not translate host name")
 
     def test_test_connection_reports_the_row_count(self):
-        from aiflow.gui.database_connect import test_connection
-
         import sqlalchemy as sa
+
+        from aiflow.gui.database_connect import test_connection
 
         db = _FakeDB()
         # A real Table: test_connection builds a select() against it, which a

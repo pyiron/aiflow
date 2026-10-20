@@ -14,21 +14,20 @@ Tests cover:
 
 import pytest
 
-from aiflow.core import Workflow, Graph
-from aiflow.core.node import GroupNode
-from aiflow.core.groups import group_node
+from aiflow.core import Graph, Workflow
 from aiflow.core.edge import Edge
-
-# Import picklable fixtures
-from fixtures.nodes import Add, Mul, Mean, Greet, Toggle, AddGroup, MulAddGroup
+from aiflow.core.groups import group_node
+from aiflow.core.node import GroupNode
 
 # Import hashing functions
 from aiflow.database.instance_database.node import (
     get_hash,
-    node_to_jsongroup,
     node_inputs_to_jsongroup,
+    node_to_jsongroup,
 )
 
+# Import picklable fixtures
+from fixtures.nodes import Add, AddGroup, Greet, Mean, Mul, MulAddGroup, Toggle
 
 # =========================================================================== #
 #  Test WorkflowGroup hashing                                                   #

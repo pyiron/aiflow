@@ -1,29 +1,13 @@
 import dataclasses
 import hashlib
 import json
+import logging
 import pathlib
 import warnings
 from collections.abc import Iterable
 from typing import Any
-import logging
 
-from aiflow.database.generic_storage import HDF5Storage, JSONGroup
-from aiflow.database.obj_reconstruction.util import (
-    deserialize_obj,
-    get_type,
-    pickle_dump,
-    pickle_load,
-    recreate_obj,
-    serialize_obj,
-)
-from aiflow.core.node import NotData, Node, GroupNode
-from aiflow.core import Graph, Edge
-
-from .InstanceDatabase import (
-    InstanceDatabase,
-    STATUS_INCOMPLETE,
-    STATUS_PENDING,
-)
+from aiflow.core import Edge, Graph
 
 # The storage locations are defined in ``aiflow.core.config`` via the ``paths``
 # dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
@@ -35,15 +19,29 @@ from .InstanceDatabase import (
 # ``Path.home``.  As a result the test ``test_storage_directories_created``
 # observed a mismatch between the expected temporary directory and the actual
 # value from ``node_mod.PYIRON_CORE_ROOT``.
-
 # To make the behaviour deterministic and respect the configuration file we
 # import ``aiflow.core.config`` directly – it is lightweight and always available.
 # ``aiflow.core.config`` already ensures that the paths are initialised on import and
 # that the corresponding directories exist.  By using the ``paths`` object we
 # guarantee that the same values are used throughout the library, regardless of
 # whether the optional GUI layer is present.
-
 from aiflow.core.config import paths as _cfg_paths
+from aiflow.core.node import GroupNode, Node, NotData
+from aiflow.database.generic_storage import HDF5Storage, JSONGroup
+from aiflow.database.obj_reconstruction.util import (
+    deserialize_obj,
+    get_type,
+    pickle_dump,
+    pickle_load,
+    recreate_obj,
+    serialize_obj,
+)
+
+from .InstanceDatabase import (
+    STATUS_INCOMPLETE,
+    STATUS_PENDING,
+    InstanceDatabase,
+)
 
 # Set up logger for this module
 logger = logging.getLogger(__name__)

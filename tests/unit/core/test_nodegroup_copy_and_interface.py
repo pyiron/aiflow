@@ -30,8 +30,7 @@ import logging
 import unittest
 
 from aiflow.core import Workflow
-from aiflow.core.node import as_function_node, GroupNode
-
+from aiflow.core.node import GroupNode, as_function_node
 
 # ── Module-level picklable node definitions ──────────────────────────────────
 

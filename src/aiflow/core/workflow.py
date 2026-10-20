@@ -36,8 +36,8 @@ import logging
 from pathlib import Path
 from typing import Optional, Union
 
-from .graph import Graph, Edge
-from .node import Node, Port, GroupNode, _is_plain_node_type
+from .graph import Edge, Graph
+from .node import GroupNode, Node, Port, _is_plain_node_type
 from .ports import NotData
 
 
@@ -617,6 +617,7 @@ class Workflow:
         Workflow
         """
         from pathlib import Path
+
         from .graph import Graph
 
         p = Path(path)
