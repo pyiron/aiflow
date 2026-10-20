@@ -15,7 +15,6 @@ __pycache__/
 *.err
 *.txt
 !requirements-dev.txt
-!docs/requirements.txt
 cache/
 slurm/
 input_file.yaml

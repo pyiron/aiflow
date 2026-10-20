@@ -67,6 +67,21 @@ dev = [
     "pre-commit",
 ]
 
+# Documentation build (.github/workflows/docs.yml): `pip install --group docs`
+# (pip >= 25.1) installs these without aiflow itself, which mkdocstrings reads
+# from source.  Stay below MkDocs 2.0: it drops the plugin system these need.
+[dependency-groups]
+docs = [
+    "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.7,<10",
+    "pymdown-extensions>=10.0",
+    "mkdocs-glightbox>=0.5",
+    "mkdocstrings[python]>=1.0,<2",
+    "mkdocs-gen-files>=0.5",
+    "mkdocs-literate-nav>=0.6",
+    "mkdocs-section-index>=0.3",
+]
+
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"
 Repository = "https://github.com/pyiron/aiflow"
