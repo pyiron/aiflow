@@ -5,3 +5,6 @@
 
 # Format the code base with ruff format
 6918746e89fc76018de577193e5a1a63085b0f44
+
+# Sort imports with ruff
+26e6b3418614721041867751c0c23339a2717d08
