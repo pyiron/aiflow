@@ -37,5 +37,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
 
 ### Fixed
+- Node ports typed with `X | None` or `X | Y` (PEP 604) are type-checked and
+  shown in the GUI like `Optional[X]` / `Union[X, Y]`; before, on Python
+  3.11–3.13, the GUI treated them as non-primitive.
 - Running workflow code from the GUI no longer runs the workflow twice when
   the code itself calls `wf.run()`.

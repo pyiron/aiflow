@@ -13,6 +13,7 @@ Public API
     declared_port_list      The PortList a function parameter declares, or None
     get_port_list           Return the PortList a port declares, or None
     is_port_list_port       True when a port is a PortList declaration
+    is_union                True for Union/Optional and ``X | Y`` alike
 
 Internal helpers (not exported)
 --------------------------------
@@ -25,6 +26,7 @@ Internal helpers (not exported)
 from __future__ import annotations
 
 import inspect
+import types
 import typing
 from typing import TYPE_CHECKING, Any
 
@@ -388,6 +390,15 @@ def _item_type_to_str(item_type: Any) -> str | None:
     return text[len("typing.") :] if text.startswith("typing.") else text
 
 
+def is_union(tp: Any) -> bool:
+    """True for ``Union[...]`` / ``Optional[...]`` and for ``X | Y``.
+
+    Before Python 3.14, ``int | None`` is a :class:`types.UnionType`, which
+    ``get_origin(tp) is Union`` misses.
+    """
+    return typing.get_origin(tp) in (typing.Union, types.UnionType)
+
+
 def _resolve_type(type_spec: Any) -> Any:
     """Resolve a string type specification to a real Python type.
 
@@ -442,12 +453,12 @@ def _type_check(value: Any, typ: Any) -> bool:
     * String type specifications → resolved via :func:`_resolve_type`.
     * Node subclasses that wrap a dataclass via ``_original_dataclass``
       → unwrapped before checking.
-    * :data:`typing.Union` / :data:`typing.Optional`.
+    * :data:`typing.Union` / :data:`typing.Optional` / ``X | Y``.
     * :data:`typing.Literal`.
     * Plain :class:`type` objects (``int → float`` coercion).
     * Unknown generics → permissive fallback.
     """
-    from typing import Literal, Union, get_args, get_origin
+    from typing import Literal, get_args, get_origin
 
     if typ is None:
         return True
@@ -471,7 +482,7 @@ def _type_check(value: Any, typ: Any) -> bool:
     args = get_args(typ)
 
     # ── Union (including Optional) ────────────────────────────────────────
-    if origin is Union:
+    if is_union(typ):
         for arg in args:
             if get_origin(arg) is Literal:
                 lit_args = get_args(arg)

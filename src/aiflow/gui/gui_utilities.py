@@ -5,13 +5,13 @@ import re
 import threading
 import typing
 from dataclasses import asdict, dataclass, field
-from typing import Any, List, Optional, Union, get_args, get_origin
+from typing import Any, List, Optional, get_args, get_origin
 
 import ipywidgets as ipyw
 import numpy as np
 
 from aiflow.core import Graph, GroupNode, Node, Port
-from aiflow.core.ports import is_port_list_port
+from aiflow.core.ports import is_port_list_port, is_union
 
 NotData = "NotData"
 
@@ -225,7 +225,7 @@ def type_to_str(tp: Any) -> str:
     if tp is type:
         return "NonPrimitive"
     origin = get_origin(tp)
-    if origin is Union:
+    if is_union(tp):
         args = get_args(tp)
         non_none = [a for a in args if a is not type(None)]
         if len(non_none) == 1 and len(args) != len(non_none):
