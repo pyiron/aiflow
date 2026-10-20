@@ -367,7 +367,7 @@ def _fmt_node_list(labels: list[str]) -> str:
     """
     if len(labels) == 1:
         return f"node '{labels[0]}'"
-    return f"{len(labels)} nodes: " + ", ".join(f"'{l}'" for l in labels)
+    return f"{len(labels)} nodes: " + ", ".join(f"'{label}'" for label in labels)
 
 
 #: Tool arguments that hold Python source rather than a plain value.
@@ -1960,7 +1960,7 @@ class PyironFlowWidget:
             if has_output:
                 df = df[df["output_path"].notna()]
             if is_terminal:
-                df = df[df["is_terminal"] == True]
+                df = df[df["is_terminal"] == True]  # noqa: E712 (pandas mask)
 
             # A table written before check-pointing existed has no status
             # column; every row in it describes a run that finished.
@@ -2175,7 +2175,7 @@ class PyironFlowWidget:
             if has_output:
                 filtered = filtered[filtered["output_path"].notna()]
             if is_terminal:
-                filtered = filtered[filtered["is_terminal"] == True]
+                filtered = filtered[filtered["is_terminal"] == True]  # noqa: E712 (pandas mask)
             if outstanding:
                 filtered = (
                     filtered[filtered["status"] == "Submitted"]

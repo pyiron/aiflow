@@ -20,7 +20,7 @@ from .node import Node
 
 # Import remote executors when available
 try:
-    from .subgraph_executor import SubgraphExecutor
+    from .subgraph_executor import SubgraphExecutor  # noqa: F401 (availability check)
 
     SUBGRAPH_EXECUTOR_AVAILABLE = True
 except ImportError:

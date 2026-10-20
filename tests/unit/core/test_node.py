@@ -234,7 +234,8 @@ def dynamic(x):
 
         @as_function_node
         def dummy(
-            crystalstructure: "Optional[Literal['fcc', 'bcc', 'hcp', 'diamond', 'rocksalt']]",
+            # aiflow resolves typing names in string annotations itself.
+            crystalstructure: "Optional[Literal['fcc', 'bcc', 'hcp', 'diamond', 'rocksalt']]",  # noqa: F821
         ):
             return crystalstructure
 

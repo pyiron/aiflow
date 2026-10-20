@@ -68,6 +68,7 @@ print(graph_to_workflow_code(graph, workflow_name="my_wf",
 from __future__ import annotations
 
 import ast
+import builtins as _builtins_module
 import inspect
 import textwrap
 import types as _types
@@ -389,7 +390,7 @@ def _stub_source_from_node(node: Node) -> str:
     if len(out_labels) == 1:
         decorator = f'@as_function_node("{out_labels[0]}")'
     else:
-        label_args = ", ".join(f'"{l}"' for l in out_labels)
+        label_args = ", ".join(f'"{label}"' for label in out_labels)
         decorator = f"@as_function_node({label_args})"
 
     # Input parameters with defaults (skip reserved ports)
@@ -472,8 +473,6 @@ def _collect_local_node_sources(
 # =========================================================================== #
 #  Annotation import collection                                                 #
 # =========================================================================== #
-
-import builtins as _builtins_module
 
 _BUILTIN_ANNOTATION_NAMES: frozenset = frozenset(dir(_builtins_module))
 _SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})

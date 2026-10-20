@@ -146,7 +146,7 @@ class TestGraphGrouping(unittest.TestCase):
           ``"out"`` is exposed on ``group_abc`` via step 6b.
         - There are no external inputs, so ``group_abc.inputs`` is empty.
         """
-        group_ab = self.graph.group_nodes(["A", "B"])
+        self.graph.group_nodes(["A", "B"])
 
         group_abc = self.graph.group_nodes(["group_A_B", "C"])
         self.assertEqual(group_abc.label, "group_C_group_A_B")
@@ -202,7 +202,7 @@ class TestGraphGrouping(unittest.TestCase):
         graph.add_edge(Edge("A", "out2", "B", "in2"))
         graph.add_edge(Edge("B", "out", "C", "in"))
 
-        group_ab = graph.group_nodes(["A", "B"])
+        graph.group_nodes(["A", "B"])
         # After grouping A+B the top-level edge is group_A_B.out → C.in
         self.assertEqual(len(graph.edges), 1)
         self.assertEqual(graph.edges[0].source, "group_A_B")

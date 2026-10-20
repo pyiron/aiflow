@@ -26,22 +26,22 @@ def test_is_primitive_type_simple_types():
     from aiflow.gui.gui_utilities import _is_primitive_type
 
     # Simple primitive types should return True
-    assert _is_primitive_type("str") == True
-    assert _is_primitive_type("int") == True
-    assert _is_primitive_type("float") == True
-    assert _is_primitive_type("bool") == True
+    assert _is_primitive_type("str") is True
+    assert _is_primitive_type("int") is True
+    assert _is_primitive_type("float") is True
+    assert _is_primitive_type("bool") is True
 
     # Case insensitivity
-    assert _is_primitive_type("STR") == True
-    assert _is_primitive_type("Int") == True
+    assert _is_primitive_type("STR") is True
+    assert _is_primitive_type("Int") is True
 
     # Non-primitive types should return False
-    assert _is_primitive_type("Atoms") == False
-    assert _is_primitive_type("CustomClass") == False
-    assert _is_primitive_type("Node") == False
-    assert _is_primitive_type("dict") == False
-    assert _is_primitive_type("list") == False
-    assert _is_primitive_type("tuple") == False
+    assert _is_primitive_type("Atoms") is False
+    assert _is_primitive_type("CustomClass") is False
+    assert _is_primitive_type("Node") is False
+    assert _is_primitive_type("dict") is False
+    assert _is_primitive_type("list") is False
+    assert _is_primitive_type("tuple") is False
 
 
 def test_is_primitive_type_optional():
@@ -51,15 +51,15 @@ def test_is_primitive_type_optional():
     from aiflow.gui.gui_utilities import _is_primitive_type
 
     # Optional[primitive] should be True
-    assert _is_primitive_type("Optional[str]") == True
-    assert _is_primitive_type("Optional[int]") == True
-    assert _is_primitive_type("Optional[float]") == True
-    assert _is_primitive_type("Optional[bool]") == True
+    assert _is_primitive_type("Optional[str]") is True
+    assert _is_primitive_type("Optional[int]") is True
+    assert _is_primitive_type("Optional[float]") is True
+    assert _is_primitive_type("Optional[bool]") is True
 
     # Optional[non-primitive] should be False
-    assert _is_primitive_type("Optional[Atoms]") == False
-    assert _is_primitive_type("Optional[CustomClass]") == False
-    assert _is_primitive_type("Optional[dict]") == False
+    assert _is_primitive_type("Optional[Atoms]") is False
+    assert _is_primitive_type("Optional[CustomClass]") is False
+    assert _is_primitive_type("Optional[dict]") is False
 
     # Optional without type - this is an edge case that doesn't occur in practice
     # (type_to_str always provides the inner type)
@@ -73,24 +73,24 @@ def test_is_primitive_type_union():
     from aiflow.gui.gui_utilities import _is_primitive_type
 
     # Union with pipe syntax - all primitives should be True
-    assert _is_primitive_type("str | int") == True
-    assert _is_primitive_type("str | int | float") == True
-    assert _is_primitive_type("str | None") == True
-    assert _is_primitive_type("int | None") == True
+    assert _is_primitive_type("str | int") is True
+    assert _is_primitive_type("str | int | float") is True
+    assert _is_primitive_type("str | None") is True
+    assert _is_primitive_type("int | None") is True
 
     # Union with bracket syntax - all primitives should be True
-    assert _is_primitive_type("Union[str, int]") == True
-    assert _is_primitive_type("Union[str, int, None]") == True
+    assert _is_primitive_type("Union[str, int]") is True
+    assert _is_primitive_type("Union[str, int, None]") is True
 
     # Union with None - all primitives should be True
-    assert _is_primitive_type("Union[str, None]") == True
-    assert _is_primitive_type("Union[int, None]") == True
+    assert _is_primitive_type("Union[str, None]") is True
+    assert _is_primitive_type("Union[int, None]") is True
 
     # Union with non-primitive should be False
-    assert _is_primitive_type("str | Atoms") == False
-    assert _is_primitive_type("Union[str, Atoms]") == False
-    assert _is_primitive_type("Atoms | None") == False
-    assert _is_primitive_type("Union[Atoms, None]") == False
+    assert _is_primitive_type("str | Atoms") is False
+    assert _is_primitive_type("Union[str, Atoms]") is False
+    assert _is_primitive_type("Atoms | None") is False
+    assert _is_primitive_type("Union[Atoms, None]") is False
 
 
 def test_is_primitive_type_literal():
@@ -100,9 +100,9 @@ def test_is_primitive_type_literal():
     from aiflow.gui.gui_utilities import _is_primitive_type
 
     # Literal types should be True (they get special dropdown UI)
-    assert _is_primitive_type('Literal["volume", "full"]') == True
-    assert _is_primitive_type("Literal[1, 2, 3]") == True
-    assert _is_primitive_type('Literal["a", "b", "c"]') == True
+    assert _is_primitive_type('Literal["volume", "full"]') is True
+    assert _is_primitive_type("Literal[1, 2, 3]") is True
+    assert _is_primitive_type('Literal["a", "b", "c"]') is True
 
 
 def test_non_primitive_port_value_detection():
@@ -117,23 +117,23 @@ def test_non_primitive_port_value_detection():
     from aiflow.core import NotData
 
     # NotData is a special marker, not primitive
-    assert _is_non_primitive_value(NotData) == False
+    assert _is_non_primitive_value(NotData) is False
 
     # Primitive types should return False
-    assert _is_non_primitive_value("string") == False
-    assert _is_non_primitive_value(42) == False
-    assert _is_non_primitive_value(3.14) == False
-    assert _is_non_primitive_value(True) == False
+    assert _is_non_primitive_value("string") is False
+    assert _is_non_primitive_value(42) is False
+    assert _is_non_primitive_value(3.14) is False
+    assert _is_non_primitive_value(True) is False
 
     # None is considered non-primitive (not in str/int/float/bool tuple)
     # This is legacy behavior - type checking is done by _is_primitive_type() now
-    assert _is_non_primitive_value(None) == True
+    assert _is_non_primitive_value(None) is True
 
     # Non-primitive types should return True
-    assert _is_non_primitive_value(CustomClass()) == True
-    assert _is_non_primitive_value([1, 2, 3]) == True
-    assert _is_non_primitive_value({"key": "value"}) == True
-    assert _is_non_primitive_value((1, 2, 3)) == True
+    assert _is_non_primitive_value(CustomClass()) is True
+    assert _is_non_primitive_value([1, 2, 3]) is True
+    assert _is_non_primitive_value({"key": "value"}) is True
+    assert _is_non_primitive_value((1, 2, 3)) is True
 
 
 def test_non_primitive_default_is_rejected():
@@ -356,8 +356,8 @@ def test_to_jsonifyable_non_primitive_values():
     assert _to_jsonifyable("string") == "string"
     assert _to_jsonifyable(42) == 42
     assert _to_jsonifyable(3.14) == 3.14
-    assert _to_jsonifyable(True) == True
-    assert _to_jsonifyable(None) == None
+    assert _to_jsonifyable(True) is True
+    assert _to_jsonifyable(None) is None
     # Lists are non-primitive in this context (not JSON-serializable as single values)
     assert _to_jsonifyable([1, 2, 3]) == "NonPrimitive", (
         "Lists should be treated as non-primitive values"

@@ -2482,8 +2482,10 @@ def summarize(df, max_repairs: int = 3):
         # The plausibility tier only means something for range-checked tasks;
         # everything else auto-passes it and would inflate the rate.
         scored = (
-            sub[sub["scored"] == True] if "scored" in sub.columns else sub.iloc[0:0]
-        )  # noqa: E712
+            sub[sub["scored"] == True]  # noqa: E712 (pandas mask)
+            if "scored" in sub.columns
+            else sub.iloc[0:0]
+        )
         row["n_scored"] = len(scored)
 
         for stage in STAGES:

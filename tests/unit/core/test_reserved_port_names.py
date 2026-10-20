@@ -26,7 +26,7 @@ class TestReservedPortNames:
             return result_msg
 
         with pytest.raises(ValueError) as exc_info:
-            node = report()
+            report()
 
         error_msg = str(exc_info.value)
         assert "Cannot use reserved keyword 'label' as an input port name" in error_msg
@@ -61,7 +61,7 @@ class TestReservedPortNames:
             value: float = 1.0
 
         with pytest.raises(ValueError) as exc_info:
-            node = BadConfig()
+            BadConfig()
 
         error_msg = str(exc_info.value)
         assert (

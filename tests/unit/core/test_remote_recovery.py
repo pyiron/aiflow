@@ -520,7 +520,7 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
 
 def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path):
     """The whole point of A4: hours of queue time must not be thrown away."""
-    database = pytest.importorskip("aiflow.database")
+    pytest.importorskip("aiflow.database")
     from aiflow.core.remote_cache import live_submission
 
     db = FakeDB()

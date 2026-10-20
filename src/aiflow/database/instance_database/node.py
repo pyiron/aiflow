@@ -25,9 +25,6 @@ from .InstanceDatabase import (
     STATUS_PENDING,
 )
 
-# Set up logger for this module
-logger = logging.getLogger(__name__)
-
 # The storage locations are defined in ``aiflow.core.config`` via the ``paths``
 # dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
 # dependencies (IPython, ipywidgets, etc.) which may not be available in the
@@ -47,6 +44,9 @@ logger = logging.getLogger(__name__)
 # whether the optional GUI layer is present.
 
 from aiflow.core.config import paths as _cfg_paths
+
+# Set up logger for this module
+logger = logging.getLogger(__name__)
 
 
 # =========================================================================== #

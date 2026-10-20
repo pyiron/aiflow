@@ -213,6 +213,7 @@ def test_deserialization_restores_port_links():
         source_port = loaded_src.outputs["value"]
         assert target_port.ready
         assert isinstance(target_port.value, Port)
+        assert target_port.value is source_port
 
 
 def test_decorator_group_node_outputs_survive_downstream_deletion():

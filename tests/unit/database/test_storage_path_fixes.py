@@ -526,7 +526,6 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
 
     _, graph = restore_node_from_database(db, downstream_hash)
 
-    upstream_labels = [l for l in graph.nodes if l == "Add" or l.startswith("Add_")]
     # Downstream is also named "Add", so allow for at most 2 nodes total
     # (the downstream Add + the upstream Add) but NOT 3 or more.
     assert len(graph.nodes) == 2, (
