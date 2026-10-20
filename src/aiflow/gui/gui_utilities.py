@@ -1914,7 +1914,7 @@ def _capture_rich_output(callable_fn) -> tuple:
             ename = output.get("ename", "Error")
             evalue = output.get("evalue", "")
             tb = "\n".join(output.get("traceback", []))
-            tb_clean = _re.sub(r"\x1b$[0-9;]*m", "", tb)
+            tb_clean = _re.sub(r"\x1b\[[0-9;]*m", "", tb)
             parts.append(
                 {
                     "mime_type": "text/plain",

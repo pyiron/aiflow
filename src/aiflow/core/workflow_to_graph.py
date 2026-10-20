@@ -33,7 +33,7 @@ def _strip_run_calls(code: str) -> str:
     lines = code.splitlines()
     result = []
     # Pattern: optional whitespace, identifier, .run(), optional whitespace
-    run_pattern = re.compile(r"^(\s*)(\w+)\.run$\s*$\s*$")
+    run_pattern = re.compile(r"^(\s*)(\w+)\.run\(\s*\)\s*$")
     for line in lines:
         if run_pattern.match(line):
             indent = len(line) - len(line.lstrip())
