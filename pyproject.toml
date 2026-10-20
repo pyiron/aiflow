@@ -157,6 +157,9 @@ extend-exclude = [
     # Empty (0-byte) placeholder, not a valid notebook.
     "docs/notebooks/demo.ipynb",
 ]
+# Where first-party modules live, for import sorting: aiflow, pyiron_ai_nodes,
+# the legacy `core` shim, and the tests' `fixtures` package (on sys.path).
+src = [".", "src", "pyiron_ai_nodes/src", "core_shim", "tests/unit"]
 
 [tool.ruff.format]
 # Ruff also formats the code blocks in Markdown.  Leave the docs as written:
@@ -166,12 +169,13 @@ extend-exclude = [
 exclude = ["*.md"]
 
 [tool.ruff.lint]
-# Pyflakes plus the pycodestyle errors that indicate real problems.  Rules are
-# listed explicitly so that a ruff upgrade cannot enable new ones; add further
-# families one at a time.  Not UP007/UP045 (`Optional[X]` -> `X | None`) or
-# UP037 (unquoted annotations): port-type detection compares
-# `get_origin(t) is Union` and evaluates annotations at runtime.
-select = ["E4", "E7", "E9", "F"]
+# Pyflakes, the pycodestyle errors that indicate real problems, and import
+# sorting (I).  Rules are listed explicitly so that a ruff upgrade cannot
+# enable new ones; add further families one at a time.  Not UP007/UP045
+# (`Optional[X]` -> `X | None`) or UP037 (unquoted annotations): port-type
+# detection compares `get_origin(t) is Union` and evaluates annotations at
+# runtime.
+select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.ruff.lint.per-file-ignores]
 # Package __init__ files re-export names.
