@@ -1,12 +1,13 @@
 # Git hooks, managed by https://pre-commit.com
 #
-#   pre-commit install     # once per clone: installs both hooks below
-#   git commit --no-verify # skip the format check for one commit
+#   pre-commit install     # once per clone: installs the hooks below
+#   git commit --no-verify # skip the lint and format checks for one commit
 #   git push --no-verify   # skip the tests for one push
 #
-# On commit, ruff formats the staged Python files and notebooks (see
-# [tool.ruff] in pyproject.toml); if it changed any, the commit stops so you
-# can review and `git add` them.
+# On commit, ruff lints and formats the staged Python files and notebooks
+# (see [tool.ruff] in pyproject.toml).  A lint finding stops the commit
+# (`ruff check --fix` applies the safe fixes); so does a file the formatter
+# changed, so you can review and `git add` it.
 #
 # On push, the hook runs the unit tests CI runs, minus those marked `slow`
 # (child processes, real timeouts); CI still runs all of them.  It uses the
@@ -17,6 +18,8 @@ repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.1  # keep in step with the `dev` extra in pyproject.toml
     hooks:
+      - id: ruff-check
+        stages: [pre-commit]
       - id: ruff-format
         stages: [pre-commit]
 

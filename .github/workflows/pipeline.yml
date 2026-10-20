@@ -6,19 +6,22 @@ on:
   pull_request:
 
 jobs:
-  # Runs the formatter hook from .pre-commit-config.yaml, so CI uses the same
-  # pinned ruff as the hook.
-  format:
+  # Runs the ruff hooks from .pre-commit-config.yaml, so CI uses the same
+  # pinned ruff as the hooks.
+  lint:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
+    - name: Install pre-commit
+      run: pip install pre-commit
+    - name: Lint
+      run: pre-commit run ruff-check --all-files
     - name: Check formatting
-      run: |
-        pip install pre-commit
-        pre-commit run ruff-format --all-files --show-diff-on-failure
+      if: ${{ !cancelled() }}
+      run: pre-commit run ruff-format --all-files --show-diff-on-failure
 
   unittests:
     runs-on: ubuntu-latest
