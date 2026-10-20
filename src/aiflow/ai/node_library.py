@@ -28,7 +28,6 @@ import ast
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 #: Entry-point group under which node-library plugins register themselves.
 ENTRY_POINT_GROUP = "aiflow.node_libraries"
@@ -68,7 +67,7 @@ class NodeLibrary:
     name: str
     root: Path
     description: str = ""
-    guide: Optional[Path] = None
+    guide: Path | None = None
     example_import: str = ""
     exclude: tuple[str, ...] = ()
     writable: bool = True
@@ -123,7 +122,7 @@ def registered_libraries() -> list[NodeLibrary]:
     return libraries
 
 
-def resolve_library(nodes_path: str | Path | None = None) -> Optional[NodeLibrary]:
+def resolve_library(nodes_path: str | Path | None = None) -> NodeLibrary | None:
     """The node library to work with, or ``None`` when there is none.
 
     An existing *nodes_path* directory wins.  If a registered plugin describes

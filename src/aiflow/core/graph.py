@@ -1921,7 +1921,7 @@ class Graph:
     def change_node_input(
         self,
         node_label: str,
-        input_port_label: Union[str, int],
+        input_port_label: str | int,
         value: Union[str, int, float, "Node", "Port"],
     ) -> "Graph":
         """Set the specified input port of a node to *value* and keep any

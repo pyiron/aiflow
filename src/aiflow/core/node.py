@@ -26,7 +26,7 @@ import logging
 import textwrap
 import weakref
 from dataclasses import MISSING, dataclass, fields
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from .ports import (
     NotData,
@@ -81,7 +81,7 @@ def get_node_from_path(
     log=None,
     graph=None,
     debug: bool = False,
-) -> Optional["Node"]:
+) -> Node | None:
     """Import and instantiate a node from a dotted path or ``.py`` file.
 
     Parameters
@@ -261,8 +261,8 @@ def create_node_from_source(
 
 def create_node_from_source_or_path(
     name: str,
-    import_path: Optional[str] = None,
-    source: Optional[str] = None,
+    import_path: str | None = None,
+    source: str | None = None,
     graph=None,
     log=None,
 ) -> "Node":
@@ -299,7 +299,7 @@ def create_node_from_source_or_path(
     source = source or None
     import_path = import_path or None
 
-    src_err: Optional[str] = None
+    src_err: str | None = None
 
     if source is not None:
         node, src_err = create_node_from_source(source, name)
@@ -465,7 +465,7 @@ class Node:
     #: have it without an ``__init__`` pass.
     last_run_status: str = NodeStatus.NOT_RUN
 
-    def __init__(self, label: str, parent: Optional["GroupNode"] = None):
+    def __init__(self, label: str, parent: GroupNode | None = None):
         self.label = label
         self.parent = parent
         self._graph = None
@@ -1661,8 +1661,8 @@ class GroupNode(Node):
 
     @staticmethod
     def _push_value(
-        group_port: Optional["Port"],
-        child_node: Optional["Node"],
+        group_port: Port | None,
+        child_node: Node | None,
         collection: str,
         port_name: str,
     ) -> None:
@@ -1694,8 +1694,8 @@ class GroupNode(Node):
 
     @staticmethod
     def _pull_value(
-        group_port: Optional["Port"],
-        child_node: Optional["Node"],
+        group_port: Port | None,
+        child_node: Node | None,
         collection: str,
         port_name: str,
     ) -> None:
@@ -1809,7 +1809,7 @@ class GroupNode(Node):
     #  Copy                                                                #
     # ------------------------------------------------------------------ #
 
-    def copy(self, name: Optional[str] = None) -> "GroupNode":
+    def copy(self, name: str | None = None) -> "GroupNode":
         """
         Create an independent copy of this group for use in another workflow.
 

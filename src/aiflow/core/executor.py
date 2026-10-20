@@ -12,7 +12,6 @@ import logging
 import time
 from concurrent.futures import as_completed
 from pathlib import Path
-from typing import Optional, Union
 
 from .graph import Graph
 from .node import Node
@@ -96,7 +95,7 @@ class GraphExecutor:
     - Progress tracking and statistics
     """
 
-    def __init__(self, graph: Graph, exclude_nodes: Optional[list] = None):
+    def __init__(self, graph: Graph, exclude_nodes: list | None = None):
         """
         Initialize executor for a specific graph.
 
@@ -116,8 +115,8 @@ class GraphExecutor:
         self,
         db=None,
         executor=None,
-        store_path: Optional[Union[str, Path]] = None,
-        global_store: Optional[bool] = None,
+        store_path: str | Path | None = None,
+        global_store: bool | None = None,
         verbose: bool = False,
     ) -> dict:
         """
@@ -229,8 +228,8 @@ class GraphExecutor:
     def _create_execution_plan(
         self,
         database,
-        store_path: Optional[Path],
-        global_store: Optional[bool],
+        store_path: Path | None,
+        global_store: bool | None,
         verbose: bool,
     ) -> list:
         """
@@ -650,8 +649,8 @@ def run_graph(
     graph: Graph,
     db=None,
     executor=None,
-    store_path: Optional[Union[str, Path]] = None,
-    global_store: Optional[bool] = None,
+    store_path: str | Path | None = None,
+    global_store: bool | None = None,
     verbose: bool = False,
 ) -> dict:
     """

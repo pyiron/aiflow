@@ -36,7 +36,7 @@ import time
 import traceback
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Protocol
 
 from aiflow.ai.claude_cli import (
     agent_env,
@@ -299,7 +299,7 @@ def _steps(*steps: str) -> str:
     return "\n".join(f"{i}. {s}" for i, s in enumerate(filter(None, steps), 1)) + "\n"
 
 
-def _library_parts(library: Optional[NodeLibrary]) -> dict[str, str]:
+def _library_parts(library: NodeLibrary | None) -> dict[str, str]:
     """The prompt fragments that depend on which node library is configured.
 
     Without a library the prompts drop every step that would send the agent
@@ -375,7 +375,7 @@ def _library_parts(library: Optional[NodeLibrary]) -> dict[str, str]:
     }
 
 
-def _fmt(template: str, library: Optional[NodeLibrary] = None, **kwargs: Any) -> str:
+def _fmt(template: str, library: NodeLibrary | None = None, **kwargs: Any) -> str:
     """Fill *template* with the guide paths and the library-dependent parts."""
     return template.format(
         guide=WORKFLOW_GUIDE,
@@ -562,11 +562,11 @@ class ClaudeCodeBackend:
         config: AssistantConfig,
         workdir: Path,
         current_code: str = "",
-        mcp_config: Optional[Path] = None,
-        env: Optional[dict[str, str]] = None,
-        emit: Optional[Callable[..., None]] = None,
-        cancel: Optional[threading.Event] = None,
-        library: Optional[NodeLibrary] = None,
+        mcp_config: Path | None = None,
+        env: dict[str, str] | None = None,
+        emit: Callable[..., None] | None = None,
+        cancel: threading.Event | None = None,
+        library: NodeLibrary | None = None,
     ):
         self.config = config
         self.workdir = Path(workdir)
@@ -578,7 +578,7 @@ class ClaudeCodeBackend:
         self.emit = emit
         self.cancel = cancel
         self.library = library
-        self.session_id: Optional[str] = None
+        self.session_id: str | None = None
         if library is not None:
             try:
                 library.write_index(self.workdir)
@@ -594,7 +594,7 @@ class ClaudeCodeBackend:
                 dirs.append(str(self.library.guide.parent))
         return tuple(dirs)
 
-    def _listener(self) -> Optional[Callable[[dict], None]]:
+    def _listener(self) -> Callable[[dict], None] | None:
         """A stream-json listener that reports into the chat, if anyone is there.
 
         Without ``emit`` there is nobody to report to, and returning ``None``
@@ -609,7 +609,7 @@ class ClaudeCodeBackend:
 
         return progress_listener(report)
 
-    def _run(self, prompt: str, resume: Optional[str]) -> Reply:
+    def _run(self, prompt: str, resume: str | None) -> Reply:
         from aiflow.ai.claude_cli import run_claude_code
 
         t0 = time.time()
@@ -693,10 +693,10 @@ class OpenAIBackend:
     def __init__(
         self,
         config: AssistantConfig,
-        ctx: Optional[GraphToolContext] = None,
+        ctx: GraphToolContext | None = None,
         current_code: str = "",
-        emit: Optional[Callable[..., None]] = None,
-        library: Optional[NodeLibrary] = None,
+        emit: Callable[..., None] | None = None,
+        library: NodeLibrary | None = None,
     ):
         self.config = config
         self.ctx = ctx
@@ -880,14 +880,14 @@ class OpenAIBackend:
 
 def make_backend(
     config: AssistantConfig,
-    ctx: Optional[GraphToolContext],
+    ctx: GraphToolContext | None,
     workdir: Path,
     current_code: str = "",
-    emit: Optional[Callable[..., None]] = None,
-    mcp_config: Optional[Path] = None,
-    env: Optional[dict[str, str]] = None,
-    cancel: Optional[threading.Event] = None,
-    library: Optional[NodeLibrary] = None,
+    emit: Callable[..., None] | None = None,
+    mcp_config: Path | None = None,
+    env: dict[str, str] | None = None,
+    cancel: threading.Event | None = None,
+    library: NodeLibrary | None = None,
 ) -> Backend:
     """The backend named by *config*, composing from *library* if there is one."""
     if config.backend == "openai":
@@ -931,10 +931,10 @@ def run_assistant(
     task: str,
     config: AssistantConfig,
     backend: Backend,
-    ctx: Optional[GraphToolContext] = None,
-    emit: Optional[Callable[..., None]] = None,
-    cancel: Optional[threading.Event] = None,
-    session_dir: Optional[Path] = None,
+    ctx: GraphToolContext | None = None,
+    emit: Callable[..., None] | None = None,
+    cancel: threading.Event | None = None,
+    session_dir: Path | None = None,
 ) -> AssistantResult:
     """Generate a workflow, validate it, and repair it until it passes.
 
@@ -1181,7 +1181,7 @@ def run_assistant(
     return result
 
 
-def _delivered(reply: Reply, ctx: Optional[GraphToolContext]) -> str:
+def _delivered(reply: Reply, ctx: GraphToolContext | None) -> str:
     """The workflow source this turn produced, whichever way it was handed over.
 
     A model with graph tools has two routes: write the file the prompt asks for,
@@ -1239,8 +1239,8 @@ def _one_line(error: str, limit: int = 200) -> str:
 def handle_ai_request(
     widget,
     prompt: str,
-    config: Optional[AssistantConfig] = None,
-    cancel: Optional[threading.Event] = None,
+    config: AssistantConfig | None = None,
+    cancel: threading.Event | None = None,
 ) -> AssistantResult:
     """Run the assistant for *widget* — the whole thing the GUI calls.
 
@@ -1454,8 +1454,8 @@ def conversation_versions(messages: list[dict[str, Any]]) -> list[dict[str, Any]
 def save_conversation(
     name: str,
     messages: list[dict[str, Any]],
-    config: Optional[AssistantConfig] = None,
-    session_dir: Optional[str] = None,
+    config: AssistantConfig | None = None,
+    session_dir: str | None = None,
     title: str = "",
 ) -> Path:
     """Write *messages* to ``AI_STORAGE/conversations/<name>.json``.

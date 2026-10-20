@@ -72,7 +72,7 @@ import builtins as _builtins_module
 import inspect
 import textwrap
 import types as _types
-from typing import Any, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Dict, List, Literal, Set, Tuple
 
 from aiflow.core import Port
 
@@ -121,7 +121,7 @@ def _is_local_group_node(group_node: GroupNode) -> bool:
     return False
 
 
-def _get_node_source(node: Node) -> Optional[str]:
+def _get_node_source(node: Node) -> str | None:
     """
     Return the source code of the function wrapped by *node*, or None.
 
@@ -165,7 +165,7 @@ _RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
 }
 
 
-def _format_item_type(item_type: Any) -> Optional[str]:
+def _format_item_type(item_type: Any) -> str | None:
     """Source for a ``PortList`` *item_type* argument, or ``None`` if untyped.
 
     Builtins are emitted bare (``item_type=str``); everything else becomes a
@@ -194,7 +194,7 @@ def _format_port_list(port_list: PortList) -> str:
     return f"PortList({', '.join(parts)})"
 
 
-def _port_list_labels_arg(port, port_list) -> Optional[str]:
+def _port_list_labels_arg(port, port_list) -> str | None:
     """Literal for a PortList declaration, or ``None`` if it can be omitted.
 
     Omitted when the node's labels still match the class declaration — the
@@ -686,8 +686,8 @@ def _node_args(
     node: Node,
     edge_lookup: Dict[Tuple[str, str], Tuple[str, str]],
     wf_prefix: str = "wf",
-    boundary_inputs: Optional[Dict[str, str]] = None,
-    nodes: Optional[Dict[str, Node]] = None,
+    boundary_inputs: Dict[str, str] | None = None,
+    nodes: Dict[str, Node] | None = None,
 ) -> str:
     """Build the argument string for constructing *node*."""
     from .node import RESERVED_PORTS
@@ -1015,7 +1015,7 @@ def _group_node_decorator_fn_only(
 
 def group_node_definition_code(
     group_node: GroupNode,
-    group_label: Optional[str] = None,
+    group_label: str | None = None,
     inline_local_nodes: bool = True,
     wf_var: str = "inner_wf",
 ) -> str:
@@ -1253,8 +1253,8 @@ def _group_node_instantiation_line(
     group_node: GroupNode,
     group_label: str,
     wf_var: str = "wf",
-    edge_lookup: Optional[Dict[Tuple[str, str], Tuple[str, str]]] = None,
-    nodes: Optional[Dict[str, Node]] = None,
+    edge_lookup: Dict[Tuple[str, str], Tuple[str, str]] | None = None,
+    nodes: Dict[str, Node] | None = None,
 ) -> str:
     """
     Emit the instantiation call for a @group_node factory::

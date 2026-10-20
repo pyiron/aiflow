@@ -118,12 +118,12 @@ class TreeView:
 
     def __init__(
         self,
-        root_path: Optional[Path] = None,
+        root_path: Path | None = None,
         flow_widget=None,
         log=None,
-        layout: Optional[dict] = None,
-        extensions: Optional[list] = None,
-        output_widget: Optional[widgets.Output] = None,
+        layout: dict | None = None,
+        extensions: list | None = None,
+        output_widget: widgets.Output | None = None,
         show_toolbar: bool = True,
         catalog_base_url=_UNSET,
     ):
@@ -189,7 +189,7 @@ class TreeView:
         import os as _os
 
         if catalog_base_url is _UNSET:
-            self._catalog_url: Optional[str] = (
+            self._catalog_url: str | None = (
                 _os.environ.get("SIM_ATLAS_API_URL", "").strip().rstrip("/") or None
             )
         elif catalog_base_url:
@@ -197,7 +197,7 @@ class TreeView:
         else:
             self._catalog_url = None
         # Timer used for debouncing remote search requests
-        self._search_timer: Optional[threading.Timer] = None
+        self._search_timer: threading.Timer | None = None
 
         # Layout / filter
         if layout is None:

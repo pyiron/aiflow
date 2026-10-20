@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional, Union
 
 from .graph import Edge, Graph
 from .node import GroupNode, Node, Port, _is_plain_node_type
@@ -403,7 +402,7 @@ class Workflow:
 
     def get_node_groups(
         self,
-        node: Union[str, Node],
+        node: str | Node,
     ) -> list["GroupNode"]:
         """Return every GroupNode group containing *node*."""
         label = node if isinstance(node, str) else node.label
@@ -417,8 +416,8 @@ class Workflow:
         self,
         db=None,
         executor=None,
-        store_path: Optional[Union[str, Path]] = None,
-        global_store: Optional[bool] = None,
+        store_path: str | Path | None = None,
+        global_store: bool | None = None,
         verbose: bool = False,
         wait: bool = True,
         retry: bool = False,
@@ -649,7 +648,7 @@ class Workflow:
             f"groups={len(self._groups)})"
         )
 
-    def __contains__(self, item: Union[str, Node]) -> bool:
+    def __contains__(self, item: str | Node) -> bool:
         label = item if isinstance(item, str) else getattr(item, "label", None)
         return label in self._graph.nodes
 

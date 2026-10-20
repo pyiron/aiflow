@@ -13,7 +13,7 @@ just cannot connect.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -26,7 +26,7 @@ class DatabaseConnectError(RuntimeError):
     """Raised with a message meant to be shown to the user verbatim."""
 
 
-def connection_string(cfg: "DatabaseConfig", password: Optional[str]) -> str:
+def connection_string(cfg: "DatabaseConfig", password: str | None) -> str:
     """The SQLAlchemy URL for *cfg*.
 
     Both the user and the password are percent-encoded: a password containing
@@ -47,7 +47,7 @@ def describe(cfg: "DatabaseConfig") -> str:
     return f"{cfg.user}@{cfg.host}:{cfg.port}/{cfg.database} (table {cfg.table_name})"
 
 
-def connect(cfg: "DatabaseConfig", password: Optional[str]) -> object:
+def connect(cfg: "DatabaseConfig", password: str | None) -> object:
     """Open and initialise the database *cfg* describes.
 
     Mirrors the notebook recipe: build the URL, construct a
@@ -99,7 +99,7 @@ def connect(cfg: "DatabaseConfig", password: Optional[str]) -> object:
     return db
 
 
-def test_connection(cfg: "DatabaseConfig", password: Optional[str]) -> str:
+def test_connection(cfg: "DatabaseConfig", password: str | None) -> str:
     """Connect, count the rows, and return a one-line verdict.
 
     Used by the panel's "Test connection" button.  Because the underlying class

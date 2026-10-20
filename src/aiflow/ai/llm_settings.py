@@ -17,7 +17,7 @@ import json
 import pathlib
 import re
 import warnings
-from typing import Any, List, Optional
+from typing import Any, List
 
 import keyring
 
@@ -29,7 +29,7 @@ MODEL = "openai-gpt-oss-120b"  # "gpt-oss:120b" for Ollama
 DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
 
 
-def get_api_key() -> Optional[str]:
+def get_api_key() -> str | None:
     """The OpenAI-compatible API key: keyring, then ``OPENAI_API_KEY``.
 
     Resolved on *every* call rather than once at import, so a key stored from
@@ -75,7 +75,7 @@ def get_api_base() -> str:
     return DEFAULT_API_BASE
 
 
-def get_anthropic_api_key() -> Optional[str]:
+def get_anthropic_api_key() -> str | None:
     """The Anthropic key for the ``claude`` CLI: keyring, then the environment.
 
     The CLI reads ``ANTHROPIC_API_KEY`` from its environment, so a key stored in
@@ -157,10 +157,10 @@ def _openai_generate(
     *,
     stream: bool = False,
     temperature: float = 0.0,
-    api_key: Optional[str] = None,
-    api_base: Optional[str] = None,
+    api_key: str | None = None,
+    api_base: str | None = None,
     debug: bool = False,
-) -> tuple[str, Optional[str]]:
+) -> tuple[str, str | None]:
     """
     Generate text using an OpenAI‑compatible provider (OpenAI ≥ 1.0 SDK).
 
@@ -223,7 +223,7 @@ def _openai_generate(
     # ------------------------------------------------------------------
     def _extract_content_and_reasoning(
         choice: Any,
-    ) -> tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """
         Extract both content and reasoning from a choice object.
         Returns (content, reasoning) tuple.

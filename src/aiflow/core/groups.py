@@ -20,7 +20,7 @@ from __future__ import annotations
 import inspect
 import logging
 from functools import wraps
-from typing import Any, Optional, Union
+from typing import Any
 
 from .node import GroupNode, Node, Port
 from .ports import NotData, PortList, declared_port_list, get_port_list
@@ -204,7 +204,7 @@ class _SentinelPort:
     def __init__(self, alias: str):
         self.alias = alias
         self.label = alias
-        self.node: Optional[Node] = None
+        self.node: Node | None = None
 
     def __repr__(self) -> str:
         return f"_SentinelPort('{self.alias}')"
@@ -471,7 +471,7 @@ class WorkflowGroupFactory:
         wg: GroupNode,
         alias: str,
         raw: Any,
-    ) -> Optional[Port]:
+    ) -> Port | None:
         if _is_sentinel(raw):
             return self._sentinel_port_map.get(alias)
 
@@ -495,7 +495,7 @@ class WorkflowGroupFactory:
             if alias in self._sentinel_port_map:
                 continue
 
-            matched: Optional[Port] = None
+            matched: Port | None = None
 
             for node in local_wf._graph.nodes.values():
                 port = node.inputs.ports.get(alias)
@@ -554,7 +554,7 @@ class WorkflowGroupFactory:
         self,
         wg_or_wrapper,
         value: Any,
-    ) -> Optional[Port]:
+    ) -> Port | None:
         graph = getattr(wg_or_wrapper, "_graph", None)
         if graph is None:
             # wg_or_wrapper is a GroupNode — use its subgraph
@@ -576,7 +576,7 @@ class WorkflowGroupFactory:
     # ================================================================== #
 
     def _clear_sentinels(
-        self, local_wf, portlist_overrides: Optional[dict] = None
+        self, local_wf, portlist_overrides: dict | None = None
     ) -> None:
         self._sentinel_port_map = {}
         self._extra_sentinel_ports: dict[str, list] = {}
@@ -717,7 +717,7 @@ class WorkflowGroupFactory:
                     return wf
         return None
 
-    def _resolve_port(self, retval: Union[Node, Port]) -> Port:
+    def _resolve_port(self, retval: Node | Port) -> Port:
         if isinstance(retval, Port):
             return retval
         if isinstance(retval, Node):
@@ -736,8 +736,8 @@ class WorkflowGroupFactory:
     def _find_wired_port(
         self,
         wg: GroupNode,
-        source: Union[Port, Node],
-    ) -> Optional[Port]:
+        source: Port | Node,
+    ) -> Port | None:
         source_label = source.node.label if isinstance(source, Port) else source.label
         for edge in wg.subgraph.edges:
             if getattr(edge, "source", None) == source_label:
@@ -761,7 +761,7 @@ class WorkflowGroupFactory:
 # =========================================================================== #
 
 
-def group_node(*output_aliases: str, name: Optional[str] = None):
+def group_node(*output_aliases: str, name: str | None = None):
     """
     Decorator: transform a workflow-building function into a reusable
     WorkflowGroupFactory.

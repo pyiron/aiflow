@@ -24,7 +24,7 @@ import threading
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 from aiflow.ai.node_library import NodeLibrary, resolve_library
 
@@ -350,12 +350,12 @@ class GraphToolContext:
     def __init__(
         self,
         widget,
-        confirm: Optional[Callable[[PendingConfirmation], None]] = None,
+        confirm: Callable[[PendingConfirmation], None] | None = None,
         auto_approve: bool = False,
         auto_apply_code: bool = False,
-        session_dir: Optional[Path] = None,
+        session_dir: Path | None = None,
         verify: str = "executes",
-        library: Optional[NodeLibrary] = None,
+        library: NodeLibrary | None = None,
     ):
         """
         Parameters
@@ -408,7 +408,7 @@ class GraphToolContext:
     # -- helpers ----------------------------------------------------------- #
 
     @property
-    def library(self) -> Optional[NodeLibrary]:
+    def library(self) -> NodeLibrary | None:
         """The node library the library tools act on, or ``None``."""
         if self._library is not None:
             return self._library

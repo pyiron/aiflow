@@ -21,7 +21,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 #: Default ceilings for a single agent turn, in seconds and US dollars.
 AGENT_TIMEOUT_S = 1800
@@ -68,7 +68,7 @@ class ClaudeRun:
 
 
 #: Cached output of ``claude --version``, populated once on first use.
-_CLAUDE_VERSION_CACHE: Optional[str] = None
+_CLAUDE_VERSION_CACHE: str | None = None
 
 #: Environment variable holding an explicit path to the ``claude`` binary.
 CLAUDE_BIN_ENV = "AIFLOW_CLAUDE_BIN"
@@ -92,7 +92,7 @@ def _version_sort_key(path: str) -> tuple:
     return tuple(int(part) for part in re.findall(r"\d+", path))
 
 
-def discover_claude_bin() -> Optional[str]:
+def discover_claude_bin() -> str | None:
     """Return the newest executable ``claude`` in :data:`CLAUDE_BIN_GLOBS`, if any."""
     found = [
         match
@@ -105,7 +105,7 @@ def discover_claude_bin() -> Optional[str]:
     return max(found, key=_version_sort_key)
 
 
-def claude_bin() -> Optional[str]:
+def claude_bin() -> str | None:
     """Locate the ``claude`` CLI: ``$AIFLOW_CLAUDE_BIN``, then ``PATH``, then disk.
 
     A Jupyter kernel inherits the environment of whatever launched Jupyter, not
@@ -125,7 +125,7 @@ def claude_bin() -> Optional[str]:
     return shutil.which("claude") or discover_claude_bin()
 
 
-def agent_env() -> Optional[dict[str, str]]:
+def agent_env() -> dict[str, str] | None:
     """Extra environment the ``claude`` subprocess needs, or ``None``.
 
     A key stored in the keyring by the settings panel is invisible to a child
@@ -246,7 +246,7 @@ def _clip(text: str, limit: int = 800) -> str:
 
 
 def describe_stream_event(
-    event: dict, tool_names: Optional[dict[str, str]] = None, clip: int = 800
+    event: dict, tool_names: dict[str, str] | None = None, clip: int = 800
 ) -> list[tuple[str, dict]]:
     """``stream-json`` event → the chat lines it is worth showing, if any.
 
@@ -302,7 +302,7 @@ def describe_stream_event(
     return lines
 
 
-def progress_listener(emit) -> Optional[Any]:
+def progress_listener(emit) -> Any | None:
     """An ``on_event`` callback that narrates the run through *emit*.
 
     Returns ``None`` when *emit* is falsy, which is load-bearing: a ``None``
@@ -362,19 +362,19 @@ def run_claude_code(
     prompt: str,
     workdir: str | Path,
     model: str = "sonnet",
-    resume: Optional[str] = None,
+    resume: str | None = None,
     max_budget_usd: float = AGENT_BUDGET_USD,
     timeout_s: int = AGENT_TIMEOUT_S,
     add_dirs: tuple[str | Path, ...] = (),
-    mcp_config: Optional[str | Path] = None,
-    allowed_tools: Optional[str] = None,
-    env: Optional[dict[str, str]] = None,
-    on_event: Optional[Any] = None,
-    should_stop: Optional[Any] = None,
-    effort: Optional[str] = None,
-    chat_log_path: Optional[str | Path] = None,
+    mcp_config: str | Path | None = None,
+    allowed_tools: str | None = None,
+    env: dict[str, str] | None = None,
+    on_event: Any | None = None,
+    should_stop: Any | None = None,
+    effort: str | None = None,
+    chat_log_path: str | Path | None = None,
     bare: bool = False,
-    cwd: Optional[str | Path] = None,
+    cwd: str | Path | None = None,
 ) -> ClaudeRun:
     """Run one headless Claude Code turn in *workdir* and parse its JSON result.
 
@@ -604,7 +604,7 @@ def _stream_claude(
     cwd: str | Path,
     prompt: str,
     timeout_s: int,
-    env: Optional[dict[str, str]],
+    env: dict[str, str] | None,
     on_event,
     should_stop=None,
 ) -> tuple[_StreamedProcess, bool, bool]:

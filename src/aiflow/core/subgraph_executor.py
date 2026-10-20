@@ -9,7 +9,7 @@ import hashlib
 import json
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from .graph import Graph
 
@@ -65,8 +65,8 @@ class SubgraphExecutor(Executor):
     def __init__(
         self,
         executor_type: str = "database",
-        working_directory: Optional[str] = None,
-        data_directory: Optional[str] = None,
+        working_directory: str | None = None,
+        data_directory: str | None = None,
         **kwargs,
     ):
         # Import paths configuration
@@ -107,8 +107,8 @@ class SubgraphExecutor(Executor):
         self,
         graph: Graph,
         target_nodes: List[str],
-        inputs: Optional[Dict[str, dict]] = None,
-        job_name: Optional[str] = None,
+        inputs: Dict[str, dict] | None = None,
+        job_name: str | None = None,
         **kwargs,
     ) -> str:
         """

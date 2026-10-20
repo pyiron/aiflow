@@ -13,15 +13,15 @@ import os
 import pathlib
 import sys
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from aiflow.core import Edge, Graph, Node, get_node_from_path
 
 
 def get_file_tree(
     root_path: str | pathlib.Path,
-    extensions: Optional[List[str]] = None,
-    max_depth: Optional[int] = None,
+    extensions: List[str] | None = None,
+    max_depth: int | None = None,
     include_files: bool = True,
     include_directories: bool = True,
 ) -> List[Dict[str, Any]]:
@@ -165,7 +165,7 @@ def list_workflows(workflow_path: str | pathlib.Path) -> List[Dict[str, Any]]:
 
 
 def load_workflow(
-    workflow_path: str | pathlib.Path, force_module_reload: Optional[bool] = None
+    workflow_path: str | pathlib.Path, force_module_reload: bool | None = None
 ) -> Graph:
     """
     Load a workflow from a ``.py`` or ``.json`` file.
@@ -258,9 +258,9 @@ def delete_workflow(workflow_path: str | pathlib.Path) -> bool:
 
 def load_node(
     node_path: str,
-    label: Optional[str] = None,
-    graph: Optional[Graph] = None,
-    log_output: Optional[Any] = None,
+    label: str | None = None,
+    graph: Graph | None = None,
+    log_output: Any | None = None,
     debug: bool = False,
 ) -> Node:
     """
