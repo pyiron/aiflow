@@ -65,6 +65,7 @@ dev = [
     "pytest",
     "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
     "pre-commit",
+    "ruff==0.17.1",  # keep in step with .pre-commit-config.yaml
 ]
 
 # Documentation build (.github/workflows/docs.yml): `pip install --group docs`
