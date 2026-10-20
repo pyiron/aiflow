@@ -139,6 +139,7 @@ build_cmd = "build"
 #
 #   ruff format .          # format Python files and notebooks
 #   ruff format --check .  # what CI and the pre-commit hook check
+#   ruff check .           # lint (--fix applies the safe fixes)
 #
 # The formatter's output can change between ruff releases, so its version is
 # pinned (`dev` extra above, .pre-commit-config.yaml); bump both together and
@@ -163,3 +164,19 @@ extend-exclude = [
 # assistant (and hashed into the benchmark's freeze manifest), where the
 # compact hand layout is deliberate.
 exclude = ["*.md"]
+
+[tool.ruff.lint]
+# Pyflakes plus the pycodestyle errors that indicate real problems.  Rules are
+# listed explicitly so that a ruff upgrade cannot enable new ones; add further
+# families one at a time.  Not UP007/UP045 (`Optional[X]` -> `X | None`) or
+# UP037 (unquoted annotations): port-type detection compares
+# `get_origin(t) is Union` and evaluates annotations at runtime.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.ruff.lint.per-file-ignores]
+# Package __init__ files re-export names.
+"__init__.py" = ["F401"]
+# Test modules (conftest.py first) set up sys.path before importing.
+"tests/**" = ["E402"]
+# The demo notebooks show the imports a user would write.
+"docs/notebooks/**" = ["F401"]
