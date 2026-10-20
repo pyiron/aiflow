@@ -20,7 +20,7 @@
   ## 🚀 Quick Start
 
   ```python
-  from core import Workflow, as_function_node
+  from aiflow.core import Workflow, as_function_node
 
   # Define simple operations
   @as_function_node
@@ -65,7 +65,7 @@ PyIron AI Flow is designed for a wide range of scientific and engineering applic
 - [Concepts](concepts/overview.md) - Understanding graphs, nodes, and workflows
 - [User Guide](llm_workflow_guide.md) - Practical how-to guides
 - [Execution](execution/executors.md) - Local, parallel, and remote execution
-- [API Reference](reference/core/index.md) - Complete API documentation
+- [API Reference](reference/aiflow/core/index.md) - Complete API documentation
 - [Examples](examples/overview.md) - Example workflows and notebooks
 
 ## 🏗️ Architecture
@@ -97,7 +97,7 @@ The system consists of several key components:
 Install the complete PyIron AI Flow system:
 
 ```bash
-pip install ./pyiron_core ./pyiron_nodes ./pyiron_database ./pyironflow
+pip install ".[all]" ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 For detailed installation instructions, see the [Installation Guide](getting-started.md).

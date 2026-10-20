@@ -13,7 +13,7 @@ be submitted as a single remote job via _execute_subgraph_remotely.
 import sys
 import unittest
 
-from core import as_function_node, Graph, Edge
+from aiflow.core import as_function_node, Graph, Edge
 
 
 class MockExecutor:

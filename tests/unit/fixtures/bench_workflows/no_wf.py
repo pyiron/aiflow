@@ -1,6 +1,6 @@
 """Fixture: imports cleanly but leaves no module-level ``wf`` — fails tier 2."""
 
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 
 
 @as_function_node("grid")

@@ -4,7 +4,7 @@ A run started from the GUI executes on a worker thread and can be cancelled by
 setting a ``threading.Event``.  Python cannot interrupt a call already in
 progress, so cancellation is *cooperative*: the check happens between nodes, the
 node currently executing runs to completion, and everything still queued is left
-at :attr:`~core.node.NodeStatus.CANCELLED`.
+at :attr:`~aiflow.core.node.NodeStatus.CANCELLED`.
 
 What is asserted here is what the user sees after pressing Stop: finished work
 kept, nothing half-marked, and no exception that looks like a failure.
@@ -14,7 +14,7 @@ import threading
 
 import pytest
 
-from core import Graph, GraphCancelled, NodeStatus, Workflow
+from aiflow.core import Graph, GraphCancelled, NodeStatus, Workflow
 
 from fixtures.nodes import Add, Mul
 

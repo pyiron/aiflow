@@ -1,4 +1,4 @@
-"""Tests for core.migration — workflow file rename/migration utilities."""
+"""Tests for aiflow.core.migration — workflow file rename/migration utilities."""
 import sys
 import os
 import textwrap
@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[3] / "pyiron_core" / "src"))
 
-from core.migration import (
+from aiflow.core.migration import (
     rename_node_type,
     rename_port,
     MigrationReport,
@@ -29,7 +28,7 @@ def _make_node_type_workflow(
     """Write a minimal generated-style workflow .py file."""
     source = textwrap.dedent(f"""\
         from {module} import {class_name}
-        from core import Workflow
+        from aiflow.core import Workflow
 
         wf = Workflow("test")
 
@@ -52,7 +51,7 @@ def _make_multi_import_workflow(
     joined = ", ".join(class_names)
     source = textwrap.dedent(f"""\
         from {module} import {joined}
-        from core import Workflow
+        from aiflow.core import Workflow
 
         wf = Workflow("test")
         wf.a = {class_names[0]}()
@@ -167,7 +166,7 @@ def test_unrelated_file_not_modified(tmp_path):
     """A file containing a different class is not touched."""
     source = textwrap.dedent("""\
         from pyiron_nodes.foo import Other
-        from core import Workflow
+        from aiflow.core import Workflow
         wf = Workflow("test")
         wf.x = Other()
     """)
@@ -190,7 +189,7 @@ def test_unrelated_file_not_modified(tmp_path):
 def _make_port_workflow(tmp_path: Path) -> Path:
     source = textwrap.dedent("""\
         from pyiron_nodes.foo import Static, Other
-        from core import Workflow
+        from aiflow.core import Workflow
 
         wf = Workflow("test")
         wf.calc = Static(structure="Al", engine=None)
@@ -268,7 +267,7 @@ def test_rename_output_port(tmp_path):
     """Output port rename updates .outputs.old_port references."""
     source = textwrap.dedent("""\
         from pyiron_nodes.foo import Static
-        from core import Workflow
+        from aiflow.core import Workflow
 
         wf = Workflow("test")
         wf.calc = Static()

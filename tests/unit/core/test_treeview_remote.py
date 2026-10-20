@@ -20,23 +20,20 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # ---------------------------------------------------------------------------
-# Make the modules importable without installing the packages.
-# We import treeview.py and node_catalog_client.py directly, bypassing
-# pyironflow/__init__.py which eagerly imports flow_widget → core → heavy deps.
+# Load the modules straight from the source tree, bypassing
+# aiflow/gui/__init__.py, which eagerly imports flow_widget → core → heavy deps.
 # ---------------------------------------------------------------------------
 _REPO_ROOT = Path(__file__).parent.parent.parent.parent
-_PYIRONFLOW_SRC = _REPO_ROOT / "pyironflow" / "src"
-if str(_PYIRONFLOW_SRC) not in sys.path:
-    sys.path.insert(0, str(_PYIRONFLOW_SRC))
+_GUI_DIR = _REPO_ROOT / "src" / "aiflow" / "gui"
 
-# Stub the pyironflow package before loading submodules so Python does not
+# Stub the aiflow.gui package before loading submodules so Python does not
 # try to execute __init__.py.
-if "pyironflow" not in sys.modules:
+if "aiflow.gui" not in sys.modules:
     import types as _types
-    _stub = _types.ModuleType("pyironflow")
-    _stub.__path__ = [str(_PYIRONFLOW_SRC / "pyironflow")]
-    _stub.__package__ = "pyironflow"
-    sys.modules["pyironflow"] = _stub
+    _stub = _types.ModuleType("aiflow.gui")
+    _stub.__path__ = [str(_GUI_DIR)]
+    _stub.__package__ = "aiflow.gui"
+    sys.modules["aiflow.gui"] = _stub
 
 
 def _load_module(name: str, filepath: Path):
@@ -51,12 +48,12 @@ def _load_module(name: str, filepath: Path):
 
 
 _ncc = _load_module(
-    "pyironflow.node_catalog_client",
-    _PYIRONFLOW_SRC / "pyironflow" / "node_catalog_client.py",
+    "aiflow.gui.node_catalog_client",
+    _GUI_DIR / "node_catalog_client.py",
 )
 _tv = _load_module(
-    "pyironflow.treeview",
-    _PYIRONFLOW_SRC / "pyironflow" / "treeview.py",
+    "aiflow.gui.treeview",
+    _GUI_DIR / "treeview.py",
 )
 
 CatalogError = _ncc.CatalogError
@@ -224,7 +221,7 @@ class TestAddRemoteResults(unittest.TestCase):
 
             artifacts = [_make_artifact()]
             with patch(
-                "pyironflow.node_catalog_client.search", return_value=artifacts
+                "aiflow.gui.node_catalog_client.search", return_value=artifacts
             ):
                 tv._add_remote_results(tv.gui, "relax")
 
@@ -242,7 +239,7 @@ class TestAddRemoteResults(unittest.TestCase):
 
             artifacts = [_make_artifact()]
             with patch(
-                "pyironflow.node_catalog_client.search", return_value=artifacts
+                "aiflow.gui.node_catalog_client.search", return_value=artifacts
             ):
                 tv._add_remote_results(tv.gui, "relax")
 
@@ -266,7 +263,7 @@ class TestAddRemoteResults(unittest.TestCase):
             tv.log = mock_log
 
             with patch(
-                "pyironflow.node_catalog_client.search",
+                "aiflow.gui.node_catalog_client.search",
                 side_effect=CatalogError("network down"),
             ):
                 with patch.object(tv, "_add_nodes_filtered") as mock_local:
@@ -279,7 +276,7 @@ class TestAddRemoteResults(unittest.TestCase):
             tv._filter = "nothing"
 
             with patch(
-                "pyironflow.node_catalog_client.search", return_value=[]
+                "aiflow.gui.node_catalog_client.search", return_value=[]
             ):
                 with patch.object(tv, "_add_nodes_filtered") as mock_local:
                     tv._add_remote_results(tv.gui, "nothing")

@@ -22,8 +22,8 @@ import os
 
 import pytest
 
-from core import Workflow
-from core.remote_cache import QueueJobFailed, mark_non_modal
+from aiflow.core import Workflow
+from aiflow.core.remote_cache import QueueJobFailed, mark_non_modal
 from test_non_modal import (  # noqa: E402 - sibling test module, not a package
     Add,
     Double,
@@ -33,7 +33,7 @@ from test_non_modal import (  # noqa: E402 - sibling test module, not a package
 )
 
 pytest.importorskip("executorlib.standalone.hdf")
-pytest.importorskip("pyiron_database")
+pytest.importorskip("aiflow.database")
 
 
 OOM = {
@@ -57,7 +57,7 @@ def queue(monkeypatch):
     writing its result in the same instant it leaves the queue, which a fixture
     cannot do.
     """
-    from core import remote_cache
+    from aiflow.core import remote_cache
 
     state = {"status": "running", "history": {}}
     original = remote_cache.queue_status_for
@@ -153,7 +153,7 @@ def test_the_modal_run_fails_loudly_with_the_post_mortem(cache, queue):
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
-    from core.remote_cache import _non_modal
+    from aiflow.core.remote_cache import _non_modal
 
     _non_modal.pop(executor, None)  # this executor waits again
 
@@ -217,7 +217,7 @@ def test_a_result_that_arrives_just_in_time_is_collected(cache, queue, monkeypat
     not there yet.  Calling that dead would fail a node that had in fact just
     succeeded, so the check is made twice.
     """
-    from core import remote_cache
+    from aiflow.core import remote_cache
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
@@ -298,7 +298,7 @@ def test_the_refusal_is_recorded_once_however_often_it_is_hit(cache, queue):
 
 def test_the_job_report_says_what_happened_and_where(cache, queue):
     """One dict behind every "what happened to my job?" button."""
-    from core.remote_cache import format_job_report, job_report
+    from aiflow.core.remote_cache import format_job_report, job_report
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
@@ -335,7 +335,7 @@ def test_a_job_whose_template_writes_only_one_file_is_still_readable(cache, queu
     ``error.out`` would show nothing at all for such a job — which is how the
     first real run of the cluster check failed.
     """
-    from core.remote_cache import format_job_report, job_report
+    from aiflow.core.remote_cache import format_job_report, job_report
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
@@ -363,7 +363,7 @@ def test_a_job_whose_template_writes_only_one_file_is_still_readable(cache, queu
 
 def test_one_file_serving_as_both_streams_is_printed_once(cache, queue):
     """``--output`` without ``--error`` means one file, not two sections."""
-    from core.remote_cache import format_job_report, job_report
+    from aiflow.core.remote_cache import format_job_report, job_report
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
@@ -383,7 +383,7 @@ def test_one_file_serving_as_both_streams_is_printed_once(cache, queue):
 
 def test_the_verdict_distinguishes_the_four_outcomes(cache, queue):
     """Ready, running, failed and vanished are four different answers."""
-    from core.remote_cache import job_report
+    from aiflow.core.remote_cache import job_report
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
@@ -409,7 +409,7 @@ def test_the_verdict_distinguishes_the_four_outcomes(cache, queue):
 
 def test_a_file_in_the_working_directory_is_read_by_its_tail(cache, queue):
     """A trajectory file is half a gigabyte; only the end is ever offered."""
-    from core.remote_cache import read_working_file
+    from aiflow.core.remote_cache import read_working_file
 
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)

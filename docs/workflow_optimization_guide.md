@@ -215,7 +215,7 @@ the dataclass's own splitter node inside the group.
 
 ```python
 # 1. Define the bundle at module scope (can be in data.py or the workflow cell)
-from core import as_out_dataclass_node
+from aiflow.core import as_out_dataclass_node
 
 @as_out_dataclass_node
 class SimSetupBundle:

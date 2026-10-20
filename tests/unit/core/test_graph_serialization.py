@@ -1,8 +1,8 @@
 import pytest
 
-from core.graph import Graph
-from core.node import Node, GroupNode
-from core.edge import Edge
+from aiflow.core.graph import Graph
+from aiflow.core.node import Node, GroupNode
+from aiflow.core.edge import Edge
 
 
 # ---------------------------------------------------------------------------

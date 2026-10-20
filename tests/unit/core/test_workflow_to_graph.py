@@ -1,7 +1,7 @@
 """
 tests/unit/core/test_workflow_to_graph.py
 ─────────────────────────────────────────
-Tests for ``core.workflow_to_graph.workflow_code_to_graph``.
+Tests for ``aiflow.core.workflow_to_graph.workflow_code_to_graph``.
 
 Two things are interesting here.
 
@@ -20,13 +20,13 @@ import pickle
 
 import pytest
 
-from core.workflow_to_graph import workflow_code_to_graph
+from aiflow.core.workflow_to_graph import workflow_code_to_graph
 
 
 LONG_DOCSTRING = '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
 
 BODY = (
-    "from core import Workflow, as_function_node\n"
+    "from aiflow.core import Workflow, as_function_node\n"
     "\n"
     '@as_function_node("out")\n'
     "def Double(x: int = 2):\n"
@@ -56,7 +56,7 @@ def test_a_workflow_that_asks_for_lazy_annotations_itself_still_applies():
 def test_a_workflow_without_one_is_given_lazy_annotations_anyway():
     """The point of the rewriting: an unimportable hint must not stop exec."""
     code = (
-        "from core import Workflow, as_function_node\n"
+        "from aiflow.core import Workflow, as_function_node\n"
         "\n"
         '@as_function_node("out")\n'
         "def Wrap(thing: NotDefinedAnywhere = None):\n"
@@ -83,7 +83,7 @@ def test_a_syntax_error_is_reported_as_the_one_the_user_wrote():
 
 
 ALLOY = (
-    "from core import Workflow, as_function_node, group_node\n"
+    "from aiflow.core import Workflow, as_function_node, group_node\n"
     '\n@as_function_node("composition")\n'
     "def AlloyComposition(host: str = 'Ni', solute: str = 'Al', x: float = 0.1):\n"
     "    composition = (host, solute, x)\n"
@@ -142,6 +142,46 @@ def test_such_a_node_can_also_be_pickled():
     assert duplicate.inputs["x"].value == 0.2
 
 
+# --------------------------------------------------------------------------- #
+#  How the workflow file imports the framework                                 #
+# --------------------------------------------------------------------------- #
+
+_WRAP = (
+    '\n@{deco}("out")\n'
+    "def Triple(x: int = 2):\n"
+    "    out = 3 * x\n"
+    "    return out\n"
+    '\nwf = {wf}("w")\n'
+    "wf.t = Triple(x=4)\n"
+)
+
+
+@pytest.mark.parametrize(
+    "module", ["aiflow.core", "core"]  # "core": saved before the move (legacy core shim)
+)
+def test_from_imports_get_the_exec_safe_decorator(module):
+    """Only the exec-safe ``as_function_node`` captures the definition, which
+    is what lets a node whose class lives in the workflow file be copied."""
+    header = f"from {module} import Workflow, as_function_node"
+    graph = workflow_code_to_graph(
+        header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
+    )
+
+    duplicate = copy.deepcopy(graph.nodes["t"])
+
+    assert list(duplicate.inputs.ports) == ["x"]
+    assert duplicate.inputs["x"].value == 4
+
+
+@pytest.mark.parametrize("module", ["aiflow.core", "core"])  # "core": legacy core shim
+def test_a_plain_module_import_builds_the_graph(module):
+    code = f"import {module}\n" + _WRAP.format(
+        deco=f"{module}.as_function_node", wf=f"{module}.Workflow"
+    )
+
+    assert list(workflow_code_to_graph(code).nodes) == ["t"]
+
+
 def test_a_node_that_cannot_stand_on_its_own_says_so():
     """A definition that reaches outside itself cannot be rebuilt from itself.
 
@@ -149,7 +189,7 @@ def test_a_node_that_cannot_stand_on_its_own_says_so():
     node and the reason instead.
     """
     code = (
-        "from core import Workflow, as_function_node\n"
+        "from aiflow.core import Workflow, as_function_node\n"
         "\n_SCALE = 3\n"
         '\n@as_function_node("out")\n'
         "def Scaled(x: int = 1, scale: int = _SCALE):\n"

@@ -1,14 +1,14 @@
-"""``core.stdlib.executors``: the local executors, alone and driving a sweep."""
+"""``aiflow.core.stdlib.executors``: the local executors, alone and driving a sweep."""
 
 import concurrent.futures
 import sys
 
 import pytest
 
-import core
-from core import as_function_node
-from core.stdlib import executors as ex
-from core.stdlib.controls import iterate
+from aiflow import core
+from aiflow.core import as_function_node
+from aiflow.core.stdlib import executors as ex
+from aiflow.core.stdlib.controls import iterate
 
 
 @as_function_node
@@ -36,7 +36,7 @@ def test_executor_nodes_build_their_executor(factory, cls):
 
 
 def test_process_pool_executor_node_builds_a_remote_graph_executor():
-    from core.remote_graph_executor import RemoteGraphExecutor
+    from aiflow.core.remote_graph_executor import RemoteGraphExecutor
 
     executor = ex.ProcessPoolExecutorNode(max_workers=1).run()
     assert isinstance(executor, RemoteGraphExecutor)
@@ -63,4 +63,4 @@ def test_a_fork_executor_runs_the_node_it_is_wired_into():
 
 def test_cluster_executor_nodes_live_in_the_stdlib():
     for factory in (ex.SlurmExecutor, ex.FluxClusterExecutor, ex.SingleNodeExecutor):
-        assert type(factory()).__module__ == "core.stdlib.executors"
+        assert type(factory()).__module__ == "aiflow.core.stdlib.executors"

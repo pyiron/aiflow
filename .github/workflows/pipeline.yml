@@ -13,7 +13,7 @@ jobs:
     - uses: actions/setup-python@v5
       with:
         python-version: "3.12"
-    # pyironflow's build hook compiles the widget with npm (widget.js is not checked in).
+    # aiflow's build hook compiles the GUI widget with npm (widget.js is not checked in).
     - uses: actions/setup-node@v4
       with:
         node-version: "20"
@@ -23,4 +23,4 @@ jobs:
     # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
     - name: Test
       run: |
-        python -m pytest -q tests/unit/core tests/unit/pyiron_ai tests/unit/pyiron_database tests/unit/pyironflow
+        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui

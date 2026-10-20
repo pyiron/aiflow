@@ -1,4 +1,4 @@
-"""``pyiron_nodes`` support for the ``pyiron_ai`` workflow assistant.
+"""``pyiron_nodes`` support for the ``aiflow.ai`` workflow assistant.
 
 * :mod:`pyiron_ai_nodes.library` — registers ``pyiron_nodes`` as a node library
   the assistant can compose workflows from.

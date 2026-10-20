@@ -12,7 +12,7 @@ import json
 
 import pytest
 
-from core.db_prune import (
+from aiflow.core.db_prune import (
     dependencies_of,
     dependency_closure,
     execute_deletion,

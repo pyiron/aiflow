@@ -199,10 +199,8 @@ pip install jupyter
 
 ```bash
 # Ensure pyiron packages are installed
-pip install -e ../pyiron_core
-pip install -e ../pyiron_nodes
-pip install -e ../pyiron_database
-pip install -e ../pyironflow
+pip install -e ".[all]" -e ./core_shim     # from the root of the aiflow checkout
+pip install git+https://github.com/pyiron/pyiron_nodes.git
 
 # Restart Jupyter kernel after installation
 ```

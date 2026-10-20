@@ -4,10 +4,10 @@
 
 # import pytest
 
-# from core.graph import Graph
-# from core.node import Node, Port
-# from core.edge import Edge
-# from pyironflow.gui import gui_data
+# from aiflow.core.graph import Graph
+# from aiflow.core.node import Node, Port
+# from aiflow.core.edge import Edge
+# from aiflow.gui.gui import gui_data
 
 
 # def test_port_connected_flag_on_edge_addition():

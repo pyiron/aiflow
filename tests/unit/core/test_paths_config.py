@@ -11,14 +11,14 @@ def reload_config_module():
     Remove the module from ``sys.modules`` and import it again.
     This forces the module‑level code (including the configuration loading) to run.
     """
-    if "core.config" in sys.modules:
-        del sys.modules["core.config"]
-    return importlib.import_module("core.config")
+    if "aiflow.core.config" in sys.modules:
+        del sys.modules["aiflow.core.config"]
+    return importlib.import_module("aiflow.core.config")
 
 
 def test_default_config_creation(monkeypatch, tmp_path):
     """
-    When no configuration file exists, importing ``core.config`` should create a
+    When no configuration file exists, importing ``aiflow.core.config`` should create a
     ``.pyiron_aiflow_config.json`` file in the user's home directory (patched to ``tmp_path``)
     and leave the default path values untouched.
     """
@@ -53,7 +53,7 @@ def test_default_config_creation(monkeypatch, tmp_path):
 
 def test_load_custom_config(monkeypatch, tmp_path):
     """
-    If a configuration file already exists, importing ``core.config`` must read the
+    If a configuration file already exists, importing ``aiflow.core.config`` must read the
     stored values and overwrite the defaults.
     """
     # Patch ``Path.home()`` to the temporary directory.

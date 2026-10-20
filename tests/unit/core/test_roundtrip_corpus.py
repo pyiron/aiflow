@@ -27,9 +27,9 @@ the string ``"Node"``, which the self-edge injection in
 import tempfile
 import unittest
 
-from core import Workflow
-from core.node import Node, as_function_node
-from core.groups import GroupNode
+from aiflow.core import Workflow
+from aiflow.core.node import Node, as_function_node
+from aiflow.core.groups import GroupNode
 
 from fixtures.nodes import Add, Mul, AddGroup, MulAddGroup
 
@@ -260,9 +260,9 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
     def test_default_valued_port_excluded_from_hash(self):
         """A port at its default must not appear in the hash JSON at all."""
         try:
-            from pyiron_database.instance_database.node import node_inputs_to_jsongroup
+            from aiflow.database.instance_database.node import node_inputs_to_jsongroup
         except ImportError:
-            self.skipTest("pyiron_database not available")
+            self.skipTest("aiflow.database not available")
 
         wf = Workflow("t")
         wf.grp = MulAddGroup(x=3.0, y=4.0)  # z left at its default
@@ -283,9 +283,9 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
         the extra defaulted port 'z' contributes nothing.
         """
         try:
-            from pyiron_database.instance_database.node import node_inputs_to_jsongroup
+            from aiflow.database.instance_database.node import node_inputs_to_jsongroup
         except ImportError:
-            self.skipTest("pyiron_database not available")
+            self.skipTest("aiflow.database not available")
 
         wf = Workflow("t")
         wf.with_z = MulAddGroup(x=3.0, y=4.0, z=0.0)   # z explicitly at default

@@ -3,7 +3,7 @@ Test that reserved port names are detected and reported with clear error message
 """
 
 import pytest
-from pyiron_core.src.core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from aiflow.core.node import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
 from dataclasses import dataclass
 
 

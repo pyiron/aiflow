@@ -1,6 +1,6 @@
-"""``core`` and its standard library import without third-party extras.
+"""``aiflow.core`` and its standard library import without third-party extras.
 
-``core`` depends on numpy, pyiron_database and executorlib only, and loads
+``aiflow.core`` depends on numpy, aiflow.database and executorlib only, and loads
 none of them just to be imported; pandas, the GUI and any node library are not
 needed at all.
 """
@@ -8,15 +8,15 @@ needed at all.
 import subprocess
 import sys
 
-from core._html import html_table
+from aiflow.core._html import html_table
 
-HEAVY = ("pandas", "numpy", "executorlib", "h5py", "pyironflow", "pyiron_nodes")
+HEAVY = ("pandas", "numpy", "executorlib", "h5py", "aiflow.gui", "pyiron_nodes")
 
 
 def test_importing_core_and_the_stdlib_loads_nothing_heavy():
     code = (
-        "import sys, core, core.stdlib, core.stdlib.controls, core.stdlib.executors,"
-        " core.stdlib.utilities; "
+        "import sys, aiflow.core, aiflow.core.stdlib, aiflow.core.stdlib.controls, aiflow.core.stdlib.executors,"
+        " aiflow.core.stdlib.utilities; "
         f"print([m for m in {HEAVY!r} if m in sys.modules])"
     )
     out = subprocess.run(

@@ -14,8 +14,8 @@ from __future__ import annotations
 
 import unittest
 
-from core import Workflow, group_node
-from core.node import as_function_node
+from aiflow.core import Workflow, group_node
+from aiflow.core.node import as_function_node
 
 
 # ── Shared building blocks ────────────────────────────────────────────────────

@@ -5,12 +5,12 @@ import pytest
 import sys
 import importlib
 from pathlib import Path
-from core import Graph, Node, get_node_from_path
+from aiflow.core import Graph, Node, get_node_from_path
 
 
 # Create a temporary test module
 TEST_MODULE_CODE = """
-from core import as_function_node
+from aiflow.core import as_function_node
 
 @as_function_node("result")
 def TestNode(x: int, y: int = 0):

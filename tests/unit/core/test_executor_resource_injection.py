@@ -11,7 +11,7 @@ A synchronous MockExecutor is used so these tests run without SLURM.
 """
 
 import unittest
-from core import as_function_node
+from aiflow.core import as_function_node
 
 
 class MockExecutor:

@@ -2,13 +2,22 @@
 
 ## Environment
 
-The project is pip-only.  Develop in a virtual environment with the packages
-installed in editable mode (pyironflow's build needs Node.js on `PATH`):
+The project is pip-only.  Develop in a virtual environment with aiflow installed
+in editable mode with all extras, plus the temporary `core` shim (building
+aiflow compiles the GUI widget, so Node.js must be on `PATH`):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt     # -e .[all], -e ./core_shim, test tools
 ```
+
+Layout: one distribution, `aiflow`, with the subpackages `src/aiflow/core`
+(engine), `database` (storage), `ai` (assistant) and `gui` (Jupyter widget);
+the widget's TypeScript project is `frontend/`.  `pyiron_ai_nodes/` is a
+separate distribution.  `core_shim/` makes `import core` an alias of
+`aiflow.core` for `pyiron_nodes` and `sim-atlas-toolkit`, which still import
+`core`; new code imports `aiflow.core`.  It is temporary: the places that exist
+only for it are marked `legacy core shim`.
 
 The `pyiron_nodes` node library lives in a separate repository; install it
 (`pip install git+https://github.com/pyiron/pyiron_nodes.git`, or `-e` a local
@@ -29,8 +38,8 @@ python -m pytest tests/unit/ -x -q -m "not slow"
 python -m pytest tests/unit/core/test_execution.py -v
 ```
 
-The directories CI runs (`core`, `pyiron_ai`, `pyiron_database`, `pyironflow`;
-the others need `pyiron_nodes`) hold ~1,775 tests: ~40 s in full, ~15 s
+The directories CI runs (`core`, `ai`, `database`, `gui`; the others need
+`pyiron_nodes`) hold ~1,780 tests: ~40 s in full, ~15 s
 without the `slow` ones.  Mark a new test `@pytest.mark.slow` when it takes
 more than ~0.3 s.
 
@@ -41,9 +50,9 @@ Python); skip it for one push with `git push --no-verify`.
 ### Rebuilding the JavaScript frontend (only after editing `.tsx` / `.css`)
 
 ```bash
-cd pyironflow
+cd frontend
 node_modules/.bin/esbuild js/widget.tsx --minify --format=esm --bundle \
-  --outdir=src/pyironflow/static \
+  --outdir=../src/aiflow/gui/static \
   --loader:.css=text --loader:.svg=dataurl --loader:.jpg=dataurl
 ```
 
@@ -67,14 +76,14 @@ important ways.
 - **Search `pyiron_nodes` first.** Never define a new node if an equivalent already
   exists. See `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md` for the
   package layout and search commands.
-- **Control flow, sweeps, executors and list helpers come from `core.stdlib`**
+- **Control flow, sweeps, executors and list helpers come from `aiflow.core.stdlib`**
   (`controls`, `executors`, `utilities`), not from `pyiron_nodes`.  The stdlib
-  must not add a dependency to `pyiron_core`: import anything beyond core's own
-  dependencies inside the node that needs it (as `IterToDataFrame` does pandas);
+  must not add a dependency to aiflow's base install: import anything beyond
+  its own dependencies inside the node that needs it (as `IterToDataFrame` does pandas);
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
-- **`pyiron_ai` must not depend on `pyiron_nodes`.** Anything that needs the node
+- **`aiflow.ai` must not depend on `pyiron_nodes`.** Anything that needs the node
   library (its plugin descriptor, the benchmark) belongs in `pyiron_ai_nodes`;
-  `tests/unit/pyiron_ai/test_no_node_library_dependency.py` enforces this.
+  `tests/unit/ai/test_no_node_library_dependency.py` enforces this.
 - **Output labels** on `@as_function_node` are inferred from the variable names
   in the `return` statement (`return a, b` → ports `"a"`, `"b"`).  Supply
   explicit labels in the decorator only when the return expression is not a valid

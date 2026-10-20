@@ -3,15 +3,15 @@
 ## Imports
 
 ```python
-from core import Workflow, as_function_node, group_node, PortList
-from core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
-from core.graph import Graph
-from core.edge import Edge
+from aiflow.core import Workflow, as_function_node, group_node, PortList
+from aiflow.core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
+from aiflow.core.graph import Graph
+from aiflow.core.edge import Edge
 
 # Standard library — ships with core, available whatever node library is installed
-from core.stdlib.controls import IterToDataFrame, iterate, branch, loop_until
-from core.stdlib.executors import ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor, SlurmExecutor
-from core.stdlib.utilities import ListOf, Linspace, Range, GetItem
+from aiflow.core.stdlib.controls import IterToDataFrame, iterate, branch, loop_until
+from aiflow.core.stdlib.executors import ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor, SlurmExecutor
+from aiflow.core.stdlib.utilities import ListOf, Linspace, Range, GetItem
 ```
 
 ---
@@ -32,17 +32,17 @@ node's source only once you intend to use it.
 A library may ship its own guide to its layout and idioms.  For `pyiron_nodes`
 that is `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md`.
 
-### The standard library — `core.stdlib`
+### The standard library — `aiflow.core.stdlib`
 
 Control flow, sweeps, executors and small list helpers come with `core` itself,
-so they are there even when no node library is.  Take them from `core.stdlib`
+so they are there even when no node library is.  Take them from `aiflow.core.stdlib`
 rather than from a library or a node of your own:
 
 | Module | Nodes |
 |---|---|
-| `core.stdlib.controls` | `IterToDataFrame`, `iterate` (sweeps, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
-| `core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SubgraphExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
-| `core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
+| `aiflow.core.stdlib.controls` | `IterToDataFrame`, `iterate` (sweeps, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
+| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SubgraphExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
+| `aiflow.core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
 
 `IterToDataFrame` returns a pandas DataFrame, so it needs pandas installed;
 everything else needs nothing beyond `core`.
@@ -120,7 +120,7 @@ def MyNode(element, n_steps=1000, temperature=300.0):
 # CORRECT — GUI shows text box for element, spinners for the numbers
 from __future__ import annotations
 from typing import Optional
-from core import as_function_node
+from aiflow.core import as_function_node
 
 @as_function_node
 def MyNode(element: str, n_steps: int = 1000, temperature: float = 300.0):
@@ -158,7 +158,7 @@ validate it:
 ```python
 from __future__ import annotations
 from typing import Literal
-from core import as_function_node
+from aiflow.core import as_function_node
 
 @as_function_node
 def InterstitialSite(site_type: Literal['octahedral', 'tetrahedral'] = 'tetrahedral'):
@@ -226,7 +226,7 @@ number of real input ports that the user can grow, rename and remove in the
 GUI with the **+** button on the node and the **✕** on each dynamic row.
 
 ```python
-from core import as_function_node, PortList
+from aiflow.core import as_function_node, PortList
 
 @as_function_node("result")
 def Combine(c: str, inputs_list: PortList = PortList[str](["a", "b"]), d: str = "test") -> list:
@@ -380,7 +380,7 @@ Use `@group_node(*output_aliases)` to bundle an inner workflow into a single
 reusable node with named boundary ports.
 
 ```python
-from core import Workflow, group_node, as_function_node
+from aiflow.core import Workflow, group_node, as_function_node
 
 @group_node("out")
 def AddAndScale(x: float = 1.0, factor: float = 2.0):
@@ -596,7 +596,7 @@ are **excluded from hash computation**.
 *between* nodes: the node already executing runs to completion, because Python
 cannot interrupt a call in progress.  Two tools close that gap.
 
-- A node that shells out to an engine should call `core.run_external()` instead
+- A node that shells out to an engine should call `aiflow.core.run_external()` instead
   of `subprocess.run()`.  It runs the command in its own process group and kills
   the group on Stop, so the MPI ranks die too rather than being orphaned by a
   signal that only reached `/bin/sh`.  The LAMMPS, VASP and Quantum ESPRESSO
@@ -630,7 +630,7 @@ def Minimize(structure, engine, ...):
 
 - A node running on a **cluster executor** (`SlurmExecutor`,
   `FluxClusterExecutor`) is stopped by cancelling its job — `scancel` via pysqa
-  — which `core.stdlib.executors` registers with `core.attach_stopper()`.
+  — which `aiflow.core.stdlib.executors` registers with `aiflow.core.attach_stopper()`.
   Note that this cancels every job in that executor's cache directory.
 - On an executor that can neither be killed nor cancelled — a
   `ThreadPoolExecutor`, say — Stop cannot interrupt work already in progress.
@@ -695,7 +695,7 @@ sweep submits every cell and returns at once; the next run collects what has
 finished.
 
 ```python
-from core.node import set_reserved_port
+from aiflow.core.node import set_reserved_port
 
 # template — store every cell (expensive relaxations)
 wf.relax_template = Relax(engine=wf.grace_engine, opt_parameters=wf.settings)
@@ -723,7 +723,7 @@ the edge is wired to the node's **`"self"` handle** rather than to one of its
 output ports.  The receiving function gets the live node object itself.
 
 ```python
-from core import Node, as_function_node
+from aiflow.core import Node, as_function_node
 
 @as_function_node
 def LoopUntil(recursive_function: Node, max_steps: int = 10):
@@ -739,7 +739,7 @@ Inside the function body you can:
 - Read current input values: `node.inputs.<port_name>.value`
 - Set an input and pull: `node.inputs.x.value = v; node.pull()` — preferred; resolves all dependencies of the node before running it
 - Run the node with new inputs by calling it: `node(val)` (positional) or
-  `run_closure_with_input(node, port_name=val)` (keyword, from `core.node`)
+  `run_closure_with_input(node, port_name=val)` (keyword, from `aiflow.core.node`)
 - Access outputs after a run: `node.outputs.<port_name>.value`
 
 **Node isolation guarantee:** before the node object is passed to the higher-order
@@ -857,7 +857,7 @@ By default `IterToDataFrame` runs iterations **sequentially**.  Pass a
 `concurrent.futures`-compatible executor to run them in parallel.
 
 ```python
-from core.stdlib.executors import ThreadPoolExecutor
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
 
 wf = Workflow("parallel_sweep")
 wf.scale_template = Scale(factor=3.0)
@@ -870,7 +870,7 @@ wf.sweep = IterToDataFrame(
 )
 ```
 
-Two practical choices from `core.stdlib.executors`:
+Two practical choices from `aiflow.core.stdlib.executors`:
 
 | Executor | Best for |
 |----------|----------|
@@ -878,7 +878,7 @@ Two practical choices from `core.stdlib.executors`:
 | `ProcessPoolExecutor(max_workers=N)` | CPU-bound pure-Python work needing true parallelism.  Return values must be picklable; engines that hold unpicklable objects (GRACE, MACE) cannot use this executor. |
 
 For nodes that do long work **inside the interpreter** (ASE MD loops, calphy), wire
-in a `ForkExecutor` node (also in `core.stdlib.executors`) or annotate the node with
+in a `ForkExecutor` node (also in `aiflow.core.stdlib.executors`) or annotate the node with
 `isolate=True` — the run then becomes stoppable via the GUI Stop button.  See §6
 for details.
 
@@ -1019,21 +1019,21 @@ def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, v
 
 ### Built-in convergence loop — `loop_until`
 
-`core.stdlib.controls` provides a ready-made `loop_until` node for simple convergence jobs.
+`aiflow.core.stdlib.controls` provides a ready-made `loop_until` node for simple convergence jobs.
 
 **Contract**: the template node must return a **2-tuple `(value, done: bool)`**.
 `loop_until` repeats the call until `done` is `True` or `max_steps` is reached,
 then exposes the final `value` as its output.
 
 ```python
-from core.stdlib.controls import loop_until
+from aiflow.core.stdlib.controls import loop_until
 # loop_until(recursive_function: Node, max_steps: int = 10)
 ```
 
 A self-contained example with a counter that returns `(x + 1, x + 1 >= stop_at)`:
 
 ```python
-from core.stdlib.controls import loop_until
+from aiflow.core.stdlib.controls import loop_until
 
 @as_function_node
 def recursive(x: int = 0, stop_at: int = 10):
@@ -1240,12 +1240,12 @@ instance.
   `bool`) or **other inp dataclass nodes** (to build hierarchies).
   Complex objects (`Atoms`, arrays, etc.) belong in `@as_out_dataclass_node`
   or plain `@as_function_node` outputs.
-- Use `EmptyArrayField()` from `core.data_fields` when a field is a
+- Use `EmptyArrayField()` from `aiflow.core.data_fields` when a field is a
   list/array that needs a safe mutable default.
 
 ```python
-from core import as_inp_dataclass_node
-from core.data_fields import EmptyArrayField
+from aiflow.core import as_inp_dataclass_node
+from aiflow.core.data_fields import EmptyArrayField
 
 @as_inp_dataclass_node
 class SimConfig:
@@ -1300,8 +1300,8 @@ field**.  Field types are unrestricted (arrays, objects, etc. are fine).
 Defaults are optional for output fields.
 
 ```python
-from core import as_out_dataclass_node
-from core.data_fields import EmptyArrayField
+from aiflow.core import as_out_dataclass_node
+from aiflow.core.data_fields import EmptyArrayField
 
 @as_out_dataclass_node
 class LammpsOutput:
@@ -1380,8 +1380,8 @@ def RunSimulation(structure, engine):
     return result
 
 # CORRECT — class lives at module scope, serializer can always find it
-from core import as_out_dataclass_node
-from core.data_fields import DataArray, EmptyArrayField
+from aiflow.core import as_out_dataclass_node
+from aiflow.core.data_fields import DataArray, EmptyArrayField
 
 @as_out_dataclass_node
 class SimResult:
@@ -1404,8 +1404,8 @@ has no access to function-local namespaces.
 ### Complete assembly / disassembly pattern
 
 ```python
-from core import Workflow, as_function_node, as_inp_dataclass_node, as_out_dataclass_node
-from core.data_fields import EmptyArrayField
+from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from aiflow.core.data_fields import EmptyArrayField
 
 @as_inp_dataclass_node
 class LammpsInput:
@@ -1565,7 +1565,7 @@ Any engine node whose calculator object cannot be pickled must:
 ## 12. Minimal complete example
 
 ```python
-from core import Workflow, as_function_node, group_node
+from aiflow.core import Workflow, as_function_node, group_node
 
 @as_function_node
 def Add(x: float = 0.0, y: float = 0.0):

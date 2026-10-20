@@ -19,7 +19,7 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 - **Save / load** — workflows serialise to executable Python (`.py`) or JSON and round-trip perfectly
 - **Parallel & remote execution** — thread pool, SLURM, and Work Queue executors out of the box
 - **Rich node library** — `pyiron_nodes` ships nodes for math, plotting, DataFrames, and atomistic simulations
-- **AI-assisted workflow generation** — `pyiron_ai` uses an LLM to search the node catalog and draft workflows from natural-language prompts
+- **AI-assisted workflow generation** — `aiflow.ai` uses an LLM to search the node catalog and draft workflows from natural-language prompts
 
 ---
 
@@ -28,22 +28,27 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 aiflow is not yet published on PyPI. Install directly from GitHub with pip:
 
 ```bash
-git clone https://github.com/JNmpi/pyiron_aiflow.git
-cd pyiron_aiflow
+git clone https://github.com/pyiron/aiflow.git
+cd aiflow
 
-# Install sub-packages (pyironflow requires Node.js for its JS build step)
-pip install ./pyiron_database ./pyironflow ./pyiron_core
+# aiflow with the GUI and the AI assistant (the GUI build needs Node.js),
+# plus the temporary `core` alias that pyiron_nodes and the GUI still import
+pip install ".[all]" ./core_shim
 
 # Install the node library (lives in a separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 
-# Optional: AI-assisted workflow generation (works with any node library)
-pip install ./pyiron_ai
-# ...and its pyiron_nodes support plus the agentic-workflow benchmark
+# Optional: pyiron_nodes support for the AI assistant, plus the
+# agentic-workflow benchmark
 pip install ./pyiron_ai_nodes
 ```
 
-> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `pyironflow` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org).
+`pip install .` alone installs the headless engine (`aiflow.core`,
+`aiflow.database`) without the GUI or the assistant.  The extras are `gui`,
+`ai`, `mcp` (the assistant's tool server), `pandas`, `format`, `sqlalchemy`,
+`neo4j` and `all`.
+
+> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org).
 
 The simulation codes some `pyiron_nodes` nodes drive (LAMMPS and others) are not pip packages; see the `pyiron_nodes` repository for setting them up.
 
@@ -62,8 +67,8 @@ pre-commit install
 If you prefer to use the cloned source without installing, set `PYTHONPATH` so Python can find the packages:
 
 ```bash
-# Run from inside the cloned pyiron_aiflow directory
-export PYTHONPATH="$(pwd)/pyiron_core/src:$(pwd)/pyironflow/src:$(pwd)/pyiron_database/src:$(pwd)/pyiron_ai/src:$(pwd)/pyiron_ai_nodes/src"
+# Run from inside the cloned aiflow directory
+export PYTHONPATH="$(pwd)/src:$(pwd)/core_shim:$(pwd)/pyiron_ai_nodes/src"
 # pyiron_nodes still needs pip:
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
@@ -71,7 +76,7 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
 Verify the installation:
 
 ```python
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 
 @as_function_node
 def Double(x: float = 0.0):
@@ -91,7 +96,7 @@ print(wf.compute.outputs.result.value)  # 42.0
 Define node functions with a decorator, compose them into a workflow, and run:
 
 ```python
-from core import Workflow, as_function_node, group_node
+from aiflow.core import Workflow, as_function_node, group_node
 
 @as_function_node
 def Add(x: float = 0.0, y: float = 0.0):
@@ -134,7 +139,7 @@ Pure DAGs cannot express loops or conditionals. aiflow extends the model by lett
 `IterToDataFrame` receives a template node and sweeps one of its inputs over a list of values, collecting results in a DataFrame:
 
 ```python
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 from pyiron_nodes.controls import IterToDataFrame
 
 @as_function_node
@@ -159,7 +164,7 @@ wf.run()
 
 ```python
 import math
-from core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node
 from pyiron_nodes.controls import loop_until
 
 @as_function_node
@@ -189,7 +194,7 @@ The same pattern supports `if/else` branching: a function node that receives two
 aiflow ships a complete node library for atomistic simulation workflows. The example below builds a Mg grain boundary, relaxes it with a machine-learning interatomic potential (GRACE), and computes formation energies across a set of Al defect concentrations — all as a reproducible, cacheable graph:
 
 ```python
-from core import Workflow
+from aiflow.core import Workflow
 from pyiron_nodes.atomistic.structure.build import Bulk
 from pyiron_nodes.atomistic.structure.transform import RepeatXYZ, RotateAxisAngle, Stack
 from pyiron_nodes.atomistic.engine.ase import GRACE
@@ -240,7 +245,7 @@ wf.run()
 Launch the Jupyter GUI to edit and run workflows interactively:
 
 ```python
-from pyironflow import PyironFlow
+from aiflow.gui import PyironFlow
 
 flow = PyironFlow(
     wf_list=[wf],            # pass existing workflows
@@ -255,16 +260,16 @@ The canvas shows nodes as cards, ports as coloured handles, and edges as draggab
 
 ### AI-assisted workflow generation
 
-The AI panel in `pyironflow` is backed by `pyiron_ai`: an agent (Claude Code or
+The AI panel in `aiflow.gui` is backed by `aiflow.ai`: an agent (Claude Code or
 any OpenAI-compatible model) that writes a workflow from a natural-language
 request, validates it, and repairs it until it builds and runs. It composes
 workflows from whatever node library the editor is pointed at (`nodes_path`),
-and writes its own nodes when there is none. `pyiron_ai` itself does not depend
+and writes its own nodes when there is none. `aiflow.ai` itself does not depend
 on any node library; `pyiron_ai_nodes` registers `pyiron_nodes` with it and
 holds the agentic-workflow benchmark.
 
 ```python
-from pyiron_ai.node_library import resolve_library
+from aiflow.ai.node_library import resolve_library
 
 library = resolve_library()          # the installed plugin's library, or None
 print(library.index()[:500])         # the catalogue the agent picks nodes from
@@ -274,14 +279,18 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 
 ## Package Overview
 
-| Package | Import name | Role |
-|---------|-------------|------|
-| `pyiron_core` | `core` | Graph, node, edge, workflow engine |
+| Distribution | Import name | Role |
+|--------------|-------------|------|
+| `aiflow` | `aiflow.core` | Graph, node, edge, workflow engine |
+| | `aiflow.database` | Hash-based result caching and persistent storage |
+| | `aiflow.ai` | AI workflow assistant, independent of any node library (extra `ai`) |
+| | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |
 | `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |
-| `pyiron_database` | `pyiron_database` | Hash-based result caching and persistent storage |
-| `pyironflow` | `pyironflow` | Jupyter visual editor (ReactFlow widget) |
-| `pyiron_ai` | `pyiron_ai` | AI workflow assistant, independent of any node library |
-| `pyiron_ai_nodes` | `pyiron_ai_nodes` | `pyiron_nodes` support for `pyiron_ai`, and the agentic-workflow benchmark |
+| `pyiron_ai_nodes` | `pyiron_ai_nodes` | `pyiron_nodes` support for `aiflow.ai`, and the agentic-workflow benchmark |
+| `pyiron-core` (`core_shim/`) | `core` | Temporary alias for `aiflow.core`, for code written before the move; will be removed |
+
+The widget's TypeScript sources live in `frontend/` and are compiled into
+`src/aiflow/gui/static/` when aiflow is built.
 
 ---
 

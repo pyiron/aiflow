@@ -31,7 +31,7 @@ import pathlib
 import unittest
 from unittest.mock import MagicMock, patch, call
 
-from pyironflow.flow_widget import PyironFlowWidget
+from aiflow.gui.flow_widget import PyironFlowWidget
 
 
 # =========================================================================== #
@@ -106,7 +106,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
         try:
             fake_graph = MagicMock()
             fake_graph._db = None
-            with patch("pyironflow.flow_widget.backend_api.load_workflow", return_value=fake_graph):
+            with patch("aiflow.gui.flow_widget.backend_api.load_workflow", return_value=fake_graph):
                 w._cmd_load_workflow(str(file_path))
 
             self.assertEqual(w._loaded_from_path, file_path)
@@ -131,7 +131,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
 
         try:
             with patch(
-                "pyironflow.flow_widget.backend_api.load_workflow",
+                "aiflow.gui.flow_widget.backend_api.load_workflow",
                 side_effect=RuntimeError("parse error"),
             ):
                 w._cmd_load_workflow(str(file_path))
@@ -213,8 +213,8 @@ class TestCmdClearFlow(unittest.TestCase):
         w = _make_widget(loaded_from="/extra/wfs/SomeFlow.py")
         self.assertIsNotNone(w._loaded_from_path)
 
-        from core import Graph as _Graph
-        with patch("pyironflow.flow_widget.Graph", return_value=MagicMock(label="Workflow")):
+        from aiflow.core import Graph as _Graph
+        with patch("aiflow.gui.flow_widget.Graph", return_value=MagicMock(label="Workflow")):
             w._cmd_clear_flow()
 
         self.assertIsNone(w._loaded_from_path)
@@ -226,7 +226,7 @@ class TestCmdClearFlow(unittest.TestCase):
             graph_label="SomeFlow",
         )
 
-        with patch("pyironflow.flow_widget.Graph") as mock_graph_cls:
+        with patch("aiflow.gui.flow_widget.Graph") as mock_graph_cls:
             new_graph = MagicMock()
             new_graph.label = "SomeFlow"
             mock_graph_cls.return_value = new_graph
@@ -380,7 +380,7 @@ class TestRestoreFlowSearchOrder(unittest.TestCase):
 
             loaded = MagicMock()
             with patch(
-                "pyironflow.flow_widget.backend_api.load_workflow",
+                "aiflow.gui.flow_widget.backend_api.load_workflow",
                 return_value=loaded,
             ) as load:
                 w._show_workflow_description = MagicMock()

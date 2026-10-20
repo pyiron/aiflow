@@ -27,7 +27,7 @@ A per-graph configuration flag `force_module_reload` that controls module reload
      - `None`: Use environment variable (default)
    - Example:
      ```python
-     from pyironflow import PyironFlow
+     from aiflow.gui import PyironFlow
      pf = PyironFlow(force_module_reload=True)
      ```
 
@@ -40,7 +40,7 @@ A per-graph configuration flag `force_module_reload` that controls module reload
    - Preserved when saving/loading workflows
    - Example:
      ```python
-     from core import Graph
+     from aiflow.core import Graph
      graph = Graph(label="MyWorkflow", force_module_reload=True)
      ```
 
@@ -62,7 +62,7 @@ The system checks configuration in this order:
 ### Example 1: Development Workflow (Always Reload)
 
 ```python
-from core import Graph
+from aiflow.core import Graph
 
 # Create a graph that always reloads modules
 dev_graph = Graph(label="MyDevWorkflow", force_module_reload=True)
@@ -74,7 +74,7 @@ dev_graph.add_node(my_node)
 ### Example 2: Production Workflow (Never Reload)
 
 ```python
-from core import Graph
+from aiflow.core import Graph
 
 # Create a graph that never reloads modules for better performance
 prod_graph = Graph(label="MyProdWorkflow", force_module_reload=False)
@@ -87,7 +87,7 @@ prod_graph.add_node(my_node)
 
 ```python
 import os
-from core import Graph
+from aiflow.core import Graph
 
 # Enable reloading globally
 os.environ["PYIRONFLOW_RELOAD_MODULES"] = "true"
@@ -101,8 +101,8 @@ graph = Graph(label="Workflow")  # force_module_reload=None by default
 Control module reloading for all graphs in a PyironFlow widget:
 
 ```python
-from pyironflow import PyironFlow
-from core import Graph
+from aiflow.gui import PyironFlow
+from aiflow.core import Graph
 
 # Create a PyironFlow widget with reloading enabled for ALL graphs
 pf = PyironFlow(
@@ -128,7 +128,7 @@ This is particularly useful in interactive development environments where you wa
 The `force_module_reload` setting is preserved in saved workflows:
 
 ```python
-from core import Graph
+from aiflow.core import Graph
 
 # Create and save a workflow with reloading enabled
 graph = Graph(label="MyWorkflow", force_module_reload=True)
@@ -162,19 +162,19 @@ print(loaded_graph.force_module_reload)  # Output: True
 
 ### Modified Files
 
-1. **pyiron_core/src/core/graph.py**
+1. **src/aiflow/core/graph.py**
    - Added `force_module_reload` parameter to `Graph.__init__()`
    - Updated `__getstate__()` to save the flag
    - Updated `__setstate__()` to restore the flag
    - Calls to `get_node_from_path()` now pass the graph instance
 
-2. **pyiron_core/src/core/node.py**
+2. **src/aiflow/core/node.py**
    - Updated `get_node_from_path()` to accept `graph` parameter
    - Added logic to use `importlib.reload()` when appropriate
    - Checks graph's `force_module_reload` flag first
    - Falls back to environment variable if graph flag is None
 
-3. **pyironflow/src/pyironflow/gui.py**
+3. **src/aiflow/gui/gui.py**
    - Updated `PyironFlowWidget.add_node()` to respect graph's flag
    - Passes graph instance to `get_node_from_path()`
    - Fallback import logic also respects the flag
@@ -373,7 +373,7 @@ pytest tests/unit/core/ -v
 For manual verification in a notebook:
 
 ```python
-from pyironflow import PyironFlow
+from aiflow.gui import PyironFlow
 
 # Create widget with module reloading enabled and debug output
 pf = PyironFlow(force_module_reload=True, debug=True)

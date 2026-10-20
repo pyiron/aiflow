@@ -3,9 +3,9 @@ import dataclasses
 
 import pytest
 
-from core import Workflow
-from core.groups import group_node
-from core.node import Node, as_function_node, as_out_dataclass_node
+from aiflow.core import Workflow
+from aiflow.core.groups import group_node
+from aiflow.core.node import Node, as_function_node, as_out_dataclass_node
 
 
 @dataclasses.dataclass

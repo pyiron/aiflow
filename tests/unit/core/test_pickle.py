@@ -18,11 +18,11 @@ from __future__ import annotations
 import pickle
 import pytest
 
-from core import Workflow
-from core.graph import Graph
-from core.groups import group_node, WorkflowGroup
-from core.node import as_function_node, Node, GroupNode
-from core.edge import Edge
+from aiflow.core import Workflow
+from aiflow.core.graph import Graph
+from aiflow.core.groups import group_node, WorkflowGroup
+from aiflow.core.node import as_function_node, Node, GroupNode
+from aiflow.core.edge import Edge
 
 # Shared picklable node definitions — must be at module level in their
 # source file so that _reconstruct_function_node can import them by
@@ -515,7 +515,7 @@ import dataclasses as _dataclasses
 
 import numpy as np
 
-from core.node import as_inp_dataclass_node, as_out_dataclass_node
+from aiflow.core.node import as_inp_dataclass_node, as_out_dataclass_node
 
 
 @as_function_node("arr")

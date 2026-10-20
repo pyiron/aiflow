@@ -18,11 +18,11 @@ execute() produced.
 from __future__ import annotations
 
 import h5py
-import pyiron_database
+from aiflow import database
 import pytest
 
-from core import Workflow, group_node
-from core.node import as_function_node, set_reserved_port
+from aiflow.core import Workflow, group_node
+from aiflow.core.node import as_function_node, set_reserved_port
 
 
 @as_function_node("scaled")
@@ -53,7 +53,7 @@ def ScaleWithBudget(x, budget):
 @pytest.fixture
 def storage(tmp_path, monkeypatch):
     """Point hash-based storage at a directory this test owns."""
-    monkeypatch.setattr(pyiron_database, "DATA_STORAGE", tmp_path, raising=False)
+    monkeypatch.setattr(database, "DATA_STORAGE", tmp_path, raising=False)
     return tmp_path
 
 

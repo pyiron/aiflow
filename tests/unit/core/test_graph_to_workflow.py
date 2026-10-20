@@ -1,7 +1,7 @@
 """
 tests/unit/core/test_graph_to_workflow.py
 ─────────────────────────────────────────
-Tests for ``core.graph_to_workflow.graph_to_workflow_code``.
+Tests for ``aiflow.core.graph_to_workflow.graph_to_workflow_code``.
 
 Covers:
 - Generated code compiles and executes.
@@ -9,7 +9,7 @@ Covers:
 - ``group_style="decorator"`` places each group's leaf-node imports
   inside the function body (recent change).
 - File-level imports in decorator mode are non-recursive (recent change).
-- File header uses ``from core import group_node`` (recent change).
+- File header uses ``from aiflow.core import group_node`` (recent change).
 - ``group_style="list"`` retains its prior behavior.
 - A ``@group_node`` function body extracted from generated decorator-mode
   output executes standalone.
@@ -22,8 +22,8 @@ from __future__ import annotations
 import textwrap
 import unittest
 
-from core import PortList, Workflow
-from core.graph_to_workflow import graph_to_workflow_code
+from aiflow.core import PortList, Workflow
+from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
 from fixtures.nodes import (
     Add,
@@ -235,7 +235,7 @@ class TestDecoratorModeImports(unittest.TestCase):
 
         body = _extract_group_function_block(code, "AddGroup")
         self.assertIn("import Add", body)
-        self.assertIn("from core import Workflow", body)
+        self.assertIn("from aiflow.core import Workflow", body)
 
     def test_file_header_uses_core_import_for_group_node(self):
         wf = Workflow("hdr")
@@ -243,8 +243,8 @@ class TestDecoratorModeImports(unittest.TestCase):
         code = graph_to_workflow_code(
             wf._graph, workflow_name="hdr", group_style="decorator"
         )
-        self.assertIn("from core import group_node", code)
-        self.assertNotIn("from core.groups import group_node", code)
+        self.assertIn("from aiflow.core import group_node", code)
+        self.assertNotIn("from aiflow.core.groups import group_node", code)
 
     def test_importable_group_is_imported_not_inlined(self):
         wf = Workflow("imp")
@@ -265,7 +265,7 @@ class TestDecoratorModeImports(unittest.TestCase):
 
     def test_group_defined_in_a_function_is_inlined(self):
         # Its module is importable, but the factory itself is not.
-        from core import group_node
+        from aiflow.core import group_node
 
         @group_node("result")
         def nested_group(x: float = 1.0, y: float = 2.0):
@@ -326,7 +326,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         # to tolerate either ordering and the combined form.
         self.assertRegex(body, r"from \S+ import [^\n]*\bAdd\b")
         self.assertRegex(body, r"from \S+ import [^\n]*\bMul\b")
-        self.assertIn("from core import Workflow", body)
+        self.assertIn("from aiflow.core import Workflow", body)
 
 
 # =========================================================================== #
@@ -347,7 +347,7 @@ class TestListModeUnchanged(unittest.TestCase):
         self.assertNotIn("@group_node", code)
         self.assertNotIn("def grp(", code)
         # List-mode does not import group_node at all
-        self.assertNotIn("from core import group_node", code)
+        self.assertNotIn("from aiflow.core import group_node", code)
 
 
 # =========================================================================== #
@@ -368,12 +368,12 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
 
         # Sanity: the extracted block is non-trivial and self-imports
         self.assertIn("import Add", block)
-        self.assertIn("from core import Workflow", block)
+        self.assertIn("from aiflow.core import Workflow", block)
 
         # Exec the block in a fresh namespace that knows only `group_node`
         # (the decorator name itself must be resolvable — that's the only
         # name the extracted block references but does not import).
-        from core import group_node
+        from aiflow.core import group_node
         ns: dict = {"group_node": group_node}
         exec(compile(block, "<extracted>", "exec"), ns)
         self.assertIn("AddGroup", ns)
@@ -399,7 +399,7 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
     """
 
     def test_top_level_local_source_at_file_scope(self):
-        from core.node import as_function_node
+        from aiflow.core.node import as_function_node
 
         @as_function_node("doubled")
         def _Doubler(x: float = 0.0) -> float:
@@ -501,7 +501,7 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
 
     def test_graph_save_as_code_and_load_from_code(self):
         import tempfile, pathlib
-        from core.graph import Graph
+        from aiflow.core.graph import Graph
 
         wf = Workflow("graph_code")
         wf.add = Add(x=10.0, y=20.0)
@@ -609,7 +609,7 @@ class TestReservedPortPersistence(unittest.TestCase):
         wf.add = Add(x=1.0, y=2.0)
         self._add_store_port(wf.add, True)
 
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
         code = graph_to_workflow_code(wf._graph, workflow_name="rp_no_arg",
                                        group_style="decorator")
         # store=True must appear inline in the constructor call
@@ -623,7 +623,7 @@ class TestReservedPortPersistence(unittest.TestCase):
         wf.add = Add(x=1.0, y=2.0)
         self._add_store_port(wf.add, False)
 
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
         code = graph_to_workflow_code(wf._graph, workflow_name="rp_default",
                                        group_style="decorator")
         self.assertIn("store=False", code)
@@ -683,8 +683,8 @@ class TestReservedPortPersistence(unittest.TestCase):
 
     def test_group_factory_store_kwarg(self):
         """store=True can be passed to a @group_node factory not declaring store."""
-        from core import group_node as _group_node
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core import group_node as _group_node
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         @_group_node("result")
         def my_group(x=1.0, y=2.0):
@@ -698,8 +698,8 @@ class TestReservedPortPersistence(unittest.TestCase):
 
     def test_group_factory_store_kwarg_inline_in_generated_code(self):
         """Decorator-mode code generation emits store=True inline for GroupNode."""
-        from core import group_node as _group_node
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core import group_node as _group_node
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         @_group_node("result")
         def my_group(x=1.0, y=2.0):
@@ -717,7 +717,7 @@ class TestReservedPortPersistence(unittest.TestCase):
     def test_group_factory_store_kwarg_roundtrip(self):
         """store=True on GroupNode survives save → load round-trip."""
         import tempfile
-        from core import group_node as _group_node
+        from aiflow.core import group_node as _group_node
 
         @_group_node("result")
         def my_group(x=1.0, y=2.0):
@@ -783,8 +783,8 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
 
     def test_group_node_required_before_defaulted_params(self):
         """Decorator-mode group function must not put defaulted params before required ones."""
-        from core import group_node as _group_node
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core import group_node as _group_node
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         # x has a default; y does not — insertion order puts defaulted first,
         # which would produce `def grp(x=1.0, y):` — a SyntaxError.
@@ -812,7 +812,7 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
 
     def test_stub_source_required_before_defaulted_params(self):
         """Stub source for unavailable nodes must put required params first."""
-        from core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.graph_to_workflow import _stub_source_from_node
 
         node = Add(x=1.0, y=2.0)
         # Make x required (no default) and y defaulted — x is first in ports.
@@ -932,10 +932,10 @@ class TestPortListPersistence(unittest.TestCase):
 
         # Labels are emitted as plain lists, so no PortList reference and
         # therefore no import.
-        self.assertNotIn("from core import PortList", code)
+        self.assertNotIn("from aiflow.core import PortList", code)
 
     def test_stub_source_reconstructs_the_declaration(self):
-        from core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.graph_to_workflow import _stub_source_from_node
 
         node = JoinValues(items=["a", "b"])
         stub = _stub_source_from_node(node)
@@ -958,7 +958,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
     """
 
     def _format(self, item_type):
-        from core.graph_to_workflow import _format_port_list
+        from aiflow.core.graph_to_workflow import _format_port_list
 
         return _format_port_list(PortList(["a"], item_type=item_type))
 
@@ -988,14 +988,14 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
                 self.assertEqual(rebuilt.item_type, item_type)
 
     def test_stub_source_keeps_the_item_type(self):
-        from core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.graph_to_workflow import _stub_source_from_node
 
         stub = _stub_source_from_node(SumInts(a=1, b=2))
 
         self.assertIn("values=PortList(['a', 'b'], item_type=int)", stub)
 
     def test_group_decorator_style_keeps_the_item_type(self):
-        from pyironflow.gui_utilities import gui_data
+        from aiflow.gui.gui_utilities import gui_data
 
         wf = Workflow("pl_typed_group")
         wf.g = _local(SumIntsGroup(a=1, b=2))

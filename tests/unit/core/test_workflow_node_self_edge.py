@@ -1,9 +1,9 @@
 import pytest
-from core.workflow import Workflow
-from core.graph import Edge
-from core.node import Node
-from core import as_function_node
-from core.stdlib.controls import IterToDataFrame
+from aiflow.core.workflow import Workflow
+from aiflow.core.graph import Edge
+from aiflow.core.node import Node
+from aiflow.core import as_function_node
+from aiflow.core.stdlib.controls import IterToDataFrame
 
 # Simple source node that returns a constant value
 @as_function_node("out")

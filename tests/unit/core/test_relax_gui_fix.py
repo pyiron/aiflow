@@ -5,7 +5,7 @@
 # """
 # from typing import Literal
 # from dataclasses import dataclass
-# from pyironflow.gui import gui_data, _is_primitive_type, type_to_str
+# from aiflow.gui.gui import gui_data, _is_primitive_type, type_to_str
 
 
 # # Mock types similar to the actual Relax function
@@ -49,8 +49,8 @@
 #     - opt_mode: "Literal['volume', 'full']" (gets special dropdown UI)
 #     - store: "bool" (primitive type)
 #     """
-#     from core.node import as_function_node
-#     from core.graph import Graph
+#     from aiflow.core.node import as_function_node
+#     from aiflow.core.graph import Graph
     
 #     # Convert Relax function to a node class using as_function_node
 #     RelaxNode = as_function_node(Relax)

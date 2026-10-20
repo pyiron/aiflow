@@ -22,9 +22,9 @@ import pickle
 
 import pytest
 
-from core import Workflow
-from core.graph import Graph
-from core.ports import get_port_list, is_port_list_port
+from aiflow.core import Workflow
+from aiflow.core.graph import Graph
+from aiflow.core.ports import get_port_list, is_port_list_port
 
 from fixtures.nodes import CombineGroup, JoinValues
 
@@ -239,7 +239,7 @@ class TestGroupPortListPersistence:
         g.rename_port("g", "a", "alpha")
         expected = wf.run()
 
-        from core.graph_to_workflow import graph_to_workflow_code
+        from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
         code = graph_to_workflow_code(
             g, workflow_name="wf", group_style="decorator"
@@ -260,7 +260,7 @@ class TestGroupPortListPersistence:
 
 class TestGroupPortListGui:
     def test_gui_data_hides_the_declaration(self, wf):
-        from pyironflow.gui_utilities import gui_data
+        from aiflow.gui.gui_utilities import gui_data
 
         wf._graph.add_port_list_port("g", "inputs_list")
         data = gui_data(wf.g)
@@ -269,7 +269,7 @@ class TestGroupPortListGui:
         assert data.target_portlist == ["inputs_list"] * 3
 
     def test_expanding_proxies_the_children_but_not_the_declaration(self, wf):
-        from pyironflow.gui_utilities import _nodes_to_gui
+        from aiflow.gui.gui_utilities import _nodes_to_gui
 
         g = wf._graph
         g.add_port_list_port("g", "inputs_list")
@@ -289,7 +289,7 @@ class TestGroupPortListGui:
         assert g.run() == ["a=1", "b=2", "inputs_list_1=9"]
 
     def test_a_mutated_group_stays_gui_consistent(self, wf):
-        from pyironflow.gui_utilities import validate_gui_consistency
+        from aiflow.gui.gui_utilities import validate_gui_consistency
 
         g = wf._graph
         g.add_port_list_port("g", "inputs_list")

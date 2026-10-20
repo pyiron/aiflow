@@ -59,7 +59,7 @@ def _no_gui_update_delay(monkeypatch):
     sits behind almost every widget command.
     """
     try:
-        from pyironflow.flow_widget import PyironFlowWidget
+        from aiflow.gui.flow_widget import PyironFlowWidget
     except ImportError:
         return
     update_gui = PyironFlowWidget.update_gui
