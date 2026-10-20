@@ -31,7 +31,8 @@ aiflow is not yet published on PyPI. Install directly from GitHub with pip:
 git clone https://github.com/pyiron/aiflow.git
 cd aiflow
 
-# aiflow with the GUI and the AI assistant (the GUI build needs Node.js),
+# aiflow with the GUI and the AI assistant (building the GUI widget from a
+# clone needs Node.js),
 # plus the temporary `core` alias that pyiron_nodes and the GUI still import
 pip install ".[all]" ./core_shim
 
@@ -48,13 +49,13 @@ pip install ./pyiron_ai_nodes
 `ai`, `mcp` (the assistant's tool server), `pandas`, `format`, `sqlalchemy`,
 `neo4j` and `all`.
 
-> **Python 3.11+** and **Node.js** required. Node.js is needed only for building the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org).
+> **Python 3.11+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
 
 The simulation codes some `pyiron_nodes` nodes drive (LAMMPS and others) are not pip packages; see the `pyiron_nodes` repository for setting them up.
 
 ### Development install
 
-For working on aiflow itself, install the packages in editable mode together with the test tooling, then the pre-push hook that runs the fast unit tests:
+For working on aiflow itself, install the packages in editable mode together with the test tooling, then the pre-push hook that runs the fast unit tests.  Without Node.js the install skips the widget build with a warning, which is enough for work on the Python side:
 
 ```bash
 python -m venv .venv && . .venv/bin/activate

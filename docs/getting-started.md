@@ -21,7 +21,7 @@ Clone the repository and install all components:
 git clone https://github.com/pyiron/aiflow.git
 cd aiflow
 
-# Install aiflow with all extras (the GUI build needs Node.js), plus the
+# Install aiflow with all extras (building the GUI widget needs Node.js), plus the
 # temporary `core` alias that pyiron_nodes and the GUI still import
 pip install ".[all]" ./core_shim
 
@@ -40,14 +40,15 @@ pip install .
 # Pre-built nodes (required for most examples; external repo)
 pip install ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
 
-# GUI and visualization (requires Node.js); the AI assistant
+# GUI and visualization (building the widget needs Node.js); the AI assistant
 pip install ".[gui]" ./core_shim
 pip install ".[ai]"
 ```
 
 ### Option 3: Development Installation
 
-For development, install in editable mode with the test tooling:
+For development, install in editable mode with the test tooling (without
+Node.js the GUI widget build is skipped with a warning):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
