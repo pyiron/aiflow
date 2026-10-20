@@ -21,7 +21,6 @@ from aiflow.ai.workflow_assistant import (
     run_assistant,
 )
 
-
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 
@@ -693,8 +692,8 @@ def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_c
 
 def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypatch):
     from aiflow.ai import claude_cli
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
     from aiflow.ai.claude_cli import ClaudeRun
+    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
 
     monkeypatch.setattr(
         claude_cli,

@@ -29,13 +29,12 @@ from aiflow.core import PortList, Workflow
 from aiflow.core.graph import Graph
 from aiflow.core.node import Node, as_function_node
 from aiflow.core.ports import (
-    PortCollection,
     NotData,
+    PortCollection,
     _item_type_to_str,
     get_port_list,
     is_port_list_port,
 )
-
 from fixtures.nodes import (
     Combine,
     JoinTexts,
@@ -44,7 +43,6 @@ from fixtures.nodes import (
     SumInts,
     TwoPortLists,
 )
-
 
 # ═══════════════════════════════════════════════════════════════════════
 #  The PortList value object

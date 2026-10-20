@@ -1,7 +1,6 @@
-from aiflow.core.graph import Graph
-from aiflow.core.node import Node, GroupNode
 from aiflow.core.edge import Edge
-
+from aiflow.core.graph import Graph
+from aiflow.core.node import GroupNode, Node
 
 # ---------------------------------------------------------------------------
 # Helpers

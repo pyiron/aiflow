@@ -113,8 +113,8 @@ def test_non_primitive_port_value_detection():
     because it's not a str/int/float/bool. The type-based logic is handled by
     _is_primitive_type() instead.
     """
-    from aiflow.gui.gui_utilities import _is_non_primitive_value
     from aiflow.core import NotData
+    from aiflow.gui.gui_utilities import _is_non_primitive_value
 
     # NotData is a special marker, not primitive
     assert _is_non_primitive_value(NotData) is False
@@ -158,6 +158,7 @@ def test_literal_string_default_is_accepted():
     The Literal is normalized to its first arg so the port holds a real string.
     """
     from typing import Literal
+
     from aiflow.core.graph import Node
 
     node = Node("TestNode")
@@ -174,6 +175,7 @@ def test_literal_string_default_is_accepted():
 def test_literal_non_string_primitives_accepted():
     """Literal of ints/bools is also valid — args are still JSON primitives."""
     from typing import Literal
+
     from aiflow.core.graph import Node
 
     node = Node("TestNode")
@@ -306,9 +308,9 @@ def test_gui_data_connected_ports_preserve_type():
     type annotation (str/int/float/bool are primitive, everything else is NonPrimitive).
     Connection status does not change the type string - only the value changes to NotData.
     """
-    from aiflow.core.graph import Graph, Node, Edge
-    from aiflow.gui.gui_utilities import gui_data
     from aiflow.core import NotData
+    from aiflow.core.graph import Edge, Graph, Node
+    from aiflow.gui.gui_utilities import gui_data
 
     graph = Graph()
     node_a = Node("NodeA")

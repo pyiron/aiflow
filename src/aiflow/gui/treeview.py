@@ -1,15 +1,14 @@
 import ast
-import importlib
 import copy
+import importlib
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+import ipywidgets as widgets
 from IPython.display import display
 from ipytree import Node, Tree
-import ipywidgets as widgets
-
 
 __author__ = "Joerg Neugebauer"
 __version__ = "1.1"

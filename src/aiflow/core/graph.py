@@ -7,31 +7,32 @@
 Graph container and grouping logic for the graph system.
 """
 
-from .node import (
-    Node,
-    GroupNode,
-    NodeStatus,
-    Port,
-    get_node_from_path,
-    _is_plain_node_type,
-    _serialise_port,
-)
-from .ports import PortList, get_port_list, is_port_list_port
-from types import SimpleNamespace
-from .edge import Edge
-from .graph_utils import expand_node, collapse_node
-from typing import Union, Any
-from dataclasses import dataclass
 import contextlib
 import json
 import logging
 import warnings
+from dataclasses import dataclass
+from types import SimpleNamespace
+from typing import Any, Union
+
 from ._html import html_table
 
 # Re-exported: GraphCancelled lives in cancellation.py so that run_external()
 # can raise it without importing the graph machinery.  Everything already
 # imports it from here.
 from .cancellation import GraphCancelled, publish_cancel
+from .edge import Edge
+from .graph_utils import collapse_node, expand_node
+from .node import (
+    GroupNode,
+    Node,
+    NodeStatus,
+    Port,
+    _is_plain_node_type,
+    _serialise_port,
+    get_node_from_path,
+)
+from .ports import PortList, get_port_list, is_port_list_port
 from .remote_cache import (
     NodeSubmitted,
     QueueJobFailed,
@@ -40,7 +41,6 @@ from .remote_cache import (
     publish_retry,
     publish_run_node,
 )
-
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -3706,6 +3706,7 @@ class Graph:
     ):
         """Write this graph as a .py workflow source file at *path*."""
         from pathlib import Path
+
         from .graph_to_workflow import graph_to_workflow_code
 
         p = Path(path)
@@ -3733,6 +3734,7 @@ class Graph:
     ) -> "Graph":
         """Load a Graph from a .py workflow source file at *path*."""
         from pathlib import Path
+
         from .workflow_to_graph import workflow_code_to_graph
 
         code = Path(path).read_text(encoding="utf-8")

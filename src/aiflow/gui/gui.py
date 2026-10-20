@@ -11,20 +11,20 @@ import pathlib
 import re
 import sys
 import warnings
-from typing import Optional, List
+from typing import List, Optional
 
 import ipywidgets as ipyw
 from IPython.display import display
 
 from aiflow.core import Graph
-from aiflow.gui.reactflow import ReactFlowWidget
 from aiflow.core.config import paths
 from aiflow.gui.gui_config import GUILayout
+from aiflow.gui.reactflow import ReactFlowWidget
 
-from .gui_utilities import _run_on_main_thread
 from .flow_widget import PyironFlowWidget
-from .settings_manager import load_settings, save_settings, ControlSettings
+from .gui_utilities import _run_on_main_thread
 from .node_catalog_client import ENV_VAR as _CATALOG_ENV_VAR
+from .settings_manager import ControlSettings, load_settings, save_settings
 
 
 class PyironFlow:

@@ -25,7 +25,7 @@ import inspect
 import logging
 import textwrap
 import weakref
-from dataclasses import dataclass, fields, MISSING
+from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any, Optional
 
 from .ports import (
@@ -97,9 +97,9 @@ def get_node_from_path(
         When ``True``, print debug information to *stdout* in addition to
         emitting a :mod:`logging` DEBUG record.
     """
+    import importlib.util
     import os
     import sys
-    import importlib.util
 
     # ── Determine reload policy ───────────────────────────────────────────
     if graph is not None and getattr(graph, "force_module_reload", None) is not None:
@@ -1824,6 +1824,7 @@ class GroupNode(Node):
             Label for the new GroupNode.  Defaults to this node's label.
         """
         import copy as _copy
+
         from .graph import Graph as _Graph
 
         wg_name = name or self.label
@@ -2033,7 +2034,8 @@ class GroupNode(Node):
         }
 
     def __setstate__(self, state: dict) -> None:
-        from .graph import Graph as _Graph, BoundaryPort
+        from .graph import BoundaryPort
+        from .graph import Graph as _Graph
 
         has_new_format = "subgraph" in state
 

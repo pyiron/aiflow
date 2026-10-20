@@ -31,7 +31,6 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-
 #: Where ``sim_atlas.settings`` looks for a config, lowest priority first.
 _ATLAS_CONFIG_FILES = (
     pathlib.Path("/etc/sim_atlas_config.toml"),
@@ -80,6 +79,7 @@ from sim_atlas.storage.storage_interface import (  # noqa: E402
 from sim_atlas_toolkit import ToolkitSettings  # noqa: E402
 from sim_atlas_toolkit.collector import collect_objects  # noqa: E402
 from sim_atlas_toolkit.context import ParseContext  # noqa: E402
+from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
 from sim_atlas_toolkit.node_store import (  # noqa: E402
     ExecutionResultRequest,
     ExecutionResultResponse,
@@ -89,7 +89,6 @@ from sim_atlas_toolkit.node_store import (  # noqa: E402
     NodeStatus,
     NodeStore,
 )
-from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
 from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
 from sim_atlas_toolkit.uploader import upload  # noqa: E402
 

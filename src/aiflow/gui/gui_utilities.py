@@ -4,14 +4,13 @@ import contextvars
 import re
 import threading
 import typing
-from dataclasses import dataclass, field, asdict
-from typing import Any, Union, List, Optional, get_origin, get_args
+from dataclasses import asdict, dataclass, field
+from typing import Any, List, Optional, Union, get_args, get_origin
 
 import ipywidgets as ipyw
 import numpy as np
 
-from aiflow.core import Node, Port, Graph
-from aiflow.core import GroupNode
+from aiflow.core import Graph, GroupNode, Node, Port
 from aiflow.core.ports import is_port_list_port
 
 NotData = "NotData"
@@ -1487,6 +1486,7 @@ def _nglview_to_html(widget) -> tuple:
             if trajlist:
                 try:
                     from io import StringIO as _StringIO
+
                     from ase.io import write as _ase_write
 
                     adapter = trajlist[0]
@@ -1762,8 +1762,9 @@ def _capture_rich_output(callable_fn) -> tuple:
     # ── Fast path: matplotlib figure ─────────────────────────────────────
     if _is_matplotlib_figure(result):
         try:
-            import io as _io
             import base64 as _b64
+            import io as _io
+
             import matplotlib.pyplot as _plt
 
             buf = _io.BytesIO()
@@ -1962,8 +1963,9 @@ class GuiGraph:
         time.sleep(self._sleep)
 
     def _repr_html_(self):
-        from aiflow.gui.reactflow import ReactFlowWidget
         from IPython.display import display
+
+        from aiflow.gui.reactflow import ReactFlowWidget
 
         w = ReactFlowWidget(
             layout={"width": f"{self._width}px", "height": f"{self._height}px"}

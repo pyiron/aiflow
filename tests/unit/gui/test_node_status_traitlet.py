@@ -154,9 +154,9 @@ def test_a_full_refresh_rebuilds_the_map_from_the_graph(widget):
 def test_the_children_of_an_expanded_group_get_their_own_badges(tmp_path):
     """Expanding a group hoists its children onto the canvas under their own
     labels, so each of them must appear in the status map."""
-    from fixtures.nodes import MulAddGroup
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
+    from fixtures.nodes import MulAddGroup
 
     wf = Workflow("grouped")
     wf.grp = MulAddGroup(x=2, y=3, z=4)

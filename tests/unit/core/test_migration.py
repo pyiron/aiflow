@@ -3,12 +3,10 @@
 import textwrap
 from pathlib import Path
 
-
 from aiflow.core.migration import (
     rename_node_type,
     rename_port,
 )
-
 
 # ─── Fixtures ─────────────────────────────────────────────────────────────────
 

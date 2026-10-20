@@ -18,24 +18,23 @@ from __future__ import annotations
 import pickle
 
 from aiflow.core import Workflow
+from aiflow.core.edge import Edge
 from aiflow.core.graph import Graph
 from aiflow.core.groups import WorkflowGroup
-from aiflow.core.node import as_function_node, GroupNode
-from aiflow.core.edge import Edge
+from aiflow.core.node import GroupNode, as_function_node
 
 # Shared picklable node definitions — must be at module level in their
 # source file so that _reconstruct_function_node can import them by
 # dotted path (e.g. "fixtures.nodes.Add").
 from fixtures.nodes import (
     Add,
-    Mul,
-    Greet,
-    Toggle,
-    Square,
     AddGroup,
+    Greet,
+    Mul,
     MulAddGroup,
+    Square,
+    Toggle,
 )
-
 
 # =========================================================================== #
 #  Helpers                                                                      #

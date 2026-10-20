@@ -128,8 +128,8 @@ def workflow_code_to_graph_and_run(
     Execute *code*, extract the Graph, run it once, return
     (graph, run_result, stdout_output).
     """
-    import io
     import contextlib
+    import io
 
     # Strip bare .run() calls so the workflow is not executed during exec
     clean_code = _strip_run_calls(code)

@@ -25,7 +25,6 @@ import pytest
 from aiflow.core import Workflow
 from aiflow.core.graph import Graph
 from aiflow.core.ports import get_port_list, is_port_list_port
-
 from fixtures.nodes import CombineGroup, JoinValues
 
 

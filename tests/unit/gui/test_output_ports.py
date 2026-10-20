@@ -18,9 +18,7 @@ import pytest
 
 from aiflow.core import Workflow
 from aiflow.core.node import as_function_node
-
 from fixtures.nodes import Add, SplitRange
-
 
 # --------------------------------------------------------------------------- #
 #  Nodes                                                                       #

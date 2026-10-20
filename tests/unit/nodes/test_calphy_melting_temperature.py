@@ -25,7 +25,6 @@ import pytest
 pytest.importorskip("calphy")
 
 from calphy.errors import MeltedError, SolidifiedError  # noqa: E402
-
 from pyiron_nodes.atomistic.property import calphy as calphy_nodes  # noqa: E402
 from pyiron_nodes.atomistic.property.calphy import (  # noqa: E402
     CalphyDiagnostics,

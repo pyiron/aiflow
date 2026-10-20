@@ -17,10 +17,8 @@ import json
 import pytest
 
 from aiflow.core import Workflow
-
-from fixtures.nodes import Add
-
 from aiflow.gui.settings_manager import DatabaseConfig
+from fixtures.nodes import Add
 
 
 @pytest.fixture

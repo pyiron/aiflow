@@ -35,7 +35,6 @@ from pyiron_ai_nodes.workflow_bench import (
     _decorator_name,
 )
 
-
 pytestmark = pytest.mark.skipif(
     not PYIRON_NODES_ROOT.is_dir(),
     reason="pyiron_nodes source tree not available",

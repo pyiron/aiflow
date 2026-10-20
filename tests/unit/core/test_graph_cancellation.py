@@ -15,9 +15,7 @@ import threading
 import pytest
 
 from aiflow.core import Graph, GraphCancelled, NodeStatus, Workflow
-
 from fixtures.nodes import Add, Mul
-
 
 # --------------------------------------------------------------------------- #
 #  Fixtures                                                                    #

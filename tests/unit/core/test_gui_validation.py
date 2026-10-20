@@ -2,7 +2,7 @@ def test_validate_gui_consistency_success():
     """
     A simple graph with matching node labels and ports should pass validation.
     """
-    from aiflow.core.graph import Graph, Node, Edge
+    from aiflow.core.graph import Edge, Graph, Node
     from aiflow.gui.gui_utilities import validate_gui_consistency
 
     # Build a minimal graph
@@ -26,7 +26,7 @@ def test_validate_gui_consistency_missing_node():
     """
     An edge that references a non‑existent node should be reported.
     """
-    from aiflow.core.graph import Graph, Node, Edge
+    from aiflow.core.graph import Edge, Graph, Node
     from aiflow.gui.gui_utilities import validate_gui_consistency
 
     graph = Graph()
@@ -44,7 +44,7 @@ def test_validate_gui_consistency_invalid_handles():
     """
     Edges with source or target handles that are not defined on the respective nodes should be reported.
     """
-    from aiflow.core.graph import Graph, Node, Edge
+    from aiflow.core.graph import Edge, Graph, Node
     from aiflow.gui.gui_utilities import validate_gui_consistency
 
     graph = Graph()

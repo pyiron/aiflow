@@ -6,7 +6,8 @@ including port mapping, edge rewiring, and recursive grouping behavior.
 """
 
 import unittest
-from aiflow.core import Graph, Node, Edge, GroupNode
+
+from aiflow.core import Edge, Graph, GroupNode, Node
 
 
 class TestGraphGrouping(unittest.TestCase):
@@ -442,7 +443,7 @@ class TestEnsureSingleResidency(unittest.TestCase):
         _ensure_single_residency, which swept child_labels across all subgraphs
         and removed the outer GroupNode if an inner child had the same name.
         """
-        from aiflow.core import group_node, Workflow
+        from aiflow.core import Workflow, group_node
 
         # Build a workflow where the GroupNode "container" has an internal child
         # also named "container" — the naming collision that triggered the bug.

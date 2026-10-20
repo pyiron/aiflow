@@ -4,10 +4,10 @@ Unit tests for the ``expand_node`` and ``collapse_node`` utilities.
 
 import unittest
 
-from aiflow.core.graph import Graph
-from aiflow.core.node import Node, GroupNode
 from aiflow.core.edge import Edge
-from aiflow.core.graph_utils import expand_node, collapse_node
+from aiflow.core.graph import Graph
+from aiflow.core.graph_utils import collapse_node, expand_node
+from aiflow.core.node import GroupNode, Node
 
 
 def _parent_label(node) -> str | None:

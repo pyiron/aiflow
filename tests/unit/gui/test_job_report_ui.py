@@ -23,17 +23,16 @@ import pathlib
 import types
 
 import pytest
-
-from aiflow.core import NodeStatus, Workflow
-from aiflow.core.remote_cache import QueueJobFailed
-
-from fixtures.nodes import Add, Mul
 from test_db_recover import (  # noqa: E402 - sibling test module, not a package
     FakeDB,
     _rows,
     _submitted_row,
     _write_cache_entry,
 )
+
+from aiflow.core import NodeStatus, Workflow
+from aiflow.core.remote_cache import QueueJobFailed
+from fixtures.nodes import Add, Mul
 
 pytest.importorskip("executorlib.standalone.hdf")
 pytest.importorskip("aiflow.database")

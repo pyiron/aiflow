@@ -21,7 +21,6 @@ import pytest
 
 from aiflow.core import Workflow
 from aiflow.core.remote_cache import resources_for
-
 from fixtures.nodes import Add
 
 

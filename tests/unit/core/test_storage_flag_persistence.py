@@ -20,7 +20,6 @@ from aiflow.core import Workflow
 from aiflow.core.graph import Graph
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
-
 from fixtures.nodes import Add
 
 

@@ -37,9 +37,7 @@ from aiflow.core.cancellation import (
     submit_and_wait,
 )
 from aiflow.core.node import NodeStatus
-
 from fixtures.nodes import Add
-
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt", reason="isolation forks, and there is no fork on Windows"

@@ -24,15 +24,13 @@ Scenarios covered
 
 from types import SimpleNamespace
 
-
+from aiflow.core.graph import Edge, Graph
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from aiflow.database.instance_database.node import (
     get_hash,
     restore_node_from_database,
     store_node_in_database,
 )
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-from aiflow.core.graph import Graph, Edge
-
 
 # ---------------------------------------------------------------------------
 # In-memory mock DB (mirrors the one in test_graph_edge_storage.py)

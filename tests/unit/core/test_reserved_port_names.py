@@ -2,13 +2,15 @@
 Test that reserved port names are detected and reported with clear error messages.
 """
 
+from dataclasses import dataclass
+
 import pytest
+
 from aiflow.core.node import (
     as_function_node,
     as_inp_dataclass_node,
     as_out_dataclass_node,
 )
-from dataclasses import dataclass
 
 
 class TestReservedPortNames:

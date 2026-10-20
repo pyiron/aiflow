@@ -4,7 +4,6 @@ import abc
 from dataclasses import dataclass
 from datetime import datetime
 
-
 #: ``NodeData.status`` for a node that has been handed to an executor but has
 #: not come back yet.  The row exists only so the node can be found again after
 #: the client dies; it carries no outputs, and the restore path must never treat

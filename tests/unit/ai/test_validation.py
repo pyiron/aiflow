@@ -12,7 +12,6 @@ import pytest
 
 from aiflow.ai import validation as v
 
-
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 

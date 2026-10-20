@@ -1,8 +1,9 @@
 # aiflow/gui/reactflow.py
 
+import pathlib
+
 import anywidget
 import traitlets
-import pathlib
 
 _BUNDLE = pathlib.Path(__file__).parent / "static" / "widget.js"
 _CSS = pathlib.Path(__file__).parent / "static" / "widget.css"

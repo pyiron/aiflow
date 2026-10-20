@@ -8,15 +8,14 @@ This module provides alternative execution methods for Graph objects that suppor
 - Efficient executor usage by skipping already-completed work
 """
 
+import logging
+import time
 from concurrent.futures import as_completed
 from pathlib import Path
 from typing import Optional, Union
-import logging
-import time
 
 from .graph import Graph
 from .node import Node
-
 
 # Import remote executors when available
 try:
@@ -27,12 +26,13 @@ except ImportError:
     SUBGRAPH_EXECUTOR_AVAILABLE = False
 
 try:
+    import json
+
     from .remote_graph_executor import (
         RemoteGraphExecutor,
         _execute_graph_on_remote,
         _json_converter,
     )
-    import json
 
     REMOTE_GRAPH_EXECUTOR_AVAILABLE = True
 except ImportError:

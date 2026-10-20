@@ -14,9 +14,8 @@ import json
 import unittest
 from unittest.mock import MagicMock, patch
 
-from aiflow.gui.settings_manager import ControlSettings
 from aiflow.gui.flow_widget import PyironFlowWidget
-
+from aiflow.gui.settings_manager import ControlSettings
 
 # ---------------------------------------------------------------------------
 # Helpers

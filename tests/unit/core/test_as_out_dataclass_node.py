@@ -1,7 +1,6 @@
 import copy
 import dataclasses
 
-
 from aiflow.core import Workflow
 from aiflow.core.groups import group_node
 from aiflow.core.node import Node, as_function_node, as_out_dataclass_node

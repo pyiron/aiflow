@@ -21,9 +21,6 @@ import json
 import os
 
 import pytest
-
-from aiflow.core import Workflow
-from aiflow.core.remote_cache import QueueJobFailed, mark_non_modal
 from test_non_modal import (  # noqa: E402 - sibling test module, not a package
     Add,
     Double,
@@ -31,6 +28,9 @@ from test_non_modal import (  # noqa: E402 - sibling test module, not a package
     FakeDB,
     _write_result,
 )
+
+from aiflow.core import Workflow
+from aiflow.core.remote_cache import QueueJobFailed, mark_non_modal
 
 pytest.importorskip("executorlib.standalone.hdf")
 pytest.importorskip("aiflow.database")

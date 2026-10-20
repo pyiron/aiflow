@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import inspect
 import typing
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ._html import html_table
 
@@ -447,7 +447,7 @@ def _type_check(value: Any, typ: Any) -> bool:
     * Plain :class:`type` objects (``int → float`` coercion).
     * Unknown generics → permissive fallback.
     """
-    from typing import get_origin, get_args, Literal, Union
+    from typing import Literal, Union, get_args, get_origin
 
     if typ is None:
         return True
@@ -613,7 +613,8 @@ class Port:
         # default so the port always holds a real JSON primitive.  The Literal is
         # promoted to port_type when no explicit type was provided, preserving the
         # dropdown hint for the GUI.
-        from typing import get_origin, get_args, Literal as _Literal
+        from typing import Literal as _Literal
+        from typing import get_args, get_origin
 
         _lit_origin = get_origin(default)
         if _lit_origin is _Literal:

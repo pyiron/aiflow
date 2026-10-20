@@ -1,5 +1,5 @@
-from . import flow_widget, gui_utilities, reactflow, themes, treeview, gui, gui_config
-from .gui import PyironFlow, PyironFlowWidget, Graph
+from . import flow_widget, gui, gui_config, gui_utilities, reactflow, themes, treeview
+from .gui import Graph, PyironFlow, PyironFlowWidget
 from .gui_utilities import GuiGraph
 
 try:

@@ -40,9 +40,7 @@ from aiflow.core.cancellation import (
     run_external,
 )
 from aiflow.core.node import NodeStatus
-
 from fixtures.nodes import Add
-
 
 pytestmark = pytest.mark.skipif(
     os.name == "nt", reason="process groups are POSIX; the engines run on POSIX"

@@ -12,7 +12,7 @@ import logging
 import pathlib
 import re
 import warnings
-from dataclasses import dataclass, asdict, field
+from dataclasses import asdict, dataclass, field
 from typing import Optional
 
 

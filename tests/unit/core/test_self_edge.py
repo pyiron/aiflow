@@ -1,4 +1,4 @@
-from aiflow.core.graph import Graph, Edge
+from aiflow.core.graph import Edge, Graph
 from aiflow.core.node import Node
 
 

@@ -2,7 +2,7 @@
 
 import pickle
 
-from aiflow.core import as_function_node, Workflow
+from aiflow.core import Workflow, as_function_node
 
 
 # Module-level functions for pickle tests (must be importable)

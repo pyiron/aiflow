@@ -15,7 +15,6 @@ import pytest
 
 from aiflow.gui.gui_utilities import capture_kernel_context, kernel_thread
 
-
 #: Stands in for ipykernel's ``shell_parent``: no default, so ``get()`` raises.
 shell_parent = contextvars.ContextVar("shell_parent")
 
@@ -130,7 +129,6 @@ def test_the_run_worker_can_reach_the_parent_header(tmp_path):
     from aiflow.core import Workflow
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
-
     from fixtures.nodes import Add
 
     wf = Workflow("chain")

@@ -27,7 +27,6 @@ from pyiron_nodes.atomistic.property.elastic import (  # noqa: E402
 )
 from pyiron_nodes.atomistic.structure.build import Bulk  # noqa: E402
 
-
 #: The benchmark's grading windows for fcc copper, in GPa.
 CU_WINDOWS = {"C11": (140.0, 200.0), "C12": (90.0, 160.0), "C44": (55.0, 100.0)}
 

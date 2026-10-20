@@ -22,11 +22,8 @@ import threading
 import pytest
 
 from aiflow.core import Workflow
-
 from aiflow.gui.gui import PyironFlow
-
 from fixtures.nodes import Add, Mul
-
 
 # --------------------------------------------------------------------------- #
 #  A two-tab GUI without the Jupyter stack                                     #
