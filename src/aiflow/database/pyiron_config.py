@@ -1,7 +1,11 @@
 import configparser
 import pathlib
+from typing import TYPE_CHECKING
 
 from .instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 def load_pyiron_db(

@@ -22,7 +22,7 @@ def _json_converter(obj: Any) -> Any:
         # For objects with __dict__, serialize as dict
         try:
             return {"__class__": obj.__class__.__name__, "__dict__": obj.__dict__}
-        except:
+        except Exception:
             return str(obj)
 
     if hasattr(obj, "tolist"):

@@ -17,7 +17,7 @@ import threading
 import time
 import traceback
 import uuid
-from typing import Optional, Union, List
+from typing import TYPE_CHECKING, Optional, Union, List
 
 import ipywidgets as ipyw
 import pygments
@@ -52,6 +52,9 @@ from .gui_utilities import (
     _run_on_main_thread,
     kernel_thread,
 )
+
+if TYPE_CHECKING:
+    from .gui import PyironFlow
 
 
 #: Variable names ``workflow_code_to_graph`` looks for when extracting a graph.
