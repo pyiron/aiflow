@@ -60,6 +60,12 @@ gui = [
     "sim-atlas-toolkit==0.0.17",
 ]
 all = ["aiflow[gui,mcp,sqlalchemy]"]
+# Test and hook tooling; requirements-dev.txt installs it with all the extras.
+dev = [
+    "pytest",
+    "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
+    "pre-commit",
+]
 
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"

@@ -51,7 +51,7 @@ For development, install in editable mode with the test tooling:
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt     # -e .[all], -e ./core_shim, pytest, ...
+pip install -r requirements-dev.txt     # -e .[all,dev], -e ./core_shim
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 pre-commit install
 ```
