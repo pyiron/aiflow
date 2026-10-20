@@ -3,8 +3,10 @@
 ## Environment
 
 The project is pip-only.  Develop in a virtual environment with aiflow installed
-in editable mode with all extras, plus the temporary `core` shim (building
-aiflow compiles the GUI widget, so Node.js must be on `PATH`):
+in editable mode with all extras, plus the temporary `core` shim.  The install
+compiles the GUI widget with npm when Node.js is on `PATH`; without it, it warns
+and the widget stays empty, which the Python tests don't mind
+(`SKIP_JUPYTER_BUILDER=1` skips the npm step on purpose):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
@@ -51,15 +53,19 @@ Python); skip it for one push with `git push --no-verify`.
 
 ```bash
 cd frontend
-node_modules/.bin/esbuild js/widget.tsx --minify --format=esm --bundle \
-  --outdir=../src/aiflow/gui/static \
-  --loader:.css=text --loader:.svg=dataurl --loader:.jpg=dataurl
+npm install          # once
+npm run build        # or `npm run dev` to rebuild on every change
+npm test             # jest
 ```
 
-(`App.tsx` imports a `.jpg` logo, so the `.jpg` loader is required or the
-build fails with "No loader is configured for .jpg files".)
+The build writes `src/aiflow/gui/static/widget.{js,css}`, which are gitignored;
+no reinstall is needed.  Restart the Jupyter kernel after rebuilding to pick up
+the new bundle.
 
-Restart the Jupyter kernel after rebuilding to pick up the new bundle.
+Only the release workflow (`.github/workflows/release.yml`) needs Node.js to
+make the distributions: building the sdist compiles the widget into it, the
+wheel is built from the sdist without npm, and installing either needs no
+Node.js.
 
 ---
 
