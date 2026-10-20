@@ -11,7 +11,6 @@ This test suite verifies:
 """
 
 import pathlib
-import pytest
 
 from aiflow import database
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
@@ -167,7 +166,7 @@ def test_store_node_in_database_with_custom_storage_path(tmp_path):
     # Verify output_path points to custom storage
     assert db_data.output_path is not None, "output_path should be set"
     assert custom_storage in pathlib.Path(db_data.output_path).parents, (
-        f"output_path should be in custom_storage"
+        "output_path should be in custom_storage"
     )
 
     # Verify the file exists
@@ -422,8 +421,7 @@ def _make_add_group():
 
 def test_groupnode_definition_stored_in_db(tmp_path):
     """store_node_in_database writes a JSON definition for GroupNodes."""
-    from aiflow.database.instance_database.node import store_node_in_database, get_hash
-    from aiflow.database.instance_database.node import node_to_jsongroup
+    from aiflow.database.instance_database.node import store_node_in_database
     import json
 
     db = MockInstanceDatabase(storage_path=tmp_path)
@@ -458,8 +456,6 @@ def test_groupnode_restored_with_subgraph(tmp_path):
     from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_from_database,
-        get_hash,
-        node_to_jsongroup,
     )
     from aiflow.core.node import GroupNode
 
@@ -479,7 +475,6 @@ def test_groupnode_restored_inner_node_values(tmp_path):
         store_node_in_database,
         restore_node_from_database,
     )
-    from aiflow.core.node import GroupNode
 
     db = MockInstanceDatabase(storage_path=tmp_path)
     grp = _make_add_group()
@@ -498,12 +493,8 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
     from aiflow.database.instance_database.node import (
         store_node_in_database,
         restore_node_from_database,
-        node_inputs_to_jsongroup,
-        get_hash,
     )
-    from aiflow.database.generic_storage import JSONGroup
-    from aiflow.core import Graph, Edge
-    from fixtures.nodes import Add, Mul
+    from fixtures.nodes import Add
 
     db = MockInstanceDatabase(storage_path=tmp_path)
 
@@ -561,10 +552,7 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     """
     from aiflow.database.instance_database.node import (
         store_node_in_database,
-        restore_node_outputs,
-        get_hash,
     )
-    from aiflow.core.graph import Graph
     from fixtures.nodes import Add
     from aiflow import database
 
@@ -695,7 +683,7 @@ def test_deserialize_obj_getstate_only_object():
 
     # Simulate an old HDF5 entry that was written before the fix using the
     # __getstate__ dict format.  deserialize_obj must return the object, not raise.
-    import importlib, sys
+    import sys
 
     # Register the ephemeral class so recreate_type can import it.
     mod = types.ModuleType("_test_getstate_only_mod")

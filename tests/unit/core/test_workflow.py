@@ -1,5 +1,5 @@
 import unittest
-from aiflow.core import Node, GroupNode, as_function_node, FunctionNode
+from aiflow.core import Node, GroupNode, as_function_node
 from aiflow.core import Graph
 
 

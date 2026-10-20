@@ -70,7 +70,6 @@ def workflow_code_to_graph(
     code: str,
     force_module_reload: bool | None = None,
 ) -> "Graph":
-    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls — we run the graph ourselves if needed
     clean_code = _strip_run_calls(code)
@@ -131,7 +130,6 @@ def workflow_code_to_graph_and_run(
     """
     import io
     import contextlib
-    from aiflow.core.graph import Graph
 
     # Strip bare .run() calls so the workflow is not executed during exec
     clean_code = _strip_run_calls(code)

@@ -1,8 +1,5 @@
-import importlib
 import pathlib
 import sys
-
-import pytest
 
 
 def reload_modules():

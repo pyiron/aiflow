@@ -11,10 +11,6 @@ import json
 import pathlib
 import warnings
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from aiflow.core.config import paths as Paths
 
 
 @dataclass

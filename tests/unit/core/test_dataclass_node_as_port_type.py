@@ -9,7 +9,6 @@ object itself was passed to the downstream function instead of the data value.
 
 import dataclasses
 
-import pytest
 
 from aiflow.core.node import (
     Node,

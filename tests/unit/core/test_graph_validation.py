@@ -1,5 +1,5 @@
 import unittest
-from aiflow.core import Graph, Node, Edge, GroupNode
+from aiflow.core import Graph, Node, Edge
 
 
 class TestGraphValidation(unittest.TestCase):

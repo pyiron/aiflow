@@ -6,7 +6,6 @@ string so no real PostgreSQL server is required.
 
 import sys
 import threading
-import time
 
 import pytest
 
@@ -373,8 +372,6 @@ def test_a_degraded_insert_does_not_name_the_missing_column():
 def test_a_row_without_a_status_reads_back_as_finished():
     """Backwards compatibility for every row written before this column."""
     import sqlalchemy as sa
-
-    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
     db = _make(table_name="status_nodes")
     db.metadata = sa.MetaData()

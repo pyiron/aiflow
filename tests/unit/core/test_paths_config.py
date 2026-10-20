@@ -3,8 +3,6 @@ import json
 import pathlib
 import sys
 
-import pytest
-
 
 def reload_config_module():
     """

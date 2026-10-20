@@ -1,6 +1,3 @@
-import pytest
-
-
 def test_validate_gui_consistency_success():
     """
     A simple graph with matching node labels and ports should pass validation.

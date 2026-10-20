@@ -10,11 +10,9 @@ These tests verify that:
 3. Loading a graph from disk restores the same synchronization.
 """
 
-import json
 import os
 import tempfile
 
-import pytest
 
 from aiflow.core.graph import Graph
 from aiflow.core.node import as_function_node, Port, NotData

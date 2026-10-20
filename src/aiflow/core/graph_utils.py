@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Optional, Tuple
 if TYPE_CHECKING:
     from .graph import Graph
 from .node import GroupNode
-from .edge import Edge
 
 
 def _find_node_and_graph(

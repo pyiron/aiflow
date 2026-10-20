@@ -73,10 +73,10 @@ import textwrap
 import types as _types
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple
 
-from .graph import Graph, GroupNode, BoundaryPort
+from .graph import Graph, GroupNode
 from .node import Node, NotData
 from .ports import PortList, _item_type_to_str, get_port_list
-from aiflow.core import Workflow, Port
+from aiflow.core import Port
 
 # =========================================================================== #
 #  Node classification                                                          #
@@ -425,7 +425,7 @@ def _stub_source_from_node(node: Node) -> str:
     lines = [
         decorator,
         f"def {func_name}({param_str}):",
-        f"    # Source unavailable — re-implement this function.",
+        "    # Source unavailable — re-implement this function.",
         f'    raise NotImplementedError("{func_name}: source could not be recovered")',
     ]
     return "\n".join(lines)

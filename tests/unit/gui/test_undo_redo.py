@@ -13,8 +13,6 @@ import json
 
 import pytest
 
-from fixtures.nodes import Add
-
 
 @pytest.fixture
 def widget(chain_widget):

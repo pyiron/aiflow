@@ -1,5 +1,5 @@
 import unittest
-from aiflow.core import Node, GroupNode, as_function_node, FunctionNode
+from aiflow.core import Node, GroupNode, as_function_node
 from aiflow.core import Graph
 
 
@@ -191,7 +191,7 @@ def dynamic(x):
         self.assertNotIn(
             group2_label,
             group1.subgraph.nodes,
-            f"group2 should have been removed from group1.subgraph after ungroup",
+            "group2 should have been removed from group1.subgraph after ungroup",
         )
 
         # "child" must now be a top-level node within group1.subgraph.

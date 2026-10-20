@@ -10,7 +10,6 @@ When a GroupNode itself has a reserved executor port, the whole subgraph must
 be submitted as a single remote job via _execute_subgraph_remotely.
 """
 
-import sys
 import unittest
 
 from aiflow.core import as_function_node, Graph, Edge

@@ -142,7 +142,6 @@ def test_non_primitive_default_is_rejected():
     field and the workflow can be saved as JSON.  Non-primitives belong on the
     value side, not the default side.
     """
-    import pytest
     from aiflow.core.graph import Node
 
     node = Node("TestNode")
@@ -273,7 +272,6 @@ def test_gui_data_ports_without_values():
     """
     from aiflow.core.graph import Graph, Node
     from aiflow.gui.gui_utilities import gui_data
-    from aiflow.core import NotData
 
     graph = Graph()
     node = Node("TestNode")

@@ -14,7 +14,7 @@ from typing import Optional, Union
 import logging
 import time
 
-from .graph import Graph, Edge
+from .graph import Graph
 from .node import Node
 
 
@@ -189,7 +189,7 @@ class GraphExecutor:
             ):
                 if verbose:
                     print(
-                        f"Executing with RemoteGraphExecutor (entire graph on remote process)..."
+                        "Executing with RemoteGraphExecutor (entire graph on remote process)..."
                     )
                 self._execute_remote(executor, verbose)
             else:
@@ -201,7 +201,7 @@ class GraphExecutor:
         self.stats.execution_time = time.time() - start_time
 
         if verbose:
-            print(f"\nExecution complete!")
+            print("\nExecution complete!")
             print(f"  Total nodes: {self.stats.nodes_total}")
             print(f"  Executed: {self.stats.nodes_executed}")
             print(f"  Restored from storage: {self.stats.nodes_restored}")
@@ -493,7 +493,7 @@ class GraphExecutor:
             )
 
         if verbose:
-            print(f"Serializing graph for remote execution...")
+            print("Serializing graph for remote execution...")
 
         # Serialize entire graph to JSON
         graph_json = json.dumps(self.graph.__getstate__(), default=_json_converter)
@@ -509,7 +509,7 @@ class GraphExecutor:
 
         # Wait for results
         if verbose:
-            print(f"Waiting for remote execution...")
+            print("Waiting for remote execution...")
 
         result = future.result()
 
@@ -521,7 +521,7 @@ class GraphExecutor:
             raise RuntimeError(error_msg)
 
         if verbose:
-            print(f"Remote execution successful, restoring outputs...")
+            print("Remote execution successful, restoring outputs...")
 
         # Outside the verbose branch: what ran does not depend on who is watching.
         self.stats.nodes_executed = self.stats.nodes_total

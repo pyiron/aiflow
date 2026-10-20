@@ -22,7 +22,6 @@ import pytest
 pytest.importorskip("calphy")
 
 from pyiron_nodes.atomistic.property.calphy import (  # noqa: E402
-    CalphyDiagnostics,
     CalphyDiagnosticsTable,
     PlotCalphyHysteresis,
     _collect_diagnostics,

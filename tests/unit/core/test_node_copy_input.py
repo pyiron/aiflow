@@ -1,8 +1,5 @@
-import copy
-import pytest
-
-from aiflow.core.node import Node, Port
-from aiflow.core.graph import Graph, Edge
+from aiflow.core.node import Node
+from aiflow.core.graph import Edge
 from aiflow.core.workflow import Workflow
 
 

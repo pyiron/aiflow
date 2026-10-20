@@ -24,7 +24,6 @@ Scenarios covered
 
 from types import SimpleNamespace
 
-import pytest
 
 from aiflow.database.instance_database.node import (
     get_hash,
@@ -370,7 +369,6 @@ def test_groupnode_group_after_connect_stores_groupnode_hash(tmp_path):
 
 def test_groupnode_group_after_connect_not_inner_hash(tmp_path):
     """group-after-connect: executor column must NOT be the inner node's hash."""
-    from fixtures.nodes import AddGroup
 
     db, main_node, exec_group, exec_group_hash = _setup_group_after_connect(tmp_path)
 

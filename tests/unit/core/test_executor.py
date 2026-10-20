@@ -12,9 +12,7 @@ Tests cover:
 
 import pytest
 import time
-from pathlib import Path
-from unittest.mock import Mock, patch, MagicMock
-from concurrent.futures import ThreadPoolExecutor, ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 
 from aiflow.core import Graph, Node, Edge
 from aiflow.core.executor import GraphExecutor, run_graph, execution_stats

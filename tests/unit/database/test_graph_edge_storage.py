@@ -20,8 +20,6 @@ The three code paths that were fixed:
    the port is not marked as connected.
 """
 
-import pytest
-
 from aiflow.database.instance_database.node import (
     get_hash,
     node_inputs_to_jsongroup,

@@ -5,7 +5,6 @@ has real modules to import and parse — the sim-atlas ``aiflow`` parser works
 off live objects, not source text, so there is no faking it.
 """
 
-import json
 import sys
 import uuid
 

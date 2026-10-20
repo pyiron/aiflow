@@ -12,7 +12,7 @@ import numpy as np
 
 from aiflow.core import Node, Port, Graph
 from aiflow.core import GroupNode
-from aiflow.core.ports import get_port_list, is_port_list_port
+from aiflow.core.ports import is_port_list_port
 
 NotData = "NotData"
 
@@ -1058,7 +1058,7 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         direct_children_of[grp_label] = set(grp_node.subgraph.nodes.keys())
 
     _dbg(
-        f"[_edges_to_gui] direct_children_of: "
+        "[_edges_to_gui] direct_children_of: "
         + str({k: sorted(v) for k, v in direct_children_of.items()})
     )
 

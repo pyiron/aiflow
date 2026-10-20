@@ -2,7 +2,6 @@ import dataclasses
 import hashlib
 import json
 import pathlib
-import traceback
 import warnings
 from collections.abc import Iterable
 from typing import Any
@@ -24,7 +23,6 @@ from .InstanceDatabase import (
     InstanceDatabase,
     STATUS_INCOMPLETE,
     STATUS_PENDING,
-    STATUS_SUBMITTED,
 )
 
 # Set up logger for this module

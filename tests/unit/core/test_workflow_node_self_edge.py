@@ -1,7 +1,4 @@
-import pytest
 from aiflow.core.workflow import Workflow
-from aiflow.core.graph import Edge
-from aiflow.core.node import Node
 from aiflow.core import as_function_node
 from aiflow.core.stdlib.controls import IterToDataFrame
 

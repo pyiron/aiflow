@@ -3641,7 +3641,8 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
             target = dest / "pyiron_nodes"
             target.mkdir(exist_ok=True)
             return target
-        import tempfile, pathlib
+        import tempfile
+        import pathlib
 
         d = pathlib.Path(tempfile.mkdtemp()) / "pyiron_nodes"
         d.mkdir()

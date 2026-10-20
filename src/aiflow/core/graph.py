@@ -13,7 +13,6 @@ from .node import (
     NodeStatus,
     Port,
     get_node_from_path,
-    NotData,
     _is_plain_node_type,
     _serialise_port,
 )
@@ -22,7 +21,7 @@ from types import SimpleNamespace
 from .edge import Edge
 from .graph_utils import expand_node, collapse_node
 from typing import Union, Any
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import contextlib
 import json
 import logging
@@ -2346,7 +2345,7 @@ class Graph:
                         db_result = None
 
                     if db_result is not None:
-                        log("info", f"DB restore returned: True")
+                        log("info", "DB restore returned: True")
                         if db_result.output_path is not None:
                             # db_result.output_path is the full HDF5 file path;
                             # restore_node_outputs expects the parent directory and
@@ -2396,7 +2395,7 @@ class Graph:
                                 f"output and this node feeds others — re-running",
                             )
                     else:
-                        log("info", f"DB restore returned: False (node not found)")
+                        log("info", "DB restore returned: False (node not found)")
                 except Exception as e:
                     import traceback as _tb
 
