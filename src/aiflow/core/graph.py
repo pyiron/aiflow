@@ -13,7 +13,6 @@ import logging
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, Union
 
 from ._html import html_table
@@ -518,18 +517,12 @@ class Graph:
                     tgt_port._value = src_node
                     tgt_port.ready = True
                     tgt_port._connected = True
-                    tgt_port.connections = [
-                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
-                    ]
             else:
                 src_port = src_node.outputs.ports.get(edge.sourceHandle)
                 if src_port and tgt_port:
                     tgt_port._value = src_port
                     tgt_port.ready = True
                     tgt_port._connected = True
-                    tgt_port.connections = [
-                        SimpleNamespace(owner=src_node, label=edge.sourceHandle)
-                    ]
 
     # ------------------------------------------------------------------
     # Grouping helpers
@@ -971,17 +964,13 @@ class Graph:
             child_port.ready = group_port.ready
             _src_hash = None
             _src_node = None
-            if (
-                group_port.connected
-                and hasattr(group_port, "connections")
-                and group_port.connections
-            ):
+            source = group_port.source()
+            if source is not None:
                 try:
                     import aiflow.database as _pyd
 
-                    conn = group_port.connections[0]
-                    _src_hash = _pyd.get_hash(conn.owner) + "@" + conn.label
-                    _src_node = conn.owner
+                    _src_hash = _pyd.get_hash(source[0]) + "@" + source[1]
+                    _src_node = source[0]
                 except Exception:
                     pass
             elif getattr(group_port, "_source_hash", None):
@@ -1393,9 +1382,6 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
-                        tgt_port.connections = [
-                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
-                        ]
 
         # ----------------------------------------------------------
         # 6. Restore internal edges from the subgraph
@@ -3624,18 +3610,12 @@ class Graph:
                         tgt_port._value = src_node
                         tgt_port.ready = True
                         tgt_port._connected = True
-                        tgt_port.connections = [
-                            SimpleNamespace(owner=src_node, label=edge.sourceHandle)
-                        ]
                     else:
                         src_port = src_node.outputs.ports.get(edge.sourceHandle)
                         if src_port and tgt_port:
                             tgt_port._value = src_port
                             tgt_port.ready = True
                             tgt_port._connected = True
-                            tgt_port.connections = [
-                                SimpleNamespace(owner=src_node, label=edge.sourceHandle)
-                            ]
 
             for node in graph.nodes.values():
                 if isinstance(node, GroupNode):
