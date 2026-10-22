@@ -1370,7 +1370,7 @@ class RunNode:
 
     @property
     def recording(self) -> bool:
-        return bool(getattr(self.graph, "_recording_enabled", True))
+        return self.graph._recording_enabled is not False
 
     @property
     def storage_path(self):
@@ -1378,12 +1378,9 @@ class RunNode:
         if path is None:
             path = getattr(self.graph, "_storage_path", None)
         if path is None:
-            try:
-                from aiflow import database
+            from aiflow.core.config import paths
 
-                path = getattr(database, "DATA_STORAGE", None)
-            except ImportError:  # pragma: no cover
-                path = None
+            path = paths.DATA_STORAGE
         return path
 
     @property

@@ -798,7 +798,7 @@ def _resolve_parent_label(node, graph: "Graph", _GN) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _nodes_to_gui(graph: Graph, remove_none=True):
+def _nodes_to_gui(graph: Graph, remove_none=True, drop_positions: dict | None = None):
     try:
         from aiflow.core import GroupNode as _GN
     except ImportError:
@@ -936,12 +936,10 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         node_dict = asdict(gui_node)
 
-        # Apply stored drop position if this node was just dropped
-        # onto the canvas.  The position is popped so it is only
-        # applied once (on the next mydata push after the drop).
-        drop_positions = getattr(graph, "_drop_positions", {})
-        if k in drop_positions:
-            node_dict["position"] = drop_positions.pop(k)
+        # Place a node that was just dropped or pasted onto the canvas
+        # where it landed; only the push that draws it carries the position.
+        if drop_positions and k in drop_positions:
+            node_dict["position"] = drop_positions[k]
             node_dict["_use_drop_position"] = True
 
         rows.append(node_dict)

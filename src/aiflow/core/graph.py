@@ -12,6 +12,7 @@ import json
 import logging
 import warnings
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Union
 
@@ -337,6 +338,14 @@ class NodesDict(dict):
 
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
+
+    # Class-level defaults: graphs rebuilt by ``__setstate__`` skip ``__init__``.
+    #: Storage switch; ``None`` means the workflow expresses no preference and
+    #: the configured default applies.
+    _recording_enabled: bool | None = None
+    #: Subgraph nodes that feed a group output port and so must run even when
+    #: they look like dead ends — see ``GroupNode._output_source_labels``.
+    _required_labels: frozenset[str] = frozenset()
 
     def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
         self.label = label
@@ -2234,7 +2243,7 @@ class Graph:
         This method manages both restoration (before execution) and storage
         (after execution) of node outputs using two mechanisms:
         1. Database storage (when db parameter is provided)
-        2. File-based storage (HDF5 files in aiflow.database.DATA_STORAGE)
+        2. File-based storage (HDF5 files in ``aiflow.core.config.paths.DATA_STORAGE``)
 
         Parameters
         ----------
@@ -2301,14 +2310,9 @@ class Graph:
             log("info", f"  Store path (from graph): {store_path}")
         else:
             # Fallback to global DATA_STORAGE
-            if not hasattr(database, "DATA_STORAGE"):
-                try:
-                    from .config import paths
+            from .config import paths
 
-                    database.DATA_STORAGE = paths.DATA_STORAGE
-                except (ImportError, AttributeError):
-                    pass
-            store_path = getattr(database, "DATA_STORAGE", None)
+            store_path = Path(paths.DATA_STORAGE)
             log("info", f"  Store path (global): {store_path}")
 
         if before_execution:
@@ -2438,7 +2442,7 @@ class Graph:
 
         else:
             # ==================== STORE AFTER EXECUTION ====================
-            if not getattr(self, "_recording_enabled", True):
+            if self._recording_enabled is False:
                 log(
                     "info",
                     f"Recording to database disabled — skipping storage for: {node.label}",
@@ -2526,8 +2530,9 @@ class Graph:
             if self._storage_path is not None:
                 if (self._storage_path / f"{node_hash}.hdf5").exists():
                     return True
-            sp = getattr(database, "DATA_STORAGE", None)
-            if sp is not None and (sp / f"{node_hash}.hdf5").exists():
+            from .config import paths
+
+            if (Path(paths.DATA_STORAGE) / f"{node_hash}.hdf5").exists():
                 return True
 
             # DB-only check.  This must agree with the restore branch of
@@ -2584,9 +2589,7 @@ class Graph:
         # no successor here but still has to run — see
         # GroupNode._output_source_labels.
         needs_processing: set[str] = {
-            label
-            for label in getattr(self, "_required_labels", ())
-            if label in subset_labels
+            label for label in self._required_labels if label in subset_labels
         }
 
         # Seed with leaf nodes (nodes with no successors inside the subset)
@@ -2982,7 +2985,7 @@ class Graph:
             if (
                 self._db is not None
                 and not _wants_storage
-                and getattr(self, "_recording_enabled", True)
+                and self._recording_enabled is not False
             ):
                 try:
                     import aiflow.database as _pyd
@@ -3379,7 +3382,7 @@ class Graph:
             "edges": unique_edges,
         }
         # Only when a decision was actually made about it — see __setstate__.
-        if hasattr(self, "_recording_enabled"):
+        if self._recording_enabled is not None:
             state["recording_enabled"] = bool(self._recording_enabled)
         return state
 
@@ -3387,8 +3390,8 @@ class Graph:
         self.label = state.get("label", "")
         self.description = state.get("description", "")
         self.force_module_reload = state.get("force_module_reload")
-        # Restored only when the file recorded one.  Leaving the attribute
-        # absent otherwise is the signal callers use to mean "this workflow
+        # Restored only when the file recorded one.  Leaving it ``None``
+        # otherwise is the signal callers use to mean "this workflow
         # expresses no preference, apply the configured default"; setting it
         # unconditionally here would erase that distinction.
         if "recording_enabled" in state:
@@ -3410,6 +3413,7 @@ class Graph:
         # Pass 1: instantiate all nodes
         # ----------------------------------------------------------
         temp_nodes: dict[str, Node] = {}
+        parent_labels: dict[str, str | None] = {}
 
         for label, nstate in state["nodes"].items():
             node_type = nstate.get("type", "")
@@ -3420,7 +3424,7 @@ class Graph:
             ):  # WorkflowGroup for legacy files
                 node = object.__new__(GroupNode)
                 node.__setstate__(nstate)
-                node._parent_label = nstate.get("parent")
+                parent_labels[label] = nstate.get("parent")
                 node._graph = self
                 temp_nodes[label] = node
 
@@ -3429,7 +3433,6 @@ class Graph:
                     # in temp_nodes so Pass 5 edge routing can find them.
                     self_restored_new_format.add(label)
                     for child_label, child_node in node.subgraph.nodes.items():
-                        child_node._parent_label = label
                         temp_nodes[child_label] = child_node
                 else:
                     # Old format — subgraph empty shell; Pass 2 populates it.
@@ -3448,7 +3451,7 @@ class Graph:
                     node.state = nstate["state"]
                 if "expanded" in nstate:
                     node.expanded = nstate["expanded"]
-                node._parent_label = nstate.get("parent")
+                parent_labels[label] = nstate.get("parent")
                 node._graph = self
                 temp_nodes[label] = node
 
@@ -3478,7 +3481,7 @@ class Graph:
                 if "expanded" in nstate:
                     node.expanded = nstate["expanded"]
 
-                node._parent_label = nstate.get("parent")
+                parent_labels[label] = nstate.get("parent")
                 node._graph = self
                 temp_nodes[label] = node
 
@@ -3486,9 +3489,9 @@ class Graph:
         # Pass 2: establish parent relationships / build subgraphs
         #
         # New-format GroupNodes/WorkflowGroups: subgraph already built;
-        # only clean up _parent_label on their children.
+        # their children are skipped.
         # Old-format GroupNodes/WorkflowGroups: subgraph empty; insert
-        # children whose _parent_label matches.
+        # children whose recorded parent label matches.
         # Plain nodes: wire into parent subgraph as before.
         # ----------------------------------------------------------
 
@@ -3503,12 +3506,9 @@ class Graph:
 
         for label, node in temp_nodes.items():
             if label in already_placed:
-                # Already inside a subgraph — just remove the temporary attr.
-                if hasattr(node, "_parent_label"):
-                    del node._parent_label
                 continue
 
-            parent_label = getattr(node, "_parent_label", None)
+            parent_label = parent_labels.get(label)
 
             if parent_label and parent_label in temp_nodes:
                 parent_node = temp_nodes[parent_label]
@@ -3525,9 +3525,6 @@ class Graph:
                     node.parent = parent_label
             else:
                 node.parent = None
-
-            if hasattr(node, "_parent_label"):
-                del node._parent_label
 
         # ----------------------------------------------------------
         # Pass 3: populate top-level nodes dict

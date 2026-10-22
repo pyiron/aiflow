@@ -39,6 +39,8 @@ from .ports import (
 )
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from .graph import BoundaryPort, Graph
 
 __all__ = [
@@ -464,6 +466,15 @@ class Node:
     #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
     #: have it without an ``__init__`` pass.
     last_run_status: str = NodeStatus.NOT_RUN
+    #: Run metadata recorded in the database row; set by :meth:`run`.
+    _start_time: datetime | None = None
+    _execution_time: float | None = None
+    _user: str | None = None
+    #: Hash of the node this one was derived from (a sweep's template, the
+    #: previous run of a resubmitted job), stored as the row's ``master_hash``.
+    _hash_parent: str | None = None
+    #: Source code of the node definition, when it could be captured.
+    _source: str | None = None
 
     def __init__(self, label: str, parent: GroupNode | None = None):
         self.label = label
@@ -1468,7 +1479,7 @@ class GroupNode(Node):
             # function would be pickled as "aiflow.core.node._execute_subgraph_remotely"
             # and fail on a remote worker that runs the installed package
             # (which may not have this function yet).
-            _required_labels = self._output_source_labels()
+            _required_labels = frozenset(self._output_source_labels())
 
             def _subgraph_runner(g_state, d_inputs):
                 from aiflow.core.graph import Graph as _Graph
@@ -1525,7 +1536,7 @@ class GroupNode(Node):
             # The run-status callback that lets child nodes report individually
             # on the canvas is lent to self.subgraph by the driving graph — see
             # Graph._status_reporting_subgraph_of.  Nothing to do here.
-            self.subgraph._required_labels = self._output_source_labels()
+            self.subgraph._required_labels = frozenset(self._output_source_labels())
             self.subgraph.run()
 
         self._collect_subgraph_outputs()

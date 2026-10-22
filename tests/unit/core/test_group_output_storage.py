@@ -20,7 +20,6 @@ from __future__ import annotations
 import h5py
 import pytest
 
-from aiflow import database
 from aiflow.core import Workflow, group_node
 from aiflow.core.node import as_function_node, set_reserved_port
 
@@ -53,7 +52,10 @@ def ScaleWithBudget(x, budget):
 @pytest.fixture
 def storage(tmp_path, monkeypatch):
     """Point hash-based storage at a directory this test owns."""
-    monkeypatch.setattr(database, "DATA_STORAGE", tmp_path, raising=False)
+    # Imported here: other tests re-import the config module, replacing ``paths``.
+    from aiflow.core.config import paths
+
+    monkeypatch.setattr(paths, "DATA_STORAGE", tmp_path)
     return tmp_path
 
 

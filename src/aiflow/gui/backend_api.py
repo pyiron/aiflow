@@ -555,7 +555,7 @@ def get_node_source_code(node: Node) -> str:
     if hasattr(node, "_module_path"):
         code += f"# {node._module_path}\n"
 
-    if hasattr(node, "_source"):
+    if node._source is not None:
         code += node._source
 
     return code
