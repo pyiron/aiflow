@@ -41,7 +41,7 @@ class PyironFlow:
         hash_nodes=False,
         gui_layout: GUILayout | None = None,
         db=None,
-        workflow_path: str | pathlib.Path = None,
+        workflow_path: str | pathlib.Path | None = None,
         nodes_path: str | pathlib.Path | None = None,
         force_module_reload: bool | None = None,
         debug: bool = False,
@@ -302,7 +302,7 @@ class PyironFlow:
             return
         self._delete_tab_at_index(idx)
 
-    def delete_tab(self, index: int = None):
+    def delete_tab(self, index: int | None = None):
         if index is None:
             index = self.active_tab_index
         self._delete_tab_at_index(index)

@@ -73,9 +73,7 @@ def test_store_false_is_legacy_path():
     """Default store=False: every value executes, DB is never touched."""
     EXEC["n"] = 0
     node = Square(store=False)
-    out, _, _ = _iterate_node(
-        node, "x", [1, 2, 3], collect_input=True, collect_errors=True
-    )
+    out, _, _ = _iterate_node(node, "x", [1, 2, 3], collect_errors=True)
     assert out == [1, 4, 9]
     assert EXEC["n"] == 3
 
@@ -87,9 +85,7 @@ def test_per_iteration_storage_and_restore():
 
         EXEC["n"] = 0
         node = _with_db(Square(store=True), db)
-        out, _, _ = _iterate_node(
-            node, "x", [1, 2, 3], collect_input=True, collect_errors=True
-        )
+        out, _, _ = _iterate_node(node, "x", [1, 2, 3], collect_errors=True)
         assert out == [1, 4, 9]
         assert EXEC["n"] == 3
 
@@ -102,9 +98,7 @@ def test_per_iteration_storage_and_restore():
         # second pass over the same values restores everything (no execution)
         EXEC["n"] = 0
         node2 = _with_db(Square(store=True), db)
-        out2, _, _ = _iterate_node(
-            node2, "x", [1, 2, 3], collect_input=True, collect_errors=True
-        )
+        out2, _, _ = _iterate_node(node2, "x", [1, 2, 3], collect_errors=True)
         assert out2 == [1, 4, 9]
         assert EXEC["n"] == 0
 
@@ -163,7 +157,7 @@ def test_remote_sweep_never_ships_the_database():
         db = LockedDB(tmp)
         node = _with_db(Square(), db)
         pool = PicklingExecutor()
-        out = _iterate_node(node, "x", [1, 2, 3], executor=pool)
+        out, _, _ = _iterate_node(node, "x", [1, 2, 3], executor=pool)
         assert out == [1, 4, 9]
         assert pool.submitted == 3
         assert db.rows == {}
@@ -174,7 +168,7 @@ def test_remote_sweep_stores_and_restores_on_the_client():
         db = LockedDB(tmp)
         node = _with_db(Square(store=True), db)
         pool = PicklingExecutor()
-        out = _iterate_node(node, "x", [1, 2, 3], executor=pool)
+        out, _, _ = _iterate_node(node, "x", [1, 2, 3], executor=pool)
         assert out == [1, 4, 9]
         assert len(db.rows) == 3
         assert len({r.master_hash for r in db.rows.values()}) == 1
@@ -182,7 +176,7 @@ def test_remote_sweep_stores_and_restores_on_the_client():
         # Second pass: every cell restored, nothing submitted.
         pool2 = PicklingExecutor()
         node2 = _with_db(Square(store=True), db)
-        out2 = _iterate_node(node2, "x", [1, 2, 3], executor=pool2)
+        out2, _, _ = _iterate_node(node2, "x", [1, 2, 3], executor=pool2)
         assert out2 == [1, 4, 9]
         assert pool2.submitted == 0
 

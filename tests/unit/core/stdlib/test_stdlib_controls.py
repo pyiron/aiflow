@@ -37,6 +37,14 @@ def test_nodes_live_in_the_stdlib():
         assert type(node).__module__ == "aiflow.core.stdlib.controls"
 
 
+def test_the_sweep_executor_port_has_the_reserved_port_type():
+    from aiflow.core.node import _RESERVED_PORT_DEFAULTS
+
+    executor_type, _ = _RESERVED_PORT_DEFAULTS["executor"]
+    for node in (IterToDataFrame(), iterate()):
+        assert node.inputs.executor.type is executor_type
+
+
 @pytest.mark.parametrize("condition, expected", [(True, 4.0), (False, 9.0)])
 def test_branch_pulls_only_the_selected_node(condition, expected):
     out = branch(

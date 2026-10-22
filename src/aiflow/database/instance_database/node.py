@@ -620,7 +620,7 @@ def store_node_in_database(
     node: Node,
     store_outputs: bool = False,
     store_input_nodes_recursively: bool = False,
-    storage_path: str | pathlib.Path = None,
+    storage_path: str | pathlib.Path | None = None,
     verbose: bool = False,
     node_hash: str | None = None,
     verify_roundtrip: bool = False,
@@ -909,7 +909,7 @@ def restore_node_from_database(
     parent: Graph | None = None,
     verbose: bool = False,
     _seen: dict | None = None,
-) -> Node:
+) -> tuple[Node, Graph]:
     """
     Restore a node from the database.
 
@@ -929,19 +929,22 @@ def restore_node_from_database(
             initialised automatically on the first call.
 
     Returns:
-        Node: The restored node.
+        tuple[Node, Graph]: The restored node and the graph it was added to.
 
     Raises:
         RuntimeError: If the node with the given hash is not found in the database.
     """
     if _seen is None:
         _seen = {}
+    if parent is None:
+        parent = Graph()
+        parent._db = db
 
     # Deduplication: if this hash was already restored in this traversal,
     # reuse the existing node rather than creating a duplicate.
     if node_hash in _seen:
         existing = _seen[node_hash]
-        if parent is not None and existing.label not in parent.nodes:
+        if existing.label not in parent.nodes:
             parent.add_node(existing)
         return existing, parent
 
@@ -999,10 +1002,6 @@ def restore_node_from_database(
     # the JSON definition stored at write time via GroupNode.__getstate__().
     if isinstance(node, GroupNode) and getattr(db_result, "definition", None):
         node.__setstate__(json.loads(db_result.definition))
-
-    if parent is None:
-        parent = Graph()
-        parent._db = db
 
     parent.add_node(node)
 

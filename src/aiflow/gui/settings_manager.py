@@ -227,7 +227,7 @@ def get_default_settings() -> ControlSettings:
     try:
         from aiflow.core.config import paths
 
-        workflow_path = paths.WORKFLOW_STORAGE
+        workflow_path = str(paths.WORKFLOW_STORAGE)
     except ImportError:
         workflow_path = ""
 

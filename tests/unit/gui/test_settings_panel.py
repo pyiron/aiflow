@@ -72,6 +72,24 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
         restored = ControlSettings.from_dict({})
         self.assertEqual(restored.extra_workflow_paths, [])
 
+    def test_the_default_settings_can_be_saved(self):
+        """``paths.WORKFLOW_STORAGE`` is a ``Path``; stored as-is it made
+        ``json.dump`` fail halfway, leaving a truncated config file behind."""
+        with tempfile.TemporaryDirectory() as d:
+            config_path = pathlib.Path(d) / "config.json"
+            with patch.object(
+                settings_manager, "_get_config_path", lambda: config_path
+            ):
+                settings_manager.save_section("AI", {"model": "m"})
+                self.assertTrue(
+                    settings_manager.save_settings(
+                        settings_manager.get_default_settings()
+                    )
+                )
+                data = json.loads(config_path.read_text())
+        self.assertEqual(data["AI"], {"model": "m"})
+        self.assertIsInstance(data["CONTROL_SETTINGS"]["workflow_path"], str)
+
 
 class TestNodeCatalogUrl(unittest.TestCase):
     """The catalog URL replaces setting SIM_ATLAS_API_URL by hand."""

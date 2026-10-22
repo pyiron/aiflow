@@ -134,7 +134,7 @@ def GetAttribute(obj, attr: str):
 
 
 @as_function_node
-def SetAttribute(obj, attr: str, val: str) -> any:
+def SetAttribute(obj, attr: str, val: str):
     """Set an attribute on an object."""
     try:
         obj.__setattr__(attr, val)

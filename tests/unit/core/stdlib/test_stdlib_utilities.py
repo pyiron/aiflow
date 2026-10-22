@@ -54,5 +54,10 @@ def test_attributes():
     assert u.SetAttribute(obj=obj, attr="b", val=2).run().b == 2
 
 
+def test_set_attribute_output_is_untyped_like_get_attribute():
+    assert u.SetAttribute().outputs.obj.type is None
+    assert u.GetAttribute().outputs.value.type is None
+
+
 def test_or():
     assert u.Or(x=True, y=False).run() is True
