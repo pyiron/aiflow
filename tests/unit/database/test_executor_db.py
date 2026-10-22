@@ -11,18 +11,13 @@ Scenarios covered
    it is absent from the function signature.
 
 2. GroupNode executor, connect-after-group — GroupNode is created first; then its
-   output is wired to the consumer's executor port via add_edge.  add_edge sets
-   connections[0].owner = GroupNode correctly, so the hash is already right without
-   our fix — but the fix must not break this path.
+   output is wired to the consumer's executor port via add_edge.
 
-3. GroupNode executor, group-after-connect — plain executor is wired first (so
-   connections[0].owner = inner_node); THEN the plain node is grouped.  After
-   group_nodes(), the inner node moves into GroupNode.subgraph, but port.connections
-   is NOT updated (group_nodes uses .append, not add_edge).  Our fix must detect
-   this and write the GroupNode hash instead of the inner node hash.
+3. GroupNode executor, group-after-connect — plain executor is wired first; THEN
+   the plain node is grouped.  group_nodes() moves it into GroupNode.subgraph and
+   rewires the edge to come from the GroupNode, so the executor column must hold
+   the GroupNode hash, not the inner node's.
 """
-
-from types import SimpleNamespace
 
 from aiflow.core.graph import Edge, Graph
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
@@ -84,7 +79,7 @@ def _add_executor_port(node):
 def _wire_executor(graph, src_node, src_handle, tgt_node):
     """Wire src_node.src_handle → tgt_node.executor via graph.add_edge.
 
-    add_edge sets tgt_port._connected=True and tgt_port.connections[0].owner=src_node.
+    add_edge sets tgt_port._connected=True; the edge records src_node as the source.
     """
     graph.add_edge(
         Edge(
@@ -299,9 +294,9 @@ def test_groupnode_executor_connect_after_group_restore(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 3. GroupNode executor, group-after-connect  (the bug scenario)
-#    plain executor wired first → group_nodes() called → port.connections[0].owner
-#    stays as inner node → our fix must substitute with the GroupNode.
+# 3. GroupNode executor, group-after-connect
+#    plain executor wired first → group_nodes() called → the edge now comes from
+#    the GroupNode, whose hash the executor column must hold.
 # ---------------------------------------------------------------------------
 
 
@@ -309,39 +304,29 @@ def _setup_group_after_connect(tmp_path):
     """Return (db, main_node, exec_group, exec_group_hash) for the group-after-connect
     scenario.
 
-    Simulates what happens when:
-      1. inner_exec is connected to main_node.executor via add_edge (so
-         port.connections[0].owner = inner_exec).
-      2. inner_exec is then moved inside a GroupNode by group_nodes().  Because
-         group_nodes() uses .append() (not add_edge), port.connections is not
-         updated — it still points to inner_exec.
+    Does what happens when:
+      1. inner_exec is connected to main_node.executor via add_edge.
+      2. inner_exec is then moved inside a GroupNode by group_nodes(), which
+         rewires the edge to come from the GroupNode.
     """
-    from fixtures.nodes import AddGroup, Mul
+    from fixtures.nodes import Add, Mul
 
     db = MockDB(storage_path=tmp_path)
 
     # main_node: the node that uses the executor
     main_node = Mul(x=3.0, y=4.0)
     main_node.label = "main_node"
+    inner_exec = Add(x=1.0, y=2.0)
+    inner_exec.label = "inner_exec"
 
-    # exec_group wraps an inner Add node
-    exec_group = AddGroup(x=1.0, y=2.0)
-    exec_group.label = "exec_group"
-    inner_node = list(exec_group.subgraph.nodes.values())[0]
-
-    # Parent graph: main_node and exec_group are top-level; inner_node is in subgraph.
     g = Graph()
-    g.nodes["main_node"] = main_node
-    g.nodes["exec_group"] = exec_group
-    main_node._graph = g
-    exec_group._graph = g
-
-    # Executor port was originally wired to inner_node (before grouping).
-    # After group_nodes(), port.connections[0].owner stays as inner_node.
+    g.add_node(main_node)
+    g.add_node(inner_exec)
     _add_executor_port(main_node)
-    exec_port = main_node.inputs.ports["executor"]
-    exec_port._connected = True
-    exec_port.connections = [SimpleNamespace(owner=inner_node, label="result")]
+    _wire_executor(g, inner_exec, "result", main_node)
+
+    g.group_nodes(["inner_exec"], "exec_group")
+    exec_group = g.nodes["exec_group"]
 
     return db, main_node, exec_group, get_hash(exec_group)
 

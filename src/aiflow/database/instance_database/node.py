@@ -477,12 +477,11 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
             if getattr(raw, "_do_not_serialize", False):
                 return _stable_id_for_unserializable(raw)
             return value.value
-        # Standard connection: the port has a `connections` list populated by Graph.add_edge.
-        if hasattr(value, "connections") and value.connections:
-            conn = value.connections[0]
-            return get_hash(conn.owner) + "@" + conn.label
-        # Fallback for ports that were connected via a regular edge but
-        # lost the `connections` attribute (e.g., after deserialization).
+        # Standard connection: the edge that feeds the port.
+        source = value.source()
+        if source is not None:
+            return get_hash(source[0]) + "@" + source[1]
+        # Fallback for connected ports whose edge is not in their node's graph.
         # In this case `value._value` holds the source Port. Use its owner node
         # and its label to build the hash reference.
         if isinstance(value._value, Port):
@@ -554,18 +553,18 @@ def node_outputs_to_dict(node: Node) -> JSONGroup:
 def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
     """Return a JSON-safe provenance record for a non-primitive port value.
 
-    Looks up the upstream source node via port connections to record its label
+    Looks up the upstream source node via the edge feeding the port to record its label
     and DB hash. Falls back gracefully when no source is found.
     """
     port = node.inputs.ports.get(port_name)
     src_label, src_hash, src_port = None, None, None
 
-    if port is not None and hasattr(port, "connections") and port.connections:
-        conn = port.connections[0]
-        src_label = getattr(conn.owner, "label", None)
-        src_port = conn.label
+    source = port.source() if port is not None else None
+    if source is not None:
+        src_label = source[0].label
+        src_port = source[1]
         try:
-            src_hash = get_hash(conn.owner)
+            src_hash = get_hash(source[0])
         except Exception:
             pass
 
@@ -712,11 +711,12 @@ def store_node_in_database(
             )
 
             if is_node_typed:
-                # Prefer connections[0].owner (set by add_edge) — it always
-                # references the original source node, even after execution
-                # overwrites _value with an ephemeral copy.
-                if hasattr(input, "connections") and input.connections:
-                    src_node = input.connections[0].owner
+                # Prefer the edge's source — it always references the original
+                # source node, even after execution overwrites _value with an
+                # ephemeral copy.
+                source = input.source()
+                if source is not None:
+                    src_node = source[0]
                 elif isinstance(input._value, Node):
                     src_node = input._value
                 else:
@@ -724,8 +724,8 @@ def store_node_in_database(
                 if src_node is not None and src_node not in connected_nodes:
                     connected_nodes.append(src_node)
             # Regular edge connection
-            elif hasattr(input, "connections") and input.connections:
-                connected_nodes.append(input.connections[0].owner)
+            elif (source := input.source()) is not None:
+                connected_nodes.append(source[0])
 
         if verbose and connected_nodes:
             print(f"  [DB] Recursively storing {len(connected_nodes)} input nodes...")
@@ -822,25 +822,10 @@ def store_node_in_database(
     # from this row via GetUpstreamGraph.
     _executor_port = node.inputs.ports.get("executor")
     if executor_hash is None and _executor_port is not None:
-        _executor_connections = getattr(_executor_port, "connections", [])
-        if _executor_connections:
+        _executor_source = _executor_port.source()
+        if _executor_source is not None:
             try:
-                _src_owner = _executor_connections[0].owner
-                # group_nodes() rewires cross-group edges via .append() (not
-                # add_edge), so port.connections[0].owner stays as the internal
-                # child node even when that child is now inside a GroupNode. Walk
-                # the parent graph to detect this and substitute the GroupNode so
-                # its hash is stored rather than the internal node's hash.
-                _parent_graph = getattr(node, "_graph", None)
-                if _parent_graph is not None:
-                    for _candidate in _parent_graph.nodes.values():
-                        _sub = getattr(_candidate, "subgraph", None)
-                        if _sub is not None and _src_owner.label in getattr(
-                            _sub, "nodes", {}
-                        ):
-                            _src_owner = _candidate
-                            break
-                executor_hash = get_hash(_src_owner)
+                executor_hash = get_hash(_executor_source[0])
             except Exception:
                 pass
 

@@ -696,6 +696,25 @@ class Port:
         """``True`` when an edge connects this port to another node's port."""
         return self._connected
 
+    def source(self) -> "tuple[Node, str] | None":
+        """The node and output handle feeding this input, read from the edges
+        of the graph the node is in; the handle is ``"self"`` for an edge that
+        passes the node itself.  ``None`` when the port is not connected.
+
+        The last matching edge wins, as it did when ``Graph.add_edge`` recorded
+        the source on the port.
+        """
+        if not self._connected:
+            return None
+        graph = self.node._graph
+        if graph is None:
+            return None
+        for edge in reversed(graph.edges):
+            if edge.target == self.node.label and edge.targetHandle == self.label:
+                src = graph.nodes.get(edge.source)
+                return None if src is None else (src, edge.sourceHandle)
+        return None
+
     # ------------------------------------------------------------------ #
     #  Type-hint resolution (used by persistence layer)                   #
     # ------------------------------------------------------------------ #
