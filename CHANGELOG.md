@@ -36,6 +36,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
+- Stdlib port types now say what they accept: `SlurmExecutor`'s `memory_max`
+  is `int | None` and `advanced` is `SlurmAdvancedSettings | None`;
+  `SubgraphExecutorNode`'s `working_directory` and `data_directory` are
+  `str | None`; the `executor` port of `IterToDataFrame` and `iterate` is
+  `object` (it was `type`), like the reserved `executor` port of other nodes;
+  `SetAttribute`'s output is untyped (it was the builtin `any`).  Port types
+  are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
 - Node ports typed with `X | None` or `X | Y` (PEP 604) are type-checked and
