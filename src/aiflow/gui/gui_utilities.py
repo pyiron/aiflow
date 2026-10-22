@@ -325,7 +325,7 @@ def gui_data(
         "NonPrimitive" if not _is_primitive_type(t) else t for t in port_types
     ]
     status = getattr(node, "last_run_status", "NotRun")
-    is_group = hasattr(node, "subgraph")
+    is_group = isinstance(node, GroupNode)
     try:
         from aiflow.core.node import RESERVED_PORTS
 
@@ -832,11 +832,6 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
                         sorted_nodes.append(node)
                         existing.add(node.label)
 
-    max_x = max(
-        (getattr(v, "position", {}).get("x", 0) for v in sorted_nodes),
-        default=0,
-    )
-
     rows = []
     _child_idx: dict[str, int] = {}  # parent_label → next child slot index
     swept = _swept_ports(graph)
@@ -858,12 +853,10 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         k = node.label
         pos_x = i * (node_width + 20)
-        if hasattr(graph, "_new_nodes") and k in graph._new_nodes:
-            pos_x = max_x + node_width + 100
 
         hidden = swept.get(k, frozenset())
         style = GuiStyle(width=node_width, height=_get_node_height(node, hidden))
-        if hasattr(node, "subgraph"):
+        if isinstance(node, GroupNode):
             style.backgroundColor = "rgba(251,191,36,0.10)"
             style.border = "2px solid rgba(251,191,36,0.6)"
             style.boxShadow = "0 2px 10px rgba(251,191,36,0.15)"

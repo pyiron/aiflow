@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Debug scripts and stray artefacts at the repository root.
 - The generated mkdocs output `site/` is no longer tracked (now in `.gitignore`).
 - Notebook data: `notebooks/data/mgca.pckl.tgz` (40 MB), the LAMMPS `dump.out` files.
+- `aiflow.gui.themes` (`get_color`, `light_mode`): nothing used it.
 
 ### Changed
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).

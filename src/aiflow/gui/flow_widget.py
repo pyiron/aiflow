@@ -24,6 +24,7 @@ import pygments.lexers
 
 from aiflow.core import (
     Edge,
+    FunctionNode,
     Graph,
     GraphCancelled,
     GroupNode,
@@ -924,11 +925,7 @@ class PyironFlowWidget:
             from aiflow.core.remote_cache import is_outstanding_submission
 
             for node in self.graph.nodes.values():
-                port = (
-                    node.inputs.ports.get("executor")
-                    if hasattr(node, "inputs")
-                    else None
-                )
+                port = node.inputs.ports.get("executor")
                 if port is None or not getattr(port, "connected", False):
                     continue
                 if (
@@ -967,7 +964,7 @@ class PyironFlowWidget:
                 return
 
             # Only nodes with store=True can have persisted results.
-            has_store_port = hasattr(node, "inputs") and "store" in node.inputs.ports
+            has_store_port = "store" in node.inputs.ports
             store_value = (
                 getattr(node.inputs.store, "value", False) if has_store_port else False
             )
@@ -1051,7 +1048,7 @@ class PyironFlowWidget:
                 self, "_run_label", None
             )
             node = self.graph.nodes.get(label) if label else None
-            if node is None or not hasattr(node, "inputs"):
+            if node is None:
                 return False
             port = node.inputs.ports.get("executor")
             if port is None:
@@ -6444,7 +6441,7 @@ class PyironFlowWidget:
                 "warning", f"toggle_isolate: node '{node_label}' not found"
             )
             return
-        if not hasattr(node, "func"):
+        if not isinstance(node, FunctionNode):
             # A GroupNode runs its children one at a time through the graph, and
             # Stop already reaches it between them; forking the whole subgraph
             # would isolate the database handle along with it.

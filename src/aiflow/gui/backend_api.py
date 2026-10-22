@@ -15,7 +15,7 @@ import sys
 from datetime import datetime
 from typing import Any, Dict, List
 
-from aiflow.core import Edge, Graph, Node, get_node_from_path
+from aiflow.core import Edge, Graph, GroupNode, Node, get_node_from_path
 
 
 def get_file_tree(
@@ -317,7 +317,7 @@ def load_node(
 
         # Determine if we should reload modules based on graph configuration
         force_reload = False
-        if graph is not None and hasattr(graph, "force_module_reload"):
+        if graph is not None:
             force_reload = graph.force_module_reload
         elif force_reload is None:
             # Fall back to environment variable
@@ -543,7 +543,7 @@ def get_node_source_code(node: Node) -> str:
     str
         Source code string
     """
-    if hasattr(node, "subgraph"):
+    if isinstance(node, GroupNode):
         module_path = getattr(node, "_module_path", None)
         header = f"# {module_path}\n" if module_path else ""
         factory_src = getattr(node, "_factory_source", None)

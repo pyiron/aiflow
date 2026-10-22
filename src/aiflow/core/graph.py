@@ -311,7 +311,7 @@ class NodesDict(dict):
         rows = []
         for node in self.values():
             parent_label = None
-            if hasattr(node, "parent") and node.parent is not None:
+            if node.parent is not None:
                 if isinstance(node.parent, str):
                     parent_label = node.parent
                 else:
@@ -395,7 +395,7 @@ class Graph:
             rows = []
             for node in self.nodes.values():
                 parent_label = None
-                if hasattr(node, "parent") and node.parent is not None:
+                if node.parent is not None:
                     if isinstance(node.parent, str):
                         parent_label = node.parent
                     else:
@@ -1468,7 +1468,7 @@ class Graph:
         node = self.nodes[node_name]
 
         # Prevent individual deletion of grouped children.
-        if hasattr(node, "parent") and isinstance(node.parent, GroupNode):
+        if isinstance(node.parent, GroupNode):
             raise ValueError(
                 f"Node '{node_name}' is part of a group and cannot be "
                 "deleted individually"
@@ -1755,7 +1755,7 @@ class Graph:
 
         # Rewrite parent references stored as strings.
         for n in self.nodes.values():
-            if hasattr(n, "parent") and isinstance(n.parent, str):
+            if isinstance(n.parent, str):
                 if n.parent == old_label:
                     n.parent = new_label
 
@@ -3370,9 +3370,6 @@ class Graph:
                 unique_edges.append(e_dict)
                 seen.add(key)
 
-        if not hasattr(self, "_db"):
-            self._db = None
-
         state = {
             "label": self.label,
             "description": self.description,
@@ -3648,26 +3645,6 @@ class Graph:
                     _sync_ports(node.subgraph)
 
         _sync_ports(self)
-
-        # ----------------------------------------------------------
-        # Pass 7: ensure all ports have _connected attribute initialized
-        # Fix for AttributeError when hashing deserialized nodes:
-        # Unconnected ports never get _connected set in Pass 6, causing
-        # failures in node_to_jsongroup() which accesses port.connected
-        # ----------------------------------------------------------
-        def _ensure_connected_flag(graph: "Graph"):
-            for node in graph.nodes.values():
-                for port in node.inputs.ports.values():
-                    if not hasattr(port, "_connected"):
-                        port._connected = False
-                for port in node.outputs.ports.values():
-                    if not hasattr(port, "_connected"):
-                        port._connected = False
-            for node in graph.nodes.values():
-                if isinstance(node, GroupNode):
-                    _ensure_connected_flag(node.subgraph)
-
-        _ensure_connected_flag(self)
 
     # ------------------------------------------------------------------
     # Persistence

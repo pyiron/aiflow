@@ -1149,7 +1149,7 @@ def record_submission(
     if not show_status:
         return node_hash
     _graph = getattr(node, "_graph", None)
-    if _graph is not None and hasattr(_graph, "_set_status"):
+    if _graph is not None:
         _graph._set_status(node, NodeStatus.SUBMITTED)
     else:
         node.last_run_status = NodeStatus.SUBMITTED

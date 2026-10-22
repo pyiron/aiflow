@@ -7,7 +7,7 @@ import warnings
 from collections.abc import Iterable
 from typing import Any
 
-from aiflow.core import Edge, Graph
+from aiflow.core import Edge, Graph, Port
 
 # The storage locations are defined in ``aiflow.core.config`` via the ``paths``
 # dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
@@ -485,7 +485,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         # lost the `connections` attribute (e.g., after deserialization).
         # In this case `value._value` holds the source Port. Use its owner node
         # and its label to build the hash reference.
-        if hasattr(value._value, "node") and hasattr(value._value, "label"):
+        if isinstance(value._value, Port):
             src_port = value._value
             # FIX: Check if src_port.node is actually a Node instance before hashing
             if isinstance(src_port.node, Node):
@@ -516,7 +516,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
         if v.connected:
             output[k] = resolve_connections(v)
         # For unconnected inputs, only include if value differs from default
-        elif hasattr(v, "value") and hasattr(v, "default"):
+        else:
             # FIX: Handle numpy arrays and other array-like objects properly
             # Comparing arrays with != returns an array of booleans, not a single boolean
             import numpy as np
@@ -536,11 +536,7 @@ def node_inputs_to_jsongroup(node: Node) -> JSONGroup:
                 is_different = v.value != v.default
 
             # Handle special cases (None, empty collections, etc.)
-            if (
-                is_different
-                or not hasattr(v, "_has_explicit_default")
-                or v._has_explicit_default
-            ):
+            if is_different or v._has_explicit_default:
                 output[k] = resolve_connections(v)
 
     json_group = JSONGroup({})
@@ -721,7 +717,7 @@ def store_node_in_database(
                 # overwrites _value with an ephemeral copy.
                 if hasattr(input, "connections") and input.connections:
                     src_node = input.connections[0].owner
-                elif hasattr(input._value, "label") and isinstance(input._value, Node):
+                elif isinstance(input._value, Node):
                     src_node = input._value
                 else:
                     src_node = None
@@ -1093,8 +1089,7 @@ def restore_node_from_database(
         if getattr(port, "_connected", False):
             continue
         port._value = port.default
-        if hasattr(port, "_has_explicit_default"):
-            port._has_explicit_default = False
+        port._has_explicit_default = False
 
     # Restore the executor branch. The executor port is excluded from
     # connected_inputs (reserved port), so it is not wired by the loop above.

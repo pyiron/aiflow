@@ -1012,7 +1012,7 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     import json
 
     # Priority 1: node implements its own canonical hash
-    if hasattr(node, "get_canonical_hash"):
+    if isinstance(node, GroupNode):
         try:
             return node.get_canonical_hash(graph)
         except Exception:
@@ -1735,7 +1735,7 @@ class GroupNode(Node):
                 "_module_path",
                 f"{n.__class__.__module__}.{n.__class__.__name__}",
             )
-            if isinstance(n, GroupNode) and hasattr(n, "_compute_subgraph_hash"):
+            if isinstance(n, GroupNode):
                 return f"{base}::{n._compute_subgraph_hash()}"
             return base
 
@@ -3224,7 +3224,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
         return
 
     def _inject(n: Node) -> None:
-        if not hasattr(n, "func"):
+        if not isinstance(n, FunctionNode):
             return
         func_params = set(inspect.signature(n.func).parameters)
         for key, val in exec_kwargs.items():
@@ -3235,7 +3235,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
                 port._injected = True
 
     _inject(node)
-    if hasattr(node, "subgraph"):
+    if isinstance(node, GroupNode):
         for inner_node in node.subgraph.nodes.values():
             _inject(inner_node)
 
