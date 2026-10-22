@@ -630,10 +630,12 @@ class GraphToolContext:
     def _tool_get_node_source(self, label: str) -> str:
         import inspect
 
+        from aiflow.core import GroupNode
+
         node = self.graph.nodes.get(label)
         if node is None:
             return f"Error: no node labelled {label!r}. {self._labels_hint()}"
-        if hasattr(node, "subgraph"):
+        if isinstance(node, GroupNode):
             from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
             return graph_to_workflow_code(node.subgraph, workflow_name=label)

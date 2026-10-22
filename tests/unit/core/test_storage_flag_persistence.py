@@ -74,12 +74,12 @@ def test_on_survives_a_round_trip():
 
 
 def test_a_file_without_the_line_leaves_the_attribute_unset():
-    """Absent, not defaulted to True — "no preference stored" is a distinct
+    """``None``, not defaulted to True — "no preference stored" is a distinct
     state from "stored as on", and it is what lets the GUI apply the configured
     default to workflows that predate this."""
     code = graph_to_workflow_code(_graph(), workflow_name="chain")
     restored = workflow_code_to_graph(code)
-    assert not hasattr(restored, "_recording_enabled")
+    assert restored._recording_enabled is None
 
 
 def test_the_round_trip_is_stable():
@@ -124,4 +124,4 @@ def test_a_legacy_json_file_leaves_the_attribute_unset(tmp_path):
 
     restored = Graph.load(str(p))
 
-    assert not hasattr(restored, "_recording_enabled")
+    assert restored._recording_enabled is None

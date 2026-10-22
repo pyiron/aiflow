@@ -325,7 +325,7 @@ def gui_data(
         "NonPrimitive" if not _is_primitive_type(t) else t for t in port_types
     ]
     status = getattr(node, "last_run_status", "NotRun")
-    is_group = hasattr(node, "subgraph")
+    is_group = isinstance(node, GroupNode)
     try:
         from aiflow.core.node import RESERVED_PORTS
 
@@ -798,7 +798,7 @@ def _resolve_parent_label(node, graph: "Graph", _GN) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-def _nodes_to_gui(graph: Graph, remove_none=True):
+def _nodes_to_gui(graph: Graph, remove_none=True, drop_positions: dict | None = None):
     try:
         from aiflow.core import GroupNode as _GN
     except ImportError:
@@ -832,11 +832,6 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
                         sorted_nodes.append(node)
                         existing.add(node.label)
 
-    max_x = max(
-        (getattr(v, "position", {}).get("x", 0) for v in sorted_nodes),
-        default=0,
-    )
-
     rows = []
     _child_idx: dict[str, int] = {}  # parent_label → next child slot index
     swept = _swept_ports(graph)
@@ -858,12 +853,10 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         k = node.label
         pos_x = i * (node_width + 20)
-        if hasattr(graph, "_new_nodes") and k in graph._new_nodes:
-            pos_x = max_x + node_width + 100
 
         hidden = swept.get(k, frozenset())
         style = GuiStyle(width=node_width, height=_get_node_height(node, hidden))
-        if hasattr(node, "subgraph"):
+        if isinstance(node, GroupNode):
             style.backgroundColor = "rgba(251,191,36,0.10)"
             style.border = "2px solid rgba(251,191,36,0.6)"
             style.boxShadow = "0 2px 10px rgba(251,191,36,0.15)"
@@ -943,12 +936,10 @@ def _nodes_to_gui(graph: Graph, remove_none=True):
 
         node_dict = asdict(gui_node)
 
-        # Apply stored drop position if this node was just dropped
-        # onto the canvas.  The position is popped so it is only
-        # applied once (on the next mydata push after the drop).
-        drop_positions = getattr(graph, "_drop_positions", {})
-        if k in drop_positions:
-            node_dict["position"] = drop_positions.pop(k)
+        # Place a node that was just dropped or pasted onto the canvas
+        # where it landed; only the push that draws it carries the position.
+        if drop_positions and k in drop_positions:
+            node_dict["position"] = drop_positions[k]
             node_dict["_use_drop_position"] = True
 
         rows.append(node_dict)

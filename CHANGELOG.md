@@ -32,6 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Debug scripts and stray artefacts at the repository root.
 - The generated mkdocs output `site/` is no longer tracked (now in `.gitignore`).
 - Notebook data: `notebooks/data/mgca.pckl.tgz` (40 MB), the LAMMPS `dump.out` files.
+- `aiflow.gui.themes` (`get_color`, `light_mode`): nothing used it.
 
 ### Changed
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
@@ -42,3 +43,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3.11–3.13, the GUI treated them as non-primitive.
 - Running workflow code from the GUI no longer runs the workflow twice when
   the code itself calls `wf.run()`.
+- A node dropped onto the canvas under a name that is already taken (so it is
+  renamed, e.g. `Add_1`) is drawn where it was dropped; before, the position
+  went to the existing node of that name.
+- Results stored in the default storage directory (`paths.DATA_STORAGE`) are
+  found before the first run, by the cache check that prunes upstream nodes
+  and by the GUI's cache indicator; before, those checks only saw the
+  directory after some run had stored a result.
+- Where a connected input comes from is read from the graph's edges, so it
+  follows `group_nodes()` and `ungroup_node()`.  Hashes, provenance and the
+  executor column of nodes downstream of a grouped or ungrouped node now name
+  the node that actually feeds them; this can invalidate cached results of
+  such nodes.  Other graphs hash as before.  An input whose edge was deleted
+  and that was then given a value keeps that value when the graph is saved.

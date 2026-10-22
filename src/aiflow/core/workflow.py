@@ -120,7 +120,7 @@ class Workflow:
         workflow file carry it: ``wf.storage_enabled = False`` in the source is
         an ordinary attribute assignment, and the loader simply execs the file.
         """
-        return bool(getattr(self._graph, "_recording_enabled", True))
+        return self._graph._recording_enabled is not False
 
     @storage_enabled.setter
     def storage_enabled(self, value: bool) -> None:

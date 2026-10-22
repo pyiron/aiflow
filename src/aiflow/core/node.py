@@ -40,6 +40,7 @@ from .ports import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     from .graph import BoundaryPort, Graph
 
@@ -466,6 +467,15 @@ class Node:
     #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
     #: have it without an ``__init__`` pass.
     last_run_status: str = NodeStatus.NOT_RUN
+    #: Run metadata recorded in the database row; set by :meth:`run`.
+    _start_time: datetime | None = None
+    _execution_time: float | None = None
+    _user: str | None = None
+    #: Hash of the node this one was derived from (a sweep's template, the
+    #: previous run of a resubmitted job), stored as the row's ``master_hash``.
+    _hash_parent: str | None = None
+    #: Source code of the node definition, when it could be captured.
+    _source: str | None = None
 
     #: Set on the classes the node decorators generate (``as_function_node``,
     #: ``as_inp_dataclass_node``, ``as_out_dataclass_node``).  Declared without a
@@ -805,7 +815,7 @@ class Node:
                 for name, port in self.inputs.ports.items()
                 if _differs_from_default(port.value, port.default)
                 and not isinstance(port.value, (Node, Port))
-                and not (hasattr(port, "connections") and port.connections)
+                and not port.connected
             },
         }
 
@@ -1023,7 +1033,7 @@ def _get_node_hash(node: "Node", graph: "Graph") -> str:
     import json
 
     # Priority 1: node implements its own canonical hash
-    if hasattr(node, "get_canonical_hash"):
+    if isinstance(node, GroupNode):
         try:
             return node.get_canonical_hash(graph)
         except Exception:
@@ -1479,7 +1489,7 @@ class GroupNode(Node):
             # function would be pickled as "aiflow.core.node._execute_subgraph_remotely"
             # and fail on a remote worker that runs the installed package
             # (which may not have this function yet).
-            _required_labels = self._output_source_labels()
+            _required_labels = frozenset(self._output_source_labels())
 
             def _subgraph_runner(g_state, d_inputs):
                 from aiflow.core.graph import Graph as _Graph
@@ -1746,7 +1756,7 @@ class GroupNode(Node):
                 "_module_path",
                 f"{n.__class__.__module__}.{n.__class__.__name__}",
             )
-            if isinstance(n, GroupNode) and hasattr(n, "_compute_subgraph_hash"):
+            if isinstance(n, GroupNode):
                 return f"{base}::{n._compute_subgraph_hash()}"
             return base
 
@@ -3235,7 +3245,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
         return
 
     def _inject(n: Node) -> None:
-        if not hasattr(n, "func"):
+        if not isinstance(n, FunctionNode):
             return
         func_params = set(inspect.signature(n.func).parameters)
         for key, val in exec_kwargs.items():
@@ -3246,7 +3256,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
                 port._injected = True
 
     _inject(node)
-    if hasattr(node, "subgraph"):
+    if isinstance(node, GroupNode):
         for inner_node in node.subgraph.nodes.values():
             _inject(inner_node)
 

@@ -87,13 +87,12 @@ class GroupPortRegistry:
         group = self._group
         # Delegate to _bind_input/output_alias so the alias appears in
         # GroupNode.inputs/outputs (PortCollection) as well as in _aliases.
-        if self._kind == "inputs" and hasattr(group, "_bind_input_alias"):
+        if self._kind == "inputs":
             group._bind_input_alias(alias, port)
-        elif self._kind == "outputs" and hasattr(group, "_bind_output_alias"):
+        elif self._kind == "outputs":
             group._bind_output_alias(alias, port)
         else:
-            if hasattr(group, "_resolve_to_boundary_port"):
-                port = group._resolve_to_boundary_port(self._kind, port)
+            port = group._resolve_to_boundary_port(self._kind, port)
             self._aliases[alias] = port
         logging.info(
             "Group '%s' %s alias '%s' → %s/%s",

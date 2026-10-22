@@ -1,4 +1,4 @@
-from . import flow_widget, gui, gui_config, gui_utilities, reactflow, themes, treeview
+from . import flow_widget, gui, gui_config, gui_utilities, reactflow, treeview
 from .gui import Graph, PyironFlow, PyironFlowWidget
 from .gui_utilities import GuiGraph
 

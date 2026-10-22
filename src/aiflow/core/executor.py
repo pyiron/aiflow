@@ -132,7 +132,7 @@ class GraphExecutor:
         executor : concurrent.futures.Executor, optional
             Executor for parallel execution (ThreadPoolExecutor, ProcessPoolExecutor, etc.)
         store_path : pathlib.Path or str, optional
-            Path to stored outputs (defaults to aiflow.database.DATA_STORAGE)
+            Path to stored outputs (defaults to ``aiflow.core.config.paths.DATA_STORAGE``)
         global_store : bool, optional
             Global store flag that overrides individual node settings if provided
         verbose : bool
@@ -164,7 +164,9 @@ class GraphExecutor:
 
         # Set default store path
         if store_path is None and database is not None:
-            store_path = database.DATA_STORAGE
+            from .config import paths
+
+            store_path = Path(paths.DATA_STORAGE)
         elif isinstance(store_path, str):
             store_path = Path(store_path)
 
@@ -215,14 +217,6 @@ class GraphExecutor:
             from aiflow import database
         except ImportError:
             return None
-        # Add DATA_STORAGE if not present
-        if not hasattr(database, "DATA_STORAGE"):
-            try:
-                from .config import paths
-
-                database.DATA_STORAGE = paths.DATA_STORAGE
-            except (ImportError, AttributeError):
-                pass
         return database
 
     def _create_execution_plan(
@@ -353,13 +347,13 @@ class GraphExecutor:
                 raise RuntimeError(f"Node {node.label} failed: {e}") from e
 
             # Store outputs if needed
-            if plan["store"] and getattr(self.graph, "_recording_enabled", True):
+            if plan["store"] and self.graph._recording_enabled is not False:
                 database = self._get_pyiron_database()
                 if database is not None:
                     database.store_node_outputs(node, verbose=verbose)
 
             # Store node metadata in database if provided
-            if db is not None and getattr(self.graph, "_recording_enabled", True):
+            if db is not None and self.graph._recording_enabled is not False:
                 database = self._get_pyiron_database()
                 if database is not None:
                     try:
@@ -425,9 +419,7 @@ class GraphExecutor:
                 node = plan["node"]
                 try:
                     _apply_remote_outputs(node, future.result())
-                    if plan["store"] and getattr(
-                        self.graph, "_recording_enabled", True
-                    ):
+                    if plan["store"] and self.graph._recording_enabled is not False:
                         database = self._get_pyiron_database()
                         if database is not None:
                             database.store_node_outputs(node, verbose=verbose)
@@ -443,7 +435,7 @@ class GraphExecutor:
                 if (
                     db is not None
                     and plan["should_execute"]
-                    and getattr(self.graph, "_recording_enabled", True)
+                    and self.graph._recording_enabled is not False
                 ):
                     database = self._get_pyiron_database()
                     if database is not None:

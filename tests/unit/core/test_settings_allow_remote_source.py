@@ -39,9 +39,7 @@ def _make_widget(allow_remote_source_exec: bool = False) -> PyironFlowWidget:
     w = PyironFlowWidget.__new__(PyironFlowWidget)
     w.main_widget = MagicMock()
     w.main_widget.allow_remote_source_exec = allow_remote_source_exec
-    graph = MagicMock()
-    graph._drop_positions = {}
-    w.graph = graph
+    w.graph = MagicMock()
     w.workflow_path = "/tmp/wf"
     w.db = None
     w._add_log_entry = MagicMock()
@@ -127,7 +125,9 @@ class TestCmdDropNodeSourceGuard(unittest.TestCase):
             )
             mock_exec.assert_not_called()
 
-        w.add_node.assert_called_once_with("some.pkg.MyNode:MyNode", "MyNode")
+        w.add_node.assert_called_once_with(
+            "some.pkg.MyNode:MyNode", "MyNode", position={"x": 10.0, "y": 10.0}
+        )
 
     def test_source_disabled_no_import_logs_error(self):
         """When source exec is disabled and no import_path, an error is logged."""
@@ -179,7 +179,9 @@ class TestCmdDropNodeSourceGuard(unittest.TestCase):
                 )
             )
 
-        w.add_node.assert_called_once_with("some.pkg.MyNode:MyNode", "MyNode")
+        w.add_node.assert_called_once_with(
+            "some.pkg.MyNode:MyNode", "MyNode", position={"x": 10.0, "y": 10.0}
+        )
 
 
 if __name__ == "__main__":

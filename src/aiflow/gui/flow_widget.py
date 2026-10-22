@@ -24,6 +24,7 @@ import pygments.lexers
 
 from aiflow.core import (
     Edge,
+    FunctionNode,
     Graph,
     GraphCancelled,
     GroupNode,
@@ -478,6 +479,10 @@ class PyironFlowWidget:
         self._save_root: pathlib.Path | None = None
         self._counter = 0
         self._selected_nodes: List[str] = []
+        #: Copy/Cut clipboard when there is no ``main_widget`` to share it
+        #: across tabs — see ``_clipboard_owner``.
+        self._clipboard_nodes: dict[str, Node] = {}
+        self._clipboard_edges: list[Edge] = []
 
         # --- Sidebar tree --------------------------------------------------
         # ``_tree_full`` is the tree as it exists; what the sidebar shows is
@@ -924,11 +929,7 @@ class PyironFlowWidget:
             from aiflow.core.remote_cache import is_outstanding_submission
 
             for node in self.graph.nodes.values():
-                port = (
-                    node.inputs.ports.get("executor")
-                    if hasattr(node, "inputs")
-                    else None
-                )
+                port = node.inputs.ports.get("executor")
                 if port is None or not getattr(port, "connected", False):
                     continue
                 if (
@@ -967,7 +968,7 @@ class PyironFlowWidget:
                 return
 
             # Only nodes with store=True can have persisted results.
-            has_store_port = hasattr(node, "inputs") and "store" in node.inputs.ports
+            has_store_port = "store" in node.inputs.ports
             store_value = (
                 getattr(node.inputs.store, "value", False) if has_store_port else False
             )
@@ -995,7 +996,7 @@ class PyironFlowWidget:
                 elif getattr(self.graph, "_storage_path", None) is not None:
                     store_path = self.graph._storage_path
                 else:
-                    store_path = getattr(database, "DATA_STORAGE", None)
+                    store_path = paths.DATA_STORAGE
                 if store_path is not None:
                     import pathlib
 
@@ -1051,7 +1052,7 @@ class PyironFlowWidget:
                 self, "_run_label", None
             )
             node = self.graph.nodes.get(label) if label else None
-            if node is None or not hasattr(node, "inputs"):
+            if node is None:
                 return False
             port = node.inputs.ports.get("executor")
             if port is None:
@@ -1365,7 +1366,7 @@ class PyironFlowWidget:
         return {
             "id": widget.tab_id,
             "label": widget.graph.label,
-            "recording": bool(getattr(widget.graph, "_recording_enabled", True)),
+            "recording": widget.graph._recording_enabled is not False,
             "running": bool(widget._run_active and widget._run_label),
             "queued": bool(widget._run_on_queue()),
         }
@@ -1377,13 +1378,13 @@ class PyironFlowWidget:
         the generated source, ``recording_enabled`` in legacy JSON), and a graph
         that carries one has to keep it — otherwise reopening a workflow saved
         with storage off silently turns it back on.  Nothing in ``core`` ever
-        sets ``_recording_enabled``, so the attribute being present is exactly
+        sets ``_recording_enabled``, so it being other than ``None`` is exactly
         the "a preference was stored" test.
 
         *main_widget* is only passed during ``__init__``, where ``self`` does
         not have the attribute yet.
         """
-        if not hasattr(graph, "_recording_enabled"):
+        if graph._recording_enabled is None:
             graph._recording_enabled = getattr(
                 main_widget if main_widget is not None else self.main_widget,
                 "recording_enabled",
@@ -5260,10 +5261,6 @@ class PyironFlowWidget:
                 f", import={'yes' if has_import else 'no'}]",
             )
 
-            if not hasattr(self.graph, "_drop_positions"):
-                self.graph._drop_positions = {}
-            self.graph._drop_positions[name] = {"x": x, "y": y}
-
             # Check whether remote source execution is enabled before exec()ing
             # untrusted source code received over the network.
             allow_remote_exec = bool(
@@ -5288,7 +5285,9 @@ class PyironFlowWidget:
                     )
                     node_from_source.label = qualname
                     self.graph.add_node(node_from_source)
-                    self.update_gui()
+                    self.update_gui(
+                        drop_positions={node_from_source.label: {"x": x, "y": y}}
+                    )
                     return
                 self._add_log_entry(
                     "warning",
@@ -5305,7 +5304,7 @@ class PyironFlowWidget:
 
             # Fallback: import-path-based creation via self.add_node
             if import_path:
-                self.add_node(f"{import_path}:{name}", name)
+                self.add_node(f"{import_path}:{name}", name, position={"x": x, "y": y})
                 return
 
             # Both failed
@@ -5394,12 +5393,7 @@ class PyironFlowWidget:
         tests) — same fallback pattern already used for
         ``allow_remote_source_exec`` in ``_cmd_drop_node``.
         """
-        owner = getattr(self, "main_widget", None) or self
-        if not hasattr(owner, "_clipboard_nodes"):
-            owner._clipboard_nodes = {}
-        if not hasattr(owner, "_clipboard_edges"):
-            owner._clipboard_edges = []
-        return owner
+        return getattr(self, "main_widget", None) or self
 
     def _snapshot_to_clipboard(self, labels: set[str]) -> None:
         """Clone each node in *labels* into the shared clipboard now.
@@ -5498,12 +5492,10 @@ class PyironFlowWidget:
             if not items:
                 return
 
-            if not hasattr(self.graph, "_drop_positions"):
-                self.graph._drop_positions = {}
-
             owner = self._clipboard_owner()
 
             label_map: dict[str, str] = {}
+            drop_positions: dict[str, dict] = {}
             for item in items:
                 old_label = item.get("id", "")
                 if not old_label or "::" in old_label:
@@ -5519,7 +5511,7 @@ class PyironFlowWidget:
 
                 x = float(item.get("x", 100)) + 60
                 y = float(item.get("y", 100)) + 60
-                self.graph._drop_positions[clone.label] = {"x": x, "y": y}
+                drop_positions[clone.label] = {"x": x, "y": y}
 
             for edge in owner._clipboard_edges:
                 if edge.source in label_map and edge.target in label_map:
@@ -5541,7 +5533,7 @@ class PyironFlowWidget:
                 self._add_log_entry(
                     "info", f"Pasted {_fmt_node_list(list(label_map.values()))}"
                 )
-            self.update_gui()
+            self.update_gui(drop_positions=drop_positions)
         except Exception as e:
             self._add_log_entry("error", f"pasteNodes: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
@@ -6200,7 +6192,7 @@ class PyironFlowWidget:
         storage off while exploring one workflow must not disturb the others or
         rewrite the config file.
         """
-        enabled = not bool(getattr(self.graph, "_recording_enabled", True))
+        enabled = self.graph._recording_enabled is False
         self.graph._recording_enabled = enabled
         where = self._storage_state()["label"] or "the configured database"
         if enabled:
@@ -6444,7 +6436,7 @@ class PyironFlowWidget:
                 "warning", f"toggle_isolate: node '{node_label}' not found"
             )
             return
-        if not hasattr(node, "func"):
+        if not isinstance(node, FunctionNode):
             # A GroupNode runs its children one at a time through the graph, and
             # Stop already reaches it between them; forking the whole subgraph
             # would isolate the database handle along with it.
@@ -7448,8 +7440,12 @@ class PyironFlowWidget:
         source: str | None = None,
         focus: dict | None = None,
         positions: dict | None = None,
+        drop_positions: dict | None = None,
     ):
         """Push the current graph to the frontend.
+
+        ``drop_positions`` (``{label: {"x": ..., "y": ...}}``) places nodes
+        that were just dropped or pasted onto the canvas where they landed.
 
         ``source``, ``focus`` and ``positions`` are opaque bookkeeping for the
         frontend, not consumed here — all three are only ever set by undo/redo
@@ -7471,7 +7467,7 @@ class PyironFlowWidget:
         the cursor back in it.
         """
         data = {
-            "nodes": _nodes_to_gui(self.graph),
+            "nodes": _nodes_to_gui(self.graph, drop_positions=drop_positions),
             "edges": _edges_to_gui(self.graph),
             "date": str(self._counter),
             "source": source,
@@ -7506,7 +7502,7 @@ class PyironFlowWidget:
     # Add node
     # -----------------------------------------------------------------------
 
-    def add_node(self, node_path: str, label: str):
+    def add_node(self, node_path: str, label: str, position: dict | None = None):
         debug = getattr(self.main_widget, "debug", False)
         node = None
 
@@ -7614,7 +7610,9 @@ class PyironFlowWidget:
                     child.parent = unique_label
 
                 self._add_log_entry("info", f"GroupNode '{unique_label}' added.")
-                self.update_gui()
+                self.update_gui(
+                    drop_positions={unique_label: position} if position else None
+                )
             except Exception as e:
                 msg = f"Error adding GroupNode '{label}':\n{e}"
                 self._add_log_entry("error", msg)
@@ -7648,4 +7646,4 @@ class PyironFlowWidget:
             )
             return
 
-        self.update_gui()
+        self.update_gui(drop_positions={node.label: position} if position else None)
