@@ -57,6 +57,12 @@ class GroupPortRegistry:
         del wf.grp.inputs.my_label
     """
 
+    # Set with object.__setattr__ in __init__; declared so that type checkers
+    # don't resolve them through __getattr__.
+    _kind: str
+    _group: GroupNode
+    _aliases: dict[str, Port]
+
     def __init__(self, kind: str, group: "GroupNode"):
         object.__setattr__(self, "_kind", kind)
         object.__setattr__(self, "_group", group)

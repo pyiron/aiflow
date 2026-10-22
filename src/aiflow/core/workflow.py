@@ -89,6 +89,12 @@ class Workflow:
         ]
     )
 
+    # Set with super().__setattr__ in __init__, past the dispatch in __setattr__;
+    # declared so that type checkers know them.
+    _graph: Graph
+    _groups: dict[str, GroupNode]
+    _protected_names: set[str]
+
     def __init__(self, name: str, db=None, storage_path=None):
         super().__setattr__(
             "_graph", Graph(label=name, db=db, storage_path=storage_path)

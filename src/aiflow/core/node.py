@@ -39,6 +39,8 @@ from .ports import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .graph import BoundaryPort, Graph
 
 __all__ = [
@@ -464,6 +466,15 @@ class Node:
     #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
     #: have it without an ``__init__`` pass.
     last_run_status: str = NodeStatus.NOT_RUN
+
+    #: Set on the classes the node decorators generate (``as_function_node``,
+    #: ``as_inp_dataclass_node``, ``as_out_dataclass_node``).  Declared without a
+    #: value: code tests for them with ``hasattr``.
+    node_type: str
+    _original_func: Callable[..., Any]
+    _isolate_default: bool
+    _is_inp_dataclass_node: bool
+    _original_dataclass: type
 
     def __init__(self, label: str, parent: GroupNode | None = None):
         self.label = label
