@@ -50,3 +50,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   found before the first run, by the cache check that prunes upstream nodes
   and by the GUI's cache indicator; before, those checks only saw the
   directory after some run had stored a result.
+- Where a connected input comes from is read from the graph's edges, so it
+  follows `group_nodes()` and `ungroup_node()`.  Hashes, provenance and the
+  executor column of nodes downstream of a grouped or ungrouped node now name
+  the node that actually feeds them; this can invalidate cached results of
+  such nodes.  Other graphs hash as before.  An input whose edge was deleted
+  and that was then given a value keeps that value when the graph is saved.

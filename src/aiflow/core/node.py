@@ -805,7 +805,7 @@ class Node:
                 for name, port in self.inputs.ports.items()
                 if _differs_from_default(port.value, port.default)
                 and not isinstance(port.value, (Node, Port))
-                and not (hasattr(port, "connections") and port.connections)
+                and not port.connected
             },
         }
 
