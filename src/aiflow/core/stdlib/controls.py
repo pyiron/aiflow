@@ -876,7 +876,7 @@ def IterToDataFrame(
     input_label: str,
     values: list,
     debug: bool = False,
-    executor: type = None,
+    executor: object = None,
     store: bool = False,
 ):
     """
@@ -1056,7 +1056,7 @@ def iterate(
     input_label: str,
     values: list,
     debug: bool = False,
-    executor: type = None,
+    executor: object = None,
 ):
     out_lst, _, _ = _iterate_node(
         node,

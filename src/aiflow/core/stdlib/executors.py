@@ -245,13 +245,13 @@ def _pysqa_queue(config_directory: str, partition: str) -> str:
 def SlurmExecutor(
     partition: str = Literal["normal"],
     run_time_max: int = 180,  # in seconds
-    memory_max: int = None,  # in GB
+    memory_max: int | None = None,  # in GB
     threads_per_core: int = 1,
     pysqa_config_directory: str | None = None,
     cache_directory: str = "./cache",
     job_name: str = "",
     non_modal: bool = False,
-    advanced: SlurmAdvancedSettings = None,
+    advanced: SlurmAdvancedSettings | None = None,
 ):
     """Run nodes as SLURM jobs.
 
@@ -352,8 +352,8 @@ def SlurmExecutor(
 @as_function_node("Executor")
 def SubgraphExecutorNode(
     executor_type: str = "database",
-    working_directory: str = None,
-    data_directory: str = None,
+    working_directory: str | None = None,
+    data_directory: str | None = None,
     **kwargs,
 ):
     """

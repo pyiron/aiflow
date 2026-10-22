@@ -644,7 +644,7 @@ node.inputs.add("store", port_type=bool, default=False, value=True, has_explicit
 ```
 
 When these ports exist **in the function signature** (like `IterToDataFrame`'s
-`executor: type = None`), they behave as normal parameters and are passed to
+`executor: object = None`), they behave as normal parameters and are passed to
 the function.  When added dynamically, they are handled by the framework and
 **not** passed to the function.
 
