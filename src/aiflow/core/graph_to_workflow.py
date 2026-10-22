@@ -1207,7 +1207,7 @@ def graph_to_workflow_code(
     # the graph carries the attribute at all: nothing in core ever sets it, so
     # its presence means "somebody made a decision about this" — and a graph
     # built in plain library code keeps producing byte-identical source.
-    if hasattr(graph, "_recording_enabled"):
+    if graph._recording_enabled is not None:
         lines.append(f"{wf_var}.storage_enabled = {bool(graph._recording_enabled)}")
 
     lines.append("")

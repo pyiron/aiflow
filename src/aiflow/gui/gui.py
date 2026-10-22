@@ -105,6 +105,10 @@ class PyironFlow:
         self._catalog_env_written: str = ""
         self._apply_node_catalog_url()
         self.active_tab_index = 0
+        #: Copy/Cut clipboard shared by every tab — see
+        #: ``PyironFlowWidget._clipboard_owner``.
+        self._clipboard_nodes: dict = {}
+        self._clipboard_edges: list = []
 
         if self.nodes_path is not None:
             abs_parent = str(pathlib.Path(os.path.abspath(str(self.nodes_path))).parent)

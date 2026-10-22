@@ -788,16 +788,10 @@ def store_node_in_database(
                         StorageSkippedWarning,
                         stacklevel=2,
                     )
-    if hasattr(node, "_hash_parent"):
-        node_dict["node"]["master_hash"] = node._hash_parent
-    else:
-        node_dict["node"]["master_hash"] = None
-    if hasattr(node, "_start_time"):
-        node_dict["node"]["start_time"] = node._start_time
-    if hasattr(node, "_execution_time"):
-        node_dict["node"]["execution_time"] = node._execution_time
-    if hasattr(node, "_user"):
-        node_dict["node"]["user"] = node._user
+    node_dict["node"]["master_hash"] = node._hash_parent
+    node_dict["node"]["start_time"] = node._start_time
+    node_dict["node"]["execution_time"] = node._execution_time
+    node_dict["node"]["user"] = node._user
 
     # Collect reserved port values (e.g. store=True) so they survive graph
     # reconstruction.  These ports are intentionally excluded from the hash
