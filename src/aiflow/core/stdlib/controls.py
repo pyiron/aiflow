@@ -600,12 +600,17 @@ def _iterate_node(
     input_label: str,
     values,
     copy_results=True,
-    collect_input=False,
     collect_errors=False,
     debug=False,
     executor=None,
-):
+) -> tuple[list, list, list[str | None]]:
     """Run *node* once per value of *values*, setting the port(s) *input_label*.
+
+    Returns ``(outputs, inputs, errors)``: one entry per cell that produced an
+    output, the swept value of that cell, and its error message (``None`` on
+    success).  With *collect_errors* a failing cell yields ``NaN`` and its
+    message; without it, a sequential sweep skips the cell and a parallel one
+    raises.
 
     The swept ports are set on the template for each cell and put back
     afterwards, so the template ends the sweep exactly as it started.  Left
@@ -627,7 +632,6 @@ def _iterate_node(
             input_label,
             values,
             copy_results=copy_results,
-            collect_input=collect_input,
             collect_errors=collect_errors,
             debug=debug,
             executor=executor,
@@ -644,14 +648,13 @@ def _iterate_node_unguarded(
     input_label: str,
     values,
     copy_results=True,
-    collect_input=False,
     collect_errors=False,
     debug=False,
     executor=None,
-):
+) -> tuple[list, list, list[str | None]]:
     out_lst = []
-    inp_lst = [] if collect_input else None
-    err_lst = [] if collect_errors else None
+    inp_lst = []
+    err_lst: list[str | None] = []
 
     # Resolve per-iteration storage context: the database of the run executing
     # the sweep, if recording is on.
@@ -677,10 +680,8 @@ def _iterate_node_unguarded(
                 else:
                     continue
             out_lst.append(out)
-            if collect_input:
-                inp_lst.append(value)
-            if collect_errors:
-                err_lst.append(err)
+            inp_lst.append(value)
+            err_lst.append(err)
             if debug:
                 print(f"iterating over {input_label} = {value}, out={out}")
                 print("out list: ", [id(o) for o in out_lst])
@@ -749,7 +750,7 @@ def _iterate_node_unguarded(
 
     if executor is not None:
         results = [None] * len(values)
-        errors = [None] * len(values) if collect_errors else None
+        errors: list[str | None] = [None] * len(values)
         for future in as_completed(futures):
             idx, val = futures[future]
             try:
@@ -779,19 +780,14 @@ def _iterate_node_unguarded(
                 else:
                     raise
             results[idx] = out
-            if collect_errors:
-                errors[idx] = err
+            errors[idx] = err
             if debug:
                 print(f"Parallel iter: {input_label}={val}, out={out}")
         out_lst = results
-        if collect_input:
-            inp_lst = list(values)
-        if collect_errors:
-            err_lst = errors
+        inp_lst = list(values)
+        err_lst = errors
 
-    if collect_errors:
-        return out_lst, inp_lst, err_lst
-    return (out_lst, inp_lst) if collect_input else out_lst
+    return out_lst, inp_lst, err_lst
 
 
 def _expand_df_columns(data_dict: dict):
@@ -941,7 +937,6 @@ def IterToDataFrame(
         input_label,
         values,
         copy_results=True,
-        collect_input=True,
         collect_errors=True,
         debug=debug,
         executor=executor,
@@ -1063,12 +1058,11 @@ def iterate(
     debug: bool = False,
     executor: type = None,
 ):
-    out_lst = _iterate_node(
+    out_lst, _, _ = _iterate_node(
         node,
         input_label,
         values,
         copy_results=True,
-        collect_input=False,
         debug=debug,
         executor=executor,
     )

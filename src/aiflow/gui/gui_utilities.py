@@ -24,22 +24,22 @@ NotData = "NotData"
 @dataclass
 class GuiNode:
     id: str
-    data: dict = None
-    position: dict = None
-    style: dict = None
+    data: dict | None = None
+    position: dict | None = None
+    style: GuiStyle | None = None
     targetPosition: str = "left"
     sourcePosition: str = "right"
     type: str = "customNode"
-    parentId: str = None
-    extent: str = None
+    parentId: str | None = None
+    extent: str | None = None
 
 
 @dataclass
 class GuiData:
-    label: str = None
+    label: str | None = None
     source_labels: list = field(default_factory=list)
     target_labels: list = field(default_factory=list)
-    import_path: str = None
+    import_path: str | None = None
     target_values: list = field(default_factory=list)
     target_types: list = field(default_factory=list)
     source_values: list = field(default_factory=list)
@@ -308,7 +308,10 @@ def _swept_ports(graph) -> dict:
 
 
 def gui_data(
-    node: Node, key: str = None, expanded: bool = False, hidden: frozenset = frozenset()
+    node: Node,
+    key: str | None = None,
+    expanded: bool = False,
+    hidden: frozenset = frozenset(),
 ) -> GuiData:
     label = key
     if node is None:
@@ -353,7 +356,7 @@ def gui_data(
     )
 
 
-def gui_data_expanded_group(node: Node, key: str = None) -> GuiData:
+def gui_data_expanded_group(node: Node, key: str | None = None) -> GuiData:
     """
     GuiData for an *expanded* GroupNode.
 

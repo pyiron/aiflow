@@ -489,7 +489,7 @@ class Node:
     def __init__(self, label: str, parent: GroupNode | None = None):
         self.label = label
         self.parent = parent
-        self._graph = None
+        self._graph: Graph | None = None
         self.expanded: bool = False
         self.inputs = PortCollection(self)
         self.outputs = PortCollection(self)
@@ -1298,7 +1298,9 @@ class GroupNode(Node):
 
         self._sync_port_list_boundary(alias, child_port)
 
-    def _sync_port_list_boundary(self, alias: str, inner_parent: "Port" = None) -> None:
+    def _sync_port_list_boundary(
+        self, alias: str, inner_parent: Port | None = None
+    ) -> None:
         """Mirror an inner PortList's dynamic ports onto the group surface.
 
         A PortList declaration carries labels rather than a value, so binding it
@@ -3199,14 +3201,14 @@ def as_out_dataclass_node(cls):
             )
 
         @classmethod
-        def dataclass(cls_, **kwargs):
+        def dataclass(cls, **kwargs):
             """Convenience: create node pre-loaded with a dataclass instance."""
-            return cls_(cls_._original_dataclass(**kwargs))
+            return cls(cls._original_dataclass(**kwargs))
 
         @classmethod
-        def pure_dataclass(cls_, **kwargs):
+        def pure_dataclass(cls, **kwargs):
             """Return the raw dataclass instance."""
-            return cls_._original_dataclass(**kwargs)
+            return cls._original_dataclass(**kwargs)
 
     DataclassOutputNode.__name__ = cls.__name__
     DataclassOutputNode.__module__ = cls.__module__  # see as_function_node

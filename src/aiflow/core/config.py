@@ -24,10 +24,10 @@ class paths:
     current locations directly via ``paths.PYIRON_CORE_ROOT`` etc.
     """
 
-    PYIRON_CORE_ROOT: str = pathlib.Path.home() / "pyiron_core_data"
-    WORKFLOW_STORAGE: str = PYIRON_CORE_ROOT / "workflows"
-    DATA_STORAGE: str = PYIRON_CORE_ROOT / ".storage"
-    AI_STORAGE: str = PYIRON_CORE_ROOT / "pyiron_core_data" / "ai_storage"
+    PYIRON_CORE_ROOT: pathlib.Path = pathlib.Path.home() / "pyiron_core_data"
+    WORKFLOW_STORAGE: pathlib.Path = PYIRON_CORE_ROOT / "workflows"
+    DATA_STORAGE: pathlib.Path = PYIRON_CORE_ROOT / ".storage"
+    AI_STORAGE: pathlib.Path = PYIRON_CORE_ROOT / "pyiron_core_data" / "ai_storage"
 
 
 # Configuration handling for paths – stored in a hidden JSON file in the home

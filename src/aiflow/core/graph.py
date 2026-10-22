@@ -590,7 +590,7 @@ class Graph:
     def group_nodes(
         self,
         node_names: list,
-        group_name: str = None,
+        group_name: str | None = None,
         expose_all_inputs: bool = False,
     ) -> "GroupNode":
         """Group selected nodes into a new :class:`GroupNode`.

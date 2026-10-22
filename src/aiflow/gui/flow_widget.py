@@ -455,7 +455,7 @@ class PyironFlowWidget:
         gui_layout: GUILayout | None = None,
         main_widget: PyironFlow | None = None,
         db=None,
-        flow_widget: ReactFlowWidget = None,
+        flow_widget: ReactFlowWidget | None = None,
         extra_workflow_paths: List[str | pathlib.Path] | None = None,
         node_store_path: str | None = None,
     ):

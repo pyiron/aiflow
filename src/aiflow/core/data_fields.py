@@ -46,14 +46,14 @@ def EmptyArrayField():
     return field(default_factory=empty_array)
 
 
-def empty_list() -> np.ndarray:
-    """Return a new empty numpy array of dtype float64."""
+def empty_list() -> list:
+    """Return a new empty list."""
     return []
 
 
 def EmptyListField():
     """
     Convenience function for defining dataclass fields
-    with an empty numpy array as the default value.
+    with an empty list as the default value.
     """
     return field(default_factory=empty_list)
