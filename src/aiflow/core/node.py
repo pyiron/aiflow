@@ -1548,7 +1548,7 @@ class GroupNode(Node):
             # The run-status callback that lets child nodes report individually
             # on the canvas is lent to self.subgraph by the driving graph — see
             # Graph._status_reporting_subgraph_of.  Nothing to do here.
-            self.subgraph._required_labels = self._output_source_labels()
+            self.subgraph._required_labels = frozenset(self._output_source_labels())
             self.subgraph.run()
 
         self._collect_subgraph_outputs()
