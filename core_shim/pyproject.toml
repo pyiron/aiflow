@@ -9,7 +9,7 @@ requires = [
 build-backend = "hatchling.build"
 
 [project]
-name = "pyiron-core"
+name = "core_shim"
 description = "Deprecated alias: the 'core' package is now 'aiflow.core'"
 authors = [
     { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
