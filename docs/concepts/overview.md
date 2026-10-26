@@ -197,17 +197,14 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 
 Nodes at the same dependency level execute in parallel.
 
-### Remote Execution
+### Cluster Execution
 
 ```python
-from pyiron_nodes.executors import SubgraphExecutorNode
+from aiflow.core.stdlib.executors import SlurmExecutor
 
-graph.executor = SubgraphExecutorNode(
-    executor_type="database",
-    data_directory="/shared/storage"
-)
-
-results = graph.run()
+wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)
+wf.calc = MyCalculation(x=wf.a, executor=wf.slurm)
+wf.run()
 ```
 
 See [Execution Strategies](../execution/executors.md) for more details.

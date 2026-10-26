@@ -18,13 +18,6 @@ from .node import Node
 
 # Import remote executors when available
 try:
-    from .subgraph_executor import SubgraphExecutor  # noqa: F401 (availability check)
-
-    SUBGRAPH_EXECUTOR_AVAILABLE = True
-except ImportError:
-    SUBGRAPH_EXECUTOR_AVAILABLE = False
-
-try:
     import json
 
     from .remote_graph_executor import (

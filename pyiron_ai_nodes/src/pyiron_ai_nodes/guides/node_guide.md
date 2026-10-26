@@ -38,7 +38,7 @@ pyiron_nodes/
                        Subplot, Title, MergePlots
   executors.py         ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor,
                        SingleNodeExecutor, FluxClusterExecutor,
-                       SlurmExecutor, SubgraphExecutorNode
+                       SlurmExecutor
   databases/
     node_hash_db.py    CreateDB, ShowTable, GetNode, GetUpstreamGraph,
                        GetHash, DeleteDB
