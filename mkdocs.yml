@@ -36,7 +36,6 @@ nav:
     - Module Reloading: MODULE_RELOADING.md
   - Execution:
     - Executors: execution/executors.md
-    - Remote Execution: execution/remote-execution.md
   - Examples:
     - Overview: examples/overview.md
   - Benchmarks: benchmark_report.md

@@ -41,7 +41,7 @@ rather than from a library or a node of your own:
 | Module | Nodes |
 |---|---|
 | `aiflow.core.stdlib.controls` | `IterToDataFrame`, `iterate` (sweeps, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
-| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SubgraphExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
+| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
 | `aiflow.core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
 
 `IterToDataFrame` returns a pandas DataFrame, so it needs pandas installed;

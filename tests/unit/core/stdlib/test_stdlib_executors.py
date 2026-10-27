@@ -71,9 +71,6 @@ def test_optional_executor_settings_are_typed_as_optional():
     slurm = ex.SlurmExecutor().inputs
     assert slurm.memory_max.type == int | None
     assert slurm.advanced.type == ex.SlurmAdvancedSettings | None
-    subgraph = ex.SubgraphExecutorNode().inputs
-    assert subgraph.working_directory.type == str | None
-    assert subgraph.data_directory.type == str | None
 
 
 def test_advanced_slurm_settings_reach_the_cluster_executor(monkeypatch, tmp_path):

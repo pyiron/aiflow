@@ -22,7 +22,6 @@ from .executors import (
     SingleNodeExecutor,
     SlurmAdvancedSettings,
     SlurmExecutor,
-    SubgraphExecutorNode,
     ThreadPoolExecutor,
 )
 from .utilities import (

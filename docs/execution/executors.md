@@ -11,7 +11,7 @@ Executors control how workflows are executed, offering different trade-offs betw
 | Sequential | Simple workflows, debugging | Low | Limited to single machine |
 | ThreadPool | I/O-bound tasks, lightweight parallel | Medium | Limited to single machine |
 | ProcessPool | CPU-bound tasks, heavy computation | Medium | Limited to single machine |
-| SubgraphExecutor | Remote execution, HPC, distributed | High | Unlimited (cluster scale) |
+| SlurmExecutor / FluxClusterExecutor | HPC cluster jobs | High | Cluster scale |
 
 ## Sequential Execution
 
@@ -146,80 +146,25 @@ class MyNode(Node):  # This won't work with ProcessPoolExecutor
         pass
 ```
 
-## SubgraphExecutor (Remote Execution)
+## Cluster Execution (SLURM / Flux)
 
-Execute workflows on remote machines and HPC clusters using executorlib backends.
-
-### Characteristics
-
-- **Remote execution**: Run on different machines
-- **JSON serialization**: No pickling issues
-- **HPC integration**: Compatible with SLURM, PBS, and other schedulers
-- **Queue-based**: Built-in job management
-- **Distributed**: Scale to multiple machines
-
-### Supported Backends
-
-| Backend | Description | Use Case |
-|---------|-------------|----------|
-| `database` | Database-backed queue | Multi-machine execution |
-| `filesystem` | File-based queue | NFS/shared storage |
-| `singlenode` | Local execution for testing | Development and testing |
-| `hsqs` | HPC Simple Queue System | SLURM/PBS HPC clusters |
-| `workqueue` | Work Queue system | Distributed computing |
-
-### Usage
+`SlurmExecutor` and `FluxClusterExecutor` from `aiflow.core.stdlib.executors`
+submit each node wired to them as a job on the cluster, through executorlib.
 
 ```python
-from pyiron_nodes.executors import SubgraphExecutorNode
-from aiflow.core import Workflow
+from aiflow.core.stdlib.executors import SlurmExecutor
 
-workflow = Workflow("remote_workflow")
-
-workflow.executor = SubgraphExecutorNode(
-    executor_type="database",
-    working_directory="./temp_executor",
-    data_directory="./results"
-)
-
-# ... add workflow nodes ...
-
-results = workflow.run()
+wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)
+wf.calc = MyCalculation(x=wf.a, executor=wf.slurm)
+wf.run()
 ```
 
-### When to Use
-
-- HPC cluster execution with SLURM/PBS
-- Multi-machine distributed computing
-- When ProcessPoolExecutor is insufficient
-- Need for queue-based job management
-- Submit from laptop, execute on cluster
-
-### Starting Workers
-
-**Database Worker:**
-```bash
-pyiron-worker --executor-type database \
-              --data-dir /shared/results \
-              --working-dir /tmp/workflow
-```
-
-**HPC Worker (SLURM):**
-```bash
-#!/bin/bash
-#SBATCH -J pyiron_worker
-#SBATCH -N 1
-#SBATCH --ntasks-per-node=4
-#SBATCH --partition=compute
-
-module load python/3.9
-pyiron-worker --executor-type hsqs \
-              --data-dir /shared/workflows
-```
-
-### Detailed Configuration
-
-See [Remote Execution](remote-execution.md) for comprehensive documentation.
+- `pysqa_config_directory` points to the site's pysqa queue configuration;
+  `partition` then names one of its queues.
+- With `non_modal=True` the run submits the jobs and ends without waiting.
+  A later run, or the Database panel, collects the results by node hash.
+- Stop cancels the jobs (`scancel` via pysqa): every job in the executor's
+  `cache_directory`, not only the stopped node's.
 
 ## Execution Levels and Parallelism
 
@@ -306,7 +251,7 @@ print(f"Total nodes: {stats.nodes_total}")
 ```mermaid
 graph TD
     A[Need to execute workflow] --> B{Need remote/HPC?}
-    B -->|Yes| C[SubgraphExecutor]
+    B -->|Yes| C[SlurmExecutor / FluxClusterExecutor]
     B -->|No| D{CPU or I/O bound?}
     D -->|I/O bound| E[ThreadPoolExecutor]
     D -->|CPU bound| F{Many CPU-intensive nodes?}
@@ -326,8 +271,7 @@ graph TD
 | Simple workflow, debugging | Sequential |
 | Network/file operations, database queries | ThreadPoolExecutor |
 | Heavy numerical computations | ProcessPoolExecutor |
-| HPC cluster execution | SubgraphExecutor (hsqs) |
-| Multi-machine distributed | SubgraphExecutor (database/filesystem) |
+| HPC cluster execution | SlurmExecutor or FluxClusterExecutor |
 | Jupyter notebook development | Sequential or ThreadPoolExecutor |
 
 ## Performance Tips
@@ -345,23 +289,7 @@ graph TD
 **Error: `AttributeError: Can't get attribute 'X'`**
 - **Solution**: Define Node classes in importable modules, not in notebooks
 
-### Remote Execution Issues
-
-**Error: `FileNotFoundError for results`**
-- **Solution**: Ensure `data_directory` is shared and accessible on all workers
-
-**Error: Job hangs or timeout**
-- **Solution**: Check worker status and queue, ensure workers are running
-
 ### Storage Issues
 
 **Error: Storage path not writable**
 - **Solution**: Ensure directory exists and has write permissions
-
-## See Also
-
-- [Remote Execution](remote-execution.md) - Comprehensive remote execution documentation
-
----
-
-**Ready to execute workflows?** → [Remote Execution](remote-execution.md)

@@ -25,6 +25,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   itself; JSON graphs and pickles need the shim).
 - The node-library entry-point group is `aiflow.node_libraries`; plugins
   registered under `pyiron_ai.node_libraries` are still found.
+- `SubgraphExecutorNode` and `aiflow.core.subgraph_executor` are removed.  They
+  subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
+  they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
+  workflows that contain the node no longer load.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
@@ -33,13 +37,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The generated mkdocs output `site/` is no longer tracked (now in `.gitignore`).
 - Notebook data: `notebooks/data/mgca.pckl.tgz` (40 MB), the LAMMPS `dump.out` files.
 - `aiflow.gui.themes` (`get_color`, `light_mode`): nothing used it.
+- `docs/execution/remote-execution.md`, which documented `SubgraphExecutor`.
 
 ### Changed
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
 - Stdlib port types now say what they accept: `SlurmExecutor`'s `memory_max`
   is `int | None` and `advanced` is `SlurmAdvancedSettings | None`;
-  `SubgraphExecutorNode`'s `working_directory` and `data_directory` are
-  `str | None`; the `executor` port of `IterToDataFrame` and `iterate` is
+  the `executor` port of `IterToDataFrame` and `iterate` is
   `object` (it was `type`), like the reserved `executor` port of other nodes;
   `SetAttribute`'s output is untyped (it was the builtin `any`).  Port types
   are not part of the node hash, so cached results are unaffected.

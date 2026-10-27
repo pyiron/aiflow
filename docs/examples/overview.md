@@ -45,7 +45,6 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 - Remote execution for atomistic calculations
 - HPC integration examples
 - ProcessPoolExecutor usage
-- SubgraphExecutor for distributed computing
 
 ### GUI and Visualization
 

@@ -79,7 +79,6 @@ Demonstrates:
 Demonstrates:
 - Atomistic simulation nodes
 - ProcessPoolExecutor for calculations
-- SubgraphExecutor for remote execution
 - HPC integration
 - Distributed computing patterns
 

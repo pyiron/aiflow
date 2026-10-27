@@ -114,26 +114,19 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     results = graph.run(executor=executor)
 ```
 
-### Remote Execution
-Execute workflows on remote machines or HPC clusters:
-
-```python
-graph.executor = SubgraphExecutorNode(
-    executor_type="database",
-    data_directory="/shared/storage"
-)
-results = graph.run()
-```
-
 ### HPC Integration
-Submit workflows to HPC job schedulers:
+Run nodes as jobs on a SLURM or Flux cluster by wiring a cluster executor into
+their `executor` port:
 
 ```python
-graph.executor = SubgraphExecutorNode(
-    executor_type="hsqs",  # HPC Simple Queue System
-    data_directory="/shared/storage"
-)
+from aiflow.core.stdlib.executors import SlurmExecutor
+
+wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)
+wf.calc = MyCalculation(x=wf.a, executor=wf.slurm)
+wf.run()
 ```
+
+See [Executors](execution/executors.md) for details.
 
 ## 💡 Examples
 
