@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextvars
+import pathlib
 import re
 import threading
 import typing
@@ -1370,48 +1371,23 @@ def _is_nglview_widget(obj) -> bool:
         return False
 
 
+#: Copied here from frontend/node_modules by the frontend build (`npm run build`).
+_NGL_JS = pathlib.Path(__file__).parent / "static" / "ngl.js"
 _NGL_JS_SOURCE: str | None = None
 
 
 def _get_ngl_js() -> str | None:
-    """Return NGL.js source code, reading from the local node_modules install."""
+    """Return NGL.js source code from the package's static directory."""
     global _NGL_JS_SOURCE
-    if _NGL_JS_SOURCE is not None:
-        return _NGL_JS_SOURCE
-    import os
-
-    # frontend/node_modules/ngl/dist/ngl.js in a source checkout (npm install ngl@2.2.2)
-    candidate = os.path.normpath(
-        os.path.join(
-            os.path.dirname(__file__),
-            "../../..",
-            "frontend",
-            "node_modules",
-            "ngl",
-            "dist",
-            "ngl.js",
-        )
-    )
-    if os.path.isfile(candidate):
-        with open(candidate, encoding="utf-8") as fh:
-            _NGL_JS_SOURCE = fh.read()
-        return _NGL_JS_SOURCE
-
-    # Fallback: try to import nglview and read the bundled ngl.js from its package data.
-    candidate = os.path.normpath(
-        os.path.join(os.path.dirname(__file__), "static", "ngl.js")
-    )
-    if os.path.isfile(candidate):
-        with open(candidate, encoding="utf-8") as fh:
-            _NGL_JS_SOURCE = fh.read()
-        return _NGL_JS_SOURCE
-    return None
+    if _NGL_JS_SOURCE is None and _NGL_JS.is_file():
+        _NGL_JS_SOURCE = _NGL_JS.read_text(encoding="utf-8")
+    return _NGL_JS_SOURCE
 
 
 def _nglview_to_html(widget) -> tuple:
     """Build a compact NGL.js HTML page by replaying the nglview message archive.
 
-    NGL.js is embedded inline (read from node_modules/ngl/dist/ngl.js) so the
+    NGL.js is embedded inline (read from the package's static/ngl.js) so the
     page works inside JupyterLab's iframe without any CDN or CSP issues.
 
     Returns (html_string, error_message). On success error_message is None;
@@ -1424,7 +1400,7 @@ def _nglview_to_html(widget) -> tuple:
         if not ngl_js:
             return (
                 None,
-                "ngl.js not found — run: cd aiflow.gui && npm install ngl@2.2.2",
+                "ngl.js not found — run: cd frontend && npm install && npm run build",
             )
 
         archive = list(getattr(widget, "_ngl_msg_archive", []))

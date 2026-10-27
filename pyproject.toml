@@ -103,16 +103,19 @@ exclude = [
 artifacts = [
     "src/aiflow/gui/static/widget.js",
     "src/aiflow/gui/static/widget.css",
+    "src/aiflow/gui/static/ngl.js",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = [
     "src/aiflow",
 ]
-# The widget bundle is gitignored, so it has to be named to land in the wheel.
+# The widget bundle and ngl.js (for the NGL viewer, gui_utilities._get_ngl_js)
+# are gitignored, so they have to be named to land in the wheel.
 artifacts = [
     "src/aiflow/gui/static/widget.js",
     "src/aiflow/gui/static/widget.css",
+    "src/aiflow/gui/static/ngl.js",
 ]
 
 # Compiles the widget (frontend/) into src/aiflow/gui/static with npm.  Node.js
@@ -125,8 +128,12 @@ build-function = "hatch_jupyter_builder.npm_builder"
 ensured-targets = [
     "src/aiflow/gui/static/widget.js",
     "src/aiflow/gui/static/widget.css",
+    "src/aiflow/gui/static/ngl.js",
 ]
-skip-if-exists = ["src/aiflow/gui/static/widget.js"]
+skip-if-exists = [
+    "src/aiflow/gui/static/widget.js",
+    "src/aiflow/gui/static/ngl.js",
+]
 optional-editable-build = "true"
 dependencies = ["hatch-jupyter-builder>=0.5.0"]
 

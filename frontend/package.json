@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "npm run build -- --sourcemap=inline --watch",
-    "build": "esbuild js/widget.tsx --minify --format=esm --bundle --outdir=../src/aiflow/gui/static --loader:.ttf=dataurl --loader:.woff=dataurl --loader:.woff2=dataurl --loader:.eot=dataurl --loader:.svg=dataurl --loader:.png=dataurl --loader:.jpg=dataurl",
+    "dev": "npm run build:ngl && npm run build:widget -- --sourcemap=inline --watch",
+    "build": "npm run build:ngl && npm run build:widget",
+    "build:ngl": "node -e \"const fs = require('fs'); fs.mkdirSync('../src/aiflow/gui/static', { recursive: true }); fs.copyFileSync('node_modules/ngl/dist/ngl.js', '../src/aiflow/gui/static/ngl.js')\"",
+    "build:widget": "esbuild js/widget.tsx --minify --format=esm --bundle --outdir=../src/aiflow/gui/static --loader:.ttf=dataurl --loader:.woff=dataurl --loader:.woff2=dataurl --loader:.eot=dataurl --loader:.svg=dataurl --loader:.png=dataurl --loader:.jpg=dataurl",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage"
@@ -31,7 +33,6 @@
     "identity-obj-proxy": "^3.0.0",
     "jest": "^30.0.5",
     "jest-environment-jsdom": "^30.0.5",
-    "ngl": "^2.2.2",
     "ts-jest": "^29.4.1",
     "typescript": "^5.4.5"
   },
