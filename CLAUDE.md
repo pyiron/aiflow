@@ -133,9 +133,9 @@ npm run build        # or `npm run dev` to rebuild on every change
 npm test             # jest; CI runs it too
 ```
 
-The build writes `src/aiflow/gui/static/widget.{js,css}`, which are
-gitignored; no reinstall is needed, but restart the Jupyter kernel.  Only the
-release workflow needs Node.js to build the distributions: the sdist compiles
+The build writes `src/aiflow/gui/static/widget.{js,css}` and copies NGL's
+`ngl.js` there for the nglview viewer; all three are gitignored.  No
+reinstall is needed, but restart the Jupyter kernel.  Only the release workflow needs Node.js to build the distributions: the sdist compiles
 the widget in, and the wheel is built from the sdist.
 
 ## Docs

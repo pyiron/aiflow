@@ -49,6 +49,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- The nglview structure viewer in the GUI works from an installed wheel.  The
+  frontend build copies `ngl.js` into the package, and the wheel and sdist ship
+  it; before, it was read from `frontend/node_modules`, which only a source
+  checkout has.
 - Node ports typed with `X | None` or `X | Y` (PEP 604) are type-checked and
   shown in the GUI like `Optional[X]` / `Union[X, Y]`; before, on Python
   3.11–3.13, the GUI treated them as non-primitive.
