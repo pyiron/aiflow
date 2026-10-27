@@ -28,7 +28,7 @@ jobs:
         python -m build
     - name: Check that both contain the widget
       run: |
-        for f in widget.js widget.css; do
+        for f in widget.js widget.css ngl.js; do
           tar tzf dist/*.tar.gz | grep -q "src/aiflow/gui/static/$f"
           python -m zipfile -l dist/*.whl | grep -q "aiflow/gui/static/$f"
         done
