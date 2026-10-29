@@ -78,6 +78,28 @@ knowledge.
 
 ## Environment
 
+Your shell is not activated: every Bash call starts fresh, and a bare
+`python` may be a system or conda-base interpreter.  Before the first
+command, find the developer's environment and run every command
+(`python`, `pytest`, `ruff`, `pre-commit`, `npm`) through it:
+
+1. **`CLAUDE.local.md`** (gitignored) names one: use that.
+2. **Already active** (`$VIRTUAL_ENV`, `$PIXI_PROJECT_ROOT`, or a
+   `$CONDA_PREFIX` other than base): use bare commands.
+3. **`.venv/`** in the repo: `.venv/bin/python -m pytest …`,
+   `.venv/bin/ruff …`.
+4. **`pixi.toml`** in a parent directory (a workspace that also holds
+   `pyiron_nodes` and the simulation codes): `pixi run python -m pytest …`,
+   `pixi run ruff …`; pixi finds the manifest upwards.
+5. **None of these**: stop and ask.
+
+Check once that `python -c "import aiflow; print(aiflow.__file__)"` points
+into this checkout's `src/`.  Never create an environment or install,
+upgrade or remove packages without asking, and never `pip install` into a
+conda or pixi env: pixi changes go through its `pixi.toml`.
+
+Setting up a standalone venv (aiflow only):
+
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt     # -e .[all,dev], -e ./core_shim
