@@ -145,11 +145,13 @@ fail CI).  Install its dependencies with `pip install --group docs`
 (pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
 `exclude_docs`.
 
-## Commits and changelog
+## Branches, commits and changelog
 
+- Never commit to `main`.  Work on a branch named in short kebab-case
+  (`add-mailmap`).  Push it and open a PR against `main` only when asked; the
+  PR description says what changed, why, and how it was verified.
 - Commit subjects are short and imperative, in sentence case ("Sort imports
   with ruff").  Keep mechanical changes such as a reformat in a commit of their
-  own, and add it to `.git-blame-ignore-revs`.  Merge such a PR with a merge
-  commit: squashing or rebasing changes the hash and breaks the ignore entry.
+  own, and add it to `.git-blame-ignore-revs`.
 - Record user-visible changes under `[Unreleased]` in `CHANGELOG.md` (Keep a
   Changelog format), with breaking changes under "Changed (breaking)".
