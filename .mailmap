@@ -1,0 +1,9 @@
+# Map each contributor's names and emails to one identity for git log,
+# shortlog and blame.  Format: Proper Name <proper@email> <commit@email>
+Jörg Neugebauer <neugebauer@mpie.de> <neugebauer@mpie.de>
+Jörg Neugebauer <neugebauer@mpie.de> <32276678+JNmpi@users.noreply.github.com>
+Jan Janßen <janssen@mpie.de> <janssen@mpie.de>
+Jan Janßen <janssen@mpie.de> <jan-janssen@users.noreply.github.com>
+Sebastian Eibl <sebastian.eibl@mpcdf.mpg.de> <XzzX@users.noreply.github.com>
+Sriram <sriramt74@gmail.com> <62185294+Sriram2631@users.noreply.github.com>
+Prabhath C <prabhath.21n@gmail.com> <115301082+prabhath-c@users.noreply.github.com>
