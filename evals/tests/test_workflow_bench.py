@@ -2174,6 +2174,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         )
 
     monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=["anything"],

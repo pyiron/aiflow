@@ -18,6 +18,7 @@ requires-python = ">=3.11"
 dependencies = [
     "aiflow[ai,pandas]",
     "matplotlib",
+    "tabulate",  # DataFrame.to_markdown in the benchmark report
 ]
 version = "0.1.0"
 classifiers = [
