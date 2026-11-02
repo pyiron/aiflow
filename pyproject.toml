@@ -164,9 +164,9 @@ extend-exclude = [
     # Empty (0-byte) placeholder, not a valid notebook.
     "docs/notebooks/demo.ipynb",
 ]
-# Where first-party modules live, for import sorting: aiflow, pyiron_ai_nodes,
+# Where first-party modules live, for import sorting: aiflow, aiflow_evals,
 # and the tests' `fixtures` package (on sys.path).
-src = [".", "src", "pyiron_ai_nodes/src", "tests/unit"]
+src = [".", "src", "evals/src", "tests/unit"]
 
 [tool.ruff.format]
 # Ruff also formats the code blocks in Markdown.  Leave the docs as written:

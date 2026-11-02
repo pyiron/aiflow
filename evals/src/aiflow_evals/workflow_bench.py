@@ -14,9 +14,9 @@ observable and countable.
 Two **arms** solve the identical tasks under identical conditions:
 
 ``aiflow``
-    The agent composes an aiflow ``Workflow`` from the ``pyiron_nodes`` library.
+    The agent composes an aiflow ``Workflow`` from the ``aiflow_nodes`` library.
 ``scratch``
-    The agent writes plain Python — no ``aiflow``, no ``pyiron_nodes`` — with only
+    The agent writes plain Python — no ``aiflow``, no ``aiflow_nodes`` — with only
     the third-party stack (ASE, LAMMPS, numpy, …).  This is the control that
     says whether the framework changed the outcome.
 
@@ -55,13 +55,13 @@ This module holds everything benchmark-specific that can be tested without an
 LLM.  What it shares with the GUI assistant — driving ``claude -p``, the
 validation ladder, the node index — lives in :mod:`aiflow.ai` and is
 re-exported here.  The GUI-loadable workflow that wires it into aiflow nodes
-lives in ``pyiron_nodes/Workflows/workflow_agent_benchmark.py``.
+lives in ``evals/workflows/workflow_agent_benchmark.py``.
 
 Command line
 ------------
-    python -m pyiron_ai_nodes.workflow_bench --validate FILE --out VERDICT.json
-    python -m pyiron_ai_nodes.workflow_bench --run --tier generic --limit 2
-    python -m pyiron_ai_nodes.workflow_bench --run --tier atomistic_hard --arms both
+    python -m aiflow_evals.workflow_bench --validate FILE --out VERDICT.json
+    python -m aiflow_evals.workflow_bench --run --tier generic --limit 2
+    python -m aiflow_evals.workflow_bench --run --tier atomistic_hard --arms both
 """
 
 from __future__ import annotations
@@ -100,10 +100,12 @@ from aiflow.ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
 )
 from aiflow.ai.claude_cli import run_claude_code as _run_claude_code
 from aiflow.ai.node_library import (  # noqa: F401  (re-exported for the harness)
+    DEFAULT_EXCLUDE,
     NODE_DECORATORS,
     NODE_INDEX_NAME,
     _decorator_name,
     _module_nodes,
+    registered_libraries,
 )
 from aiflow.ai.node_library import build_node_index as _build_node_index
 from aiflow.ai.node_library import write_node_index as _write_node_index
@@ -127,7 +129,6 @@ from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     write_verdict,
 )
 from aiflow.ai.validation import validate_workflow_file as _validate_workflow_file
-from pyiron_ai_nodes import library
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
@@ -137,20 +138,34 @@ AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
 WORKFLOW_GUIDE = AIFLOW_ROOT / "docs" / "llm_workflow_guide.md"
 WORKFLOW_OPT_GUIDE = AIFLOW_ROOT / "docs" / "workflow_optimization_guide.md"
 
+#: Import name of the node library the task suite is written for.
+LIBRARY_NAME = "aiflow_nodes"
 
-def _pyiron_nodes_root() -> Path:
-    """Locate the ``pyiron_nodes`` source tree without importing it."""
-    return library.package_root() or AIFLOW_ROOT.parent / "pyiron_nodes"
+#: Its description, from the plugin ``aiflow_nodes`` registers with
+#: ``aiflow.ai``; ``None`` when it is not installed.
+LIBRARY = next(
+    (lib for lib in registered_libraries() if lib.name == LIBRARY_NAME), None
+)
 
-
-PYIRON_NODES_ROOT = _pyiron_nodes_root()
+#: The library's source tree.  Without the plugin, a sibling checkout is
+#: assumed, which need not exist.
+NODE_LIBRARY_ROOT = (
+    LIBRARY.root
+    if LIBRARY
+    else AIFLOW_ROOT.parent / "aiflow_nodes" / "src" / LIBRARY_NAME
+)
+NODE_GUIDE = (
+    LIBRARY.guide if LIBRARY else NODE_LIBRARY_ROOT / "guides" / "node_guide.md"
+)
+GUIDES_DIR = NODE_GUIDE.parent
+EXAMPLE_IMPORT = f"from {LIBRARY_NAME}.atomistic.structure.build import Bulk"
 
 #: Third-party stack (ASE, LAMMPS, phonopy, …).  The scratch arm is allowed to
 #: read it, mirroring the aiflow arm's access to the node library.
 SITE_PACKAGES = Path(sysconfig.get_paths()["purelib"])
 
 #: The two arms of the benchmark.  ``aiflow`` composes a graph from
-#: ``pyiron_nodes``; ``scratch`` writes plain Python and is the control.
+#: ``aiflow_nodes``; ``scratch`` writes plain Python and is the control.
 ARMS = ("aiflow", "scratch")
 
 #: Filename the agent must produce, per arm.
@@ -233,7 +248,7 @@ TASK_SPECS: dict[str, list[TaskSpec]] = {
             "and report the mean of the transformed values."
         ),
     ],
-    "pyiron_nodes": [
+    "aiflow_nodes": [
         _t(
             "Sweep a scalar parameter x over the integers 1 to 10, computing x**3 for "
             "each, and collect the results into a pandas DataFrame."
@@ -418,8 +433,8 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 #: is to measure what the agent achieves *without* the framework.
 FRAMEWORK_MODULES = (
     "aiflow",
-    "pyiron_nodes",
-    "pyiron_ai_nodes",
+    "aiflow_nodes",
+    "aiflow_evals",
 )
 
 #: Installed in the same ``site-packages`` the scratch arm reads from, and the
@@ -443,29 +458,26 @@ SCRATCH_PACKAGES = (
     "tensorpotential",
 )
 
-#: Directories omitted from the mirror.  ``Workflows`` is the important one: it
-#: holds complete, hand-written solutions to several benchmark tasks (GaN surface
-#: phase diagram, melting temperature, H diffusion NEB, grain-boundary energy).
-#: Leaving it visible would turn the aiflow arm into a retrieval benchmark and
-#: make the comparison against the from-scratch arm meaningless.
-#: ``benchmark.py`` is the harness's own node library.  It used to live under
-#: ``Workflows/`` and was hidden by that entry; as a top-level module it has to
-#: be named, or the agent's index advertises the benchmark that is grading it.
-MIRROR_EXCLUDE = (
-    "Workflows",
-    "benchmark.py",
-    "__pycache__",
-    ".git",
-    "tests",
-    ".ipynb_checkpoints",
-)
+#: The aiflow_nodes repository's example workflows.  Several are complete,
+#: hand-written solutions to benchmark tasks (GaN surface phase diagram, melting
+#: temperature, H diffusion NEB, grain-boundary energy); handing them over would
+#: turn the aiflow arm into a retrieval benchmark and make the comparison against
+#: the from-scratch arm meaningless.  They live outside the package, so only the
+#: reference condition grants them — see :func:`arm_dirs`.  Exists only for a
+#: source checkout of aiflow_nodes.
+REFERENCE_WORKFLOWS = NODE_LIBRARY_ROOT.parents[1] / "workflows"
+
+#: Files omitted from the mirror.  ``benchmark.py`` is aiflow_nodes' copy of
+#: :mod:`aiflow_evals.nodes`, the harness's own node library; leaving it in would
+#: let the agent's index advertise the benchmark that is grading it.
+MIRROR_EXCLUDE = ("benchmark.py", *DEFAULT_EXCLUDE)
 
 
 def build_node_library_mirror(
     allow_reference_workflows: bool = False,
     dest: str | Path | None = None,
 ) -> Path:
-    """Copy ``pyiron_nodes`` to a scratch location with reference solutions removed.
+    """Copy ``aiflow_nodes`` to a scratch location with reference solutions removed.
 
     The agent is pointed at this mirror instead of the live repository, so it has
     to compose a workflow out of the node library rather than adapt a finished
@@ -475,9 +487,10 @@ def build_node_library_mirror(
     Parameters
     ----------
     allow_reference_workflows :
-        ``True`` skips the copy entirely and returns the real repository root —
-        the deliberately contaminated condition, kept so the retrieval-assisted
-        case stays measurable rather than merely forbidden.
+        ``True`` skips the copy entirely and returns the live package — the
+        deliberately contaminated condition, in which :func:`arm_dirs` also
+        grants :data:`REFERENCE_WORKFLOWS`.  Kept so the retrieval-assisted case
+        stays measurable rather than merely forbidden.
     dest :
         Where to put the mirror.  Defaults to a fresh temporary directory.
 
@@ -487,14 +500,14 @@ def build_node_library_mirror(
         Directory to hand to ``--add-dir``.
     """
     if allow_reference_workflows:
-        return PYIRON_NODES_ROOT
+        return NODE_LIBRARY_ROOT
 
-    dest = Path(dest) if dest else Path(tempfile.mkdtemp(prefix="pyiron_nodes_mirror_"))
-    target = dest / PYIRON_NODES_ROOT.name
+    dest = Path(dest) if dest else Path(tempfile.mkdtemp(prefix="aiflow_nodes_mirror_"))
+    target = dest / NODE_LIBRARY_ROOT.name
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(
-        PYIRON_NODES_ROOT,
+        NODE_LIBRARY_ROOT,
         target,
         ignore=shutil.ignore_patterns(*MIRROR_EXCLUDE),
         symlinks=True,
@@ -559,7 +572,7 @@ def build_node_index(lib_dir: str | Path) -> str:
     repository (the ``allow_reference_workflows`` condition).
     """
     return _build_node_index(
-        lib_dir, exclude=MIRROR_EXCLUDE, example_import=library.EXAMPLE_IMPORT
+        lib_dir, exclude=MIRROR_EXCLUDE, example_import=EXAMPLE_IMPORT
     )
 
 
@@ -571,7 +584,7 @@ def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
     at the live repository, does not get a generated file written into it.
     """
     return _write_node_index(
-        lib_dir, workdir, exclude=MIRROR_EXCLUDE, example_import=library.EXAMPLE_IMPORT
+        lib_dir, workdir, exclude=MIRROR_EXCLUDE, example_import=EXAMPLE_IMPORT
     )
 
 
@@ -590,13 +603,13 @@ def build_potential_index() -> str:
     if _POTENTIALS_CACHE:
         return _POTENTIALS_CACHE[0]
     try:
+        from aiflow_nodes.atomistic.engine.lammps import (
+            _pair_style_of,
+            _potential_rejection_reason,
+        )
         from pyiron_lammps.potential import (
             LammpsPotentialFile,
             get_resource_path_from_conda,
-        )
-        from pyiron_nodes.atomistic.engine.lammps import (
-            _pair_style_of,
-            _potential_rejection_reason,
         )
 
         df = LammpsPotentialFile(resource_path=get_resource_path_from_conda()).list()
@@ -660,20 +673,20 @@ MANDATORY FIRST STEPS
 
 REUSE EXISTING NODES
 --------------------
-The node library lives at `{nodes}` (importable as `pyiron_nodes`). Read a
+The node library lives at `{nodes}` (importable as `aiflow_nodes`). Read a
 node's source only once the index tells you that node exists and you intend to
 use it — do not Grep the tree blind, it is large and you have limited time.
 Only write a new `@as_function_node` when the index confirms nothing equivalent
 exists.
 
 What the library already gives you, so you never hand-roll it:
-- interatomic-potential engines in `pyiron_nodes.atomistic.engine` — `EMT`,
+- interatomic-potential engines in `aiflow_nodes.atomistic.engine` — `EMT`,
   `GRACE` (a universal machine-learning potential, no download needed), and the
   LAMMPS nodes in `...engine.lammps` (`GetPotential`, `ListPotentials`,
   `CreateLammpsStructure`, `CreateLammpsMDInput`, `RunLammpsCalculation`,
   `ParseLammpsOutput`);
-- structure building and manipulation in `pyiron_nodes.atomistic.structure`;
-- calculators (static, minimise, MD) in `pyiron_nodes.atomistic.calculator`.
+- structure building and manipulation in `aiflow_nodes.atomistic.structure`;
+- calculators (static, minimise, MD) in `aiflow_nodes.atomistic.calculator`.
 LAMMPS potentials: `./{potentials}` lists every potential installed here
 (`name` | species | pair_style) — Grep it for your elements; a potential not
 listed there is not installed. Select one with
@@ -699,11 +712,11 @@ Hard requirements:
    the harness runs the workflow itself after importing the module. Anything at
    module scope other than imports, node definitions and the `wf = ...` wiring
    is a failure.
-3. No `input()`, no network access, no file downloads. `pyiron_nodes`, `aiflow`,
+3. No `input()`, no network access, no file downloads. `aiflow_nodes`, `aiflow`,
    `numpy`, `pandas`, `matplotlib`, `ase`, `scipy`, `sklearn`, `lammps`,
    `calphy`, `phonopy` and `pymatgen` are installed.
 4. It must run headless in under {timeout} seconds.
-5. Do not add `sys.path` manipulation — `aiflow` and `pyiron_nodes` are installed.
+5. Do not add `sys.path` manipulation — `aiflow` and `aiflow_nodes` are installed.
 6. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
 7. Build a graph, not a script in disguise: every physically distinct step
    (build structure, choose engine, relax, evaluate, post-process) is its own
@@ -752,7 +765,7 @@ fix the wiring — the import path and the `-> portname` in the index are exact,
 and a hand-rolled replacement fails the task even when it computes the right
 number.
 
-If the traceback's deepest frame is inside `pyiron_nodes` rather than inside
+If the traceback's deepest frame is inside `aiflow_nodes` rather than inside
 `workflow.py`, the library node itself is broken: switch to a different node
 that achieves the same thing rather than reimplementing its job by hand.
 
@@ -788,7 +801,7 @@ Hard requirements:
    The harness imports the file and calls `main()` itself.
 3. Use ONLY plain Python and the installed third-party stack — `numpy`, `scipy`,
    `pandas`, `matplotlib`, `ase`, `lammps`, `phonopy`, `pymatgen`, `sklearn`.
-   You must NOT import `aiflow`, `pyiron_nodes` or `core`; doing so
+   You must NOT import `aiflow`, `aiflow_nodes` or `core`; doing so
    fails validation. Their sources are not available to you.
 4. No `input()`, no network access, no file downloads. LAMMPS potential files are
    on disk under `$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (the CSV
@@ -820,7 +833,7 @@ Error
 
 Fix `solution.py` in place. The same hard requirements still apply — `main()`
 must return a dict of results, nothing may run at import time, and `aiflow` /
-`pyiron_nodes` remain off limits. Readable library sources:
+`aiflow_nodes` remain off limits. Readable library sources:
 {lib_roots}
 
 Reply with a one-line summary only; the corrected file is the deliverable.
@@ -834,7 +847,7 @@ Reply with a one-line summary only; the corrected file is the deliverable.
 SUMMARY_PROMPT = """\
 You are writing the summary of a finished benchmark of agentic workflow
 generation. The benchmark compares two arms: `aiflow`, where the agent wires
-nodes from the `pyiron_nodes` library into a workflow, and `scratch`, where it
+nodes from the `aiflow_nodes` library into a workflow, and `scratch`, where it
 writes plain Python with that framework forbidden. A task is scored by how far
 it climbs a validation ladder: {stages} — reaching `complete` means it
 survived the whole ladder.
@@ -1289,14 +1302,17 @@ def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[st
     The scratch arm gets :func:`scratch_lib_dirs` rather than
     :data:`SITE_PACKAGES` itself, because the aiflow stack is installed into
     that same directory — see :data:`SCRATCH_HIDDEN`.
+
+    Reading the live library rather than a mirror is the reference condition,
+    which also grants :data:`REFERENCE_WORKFLOWS`.
     """
     if arm == "scratch":
         return scratch_lib_dirs()
-    return (
-        str(lib_dir or PYIRON_NODES_ROOT),
-        str(AIFLOW_ROOT / "docs"),
-        str(library.GUIDES_DIR),
-    )
+    library = Path(lib_dir or NODE_LIBRARY_ROOT)
+    dirs = (str(library), str(AIFLOW_ROOT / "docs"), str(GUIDES_DIR))
+    if library == NODE_LIBRARY_ROOT and REFERENCE_WORKFLOWS.is_dir():
+        dirs += (str(REFERENCE_WORKFLOWS),)
+    return dirs
 
 
 def run_claude_code(
@@ -1410,8 +1426,8 @@ def generation_prompt(
     return GEN_PROMPT.format(
         task=task.strip(),
         guide=WORKFLOW_GUIDE,
-        node_guide=library.NODE_GUIDE,
-        nodes=lib_dir or PYIRON_NODES_ROOT,
+        node_guide=NODE_GUIDE,
+        nodes=lib_dir or NODE_LIBRARY_ROOT,
         index=NODE_INDEX_NAME,
         potentials=POTENTIALS_NAME,
         timeout=exec_timeout_s,
@@ -1439,8 +1455,8 @@ def repair_prompt(
         stage_hint=STAGE_HINTS.get(stage, ""),
         error=error,
         guide=WORKFLOW_GUIDE,
-        node_guide=library.NODE_GUIDE,
-        nodes=lib_dir or PYIRON_NODES_ROOT,
+        node_guide=NODE_GUIDE,
+        nodes=lib_dir or NODE_LIBRARY_ROOT,
         index=NODE_INDEX_NAME,
         potentials=POTENTIALS_NAME,
     )
@@ -1468,7 +1484,7 @@ AIFLOW_VARIANT_RULES = (
 
 SCRATCH_VARIANT_RULES = (
     "`main()` must still return a dict of results, nothing may run at import "
-    "time, and `aiflow` / `pyiron_nodes` remain off limits."
+    "time, and `aiflow` / `aiflow_nodes` remain off limits."
 )
 
 OPTIMIZE_PROMPT = """\
@@ -1602,7 +1618,7 @@ def validate_workflow_file(
         stop_after=stop_after,
         child_module=__name__
         if __name__ != "__main__"
-        else "pyiron_ai_nodes.workflow_bench",
+        else "aiflow_evals.workflow_bench",
         child_args=("--arm", arm),
         static_check=check_no_framework_imports if arm == "scratch" else None,
     )
@@ -1825,7 +1841,7 @@ def _count_defs(source: str) -> int:
 def count_node_reuse(source: str) -> tuple[int, int]:
     """Return ``(n_reused, n_new)`` for a generated workflow.
 
-    *Reused* = distinct names imported from ``pyiron_nodes.*``.
+    *Reused* = distinct names imported from ``aiflow_nodes.*``.
     *New*    = local ``@as_function_node`` / ``@group_node`` / dataclass-node
     definitions.  Section 0 of the guide asks agents to prefer the former, so
     the ratio is a direct measure of guide compliance.
@@ -1846,7 +1862,7 @@ def count_node_reuse(source: str) -> tuple[int, int]:
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
-            "pyiron_nodes"
+            "aiflow_nodes"
         ):
             reused.update(alias.asname or alias.name for alias in node.names)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -1911,7 +1927,7 @@ def blame_error(error: str, artifact_path: str | Path = "") -> str:
         return ""
 
     artifact = str(artifact_path or "")
-    lib_root = str(PYIRON_NODES_ROOT)
+    lib_root = str(NODE_LIBRARY_ROOT)
     # The ladder runs partly here and partly in aiflow.ai's validation module.
     import aiflow.ai.validation as _ladder
 
@@ -1927,7 +1943,7 @@ def blame_error(error: str, artifact_path: str | Path = "") -> str:
             return "agent"
         if path in harness or Path(path).name in harness_names:
             return "harness"
-        if path.startswith(lib_root) or f"/{PYIRON_NODES_ROOT.name}/" in path:
+        if path.startswith(lib_root) or f"/{NODE_LIBRARY_ROOT.name}/" in path:
             return "library"
     return "agent"
 
@@ -1989,7 +2005,7 @@ class BenchOutcome:
     composed: bool = False
 
     #: where the final failure lives: ``"library"`` (deepest frame inside
-    #: ``pyiron_nodes``), ``"agent"`` (inside the generated artifact),
+    #: ``aiflow_nodes``), ``"agent"`` (inside the generated artifact),
     #: ``"harness"`` (inside the benchmark itself) or ``""`` when it passed.
     #: Two of three aiflow failures in the first full run were ``library`` — a
     #: number the pass rate alone hides.
@@ -2314,7 +2330,7 @@ def write_freeze_manifest(
     manifest = {
         "timestamp_utc": datetime.datetime.utcnow().isoformat() + "Z",
         "aiflow_commit": _git_rev(AIFLOW_ROOT),
-        "pyiron_nodes_commit": _git_rev(PYIRON_NODES_ROOT),
+        "aiflow_nodes_commit": _git_rev(NODE_LIBRARY_ROOT),
         "model_alias": model,
         "model_id_actual": None,
         "tier": tier,
@@ -2345,7 +2361,7 @@ def write_freeze_manifest(
         "summary_prompt_sha256": _sha256_str(SUMMARY_PROMPT),
         "stage_hints_sha256": _sha256_str(repr(STAGE_HINTS)),
         "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
-        "node_guide_sha256": _sha256_file(library.NODE_GUIDE),
+        "node_guide_sha256": _sha256_file(NODE_GUIDE),
         "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
     }
 
@@ -2360,7 +2376,7 @@ def write_freeze_manifest(
     # self-contained even if the files are later edited.
     frozen_dir = run_dir / "frozen_inputs"
     frozen_dir.mkdir(exist_ok=True)
-    for guide in (WORKFLOW_GUIDE, library.NODE_GUIDE):
+    for guide in (WORKFLOW_GUIDE, NODE_GUIDE):
         if guide.is_file():
             _replace_atomically(
                 frozen_dir / guide.name,
@@ -2660,7 +2676,7 @@ def format_provenance(df) -> list[str]:
         ("effort", manifest.get("effort")),
         ("claude code", manifest.get("claude_code_version")),
         ("aiflow commit", _short("aiflow_commit")),
-        ("pyiron_nodes commit", _short("pyiron_nodes_commit")),
+        ("aiflow_nodes commit", _short("aiflow_nodes_commit")),
         ("agent ran isolated", manifest.get("bare")),
         ("agent tools", manifest.get("tools")),
         ("budget per turn", f"${manifest.get('agent_budget_usd')}"),
@@ -2717,7 +2733,7 @@ def format_summary(stats, df=None) -> str:
     extras = [
         ("mean_repairs_when_solved", "mean repair cycles (solved tasks)", "{:.2f}"),
         ("hit_repair_cap", "tasks that exhausted the repair budget", "{:.0f}"),
-        ("node_reuse_pct", "pyiron_nodes reuse share", "{:.1f}%"),
+        ("node_reuse_pct", "aiflow_nodes reuse share", "{:.1f}%"),
         ("composed_pct", "workflows that are real graphs (>=3 nodes)", "{:.1f}%"),
         ("variant_ok_pct", "follow-up edits that still validated", "{:.1f}%"),
         ("mean_variant_diff_loc", "mean lines changed by the follow-up", "{:.1f}"),
@@ -2743,7 +2759,7 @@ def format_summary(stats, df=None) -> str:
 
     # Per-arm repair curve (first-attempt → after each repair)
     if df is not None and {"arm", "executes_ok", "repair_cycles"} <= set(df.columns):
-        from pyiron_ai_nodes.bench_stats import repair_curve
+        from aiflow_evals.bench_stats import repair_curve
 
         arm_vals = sorted(df["arm"].dropna().unique())
         if len(arm_vals) > 1:
@@ -3040,7 +3056,7 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--allow-reference-workflows",
         action="store_true",
-        help="do NOT hide pyiron_nodes/Workflows/ from the agent",
+        help="let the agent read the live library and aiflow_nodes' workflows/",
     )
     parser.add_argument(
         "--effort",
@@ -3105,7 +3121,7 @@ def _main(argv: list[str]) -> int:
         return 0
 
     if args.aggregate:
-        from pyiron_ai_nodes.bench_stats import aggregate_repeats
+        from aiflow_evals.bench_stats import aggregate_repeats
 
         agg_dir = Path(args.aggregate).resolve()
         print(f"aggregating repetitions under {agg_dir} …")
@@ -3120,7 +3136,7 @@ def _main(argv: list[str]) -> int:
 
         # Drive the same WorkflowAgent node the GUI workflow uses, so the
         # generate/validate/repair loop has exactly one implementation.
-        from pyiron_nodes.benchmark import WorkflowAgent
+        from aiflow_evals.nodes import WorkflowAgent
 
         tasks = get_tasks(args.tier, args.limit)
         arms = list(ARMS) if args.arms == "both" else [args.arms]
@@ -3243,10 +3259,10 @@ def _main(argv: list[str]) -> int:
             print(
                 f"\nrepetition {args.rep_index} written to {rep_dir}\n"
                 f"aggregate the array with:\n"
-                f"  python -m pyiron_ai_nodes.workflow_bench --aggregate {root}"
+                f"  python -m aiflow_evals.workflow_bench --aggregate {root}"
             )
         elif n_reps > 1:
-            from pyiron_ai_nodes.bench_stats import aggregate_repeats
+            from aiflow_evals.bench_stats import aggregate_repeats
 
             print(f"\n{'=' * 70}")
             print(f"  AGGREGATING {n_reps} REPETITIONS")

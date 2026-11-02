@@ -35,13 +35,14 @@ jobs:
     # skipped.  The frontend job builds and tests the widget.
     - name: Install
       timeout-minutes: 10
-      run: pip install -e ".[all,dev]"
+      run: pip install -e ".[all,dev]" -e ./evals
       env:
         SKIP_JUPYTER_BUILDER: "1"
-    # pyiron_ai_nodes needs the pyiron_nodes library and is not run here.
+    # aiflow_nodes is not installed here, so the evals tests that read the real
+    # node library skip.
     - name: Test
       run: |
-        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
+        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui evals/tests
 
   frontend:
     runs-on: ubuntu-latest

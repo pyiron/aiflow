@@ -15,8 +15,9 @@ broken most often.
 ## Reuse before you write
 
 - **Search the node library first.** Never define a node that already exists.
-  For `pyiron_nodes`, `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md`
-  describes the package layout and how to search it.
+  For `aiflow_nodes`, its `guides/node_guide.md` (in the aiflow_nodes
+  repository, `src/aiflow_nodes/guides/`) describes the package layout and how
+  to search it.
 - **Control flow, sweeps, executors and list helpers come from
   `aiflow.core.stdlib`** (`controls`, `executors`, `utilities`), not from a
   node library and not from a node of your own.

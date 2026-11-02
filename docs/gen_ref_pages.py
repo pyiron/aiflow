@@ -12,7 +12,7 @@ import mkdocs_gen_files
 
 SOURCE_ROOTS = [
     "src",
-    "pyiron_ai_nodes/src",
+    "evals/src",
 ]
 
 nav = mkdocs_gen_files.Nav()

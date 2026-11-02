@@ -1,7 +1,8 @@
 """``aiflow.ai`` must work without any particular node library installed.
 
-``pyiron_nodes`` pulls in a heavy scientific stack; everything that needs it
-lives in ``pyiron_ai_nodes``.  These tests keep it that way.
+A node library such as ``aiflow_nodes`` pulls in a heavy scientific stack;
+everything that needs one lives in that library (its plugin) or in the evals.
+These tests keep it that way.
 """
 
 import pathlib
@@ -17,14 +18,14 @@ MODULES = sorted(
 )
 
 
-def test_no_aiflow_ai_module_imports_pyiron_nodes():
+def test_no_aiflow_ai_module_imports_a_node_library():
     """Checked in a fresh interpreter, so nothing this test session loaded leaks in."""
     code = (
         "import importlib, sys\n"
         f"for name in {MODULES!r}:\n"
         "    importlib.import_module(name)\n"
         "loaded = sorted(m for m in sys.modules\n"
-        "                if m.split('.')[0] in ('pyiron_nodes', 'pyiron_ai_nodes'))\n"
+        "                if m.split('.')[0] in ('aiflow_nodes', 'pyiron_nodes', 'aiflow_evals'))\n"
         "print(loaded)\n"
     )
     out = subprocess.run(
@@ -33,13 +34,13 @@ def test_no_aiflow_ai_module_imports_pyiron_nodes():
     assert out.stdout.strip() == "[]", out.stdout
 
 
-def test_aiflow_ai_does_not_name_pyiron_nodes():
+def test_aiflow_ai_does_not_name_a_node_library():
     """Not in code, not in prompts: the assistant is library-agnostic."""
     offenders = [
         f"{path.name}:{n}"
         for path in SOURCE.rglob("*")
         if path.is_file() and path.suffix in (".py", ".md", ".json", ".txt")
         for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if "pyiron_nodes" in line
+        if "aiflow_nodes" in line or "pyiron_nodes" in line
     ]
     assert offenders == []

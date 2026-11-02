@@ -27,7 +27,7 @@ graph stays a DAG and the whole task suite can be swept with
 ``IterToDataFrame`` — optionally in parallel through a thread pool.  One sweep
 per arm, stacked row-wise by ``StackResults``.
 
-Every node is defined in ``aiflow_nodes.benchmark``; this module is the canvas
+Every node is defined in ``aiflow_evals.nodes``; this module is the canvas
 wiring of them, and re-exports the names so older imports keep working.
 
 Three ways to run it
@@ -38,7 +38,7 @@ with every option of the ``workflow_bench --run`` CLI exposed as a port:
 
 .. code-block:: python
 
-    from aiflow_nodes.benchmark import RunBenchmarkSuite
+    from aiflow_evals.nodes import RunBenchmarkSuite
 
     bench = RunBenchmarkSuite(
         tier="atomistic_hard",
@@ -101,12 +101,13 @@ attempt, the raw ``chat_*.jsonl`` per agent turn (``save_chat=True``), and the
    timeout, which contains hangs and crashes — it is **not** a security sandbox.
 """
 
-from aiflow.core import Workflow
-
-# The nodes themselves live in ``aiflow_nodes.benchmark``; this module is one
+# The nodes themselves live in ``aiflow_evals.nodes``; this module is one
 # wiring of them.  The names not used by the graph below are re-exported for
 # the callers and notebooks that still import them from here.
-from aiflow_nodes.benchmark import (
+from aiflow.core import Workflow
+from aiflow.core.stdlib.controls import IterToDataFrame
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow_evals.nodes import (
     AggregateRepeats,
     ArmTasks,
     BenchmarkReport,
@@ -128,8 +129,6 @@ from aiflow_nodes.benchmark import (
     WorkflowAgent,
     warn_if_the_harness_never_ran,
 )
-from aiflow_nodes.controls import IterToDataFrame
-from aiflow_nodes.executors import ThreadPoolExecutorNode
 
 __all__ = [
     "wf",
@@ -162,7 +161,7 @@ wf.storage_enabled = True
 
 wf.mirror = NodeLibraryMirror()
 
-wf.pool = ThreadPoolExecutorNode(max_workers=3)
+wf.pool = ThreadPoolExecutor(max_workers=3)
 
 wf.settings = BenchSettings()
 

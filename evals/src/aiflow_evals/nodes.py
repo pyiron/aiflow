@@ -63,15 +63,18 @@ Building blocks
 from typing import Literal
 
 import pandas as pd
+
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
-from pyiron_ai import workflow_bench
-from pyiron_ai.workflow_bench import (
+from aiflow.core.stdlib.controls import IterToDataFrame
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow_evals import workflow_bench
+from aiflow_evals.workflow_bench import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
     ARM_ARTIFACT,
     ARMS,
+    NODE_LIBRARY_ROOT,
     OPTIMIZE_PROMPT,
-    PYIRON_NODES_ROOT,
     WORKFLOW_OPT_GUIDE,
     BenchOutcome,
     agent_env,
@@ -91,9 +94,6 @@ from pyiron_ai.workflow_bench import (
     write_node_index,
 )
 
-from aiflow_nodes.controls import IterToDataFrame
-from aiflow_nodes.executors import ThreadPoolExecutorNode
-
 # ── Local node definitions ──────────────────────
 
 
@@ -105,7 +105,7 @@ def TaskSuite(
 ):
     """Return the curated benchmark tasks for one difficulty tier.
 
-    The suite lives in ``pyiron_ai.workflow_bench.TASK_SUITE`` and is graded by
+    The suite lives in ``aiflow_evals.workflow_bench.TASK_SUITE`` and is graded by
     how much of aiflow a task forces the agent to understand:
 
     ``generic``
@@ -645,7 +645,7 @@ def GenerateWorkflow(
     workdir = Path(workdir).resolve()
     target = workdir / ARM_ARTIFACT[arm]
     if arm == "aiflow":
-        write_node_index(lib_dir or PYIRON_NODES_ROOT, workdir)
+        write_node_index(lib_dir or NODE_LIBRARY_ROOT, workdir)
         # aiflow only: the catalogue is what the library's GetPotential sees,
         # so the scratch arm must not get it for free.
         workflow_bench.write_potential_index(workdir)
@@ -2006,12 +2006,13 @@ def _plot_headline(df, stats, overall, arms, max_repairs):
 def _repair_curve_panel(ax, df, arms, max_repairs, overall):
     """P(executes | <= k repairs), with the interval that says whether it means anything.
 
-    Drawn from :func:`pyiron_ai.bench_stats.repair_curve`, which already returns
+    Drawn from :func:`aiflow_evals.bench_stats.repair_curve`, which already returns
     the Wilson bounds — recomputing the rate here would be a second opinion on a
     number the harness already has.
     """
     import numpy as np
-    from pyiron_ai.bench_stats import repair_curve
+
+    from aiflow_evals.bench_stats import repair_curve
 
     ks = list(range(max_repairs + 1))
     series = [(a, repair_curve(df, arm=a, max_k=max_repairs)) for a in arms] or [
@@ -2320,7 +2321,8 @@ def _plot_reliability(df, arms):
     that fails half of them.
     """
     import numpy as np
-    from pyiron_ai.bench_stats import wilson_ci
+
+    from aiflow_evals.bench_stats import wilson_ci
 
     fig = _new_figure(figsize=(11, 5.5))
     ax = fig.subplots()
@@ -2933,7 +2935,7 @@ def _BenchmarkSuiteCore(
 
     import pandas as pd
 
-    from aiflow_nodes.controls import IterToDataFrame
+    from aiflow.core.stdlib.controls import IterToDataFrame
 
     task_list = [
         t
@@ -3124,7 +3126,7 @@ def _BenchmarkSuiteCore(
     )
 
     if n_reps > 1:
-        from pyiron_ai.bench_stats import aggregate_repeats
+        from aiflow_evals.bench_stats import aggregate_repeats
 
         stats = aggregate_repeats(root)
 
@@ -3320,7 +3322,7 @@ def RunBenchmarkSuite(
         The dropdown, or any identifier typed into *model_other*, which wins.
     repeats : int
         Independent repetitions.  More than one adds per-cell Wilson intervals
-        via :func:`pyiron_ai.bench_stats.aggregate_repeats`; the LLM is
+        via :func:`aiflow_evals.bench_stats.aggregate_repeats`; the LLM is
         stochastic, so a single repetition cannot separate a real difference
         between the arms from noise.  Raising it later is cheap: existing
         repetitions are reused.
@@ -3411,7 +3413,8 @@ def AggregateRepeats(run_dir: str = "bench_runs"):
     from pathlib import Path
 
     import pandas as pd
-    from pyiron_ai.bench_stats import aggregate_repeats
+
+    from aiflow_evals.bench_stats import aggregate_repeats
 
     root = Path(run_dir).resolve()
     stats = aggregate_repeats(root)
@@ -3508,7 +3511,7 @@ def BenchmarkSuite(
     # `task_suite` and not `suite`.
     wf.task_suite = TaskSuite(tier=tier, limit=limit)
     wf.dir = BenchWorkDir(path=path)
-    wf.pool = ThreadPoolExecutorNode(max_workers=max_workers)
+    wf.pool = ThreadPoolExecutor(max_workers=max_workers)
 
     wf.tasks_aiflow = ArmTasks(
         tasks=wf.task_suite, arm="aiflow", arms=wf.settings.outputs.arms

@@ -59,8 +59,7 @@ when the plumbing itself is the thing you are editing.
 """
 
 from aiflow.core import Workflow
-
-from aiflow_nodes.benchmark import (
+from aiflow_evals.nodes import (
     BenchmarkReport,
     BenchmarkSuite,
     PlotBenchmark,

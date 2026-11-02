@@ -37,9 +37,8 @@ What to do with it
 """
 
 from aiflow.core import Workflow
-
-from aiflow_nodes.benchmark import BenchmarkReport, PlotBenchmark, _BenchmarkSuiteCore
-from aiflow_nodes.executors import SlurmExecutor
+from aiflow.core.stdlib.executors import SlurmExecutor
+from aiflow_evals.nodes import BenchmarkReport, PlotBenchmark, _BenchmarkSuiteCore
 
 wf = Workflow("workflow_agent_benchmark_repeating")
 wf.storage_enabled = True

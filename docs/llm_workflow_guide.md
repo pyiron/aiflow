@@ -29,8 +29,8 @@ a complete catalogue of the configured library, one line per node with its
 import path, input ports and output ports.  Pick nodes from it, and read a
 node's source only once you intend to use it.
 
-A library may ship its own guide to its layout and idioms.  For `pyiron_nodes`
-that is `pyiron_ai_nodes/src/pyiron_ai_nodes/guides/node_guide.md`.
+A library may ship its own guide to its layout and idioms.  For `aiflow_nodes`
+that is `guides/node_guide.md` inside the package.
 
 ### The standard library — `aiflow.core.stdlib`
 
