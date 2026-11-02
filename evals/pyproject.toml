@@ -5,17 +5,20 @@ requires = [
 build-backend = "hatchling.build"
 
 [project]
-name = "pyiron-ai-nodes"
-description = "pyiron_nodes support for the pyiron_ai workflow assistant, and the agentic-workflow benchmark built on it"
+name = "aiflow-evals"
+description = "Evaluation suite for the aiflow.ai workflow assistant: the agentic-workflow benchmark"
 authors = [
     { name = "Jörg Neugebauer", email = "neugebauer@mpi-susmat.de" },
 ]
 license = { text = "BSD-3-Clause" }
 requires-python = ">=3.11"
+# The task suite is written for aiflow_nodes, which the agent's workflows import
+# when they run.  The harness itself only finds it through the plugin aiflow_nodes
+# registers, so it installs (and its tests run) without it.
 dependencies = [
-    "aiflow[ai]",
-    "pyiron_nodes",
-    "pandas",
+    "aiflow[ai,pandas]",
+    "matplotlib",
+    "tabulate",  # DataFrame.to_markdown in the benchmark report
 ]
 version = "0.1.0"
 classifiers = [
@@ -29,25 +32,12 @@ classifiers = [
     "Topic :: Scientific/Engineering",
 ]
 
-[project.entry-points."aiflow.node_libraries"]
-pyiron_nodes = "pyiron_ai_nodes.library:library"
-
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"
 Repository = "https://github.com/pyiron/aiflow"
 "Bug Tracker" = "https://github.com/pyiron/aiflow/issues"
 
-[tool.hatch.build]
-include = [
-    "src/pyiron_ai_nodes"
-]
-
-[tool.hatch.build.targets.sdist]
-include = [
-    "src/pyiron_ai_nodes"
-]
-
 [tool.hatch.build.targets.wheel]
 packages = [
-    "src/pyiron_ai_nodes"
+    "src/aiflow_evals"
 ]

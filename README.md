@@ -38,9 +38,9 @@ pip install ".[all]"
 # Install the node library (lives in a separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 
-# Optional: pyiron_nodes support for the AI assistant, plus the
-# agentic-workflow benchmark
-pip install ./pyiron_ai_nodes
+# Optional: the evaluation suite for the AI assistant (the agentic-workflow
+# benchmark)
+pip install ./evals
 ```
 
 `pip install .` alone installs the headless engine (`aiflow.core`,
@@ -68,7 +68,7 @@ If you prefer to use the cloned source without installing, set `PYTHONPATH` so P
 
 ```bash
 # Run from inside the cloned aiflow directory
-export PYTHONPATH="$(pwd)/src:$(pwd)/pyiron_ai_nodes/src"
+export PYTHONPATH="$(pwd)/src:$(pwd)/evals/src"
 # pyiron_nodes still needs pip:
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
@@ -265,8 +265,9 @@ any OpenAI-compatible model) that writes a workflow from a natural-language
 request, validates it, and repairs it until it builds and runs. It composes
 workflows from whatever node library the editor is pointed at (`nodes_path`),
 and writes its own nodes when there is none. `aiflow.ai` itself does not depend
-on any node library; `pyiron_ai_nodes` registers `pyiron_nodes` with it and
-holds the agentic-workflow benchmark.
+on any node library; a library registers itself with it (`aiflow_nodes`
+does).  The agentic-workflow benchmark that evaluates the assistant lives in
+`evals/`.
 
 ```python
 from aiflow.ai.node_library import resolve_library
@@ -286,7 +287,7 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 | | `aiflow.ai` | AI workflow assistant, independent of any node library (extra `ai`) |
 | | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |
 | `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |
-| `pyiron_ai_nodes` | `pyiron_ai_nodes` | `pyiron_nodes` support for `aiflow.ai`, and the agentic-workflow benchmark |
+| `aiflow-evals` (`evals/`) | `aiflow_evals` | Evaluation suite for `aiflow.ai`: the agentic-workflow benchmark |
 
 The widget's TypeScript sources live in `frontend/` and are compiled into
 `src/aiflow/gui/static/` when aiflow is built.

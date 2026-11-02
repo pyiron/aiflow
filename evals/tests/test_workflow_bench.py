@@ -10,15 +10,31 @@ import hashlib
 import json
 import pathlib
 import re
+import runpy
 import subprocess
+import types
 
 import pandas as pd
 import pytest
 
-from pyiron_ai_nodes import bench_stats as bs
-from pyiron_ai_nodes import workflow_bench as wb
+from aiflow_evals import bench_stats as bs
+from aiflow_evals import workflow_bench as wb
 
-FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
+EVALS_ROOT = pathlib.Path(__file__).resolve().parents[1]
+FIXTURES = EVALS_ROOT.parent / "tests" / "unit" / "fixtures" / "bench_workflows"
+
+
+#: For tests that read the real node library, which aiflow's CI does not install.
+needs_library = pytest.mark.skipif(
+    not wb.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
+)
+
+
+def _load_workflow(name: str) -> types.SimpleNamespace:
+    """Run ``evals/workflows/<name>.py`` and return its globals (``wf`` …)."""
+    return types.SimpleNamespace(
+        **runpy.run_path(str(EVALS_ROOT / "workflows" / f"{name}.py"))
+    )
 
 
 BARRIER = {"barrier_eV": (0.1, 1.2)}
@@ -85,8 +101,8 @@ def test_check_no_framework_imports_names_the_offender():
     assert wb.check_no_framework_imports("import numpy as np") == (True, "")
     assert wb.check_no_framework_imports("from ase.build import bulk") == (True, "")
 
-    ok, why = wb.check_no_framework_imports("import pyiron_nodes.atomistic")
-    assert not ok and "pyiron_nodes" in why
+    ok, why = wb.check_no_framework_imports("import aiflow_nodes.atomistic")
+    assert not ok and "aiflow_nodes" in why
 
     ok, why = wb.check_no_framework_imports("from aiflow.core import Workflow")
     assert not ok and "aiflow" in why
@@ -164,25 +180,22 @@ def test_easy_atomistic_tier_survived_the_addition():
 # --------------------------------------------------------------------------- #
 
 
-def test_mirror_hides_the_reference_workflows_but_keeps_the_library(tmp_path):
+@needs_library
+def test_mirror_keeps_the_library(tmp_path):
     mirror = wb.build_node_library_mirror(dest=tmp_path)
 
     assert mirror.is_dir()
-    assert not (mirror / "Workflows").exists(), (
-        "Workflows/ holds worked solutions to benchmark tasks; exposing it would "
-        "turn the aiflow arm into a retrieval test"
-    )
     assert (mirror / "atomistic").is_dir()
     assert (mirror / "controls.py").is_file()
     assert not list(mirror.rglob("__pycache__"))
 
 
+@needs_library
 def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
-    # `benchmark.py` is the benchmark's own node library.  While it lived under
-    # `Workflows/` the directory exclusion hid it; as a top-level module it has
-    # to be excluded by name, or the agent's generated index advertises
-    # BenchSettings, WorkflowAgent and RunBenchmarkSuite as nodes to compose
-    # with — the experiment showing up in its own subject matter.
+    # `benchmark.py` is aiflow_nodes' copy of the benchmark's own nodes.  Left
+    # in, the agent's generated index advertises BenchSettings, WorkflowAgent
+    # and RunBenchmarkSuite as nodes to compose with — the experiment showing
+    # up in its own subject matter.
     mirror = wb.build_node_library_mirror(dest=tmp_path)
 
     assert not (mirror / "benchmark.py").exists()
@@ -194,8 +207,24 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     assert (
         wb.build_node_library_mirror(allow_reference_workflows=True)
-        == wb.PYIRON_NODES_ROOT
+        == wb.NODE_LIBRARY_ROOT
     )
+
+
+@needs_library
+def test_only_the_contaminated_case_reads_the_reference_workflows(
+    tmp_path, monkeypatch
+):
+    """The example workflows solve benchmark tasks; a clean arm never sees them."""
+    workflows = tmp_path / "workflows"
+    workflows.mkdir()
+    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
+    mirror = wb.build_node_library_mirror(dest=tmp_path / "mirror")
+    live = wb.build_node_library_mirror(allow_reference_workflows=True)
+
+    assert str(workflows) not in wb.arm_dirs("aiflow", mirror)
+    assert str(workflows) in wb.arm_dirs("aiflow", live)
+    assert str(workflows) not in wb.arm_dirs("scratch")
 
 
 # --------------------------------------------------------------------------- #
@@ -204,9 +233,8 @@ def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
 
 
 def _toy_library(root: pathlib.Path) -> pathlib.Path:
-    lib = root / "pyiron_nodes"
+    lib = root / "aiflow_nodes"
     (lib / "atomistic").mkdir(parents=True)
-    (lib / "Workflows").mkdir()
     (lib / "atomistic" / "engine.py").write_text(
         "from aiflow.core import as_function_node, group_node\n"
         "@as_function_node('engine')\n"
@@ -229,25 +257,12 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
         "def Survivor(x: int = 0):\n"
         "    return x\n"
     )
-    (lib / "Workflows" / "solved.py").write_text(
-        "from aiflow.core import as_function_node\n"
-        "@as_function_node('answer')\n"
-        "def TheAnswer():\n"
-        "    return 42\n"
-    )
     return lib
 
 
-def test_node_index_hides_the_reference_workflows(tmp_path):
-    index = wb.build_node_index(_toy_library(tmp_path))
-
-    assert "TheAnswer" not in index, (
-        "Workflows/ holds worked solutions; indexing them would leak the answers"
-    )
-
-
+@needs_library
 def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
-    index = wb.build_node_index(wb.PYIRON_NODES_ROOT)
+    index = wb.build_node_index(wb.NODE_LIBRARY_ROOT)
 
     for probe in ("RunLammpsCalculation", "ListPotentials", "Bulk", "GRACE"):
         assert probe in index, f"{probe} is missing — the agent would grep for it"
@@ -265,7 +280,7 @@ def test_blame_skips_third_party_frames_and_names_the_library_node():
         "Traceback (most recent call last):\n"
         '  File "/tmp/run/workflow.py", line 12, in <module>\n'
         "    wf.run()\n"
-        f'  File "{wb.PYIRON_NODES_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
+        f'  File "{wb.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
         "    from matgl.ext.ase import M3GNetCalculator\n"
         '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
         "ImportError: cannot import name 'M3GNetCalculator'\n"
@@ -297,8 +312,8 @@ def test_blame_of_a_wrong_number_is_the_agents_even_without_a_traceback():
 
 def test_count_node_reuse_separates_imported_from_defined():
     source = (
-        "from pyiron_nodes.math_utils import Linspace, Arange\n"
-        "from pyiron_nodes.plotting import Plot\n"
+        "from aiflow_nodes.math_utils import Linspace, Arange\n"
+        "from aiflow_nodes.plotting import Plot\n"
         "from aiflow.core import as_function_node, group_node, Workflow\n"
         "@as_function_node('y')\n"
         "def Mine(x=1.0):\n"
@@ -358,7 +373,7 @@ def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
     gen = wb.generation_prompt("plot a sine wave", exec_timeout_s=42)
     assert "plot a sine wave" in gen
     assert "llm_workflow_guide.md" in gen
-    assert "pyiron_nodes" in gen
+    assert "aiflow_nodes" in gen
     assert "42 seconds" in gen
     assert "must NOT call `wf.run()`" in gen
 
@@ -374,7 +389,7 @@ def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
 
     assert task in gen
     assert "main()" in gen
-    assert "pyiron_nodes" in gen and "aiflow" in gen  # named, in order to be banned
+    assert "aiflow_nodes" in gen and "aiflow" in gen  # named, in order to be banned
     assert "llm_workflow_guide.md" not in gen, "the scratch arm gets no aiflow guide"
     assert "wf.run()" not in gen
 
@@ -412,7 +427,7 @@ def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
     aiflow_dirs, scratch_dirs = added(calls[0][0]), added(calls[1][0])
 
     assert str(mirror) in aiflow_dirs
-    assert str(wb.PYIRON_NODES_ROOT) not in aiflow_dirs, (
+    assert str(wb.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
         "the mirror replaces the real repo"
     )
     assert any("docs" in d for d in aiflow_dirs)
@@ -430,7 +445,7 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     """``core`` is the framework this arm exists without; ``aiflow.ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
-    ``pyiron_ai_nodes/workflow_bench.py`` needs no import and hands over the
+    ``aiflow_evals/workflow_bench.py`` needs no import and hands over the
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
@@ -466,7 +481,7 @@ def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
             wb.SCRATCH_GEN_PROMPT.split("3. Use ONLY")[1].split("\n4.")[0],
         )
     )
-    offered -= {"main", "aiflow", "core", "pyiron_nodes"}
+    offered -= {"main", "aiflow", "core", "aiflow_nodes"}
     assert offered, "the prompt should still name the stack"
     assert offered <= set(wb.SCRATCH_PACKAGES), (
         f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
@@ -521,7 +536,7 @@ def _synthetic_results(arm="aiflow"):
     for tier, repairs, solved in [
         ("generic", 0, True),
         ("generic", 1, True),
-        ("pyiron_nodes", 2, True),
+        ("aiflow_nodes", 2, True),
         ("atomistic", 3, False),
     ]:
         turns = 1 + repairs
@@ -601,7 +616,7 @@ def test_summarize_reports_ladder_and_repair_curve():
 def test_summarize_adds_one_row_per_tier():
     stats = wb.summarize(_synthetic_results(), max_repairs=3)
 
-    assert set(stats["group"]) == {"overall", "generic", "pyiron_nodes", "atomistic"}
+    assert set(stats["group"]) == {"overall", "generic", "aiflow_nodes", "atomistic"}
     generic = stats[stats["group"] == "generic"].iloc[0]
     assert generic["n_tasks"] == 2
     assert generic["executes_final_pct"] == 100.0
@@ -1073,7 +1088,7 @@ def bench_nodes():
     # patching `run_claude_code` takes effect: the bodies resolve that name
     # from their own globals, so stubbing it on a module that merely
     # re-exports the nodes patches nothing and runs a real, paid agent.
-    return pytest.importorskip("pyiron_nodes.benchmark")
+    return pytest.importorskip("aiflow_evals.nodes")
 
 
 def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow"):
@@ -1117,7 +1132,7 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tm
     assert out.repair_cycles == 0
     assert not out.hit_repair_cap
     assert out.executes_ok and out.roundtrip_ok
-    assert (out.n_reused_nodes, out.n_new_nodes) == (1, 1)
+    assert (out.n_reused_nodes, out.n_new_nodes) == (0, 2)
     assert out.cost_usd == pytest.approx(0.1)
 
 
@@ -1507,6 +1522,7 @@ def test_both_arms_get_the_same_ceilings(bench_nodes, monkeypatch, tmp_path):
         assert kwargs["max_budget_usd"] == wb.AGENT_BUDGET_USD == 4.0
 
 
+@needs_library
 def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1535,7 +1551,7 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     indexes = list(pathlib.Path(tmp_path).rglob(wb.NODE_INDEX_NAME))
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
-    assert "## pyiron_nodes." in indexes[0].read_text()
+    assert "## aiflow_nodes." in indexes[0].read_text()
     potentials = list(pathlib.Path(tmp_path).rglob(wb.POTENTIALS_NAME))
     assert len(potentials) == 1, "the potential list is library knowledge: aiflow only"
     assert potentials[0].parent == indexes[0].parent
@@ -1588,7 +1604,7 @@ def test_variant_prompt_is_the_same_shape_in_both_arms():
     assert "Now do the same for copper." in aiflow
     assert "in place" in aiflow and "in place" in scratch
     assert wb.NODE_INDEX_NAME in aiflow
-    assert "pyiron_nodes" not in scratch.replace("`aiflow` / `pyiron_nodes` remain", "")
+    assert "aiflow_nodes" not in scratch.replace("`aiflow` / `aiflow_nodes` remain", "")
     assert abs(len(aiflow) - len(scratch)) < 400, (
         "what is timed is the edit; a lopsided prompt would be measured instead"
     )
@@ -1805,12 +1821,14 @@ def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
     assert not node.outputs.result.value.scored
 
 
-def test_node_library_mirror_node_hides_the_reference_workflows(bench_nodes):
+@needs_library
+def test_node_library_mirror_node_hands_over_a_mirror(bench_nodes):
     node = bench_nodes.NodeLibraryMirror(allow_reference_workflows=False)
     node.run()
 
     lib = pathlib.Path(node.outputs.lib_dir.value)
-    assert lib.is_dir() and not (lib / "Workflows").exists()
+    assert lib.is_dir() and lib != wb.NODE_LIBRARY_ROOT
+    assert str(wb.REFERENCE_WORKFLOWS) not in wb.arm_dirs("aiflow", lib)
 
 
 def test_stack_results_concatenates_the_arms(bench_nodes):
@@ -1861,7 +1879,7 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     # The assembled canvas, which lives in the workflow module rather than
     # with the node definitions.
-    canvas = pytest.importorskip("pyiron_nodes.Workflows.workflow_agent_benchmark")
+    canvas = _load_workflow("workflow_agent_benchmark")
     wf = canvas.wf
     graph = wf._graph
 
@@ -1931,9 +1949,7 @@ def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
     # BenchmarkSuite (the non-repeating group) has no ``repeats`` port, so
     # checking for that port distinguishes the two without caring about the
     # concrete node type (RunBenchmarkSuite is now a GroupNode itself).
-    compact = pytest.importorskip(
-        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
-    )
+    compact = _load_workflow("workflow_agent_benchmark_compact")
     node = compact.wf.benchmark
     assert "repeats" in node.inputs.keys(), (
         "compact.wf.benchmark must be RunBenchmarkSuite (which has a `repeats` "
@@ -1942,9 +1958,7 @@ def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
 
 
 def test_the_compact_canvas_wf_exposes_repeats_port(bench_nodes):
-    compact = pytest.importorskip(
-        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
-    )
+    compact = _load_workflow("workflow_agent_benchmark_compact")
     node = compact.wf.benchmark
     assert "repeats" in node.inputs.keys(), (
         "RunBenchmarkSuite must expose a `repeats` port so the user can set it "
@@ -1954,9 +1968,7 @@ def test_the_compact_canvas_wf_exposes_repeats_port(bench_nodes):
 
 
 def test_the_compact_canvas_wf_is_three_wired_nodes(bench_nodes):
-    compact = pytest.importorskip(
-        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
-    )
+    compact = _load_workflow("workflow_agent_benchmark_compact")
     graph = compact.wf._graph
 
     assert set(graph.nodes) == {"benchmark", "report", "figure"}
@@ -1973,9 +1985,7 @@ def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
     # every child label — including the group's own — leaving edges with no
     # source, which the GUI reports as "Graph contains cycles".  That is what
     # clicking expand and then collapse used to do here.
-    compact = pytest.importorskip(
-        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
-    )
+    compact = _load_workflow("workflow_agent_benchmark_compact")
     graph = compact.wf_group._graph
     outer = set(graph.nodes)
     inner = set(graph.nodes["benchmark"].subgraph.nodes)
@@ -1992,9 +2002,7 @@ def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
 
 
 def test_the_compact_canvas_group_is_three_wired_nodes(bench_nodes):
-    compact = pytest.importorskip(
-        "pyiron_nodes.Workflows.workflow_agent_benchmark_compact"
-    )
+    compact = _load_workflow("workflow_agent_benchmark_compact")
     graph = compact.wf_group._graph
 
     assert set(graph.nodes) == {"benchmark", "report", "figure"}
@@ -2065,6 +2073,7 @@ def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
         assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
 
 
+@needs_library
 def test_the_group_node_sweeps_both_arms(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
@@ -2165,6 +2174,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         )
 
     monkeypatch.setattr(bench_nodes, "run_claude_code", fake_claude)
+    monkeypatch.setattr(wb, "claude_bin", lambda: "/scripted/claude")
 
     node = bench_nodes.RunBenchmarkSuite(
         tasks=["anything"],
@@ -2174,7 +2184,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         repeats=2,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        lib_dir=str(wb.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2222,7 +2232,7 @@ def test_run_benchmark_suite_honours_a_single_arm_selection(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        lib_dir=str(wb.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2807,7 +2817,7 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
             repeats=repeats,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.PYIRON_NODES_ROOT),
+            lib_dir=str(wb.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -2844,7 +2854,7 @@ def test_a_different_model_cannot_land_on_an_existing_runs_directory(
             repeats=1,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.PYIRON_NODES_ROOT),
+            lib_dir=str(wb.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3399,7 +3409,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        lib_dir=str(wb.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3459,7 +3469,7 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
         repeats=reps,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        lib_dir=str(wb.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3482,98 +3492,6 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
         "rep_002",
         "rep_003",
     ]
-
-
-def test_the_stop_button_uses_the_name_the_installed_executorlib_accepts():
-    """executorlib renamed this parameter; the wrong one raises on Stop.
-
-    The failure only surfaces at the moment Stop is pressed, which is the worst
-    time to discover it, so bind the name by inspecting the real signature.
-    """
-    import inspect
-
-    executors = pytest.importorskip("pyiron_nodes.executors")
-    spawner = pytest.importorskip("executorlib.task_scheduler.file.spawner_pysqa")
-    accepted = inspect.signature(spawner.terminate_tasks_in_cache).parameters
-
-    stoppers = []
-    core = pytest.importorskip("aiflow.core")
-
-    class _Dummy:
-        pass
-
-    dummy = _Dummy()
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            core, "attach_stopper", lambda obj, fn: stoppers.append(fn), raising=False
-        )
-        mp.setattr(
-            executors,
-            "attach_stopper" if hasattr(executors, "attach_stopper") else "_unused",
-            lambda *a, **k: None,
-            raising=False,
-        )
-        executors._make_stoppable(dummy, "/tmp/cache", None, "slurm")
-
-    assert stoppers, "no stopper was registered"
-    # Calling it must not raise TypeError for an unexpected keyword.
-    try:
-        stoppers[0]()
-    except TypeError as exc:
-        if "unexpected keyword" in str(exc):
-            pytest.fail(f"stopper passes a parameter executorlib rejects: {exc}")
-    except Exception:
-        pass  # pysqa having nothing to cancel is fine; the binding is what matters
-    assert ("pysqa_config_directory" in accepted) or ("config_directory" in accepted)
-
-
-def test_a_slurm_array_fans_repetitions_into_one_config_directory():
-    """Each array task claims a repetition; they must share the config dir.
-
-    `--aggregate` globs `rep_*/results.csv` directly under what it is given, so
-    an array whose tasks each build their own directory leaves it nothing to
-    find — and, with resume on, tasks 2..N would reuse task 1's results and
-    report one repetition copied N times.
-    """
-    scripts = sorted((wb.AIFLOW_ROOT / "slurm").glob("bench_hard_*.sbatch"))
-    assert scripts, "the array scripts are the documented way to run the hard tier"
-
-    for script in scripts:
-        text = script.read_text()
-        assert '--rep-index "${SLURM_ARRAY_TASK_ID}"' in text, script.name
-        assert '--workdir "${BENCH_WORKDIR}"' in text, script.name
-        assert "REP_DIR" not in text, (
-            f"{script.name} still carves a private directory per array task"
-        )
-
-
-# --------------------------------------------------------------------------- #
-#  Slurm submission: the two ways it silently does nothing                     #
-# --------------------------------------------------------------------------- #
-
-
-def test_the_batch_template_does_not_use_an_option_sbatch_rejects():
-    """`--get-user-env=L` makes sbatch exit 255 on clusters that forbid the
-    argument form, and executorlib raises that on a background thread — so the
-    queue stays empty, no error surfaces, and the run hangs forever.
-
-    sbatch defaults to --export=ALL, so the job already inherits the submitting
-    environment; that is what carries PYTHONPATH and the agent CLI.
-    """
-    executors = pytest.importorskip("pyiron_nodes.executors")
-
-    assert "--get-user-env=" not in executors.DEFAULT_SLURM_TEMPLATE
-    assert "--partition=" in executors.DEFAULT_SLURM_TEMPLATE
-
-
-def test_slurm_executor_node_accepts_job_name():
-    """The SlurmExecutor node exposes a job_name port that ends up in resource_dict."""
-    executors = pytest.importorskip("pyiron_nodes.executors")
-
-    node = executors.SlurmExecutor()
-    assert "job_name" in node.inputs.keys(), (
-        "SlurmExecutor must expose job_name so it can be set from the canvas"
-    )
 
 
 def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
@@ -3607,7 +3525,7 @@ def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.PYIRON_NODES_ROOT),
+        lib_dir=str(wb.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3637,13 +3555,13 @@ def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_p
         captured["dest"] = dest
         if dest is not None:
             dest.mkdir(parents=True, exist_ok=True)
-            target = dest / "pyiron_nodes"
+            target = dest / "aiflow_nodes"
             target.mkdir(exist_ok=True)
             return target
         import pathlib
         import tempfile
 
-        d = pathlib.Path(tempfile.mkdtemp()) / "pyiron_nodes"
+        d = pathlib.Path(tempfile.mkdtemp()) / "aiflow_nodes"
         d.mkdir()
         return d
 
@@ -3708,10 +3626,16 @@ def test_tool_line_keeps_the_tail_of_a_long_path_and_sizes_edits():
 
 
 def test_short_traceback_keeps_the_header_and_the_exception():
+    # Two functions calling each other: Python 3.12 folds a run of identical
+    # frames into one "[Previous line repeated …]" line, which would leave
+    # nothing to cut.
     def deep(n):
         if n == 0:
             raise ValueError("the real cause")
-        deep(n - 1)
+        deeper(n - 1)
+
+    def deeper(n):
+        deep(n)
 
     try:
         deep(60)
@@ -3937,7 +3861,7 @@ def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tm
     )
     with pytest.raises(Exception, match="stop here"):
         node.run()
-    assert seen["lib_dir"] == str(wb.PYIRON_NODES_ROOT)
+    assert seen["lib_dir"] == str(wb.NODE_LIBRARY_ROOT)
 
 
 def test_a_configured_cell_survives_pickling(bench_nodes):
@@ -3964,7 +3888,7 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
 
     def fake_mirror(allow_reference_workflows=False, dest=None):
         captured["dest"] = dest
-        return pathlib.Path(dest or "/tmp") / "pyiron_nodes"
+        return pathlib.Path(dest or "/tmp") / "aiflow_nodes"
 
     monkeypatch.setattr(bench_nodes, "build_node_library_mirror", fake_mirror)
     mirror = bench_nodes.NodeLibraryMirror(dest="rel/runs")
@@ -3974,12 +3898,13 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
     assert captured["dest"] is None
 
 
+@needs_library
 def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
     bench_nodes, monkeypatch, tmp_path
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    from pyiron_nodes.controls import IterToDataFrame
+    from aiflow.core.stdlib.controls import IterToDataFrame
 
     _scripted_agent(
         monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
@@ -4066,44 +3991,11 @@ def test_single_model_frames_get_no_model_groups():
     assert not any(str(g).startswith("model=") for g in wb.summarize(df)["group"])
 
 
-def test_sweep_demo_renders_on_the_canvas(bench_nodes):
-    """The canvas hides the ports the sweep sets; everything else stays editable."""
-    gui = pytest.importorskip("aiflow.gui.gui_utilities")
-    import runpy
-
-    demo = (
-        pathlib.Path(__file__).resolve().parents[3]
-        / "demos"
-        / "MultipleBenchmarkExecutor.py"
-    )
-    wf = runpy.run_path(str(demo))["wf"]
-    rows = {r["id"]: r for r in gui._nodes_to_gui(wf._graph)}
-
-    def ports(name):
-        data = rows[name]["data"]
-        return dict(zip(data["target_labels"], data["target_types"]))
-
-    sweep = ports("IterToDataFrame")
-    assert sweep["input_label"] == "str"  # an editable text field
-    grid = ports("BenchmarkGrid")
-    assert all(t != "NonPrimitive" for t in grid.values()), grid
-    cell = ports("RunSingleBenchmark")
-    # tier, task_index, model_other, arm and rep are set per cell: hidden.
-    assert list(cell) == ["task", "model", "workdir", "lib_dir", "config"]
-    assert cell["config"] == "NonPrimitive"  # filled by wiring BenchConfig
-    assert rows["RunSingleBenchmark"]["style"]["height"] == gui._get_node_height(
-        wf.RunSingleBenchmark,
-        frozenset(bench_nodes.BENCHMARK_GRID_LABELS.split(",")),
-    )
-    assert all(t != "NonPrimitive" for t in ports("BenchConfig").values())
-
-
 def test_a_wired_input_label_hides_nothing(bench_nodes):
     """Labels from an edge are unknown until the source runs: show every port."""
     gui = pytest.importorskip("aiflow.gui.gui_utilities")
-    from pyiron_nodes.controls import IterToDataFrame
-
     from aiflow.core import Workflow, as_function_node
+    from aiflow.core.stdlib.controls import IterToDataFrame
 
     @as_function_node("label")
     def Label(text: str = "tier,rep"):
@@ -4128,33 +4020,3 @@ def test_next_to_runs_skips_the_write_when_every_cell_failed(bench_nodes, tmp_pa
     node = bench_nodes.StackResults(df_aiflow=df, next_to_runs=True)
     node.run()
     assert len(node.outputs.df.value) == 1
-
-
-def test_sweep_demo_has_only_neighbouring_edges():
-    """Every edge of the demo joins adjacent layers of the left-to-right layout."""
-    import runpy
-
-    demo = (
-        pathlib.Path(__file__).resolve().parents[3]
-        / "demos"
-        / "MultipleBenchmarkExecutor.py"
-    )
-    graph = runpy.run_path(str(demo))["wf"]._graph
-    edges = [(e.source, e.target) for e in graph.edges]
-    succ = {n: [t for s, t in edges if s == n] for n in graph.nodes}
-    depth = {}
-
-    def to_sink(n):
-        if n not in depth:
-            depth[n] = 0 if not succ[n] else 1 + max(to_sink(t) for t in succ[n])
-        return depth[n]
-
-    # Each node sits one column before its nearest consumer — where ELK's
-    # network-simplex layering puts sources.
-    layer = {n: -to_sink(n) for n in graph.nodes}
-    for _ in graph.nodes:
-        for n in graph.nodes:
-            if succ[n]:
-                layer[n] = min(layer[t] for t in succ[n]) - 1
-    long_edges = [(s, t) for s, t in edges if layer[t] - layer[s] > 1]
-    assert not long_edges

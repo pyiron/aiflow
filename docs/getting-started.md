@@ -128,7 +128,7 @@ aiflow/
 │   ├── ai/                # AI workflow assistant
 │   └── gui/               # Jupyter widget (Python side)
 ├── frontend/js/           # ReactFlow components (TypeScript)
-├── pyiron_ai_nodes/       # pyiron_nodes support for the assistant, benchmark
+├── evals/                # Evaluation suite for the assistant (benchmark)
 └── docs/notebooks/        # Example notebooks
 ```
 

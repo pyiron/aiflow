@@ -37,9 +37,12 @@ One distribution, `aiflow` (`src/aiflow/`):
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
-- `pyiron_ai_nodes/` is a separate distribution (plugin descriptor and
-  benchmark for `pyiron_nodes`).  The `pyiron_nodes` library itself lives in its
-  own repository.
+- `evals/` is a separate distribution, `aiflow-evals` (`aiflow_evals`): the
+  evaluation suite for `aiflow.ai`, i.e. the agentic-workflow benchmark (harness,
+  benchmark nodes, and the graphs in `evals/workflows/`).  Its task suite is
+  written for `aiflow_nodes`, the node library in its own repository, which
+  registers itself with `aiflow.ai` through the `aiflow.node_libraries` entry
+  point.
 
 ## Invariants (enforced by tests or easy to break)
 
@@ -48,8 +51,8 @@ One distribution, `aiflow` (`src/aiflow/`):
   `sqlalchemy`, `neo4j`, `all`).  `aiflow.core.stdlib` imports anything beyond
   that inside the node that needs it (as `IterToDataFrame` does pandas);
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
-- **`aiflow.ai` must not depend on `pyiron_nodes`.**  Anything that needs the
-  node library belongs in `pyiron_ai_nodes`;
+- **`aiflow.ai` must not depend on a node library.**  Anything that needs
+  `aiflow_nodes` belongs in that library or in `evals/`;
   `tests/unit/ai/test_no_node_library_dependency.py` enforces this.
 - **Annotations are evaluated at runtime.**  Don't quote annotations in node
   signatures (this is why ruff's UP037 stays off).  Write `X | None` (ruff's
@@ -107,23 +110,24 @@ The install compiles the GUI widget with npm when Node.js is on `PATH`;
 without Node.js it warns and the widget stays empty, which the Python tests
 don't mind.  `SKIP_JUPYTER_BUILDER=1` skips the npm step on purpose.
 
-Install `pyiron_nodes` (`pip install
-git+https://github.com/pyiron/pyiron_nodes.git`, or `-e` a local clone) only
-for `tests/unit/pyiron_ai_nodes` and real workflows.  The
-simulation codes its nodes drive (LAMMPS and others) are set up as that
-repository describes.
+Install the evals with `pip install -e ./evals`.  Install `aiflow_nodes`
+(`-e` a local clone of pyiron/aiflow_nodes) only for real workflows and the
+evals tests that read the real library; the simulation codes its nodes drive
+(LAMMPS and others) are set up as that repository describes.
 
 ## Tests
 
 ```bash
 CI_TESTS="tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui"
-python -m pytest $CI_TESTS -q                        # what CI runs
+python -m pytest $CI_TESTS evals/tests -q            # what CI runs
 python -m pytest $CI_TESTS -x -q -m "not slow"       # what the pre-push hook runs
 python -m pytest tests/unit/core/test_execution.py -v
 ```
 
 - CI runs `core`, `ai`, `database` and `gui` (~1,780 tests, ~40 s, ~15 s
-  without `slow`).  `tests/unit/pyiron_ai_nodes` needs `pyiron_nodes`.
+  without `slow`), and `evals/tests` (~230 tests, ~90 s), whose tests that
+  read the real node library skip without `aiflow_nodes`.  The pre-push hook
+  leaves out `evals/tests`.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the CI directories
   without them; `git push --no-verify` skips it once.

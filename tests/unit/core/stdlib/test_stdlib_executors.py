@@ -132,3 +132,66 @@ def test_a_saved_workflow_with_these_nodes_loads(tmp_path, fmt):
         ("template", "sweep"),
         ("pool", "sweep"),
     }
+
+
+def test_the_stop_button_uses_the_name_the_installed_executorlib_accepts():
+    """executorlib renamed this parameter; the wrong one raises on Stop.
+
+    The failure only surfaces at the moment Stop is pressed, which is the worst
+    time to discover it, so bind the name by inspecting the real signature.
+    """
+    import inspect
+
+    spawner = pytest.importorskip("executorlib.task_scheduler.file.spawner_pysqa")
+    accepted = inspect.signature(spawner.terminate_tasks_in_cache).parameters
+
+    stoppers = []
+
+    class _Dummy:
+        pass
+
+    dummy = _Dummy()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(
+            core, "attach_stopper", lambda obj, fn: stoppers.append(fn), raising=False
+        )
+        mp.setattr(
+            ex,
+            "attach_stopper" if hasattr(ex, "attach_stopper") else "_unused",
+            lambda *a, **k: None,
+            raising=False,
+        )
+        ex._make_stoppable(dummy, "/tmp/cache", None, "slurm")
+
+    assert stoppers, "no stopper was registered"
+    # Calling it must not raise TypeError for an unexpected keyword.
+    try:
+        stoppers[0]()
+    except TypeError as exc:
+        if "unexpected keyword" in str(exc):
+            pytest.fail(f"stopper passes a parameter executorlib rejects: {exc}")
+    except Exception:
+        pass  # pysqa having nothing to cancel is fine; the binding is what matters
+    assert ("pysqa_config_directory" in accepted) or ("config_directory" in accepted)
+
+
+def test_the_batch_template_does_not_use_an_option_sbatch_rejects():
+    """`--get-user-env=L` makes sbatch exit 255 on clusters that forbid the
+    argument form, and executorlib raises that on a background thread — so the
+    queue stays empty, no error surfaces, and the run hangs forever.
+
+    sbatch defaults to --export=ALL, so the job already inherits the submitting
+    environment; that is what carries PYTHONPATH and the agent CLI.
+    """
+
+    assert "--get-user-env=" not in ex.DEFAULT_SLURM_TEMPLATE
+    assert "--partition=" in ex.DEFAULT_SLURM_TEMPLATE
+
+
+def test_slurm_executor_node_accepts_job_name():
+    """The SlurmExecutor node exposes a job_name port that ends up in resource_dict."""
+
+    node = ex.SlurmExecutor()
+    assert "job_name" in node.inputs.keys(), (
+        "SlurmExecutor must expose job_name so it can be set from the canvas"
+    )

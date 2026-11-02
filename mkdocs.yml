@@ -83,7 +83,7 @@ plugins:
         python:
           paths:
             - src
-            - pyiron_ai_nodes/src
+            - evals/src
           options:
             docstring_style: google
             docstring_options:

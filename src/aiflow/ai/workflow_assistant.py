@@ -1,7 +1,7 @@
 """The self-healing workflow assistant behind the GUI's AI panel.
 
 Generate → validate → repair until the workflow passes or the repair budget
-runs out — the same loop the agentic-workflow benchmark (``pyiron_ai_nodes``)
+runs out — the same loop the agentic-workflow benchmark (``aiflow_evals``)
 measures, brought into the widget.  What a benchmark writes to a results table,
 this writes to the chat as it happens.
 

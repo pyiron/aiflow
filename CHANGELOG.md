@@ -28,6 +28,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
   workflows that contain the node no longer load.
+- **`pyiron_ai_nodes` is gone.**  Its node-library plugin and guide now ship
+  with `aiflow_nodes`, which registers itself with `aiflow.ai`.  The
+  agentic-workflow benchmark is the new distribution `aiflow-evals` in `evals/`
+  (`pip install ./evals`): `pyiron_ai_nodes.workflow_bench` and `.bench_stats`
+  are `aiflow_evals.workflow_bench` and `.bench_stats`, the benchmark nodes
+  (`aiflow_nodes.benchmark`) are `aiflow_evals.nodes`, and the benchmark graphs
+  are in `evals/workflows/`.  The task suite targets `aiflow_nodes`; its tier
+  `pyiron_nodes` is now `aiflow_nodes`.  Benchmark runs made before this hash
+  differently (prompts, guide, node paths) and are not resumed.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
