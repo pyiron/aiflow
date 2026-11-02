@@ -418,10 +418,9 @@ def variant_of(task: str) -> tuple[str, dict[str, tuple[float, float]]]:
 #: is to measure what the agent achieves *without* the framework.
 FRAMEWORK_MODULES = (
     "aiflow",
-    "core",
     "pyiron_nodes",
     "pyiron_ai_nodes",
-)  # "core": legacy core shim
+)
 
 #: Installed in the same ``site-packages`` the scratch arm reads from, and the
 #: reason that arm gets an allowlist instead — see :func:`scratch_lib_dirs`.

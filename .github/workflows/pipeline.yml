@@ -35,7 +35,7 @@ jobs:
     # skipped.  The frontend job builds and tests the widget.
     - name: Install
       timeout-minutes: 10
-      run: pip install -r requirements-dev.txt
+      run: pip install -e ".[all,dev]"
       env:
         SKIP_JUPYTER_BUILDER: "1"
     # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.

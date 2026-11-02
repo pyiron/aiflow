@@ -12,17 +12,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `pip install ".[all]"`; `pip install .` alone is the headless engine.  Extras:
   `gui`, `ai`, `mcp`, `pandas`, `format`, `sqlalchemy`, `neo4j`, `all`.  The
   widget's TypeScript project moved to `frontend/`.
-- `import core` keeps working through the temporary `core_shim/` distribution
-  (`pyiron-core` 0.2.0), an alias of `aiflow.core` with a `DeprecationWarning`.
-  It is needed by `pyiron_nodes` and `sim-atlas-toolkit` (0.0.17) and will be
-  removed; new code imports `aiflow.core`.
+- **No `core` alias.** Import `aiflow.core`; `import core` fails.  Workflow
+  files, JSON graphs, database rows and pickles saved before the move that
+  refer to `core.…` no longer load; rewrite `core.` to `aiflow.core.` in them.
+  The GUI needs `sim-atlas` / `sim-atlas-toolkit` 0.0.19, which import
+  `aiflow.core`.
 - **Cached results are recomputed once.** A node's hash includes its module
   path, so stdlib nodes, plain groups and everything downstream of them hash
   differently; old rows and files in `~/pyiron_core_data/.storage` are no
   longer found and can be deleted.  Data and config locations are unchanged.
-- Generated workflow code imports `from aiflow.core`.  Workflow files and JSON
-  graphs saved before the move still load (the `.py` loader maps `core`
-  itself; JSON graphs and pickles need the shim).
+- Generated workflow code imports `from aiflow.core`.
 - The node-library entry-point group is `aiflow.node_libraries`; plugins
   registered under `pyiron_ai.node_libraries` are still found.
 - `SubgraphExecutorNode` and `aiflow.core.subgraph_executor` are removed.  They

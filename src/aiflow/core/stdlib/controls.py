@@ -35,7 +35,7 @@ def _pandas():
     except ImportError as exc:
         raise ImportError(
             "IterToDataFrame returns a pandas DataFrame and needs pandas: "
-            "pip install pandas (or pyiron-core[pandas])"
+            "pip install pandas (or aiflow[pandas])"
         ) from exc
     return pandas
 

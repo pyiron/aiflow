@@ -37,9 +37,6 @@ One distribution, `aiflow` (`src/aiflow/`):
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
-- `core_shim/` makes `import core` an alias of `aiflow.core` for `pyiron_nodes`
-  and `sim-atlas-toolkit`.  It is temporary: new code imports `aiflow.core`,
-  and code that exists only for the shim is marked `legacy core shim`.
 - `pyiron_ai_nodes/` is a separate distribution (plugin descriptor and
   benchmark for `pyiron_nodes`).  The `pyiron_nodes` library itself lives in its
   own repository.
@@ -102,7 +99,7 @@ Setting up a standalone venv (aiflow only):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt     # -e .[all,dev], -e ./core_shim
+pip install -e ".[all,dev]"
 pre-commit install                      # once per clone, with the venv active
 ```
 
