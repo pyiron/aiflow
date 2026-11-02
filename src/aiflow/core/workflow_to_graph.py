@@ -185,23 +185,11 @@ def _build_namespace(
     _real_import = _builtins_dict.get("__import__", __import__)
 
     def _patched_import(name, globals=None, locals=None, fromlist=(), level=0):
-        legacy = level == 0 and (name == "core" or name.startswith("core."))
-        if legacy:
-            # Workflows saved before the move to aiflow say ``from core import``.
-            # legacy core shim: drop once old workflow files are migrated.
-            name = "aiflow." + name
         module = _real_import(name, globals, locals, fromlist, level)
-        if legacy and not fromlist:
-            module = module.core  # ``import core.x`` binds the name ``core``
         if name == "aiflow.core" and fromlist and "as_function_node" in fromlist:
             return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
         if name == "aiflow.core" and not fromlist:
-            core_proxy = _ModuleProxy(
-                module if legacy else module.core,
-                {"as_function_node": exec_safe_anf},
-            )
-            if legacy:
-                return core_proxy
+            core_proxy = _ModuleProxy(module.core, {"as_function_node": exec_safe_anf})
             # ``import aiflow.core`` binds the top-level package ``aiflow``.
             return _ModuleProxy(module, {"core": core_proxy})
         return module

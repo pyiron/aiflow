@@ -157,14 +157,10 @@ _WRAP = (
 )
 
 
-@pytest.mark.parametrize(
-    "module",
-    ["aiflow.core", "core"],  # "core": saved before the move (legacy core shim)
-)
-def test_from_imports_get_the_exec_safe_decorator(module):
+def test_from_imports_get_the_exec_safe_decorator():
     """Only the exec-safe ``as_function_node`` captures the definition, which
     is what lets a node whose class lives in the workflow file be copied."""
-    header = f"from {module} import Workflow, as_function_node"
+    header = "from aiflow.core import Workflow, as_function_node"
     graph = workflow_code_to_graph(
         header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
     )
@@ -175,10 +171,9 @@ def test_from_imports_get_the_exec_safe_decorator(module):
     assert duplicate.inputs["x"].value == 4
 
 
-@pytest.mark.parametrize("module", ["aiflow.core", "core"])  # "core": legacy core shim
-def test_a_plain_module_import_builds_the_graph(module):
-    code = f"import {module}\n" + _WRAP.format(
-        deco=f"{module}.as_function_node", wf=f"{module}.Workflow"
+def test_a_plain_module_import_builds_the_graph():
+    code = "import aiflow.core\n" + _WRAP.format(
+        deco="aiflow.core.as_function_node", wf="aiflow.core.Workflow"
     )
 
     assert list(workflow_code_to_graph(code).nodes) == ["t"]

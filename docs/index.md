@@ -97,7 +97,7 @@ The system consists of several key components:
 Install the complete PyIron AI Flow system:
 
 ```bash
-pip install ".[all]" ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 For detailed installation instructions, see the [Installation Guide](getting-started.md).

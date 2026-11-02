@@ -33,7 +33,7 @@ from pathlib import Path
 ENTRY_POINT_GROUP = "aiflow.node_libraries"
 
 #: The group's name before pyiron_ai became aiflow.ai; still read so that plugins
-#: registered under it keep working.  legacy core shim: drop with the shim.
+#: registered under it keep working.
 LEGACY_ENTRY_POINT_GROUP = "pyiron_ai.node_libraries"
 
 #: Directories never worth indexing, in any library.

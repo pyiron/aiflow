@@ -32,9 +32,8 @@ git clone https://github.com/pyiron/aiflow.git
 cd aiflow
 
 # aiflow with the GUI and the AI assistant (building the GUI widget from a
-# clone needs Node.js),
-# plus the temporary `core` alias that pyiron_nodes and the GUI still import
-pip install ".[all]" ./core_shim
+# clone needs Node.js)
+pip install ".[all]"
 
 # Install the node library (lives in a separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
@@ -59,7 +58,7 @@ For working on aiflow itself, install the packages in editable mode together wit
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -e ".[all,dev]"
 pre-commit install
 ```
 
@@ -69,7 +68,7 @@ If you prefer to use the cloned source without installing, set `PYTHONPATH` so P
 
 ```bash
 # Run from inside the cloned aiflow directory
-export PYTHONPATH="$(pwd)/src:$(pwd)/core_shim:$(pwd)/pyiron_ai_nodes/src"
+export PYTHONPATH="$(pwd)/src:$(pwd)/pyiron_ai_nodes/src"
 # pyiron_nodes still needs pip:
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
@@ -288,7 +287,6 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 | | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |
 | `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |
 | `pyiron_ai_nodes` | `pyiron_ai_nodes` | `pyiron_nodes` support for `aiflow.ai`, and the agentic-workflow benchmark |
-| `pyiron-core` (`core_shim/`) | `core` | Temporary alias for `aiflow.core`, for code written before the move; will be removed |
 
 The widget's TypeScript sources live in `frontend/` and are compiled into
 `src/aiflow/gui/static/` when aiflow is built.

@@ -21,9 +21,8 @@ Clone the repository and install all components:
 git clone https://github.com/pyiron/aiflow.git
 cd aiflow
 
-# Install aiflow with all extras (building the GUI widget needs Node.js), plus the
-# temporary `core` alias that pyiron_nodes and the GUI still import
-pip install ".[all]" ./core_shim
+# Install aiflow with all extras (building the GUI widget needs Node.js)
+pip install ".[all]"
 
 # Install the node library (separate repo)
 pip install git+https://github.com/pyiron/pyiron_nodes.git
@@ -38,10 +37,10 @@ aiflow is one distribution; its extras select the optional parts:
 pip install .
 
 # Pre-built nodes (required for most examples; external repo)
-pip install ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
+pip install git+https://github.com/pyiron/pyiron_nodes.git
 
 # GUI and visualization (building the widget needs Node.js); the AI assistant
-pip install ".[gui]" ./core_shim
+pip install ".[gui]"
 pip install ".[ai]"
 ```
 
@@ -52,7 +51,7 @@ Node.js the GUI widget build is skipped with a warning):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt     # -e .[all,dev], -e ./core_shim
+pip install -e ".[all,dev]"
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 pre-commit install
 ```
@@ -130,7 +129,6 @@ aiflow/
 │   └── gui/               # Jupyter widget (Python side)
 ├── frontend/js/           # ReactFlow components (TypeScript)
 ├── pyiron_ai_nodes/       # pyiron_nodes support for the assistant, benchmark
-├── core_shim/             # Temporary `core` alias of aiflow.core
 └── docs/notebooks/        # Example notebooks
 ```
 
@@ -253,7 +251,7 @@ source aiflow_env/bin/activate
 aiflow_env\Scripts\activate
 
 # Install packages
-pip install ".[all]" ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 ### Missing Dependencies

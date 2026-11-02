@@ -65,7 +65,7 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 Ensure you have installed PyIron AI Flow:
 
 ```bash
-pip install ".[all]" ./core_shim git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
 ### Running Notebooks
