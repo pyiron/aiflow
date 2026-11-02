@@ -109,7 +109,7 @@ don't mind.  `SKIP_JUPYTER_BUILDER=1` skips the npm step on purpose.
 
 Install `pyiron_nodes` (`pip install
 git+https://github.com/pyiron/pyiron_nodes.git`, or `-e` a local clone) only
-for `tests/unit/nodes`, `tests/unit/pyiron_ai_nodes` and real workflows.  The
+for `tests/unit/pyiron_ai_nodes` and real workflows.  The
 simulation codes its nodes drive (LAMMPS and others) are set up as that
 repository describes.
 
@@ -123,7 +123,7 @@ python -m pytest tests/unit/core/test_execution.py -v
 ```
 
 - CI runs `core`, `ai`, `database` and `gui` (~1,780 tests, ~40 s, ~15 s
-  without `slow`).  The other directories need `pyiron_nodes`.
+  without `slow`).  `tests/unit/pyiron_ai_nodes` needs `pyiron_nodes`.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the CI directories
   without them; `git push --no-verify` skips it once.

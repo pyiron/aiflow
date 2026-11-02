@@ -38,7 +38,7 @@ jobs:
       run: pip install -e ".[all,dev]"
       env:
         SKIP_JUPYTER_BUILDER: "1"
-    # pyiron_ai_nodes and tests/unit/nodes need the pyiron_nodes library and are not run here.
+    # pyiron_ai_nodes needs the pyiron_nodes library and is not run here.
     - name: Test
       run: |
         python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
