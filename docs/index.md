@@ -63,7 +63,6 @@ PyIron AI Flow is designed for a wide range of scientific and engineering applic
 
 - [Getting Started](getting-started.md) - Installation and quick start guide
 - [Concepts](concepts/overview.md) - Understanding graphs, nodes, and workflows
-- [User Guide](llm_workflow_guide.md) - Practical how-to guides
 - [Execution](execution/executors.md) - Local, parallel, and remote execution
 - [API Reference](reference/aiflow/core/index.md) - Complete API documentation
 - [Examples](examples/overview.md) - Example workflows and notebooks

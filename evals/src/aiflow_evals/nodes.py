@@ -64,6 +64,7 @@ from typing import Literal
 
 import pandas as pd
 
+from aiflow.ai.workflow_assistant import WORKFLOW_OPT_GUIDE
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib.controls import IterToDataFrame
 from aiflow.core.stdlib.executors import ThreadPoolExecutor
@@ -75,7 +76,6 @@ from aiflow_evals.workflow_bench import (
     ARMS,
     NODE_LIBRARY_ROOT,
     OPTIMIZE_PROMPT,
-    WORKFLOW_OPT_GUIDE,
     BenchOutcome,
     agent_env,
     build_node_library_mirror,
@@ -588,7 +588,7 @@ def GenerateWorkflow(
     Runs a headless ``claude -p`` session in *workdir* with Read/Grep/Glob/Write
     and no Bash.
 
-    In the ``aiflow`` arm the agent is told to read ``docs/llm_workflow_guide.md``
+    In the ``aiflow`` arm the agent is told to read ``llm_workflow_guide.md``
     first and to search the node library for an existing node before writing a
     new one, and must leave a fully wired module-level ``wf`` in ``workflow.py``
     without running it.

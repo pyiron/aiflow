@@ -5,8 +5,8 @@ description: Rules and pitfalls for writing aiflow nodes and workflows. Use this
 
 # Writing aiflow nodes and workflows
 
-`docs/llm_workflow_guide.md` is the authoritative reference.  Read it in full
-before writing node or workflow code: aiflow differs from plain Python in
+`src/aiflow/ai/guides/llm_workflow_guide.md` is the authoritative reference.
+Read it in full before writing node or workflow code: aiflow differs from plain Python in
 several ways that look wrong but are intended.  The guide is also the system
 prompt of the workflow assistant (`aiflow.ai.workflow_assistant`), so a fix to
 the API belongs there, not here.  This file only lists the rules that are

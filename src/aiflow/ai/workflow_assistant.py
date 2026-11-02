@@ -57,10 +57,10 @@ from aiflow.ai.validation import (
 #  Repository locations                                                        #
 # --------------------------------------------------------------------------- #
 
-AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
-DOCS_DIR = AIFLOW_ROOT / "docs"
-WORKFLOW_GUIDE = DOCS_DIR / "llm_workflow_guide.md"
-WORKFLOW_OPT_GUIDE = DOCS_DIR / "workflow_optimization_guide.md"
+#: The guides the agent reads: prompts shipped as package data.
+GUIDES_DIR = Path(__file__).resolve().parent / "guides"
+WORKFLOW_GUIDE = GUIDES_DIR / "llm_workflow_guide.md"
+WORKFLOW_OPT_GUIDE = GUIDES_DIR / "workflow_optimization_guide.md"
 
 # --------------------------------------------------------------------------- #
 #  Configuration                                                               #
@@ -587,7 +587,7 @@ class ClaudeCodeBackend:
 
     def _readable_dirs(self) -> tuple[str, ...]:
         """What the agent may read besides its working directory."""
-        dirs = [str(DOCS_DIR)]
+        dirs = [str(GUIDES_DIR)]
         if self.library is not None:
             dirs.insert(0, str(self.library.root))
             if self.library.guide is not None:

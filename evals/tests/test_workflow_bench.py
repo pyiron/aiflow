@@ -430,7 +430,7 @@ def test_add_dir_differs_by_arm(monkeypatch, tmp_path):
     assert str(wb.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
         "the mirror replaces the real repo"
     )
-    assert any("docs" in d for d in aiflow_dirs)
+    assert str(wb.AIFLOW_GUIDES_DIR) in aiflow_dirs
 
     assert scratch_dirs == set(wb.scratch_lib_dirs()), (
         "the scratch arm may read the third-party stack, and nothing of aiflow"

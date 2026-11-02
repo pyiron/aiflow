@@ -61,9 +61,7 @@ graph = Graph.from_json(json_data)
 
 ## See Also
 
-- [Nodes](../llm_workflow_guide.md) - Understanding nodes
 - [Grouping](grouping.md) - Organizing nodes into groups
-- [User Guide: Building Graphs](../llm_workflow_guide.md) - Practical examples
 
 ---
 

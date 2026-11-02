@@ -170,9 +170,9 @@ src = [".", "src", "evals/src", "tests/unit"]
 
 [tool.ruff.format]
 # Ruff also formats the code blocks in Markdown.  Leave the docs as written:
-# docs/llm_workflow_guide.md and the other guides are prompts for the AI
-# assistant (and hashed into the benchmark's freeze manifest), where the
-# compact hand layout is deliberate.
+# the guides in src/aiflow/ai/guides/ are prompts for the AI assistant (and
+# hashed into the benchmark's freeze manifest), where the compact hand layout
+# is deliberate.
 exclude = ["*.md"]
 
 [tool.ruff.lint]
