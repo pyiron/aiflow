@@ -38,6 +38,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `pyiron_nodes` is now `aiflow_nodes`.  Benchmark runs made before this hash
   differently (prompts, guide, node paths) and are not resumed.
 
+### Added
+- Extras `queue` (pysqa, for remote job lookup) and `postgresql`
+  (psycopg2-binary, for the PostgreSQL instance database); `all` includes both.
+
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
   `pyiron_core/EXECUTOR_IMPLEMENTATION.md` and `pyiron_core/REMOTE_EXECUTION.md`.

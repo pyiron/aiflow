@@ -59,7 +59,11 @@ gui = [
     "sim-atlas==0.0.19",
     "sim-atlas-toolkit==0.0.19",
 ]
-all = ["aiflow[gui,mcp,sqlalchemy]"]
+# aiflow.core.remote_cache and the Slurm executors look jobs up through pysqa.
+queue = ["pysqa"]
+# The PostgreSQL instance database and the GUI's database settings use psycopg2.
+postgresql = ["aiflow[sqlalchemy]", "psycopg2-binary"]
+all = ["aiflow[gui,mcp,postgresql,queue,sqlalchemy]"]
 # Test and hook tooling; `pip install -e ".[all,dev]"` for development.
 dev = [
     "pytest",
