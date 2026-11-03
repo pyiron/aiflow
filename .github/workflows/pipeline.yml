@@ -51,6 +51,40 @@ jobs:
       run: |
         python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui evals/tests
 
+  # The conda recipe (recipe/recipe.yaml) must mirror pyproject.toml, and
+  # must build from the release sdist.
+  conda-recipe:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - uses: actions/setup-node@v4
+      with:
+        node-version: "24"
+    - name: Recipe matches pyproject.toml
+      run: |
+        pip install pyyaml
+        python tools/check_conda_recipe.py
+    - name: Build the sdist
+      timeout-minutes: 10
+      run: |
+        pip install build
+        python -m build --sdist
+    - uses: prefix-dev/setup-pixi@v0.11.2
+      with:
+        pixi-version: v0.83.0
+        run-install: false
+    # Not blocking yet: aiflow-gui needs sim-atlas 0.0.19, which conda-forge
+    # does not have yet.  Drop continue-on-error once it does.
+    - name: Build the conda packages
+      continue-on-error: true
+      timeout-minutes: 20
+      run: |
+        AIFLOW_SDIST=$(ls $PWD/dist/aiflow-*.tar.gz) \
+          pixi exec rattler-build build --recipe recipe/ --output-dir conda-build
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

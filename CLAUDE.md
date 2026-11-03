@@ -48,8 +48,8 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 - **The base install stays headless:** `numpy`, `executorlib`, `h5py`.
   Everything else is an extra (`gui`, `ai`, `mcp`, `pandas`, `format`,
-  `sqlalchemy`, `neo4j`, `all`).  `aiflow.core.stdlib` imports anything beyond
-  that inside the node that needs it (as `IterToDataFrame` does pandas);
+  `sqlalchemy`, `postgresql`, `neo4j`, `queue`, `all`).  `aiflow.core.stdlib`
+  imports anything beyond that inside the node that needs it (as `IterToDataFrame` does pandas);
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
 - **`aiflow.ai` must not depend on a node library.**  Anything that needs
   `aiflow_nodes` belongs in that library or in `evals/`;
@@ -134,6 +134,14 @@ python -m pytest tests/unit/core/test_execution.py -v
   without them; `git push --no-verify` skips it once.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `pyiron_nodes`.
+
+## Dependencies and conda packaging
+
+`[project]` in `pyproject.toml` is the only hand-written list of requirements.
+`recipe/recipe.yaml` (conda; one output per extra) mirrors it, and
+`tools/check_conda_recipe.py` (pre-commit, CI) fails when they disagree: change
+a requirement in `pyproject.toml` and the recipe together.  Exact version pins
+belong in an environment's lock file, not here.
 
 ## Formatting and linting
 

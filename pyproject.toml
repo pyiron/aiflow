@@ -59,7 +59,11 @@ gui = [
     "sim-atlas==0.0.19",
     "sim-atlas-toolkit==0.0.19",
 ]
-all = ["aiflow[gui,mcp,sqlalchemy]"]
+# aiflow.core.remote_cache and the Slurm executors look jobs up through pysqa.
+queue = ["pysqa"]
+# The PostgreSQL instance database and the GUI's database settings use psycopg2.
+postgresql = ["aiflow[sqlalchemy]", "psycopg2-binary"]
+all = ["aiflow[gui,mcp,postgresql,queue,sqlalchemy]"]
 # Test and hook tooling; `pip install -e ".[all,dev]"` for development.
 dev = [
     "pytest",
@@ -141,6 +145,22 @@ dependencies = ["hatch-jupyter-builder>=0.5.0"]
 path = "frontend"
 npm = "npm"
 build_cmd = "build"
+
+# conda packaging: recipe/recipe.yaml mirrors [project] (one output per extra;
+# tools/check_conda_recipe.py keeps them in step).  pixi workspaces that
+# develop aiflow take its conda dependencies from this package through their
+# [dev] table and install aiflow itself as an editable PyPI dependency.
+[tool.pixi.package.build.backend]
+name = "pixi-build-rattler-build"
+version = "*"
+
+[tool.pixi.package.build.config]
+recipe = "recipe/recipe.yaml"
+
+# Settings of tools/check_conda_recipe.py.
+[tool.check-conda-recipe]
+# Not packaged for conda: test and hook tooling.
+ignore-extras = ["dev"]
 
 # Ruff, for the whole repository:
 #
