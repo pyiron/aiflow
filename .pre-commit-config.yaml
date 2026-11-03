@@ -9,6 +9,11 @@
 # (`ruff check --fix` applies the safe fixes); so does a file the formatter
 # changed, so you can review and `git add` it.
 #
+# Also on commit, nbstripout strips notebook outputs and execution counts
+# (`git add` the stripped notebook), and binary files and files over 500 kB
+# are rejected; a binary that must live here (images, the odd PDF) goes into
+# the `no-binary-files` exclude list below.
+#
 # On push, the hook runs the unit tests CI runs, minus those marked `slow`
 # (child processes, real timeouts); CI still runs all of them.  It uses the
 # active Python environment, so activate your venv before pushing.
@@ -23,8 +28,35 @@ repos:
       - id: ruff-format
         stages: [pre-commit]
 
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.1
+    hooks:
+      - id: nbstripout
+        args: ["--extra-keys", "metadata.kernelspec metadata.language_info.version"]
+        stages: [pre-commit]
+        # Empty (0-byte) placeholder, not a valid notebook.
+        exclude: ^docs/notebooks/demo\.ipynb$
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+        stages: [pre-commit]
+      - id: check-merge-conflict
+        stages: [pre-commit]
+
   - repo: local
     hooks:
+      - id: no-binary-files
+        name: no binary files
+        language: fail
+        entry: >-
+          Binary files must not be committed; host the data elsewhere or add
+          the file to the exclude list in .pre-commit-config.yaml
+        types: [binary]
+        stages: [pre-commit]
+        exclude: ^(docs/.*\.(pdf|png|jpe?g|gif|svg)|frontend/.*\.(png|jpe?g|gif|ico|svg|woff2?))$
       - id: unit-tests
         name: unit tests (not slow)
         entry: python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
