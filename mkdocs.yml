@@ -30,8 +30,6 @@ nav:
     - Graphs: concepts/graphs.md
     - Grouping: concepts/grouping.md
   - User Guide:
-    - Workflow & Node Guide: llm_workflow_guide.md
-    - Workflow Optimization: workflow_optimization_guide.md
     - Settings: user-guide/settings.md
     - Module Reloading: MODULE_RELOADING.md
   - Execution:

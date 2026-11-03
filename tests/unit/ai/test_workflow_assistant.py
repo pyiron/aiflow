@@ -635,6 +635,15 @@ def test_the_node_index_is_seeded_next_to_the_workflow(
     assert "importable as `toy_nodes`" in fake_claude[0]["prompt"]
 
 
+def test_the_guides_ship_inside_the_package():
+    # The agent is told to read these paths, so they must exist in an
+    # installed wheel too, not only in a source checkout.
+    package = pathlib.Path(wa.__file__).resolve().parents[1]
+    for guide in (wa.WORKFLOW_GUIDE, wa.WORKFLOW_OPT_GUIDE):
+        assert guide.is_file()
+        assert guide.is_relative_to(package)
+
+
 def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_claude):
     """No library is a supported setup: nothing is seeded or pointed at."""
     from aiflow.ai.node_library import NODE_INDEX_NAME
@@ -649,7 +658,7 @@ def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_cl
     assert NODE_INDEX_NAME not in generate and NODE_INDEX_NAME not in repair
     assert "No node library is configured" in generate
     assert "write every node the workflow needs yourself" in generate
-    assert fake_claude[0]["add_dirs"] == (str(wa.DOCS_DIR),)
+    assert fake_claude[0]["add_dirs"] == (str(wa.GUIDES_DIR),)
 
 
 def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_library):

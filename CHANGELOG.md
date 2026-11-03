@@ -57,6 +57,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- The workflow assistant works from an installed wheel.  Its guides
+  (`llm_workflow_guide.md`, `workflow_optimization_guide.md`) moved from
+  `docs/` into the package, `src/aiflow/ai/guides/`; before, the agent was
+  told to read a path that only a source checkout has.  They are no longer part
+  of the mkdocs site.
 - The nglview structure viewer in the GUI works from an installed wheel.  The
   frontend build copies `ngl.js` into the package, and the wheel and sdist ship
   it; before, it was read from `frontend/node_modules`, which only a source

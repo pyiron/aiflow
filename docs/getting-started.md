@@ -218,7 +218,6 @@ Now that you have PyIron AI Flow installed, explore these resources:
 
 - **[Quick Start Guide](quick-start.md)** - Learn the basics with more examples
 - **[Concepts Overview](concepts/overview.md)** - Understand graphs, nodes, and workflows
-- **[Building Graphs](llm_workflow_guide.md)** - Learn how to create complex workflows
 - **[Example Notebooks](examples/overview.md)** - Explore practical examples
 
 ## Troubleshooting

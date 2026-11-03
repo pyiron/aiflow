@@ -129,14 +129,14 @@ from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     write_verdict,
 )
 from aiflow.ai.validation import validate_workflow_file as _validate_workflow_file
+from aiflow.ai.workflow_assistant import GUIDES_DIR as AIFLOW_GUIDES_DIR
+from aiflow.ai.workflow_assistant import WORKFLOW_GUIDE
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
 # --------------------------------------------------------------------------- #
 
 AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
-WORKFLOW_GUIDE = AIFLOW_ROOT / "docs" / "llm_workflow_guide.md"
-WORKFLOW_OPT_GUIDE = AIFLOW_ROOT / "docs" / "workflow_optimization_guide.md"
 
 #: Import name of the node library the task suite is written for.
 LIBRARY_NAME = "aiflow_nodes"
@@ -1309,7 +1309,7 @@ def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[st
     if arm == "scratch":
         return scratch_lib_dirs()
     library = Path(lib_dir or NODE_LIBRARY_ROOT)
-    dirs = (str(library), str(AIFLOW_ROOT / "docs"), str(GUIDES_DIR))
+    dirs = (str(library), str(AIFLOW_GUIDES_DIR), str(GUIDES_DIR))
     if library == NODE_LIBRARY_ROOT and REFERENCE_WORKFLOWS.is_dir():
         dirs += (str(REFERENCE_WORKFLOWS),)
     return dirs

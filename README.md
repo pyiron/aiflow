@@ -300,7 +300,6 @@ Full documentation lives in [docs/](docs/):
 
 - [Getting Started](docs/getting-started.md)
 - [Concepts Overview](docs/concepts/overview.md) — graphs, nodes, edges, grouping, data flow
-- [LLM Workflow Guide](docs/llm_workflow_guide.md) — complete API reference for node and workflow construction
 - [Execution Strategies](docs/execution/executors.md)
 
 ---

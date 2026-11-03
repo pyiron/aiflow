@@ -29,8 +29,8 @@ a complete catalogue of the configured library, one line per node with its
 import path, input ports and output ports.  Pick nodes from it, and read a
 node's source only once you intend to use it.
 
-A library may ship its own guide to its layout and idioms.  For `aiflow_nodes`
-that is `guides/node_guide.md` inside the package.
+A library may ship its own guide to its layout and idioms; your task names it
+when there is one.
 
 ### The standard library — `aiflow.core.stdlib`
 
@@ -505,7 +505,7 @@ wf.top = Outer(a=wf.upstream.outputs.value)
 > **Visual quality**: for strategies on keeping group-structured workflows
 > visually clean (nearest-neighbour edges, single-output terminal nodes, context
 > bundles, passthrough ports), see
-> [`docs/workflow_optimization_guide.md`](workflow_optimization_guide.md).
+> [`workflow_optimization_guide.md`](workflow_optimization_guide.md).
 
 ---
 

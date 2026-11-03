@@ -521,7 +521,6 @@ print("/path/to/nodes" in sys.path)
 
 ## Next Steps
 
-- **[Building Graphs](../llm_workflow_guide.md)** - Create and organize workflows
 - **[Execution Strategies](../execution/executors.md)** - Choose execution methods
 - **[Module Reloading Guide](../MODULE_RELOADING.md)** - Deep dive into module reloading
 - **[API Reference](../reference/aiflow/gui/settings_manager.md)** - Settings API documentation

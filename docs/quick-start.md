@@ -309,9 +309,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 
 You've learned the basics! Now explore:
 
-- **[Building Graphs](llm_workflow_guide.md)** - Advanced workflow construction
 - **[Execution Strategies](execution/executors.md)** - Different execution modes
-- **[Creating Custom Nodes](llm_workflow_guide.md)** - Developing your own operations
 - **[Examples](examples/overview.md)** - Practical examples and tutorials
 
   ## Common Patterns

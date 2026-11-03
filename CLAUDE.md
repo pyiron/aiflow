@@ -64,16 +64,17 @@ One distribution, `aiflow` (`src/aiflow/`):
 - **Saved workflows must keep loading.**  Changes to serialization or code
   export must round-trip (`tests/unit/core/test_roundtrip_corpus.py`) and
   migrate old files (`core/migration.py`).
-- **`docs/llm_workflow_guide.md` is a runtime prompt** for the workflow
-  assistant and is hashed into the benchmark's freeze manifest.  Edit it
-  deliberately, and keep it in step with the API.
+- **`src/aiflow/ai/guides/llm_workflow_guide.md` is a runtime prompt** for
+  the workflow assistant, shipped as package data, and is hashed into the
+  benchmark's freeze manifest.  Edit it deliberately, and keep it in step
+  with the API.  It is not part of the mkdocs site.
 
 ## Writing node or workflow code
 
 Use the `aiflow-workflows` skill (`.claude/skills/aiflow-workflows/`) before
 writing any `@as_function_node`, `@group_node` or `Workflow` code, including in
-tests and docs.  It points to `docs/llm_workflow_guide.md` and lists the rules
-that are broken most often.  Don't guess the API from general Python
+tests and docs.  It points to `src/aiflow/ai/guides/llm_workflow_guide.md` and
+lists the rules that are broken most often.  Don't guess the API from general Python
 knowledge.
 
 ## Environment

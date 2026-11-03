@@ -103,8 +103,6 @@ node = MyNode("my_node", param1=5, param2=3)
 3. **Execution**: Node's execute() method is called with input values
 4. **Output**: Results are written to output ports
 
-See [Nodes](../llm_workflow_guide.md) for more details.
-
 ## Edges
 
 An **Edge** defines a data connection between two nodes, specifying which output port of a source node connects to which input port of a target node.
@@ -165,8 +163,6 @@ results = graph.run()
 #   ...
 # }
 ```
-
-See [Workflows](../llm_workflow_guide.md) for more details.
 
 ## Execution
 
@@ -320,10 +316,3 @@ Understanding these concepts will help you design effective workflows for your s
 ## Next Steps
 
 - **[Graphs](graphs.md)** - Learn about graph structure and operations
-- **[Nodes](../llm_workflow_guide.md)** - Understand node types and creation
-- **[Workflows](../llm_workflow_guide.md)** - Explore workflow design patterns
-- **[User Guide](../llm_workflow_guide.md)** - Practical how-to guides
-
----
-
-**Ready to build workflows?** → [User Guide](../llm_workflow_guide.md)
