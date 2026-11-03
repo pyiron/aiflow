@@ -144,8 +144,7 @@ jupyter lab
 
 - **Execute cells in order**: Notebooks are designed to be run sequentially from top to bottom
 - **Read before running**: Each notebook includes explanatory text before code cells
-- **Check outputs**: Verify that cell outputs match expected results
-- **Clear outputs**: If you want to rerun a notebook, clear all outputs first (Kernel → Restart & Clear Output)
+- **Run to see outputs**: The notebooks are stored without outputs; run them to see the results
 - **Save progress**: Save your notebook frequently as you work through examples
 
 ## Notebook Structure
@@ -224,7 +223,7 @@ We welcome contributions! If you create a useful notebook:
 
 1. **Follow the structure**: Introduction, prerequisites, examples, exercises
 2. **Add documentation**: Explain what each section does
-3. **Include expected outputs**: Show what users should see
+3. **Describe expected results**: Say in Markdown what users should see; cell outputs are stripped on commit
 4. **Test thoroughly**: Ensure the notebook runs without errors
 5. **Submit a PR**: Share your notebook with the community
 
