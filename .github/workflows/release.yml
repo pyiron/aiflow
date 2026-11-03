@@ -20,7 +20,7 @@ jobs:
     # and the wheel is then built from the sdist without npm.
     - uses: actions/setup-node@v4
       with:
-        node-version: "20"
+        node-version: "24"
     - name: Build sdist and wheel
       timeout-minutes: 10
       run: |
@@ -41,6 +41,9 @@ jobs:
     if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-latest
+    # TODO: 'aiflow' is taken on PyPI by an unrelated project; rename the
+    # distribution before the first release (also recipe/recipe.yaml and the
+    # dependency in pyiron/aiflow_nodes).
     # PyPI trusted publishing: register this repository, workflow and
     # environment as a trusted publisher of the `aiflow` project on PyPI.
     environment:

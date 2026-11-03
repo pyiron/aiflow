@@ -135,6 +135,14 @@ python -m pytest tests/unit/core/test_execution.py -v
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `pyiron_nodes`.
 
+## Dependencies and conda packaging
+
+`[project]` in `pyproject.toml` is the only hand-written list of requirements.
+`recipe/recipe.yaml` (conda; one output per extra) mirrors it, and
+`tools/check_conda_recipe.py` (pre-commit, CI) fails when they disagree: change
+a requirement in `pyproject.toml` and the recipe together.  Exact version pins
+belong in an environment's lock file, not here.
+
 ## Formatting and linting
 
 - `ruff format .` formats Python files and notebooks; `ruff check .` lints

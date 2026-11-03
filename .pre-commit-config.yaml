@@ -14,6 +14,9 @@
 # are rejected; a binary that must live here (images, the odd PDF) goes into
 # the `no-binary-files` exclude list below.
 #
+# Also on commit, a change to pyproject.toml or recipe/recipe.yaml is checked
+# with tools/check_conda_recipe.py: the conda recipe must mirror [project].
+#
 # On push, the hook runs the unit tests CI runs, minus those marked `slow`
 # (child processes, real timeouts); CI still runs all of them.  It uses the
 # active Python environment, so activate your venv before pushing.
@@ -57,6 +60,14 @@ repos:
         types: [binary]
         stages: [pre-commit]
         exclude: ^(docs/.*\.(pdf|png|jpe?g|gif|svg)|frontend/.*\.(png|jpe?g|gif|ico|svg|woff2?))$
+      - id: conda-recipe
+        name: conda recipe matches pyproject.toml
+        entry: python tools/check_conda_recipe.py
+        language: python
+        additional_dependencies: [pyyaml]
+        files: ^(pyproject\.toml|recipe/recipe\.yaml)$
+        pass_filenames: false
+        stages: [pre-commit]
       - id: unit-tests
         name: unit tests (not slow)
         entry: python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui

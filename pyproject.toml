@@ -146,6 +146,22 @@ path = "frontend"
 npm = "npm"
 build_cmd = "build"
 
+# conda packaging: recipe/recipe.yaml mirrors [project] (one output per extra;
+# tools/check_conda_recipe.py keeps them in step).  pixi workspaces that
+# develop aiflow take its conda dependencies from this package through their
+# [dev] table and install aiflow itself as an editable PyPI dependency.
+[tool.pixi.package.build.backend]
+name = "pixi-build-rattler-build"
+version = "*"
+
+[tool.pixi.package.build.config]
+recipe = "recipe/recipe.yaml"
+
+# Settings of tools/check_conda_recipe.py.
+[tool.check-conda-recipe]
+# Not packaged for conda: test and hook tooling.
+ignore-extras = ["dev"]
+
 # Ruff, for the whole repository:
 #
 #   ruff format .          # format Python files and notebooks

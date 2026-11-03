@@ -1,0 +1,189 @@
+# Conda packaging of aiflow, one output per extra of pyproject.toml.
+#
+# pyproject.toml [project] is the source of truth for the requirements; this
+# recipe mirrors it, and tools/check_conda_recipe.py (pre-commit, CI) fails
+# when the two disagree.  Change a requirement in pyproject.toml first.
+#
+# The recipe serves two purposes:
+# - Locally, pixi reads it through [tool.pixi.package] in pyproject.toml, so
+#   pixi workspaces can take aiflow's conda dependencies from their [dev]
+#   table (the source is then the checkout, `..`, and nothing is built).
+# - It is the template for the conda-forge feedstock.  The copy there replaces
+#   `source` with the PyPI sdist (url + sha256); everything else stays.
+#
+# Build it from a release sdist, which carries the compiled widget (Node.js is
+# not needed):
+#   python -m build --sdist
+#   AIFLOW_SDIST=$PWD/dist/aiflow-0.1.0.tar.gz rattler-build build --recipe recipe/
+#
+# TODO: 'aiflow' is taken on PyPI by an unrelated project; rename the
+# distribution (and these outputs) before the first release.
+context:
+  version: "0.1.0"
+
+recipe:
+  name: aiflow-split
+  version: ${{ version }}
+
+source:
+  path: ${{ env.get("AIFLOW_SDIST", default="..") }}
+
+build:
+  number: 0
+
+outputs:
+  - package:
+      name: aiflow
+    build:
+      noarch: python
+      script: ${{ PYTHON }} -m pip install . -vv --no-deps --no-build-isolation
+      python:
+        entry_points: []
+    requirements:
+      host:
+        - python ${{ python_min }}.*
+        - pip
+        - hatchling >=1.27,<2
+        - hatch-jupyter-builder >=0.5.0
+      run:
+        - python >=${{ python_min }}
+        - numpy
+        - executorlib
+        - h5py
+    tests:
+      - python:
+          imports:
+            - aiflow
+            - aiflow.core
+            - aiflow.database
+          pip_check: true
+          python_version: ${{ python_min }}.*
+
+  - package:
+      name: aiflow-pandas
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - pandas
+
+  - package:
+      name: aiflow-format
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - black
+
+  - package:
+      name: aiflow-sqlalchemy
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - sqlalchemy
+
+  - package:
+      name: aiflow-neo4j
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - neo4j
+
+  - package:
+      name: aiflow-ai
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - keyring
+        - openai
+        - requests
+    tests:
+      - python:
+          imports:
+            - aiflow.ai
+          pip_check: false
+
+  - package:
+      name: aiflow-mcp
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - ${{ pin_subpackage("aiflow-ai", exact=True) }}
+        - mcp >=2
+
+  - package:
+      name: aiflow-gui
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - ${{ pin_subpackage("aiflow-pandas", exact=True) }}
+        - ${{ pin_subpackage("aiflow-format", exact=True) }}
+        - anywidget
+        - traitlets
+        - ipython
+        - ipywidgets
+        - ipytree
+        - pygments
+        # BLOCKER: conda-forge has 0.0.17 only (2026-11-03).
+        - sim-atlas ==0.0.19
+        - sim-atlas-toolkit ==0.0.19
+    tests:
+      - python:
+          imports:
+            - aiflow.gui
+          pip_check: false
+
+  - package:
+      name: aiflow-queue
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - pysqa
+
+  - package:
+      name: aiflow-postgresql
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - ${{ pin_subpackage("aiflow-sqlalchemy", exact=True) }}
+        - psycopg2-binary
+
+  - package:
+      name: aiflow-all
+    build:
+      noarch: generic
+    requirements:
+      run:
+        - ${{ pin_subpackage("aiflow", exact=True) }}
+        - ${{ pin_subpackage("aiflow-gui", exact=True) }}
+        - ${{ pin_subpackage("aiflow-mcp", exact=True) }}
+        - ${{ pin_subpackage("aiflow-postgresql", exact=True) }}
+        - ${{ pin_subpackage("aiflow-queue", exact=True) }}
+        - ${{ pin_subpackage("aiflow-sqlalchemy", exact=True) }}
+
+about:
+  homepage: https://github.com/pyiron/aiflow
+  repository: https://github.com/pyiron/aiflow
+  summary: "pyiron aiflow: workflow engine, result storage, AI assistant and Jupyter GUI"
+  license: BSD-3-Clause
+  license_file: LICENSE
+
+extra:
+  recipe-maintainers:
+    - XzzX
