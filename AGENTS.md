@@ -94,7 +94,7 @@ command, find the developer's environment and run every command
 3. **`.venv/`** in the repo: `.venv/bin/python -m pytest …`,
    `.venv/bin/ruff …`.
 4. **`pixi.toml`** in a parent directory (a workspace that also holds
-   `pyiron_nodes` and the simulation codes): `pixi run python -m pytest …`,
+   `aiflow_nodes` and the simulation codes): `pixi run python -m pytest …`,
    `pixi run ruff …`; pixi finds the manifest upwards.
 5. **None of these**: stop and ask.
 
@@ -137,7 +137,7 @@ python -m pytest tests/unit/core/test_execution.py -v
   processes, real timeouts).  The pre-push hook runs the CI directories
   without them; `git push --no-verify` skips it once.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
-  fixture, not from `pyiron_nodes`.
+  fixture, not from `aiflow_nodes`.
 
 ## Formatting and linting
 
