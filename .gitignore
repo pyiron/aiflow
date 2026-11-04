@@ -41,5 +41,6 @@ site/
 .sim_atlas_config.toml
 # Claude Code worktrees (the shared skills in .claude/skills are tracked)
 .claude/worktrees/
-# Personal Claude Code instructions, such as which environment to use
+# Personal coding-agent instructions, such as which environment to use
 CLAUDE.local.md
+AGENTS.local.md

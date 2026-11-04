@@ -1333,8 +1333,8 @@ def run_claude_code(
     *extra_dirs*); every other keyword is passed through.
 
     Keeping the agent out of this machine's own configuration (``bare``) is a
-    correctness requirement for the scratch arm — the aiflow CLAUDE.md,
-    reachable by walking up from bench_runs/ inside the repo, describes
+    correctness requirement for the scratch arm — the aiflow CLAUDE.md (which
+    imports AGENTS.md), reachable by walking up from bench_runs/ inside the repo, describes
     ``@as_function_node``, ``@group_node`` and the whole API surface — so that
     arm is always bare, whatever the caller asks for.  For the aiflow arm it is
     a reproducibility requirement the benchmark sets itself.
@@ -2363,6 +2363,7 @@ def write_freeze_manifest(
         "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
         "node_guide_sha256": _sha256_file(NODE_GUIDE),
         "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
+        "agents_md_sha256": _sha256_file(AIFLOW_ROOT / "AGENTS.md"),
     }
 
     run_dir.mkdir(parents=True, exist_ok=True)
