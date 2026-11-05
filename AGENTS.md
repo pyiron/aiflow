@@ -49,10 +49,11 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 ## Invariants (enforced by tests or easy to break)
 
-- **The base install stays headless:** `numpy`, `executorlib`, `h5py`.
+- **The base install stays headless:** `numpy`, `executorlib`, `cloudpickle`,
+  `h5py`.
   Everything else is an extra (`gui`, `ai`, `mcp`, `pandas`, `format`,
   `sqlalchemy`, `postgresql`, `neo4j`, `queue`, `all`).  `aiflow.core.stdlib`
-  imports anything beyond that inside the node that needs it (as `IterToDataFrame` does pandas);
+  imports anything beyond that inside the node that needs it (as `SlurmExecutor` does pysqa);
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
 - **`aiflow.ai` must not depend on a node library.**  Anything that needs
   `aiflow_nodes` belongs in that library or in `evals/`;

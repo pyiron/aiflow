@@ -8,7 +8,7 @@ import pytest
 from aiflow import core
 from aiflow.core import as_function_node
 from aiflow.core.stdlib import executors as ex
-from aiflow.core.stdlib.controls import IterToDataFrame, iterate
+from aiflow.core.stdlib.controls import Map
 from fixtures.nodes import Add
 
 
@@ -46,7 +46,7 @@ def test_process_pool_executor_node_builds_a_remote_graph_executor():
 
 def test_a_thread_pool_runs_a_sweep_in_order():
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        out = iterate(
+        out = Map(
             node=Double(), input_label="x", values=[1, 2, 3, 4], executor=pool
         ).run()
     assert out == [2, 4, 6, 8]
@@ -97,19 +97,15 @@ def test_advanced_slurm_settings_reach_the_cluster_executor(monkeypatch, tmp_pat
     assert seen["resource_dict"]["memory_max"] == 4
 
 
-@pytest.mark.parametrize("sweep", [iterate, IterToDataFrame])
-def test_an_executor_node_wires_into_a_sweep(sweep):
+def test_an_executor_node_wires_into_a_sweep():
     wf = core.Workflow("sweep")
     wf.template = Add(y=1.0)
     wf.pool = ex.ThreadPoolExecutor(max_workers=2)
-    wf.sweep = sweep(
+    wf.sweep = Map(
         node=wf.template, input_label="x", values=[1.0, 2.0], executor=wf.pool
     )
     wf.run()
-    out = wf._graph.nodes["sweep"].outputs.ports
-    result = next(iter(out.values())).value
-    values = result if isinstance(result, list) else result["result"].tolist()
-    assert values == [2.0, 3.0]
+    assert wf._graph.nodes["sweep"].outputs.results.value == [2.0, 3.0]
 
 
 @pytest.mark.parametrize("fmt", ["code", "json"])
@@ -117,9 +113,7 @@ def test_a_saved_workflow_with_these_nodes_loads(tmp_path, fmt):
     wf = core.Workflow("executors")
     wf.template = Add(y=1.0)
     wf.pool = ex.ThreadPoolExecutor(max_workers=2)
-    wf.sweep = iterate(
-        node=wf.template, input_label="x", values=[1.0], executor=wf.pool
-    )
+    wf.sweep = Map(node=wf.template, input_label="x", values=[1.0], executor=wf.pool)
     wf.slurm = ex.SlurmExecutor(memory_max=4)
     wf.save(tmp_path, format=fmt)
 

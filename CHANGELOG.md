@@ -37,8 +37,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are in `evals/workflows/`.  The task suite targets `aiflow_nodes`; its tier
   `pyiron_nodes` is now `aiflow_nodes`.  Benchmark runs made before this hash
   differently (prompts, guide, node paths) and are not resumed.
+- **The stdlib sweeps are `Map` and `Reduce`.**  `IterToDataFrame` and
+  `iterate` are gone from `aiflow.core.stdlib.controls`, as are the toy
+  `recursive` node and `utilities.InputVector`; saved workflows that use them no
+  longer load.  `Map` returns a list (port `results`), also for a single value,
+  and raises on a failing cell; `iterate` dropped failing cells when sequential
+  and returned a single result unwrapped.  `aiflow_nodes.controls` still has
+  `IterToDataFrame` and `iterate`.  The benchmark's `IterToDataFrame` is now
+  `aiflow_evals.sweeps.IterToDataFrame`, so its cached cells hash differently.
 
 ### Added
+- `Map` and `Reduce` in `aiflow.core.stdlib.controls`, and `run_sweep`, the
+  engine under `Map`, for node libraries that build their own sweeps.
 - Extras `queue` (pysqa, for remote job lookup) and `postgresql`
   (psycopg2-binary, for the PostgreSQL instance database); `all` includes both.
 
@@ -52,6 +62,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `docs/execution/remote-execution.md`, which documented `SubgraphExecutor`.
 
 ### Changed
+- `cloudpickle` is a base dependency: the sweeps import it, and it had only
+  been installed because executorlib requires it.
+- The `queue` extra installs `executorlib[cluster]`, so pysqa is the version
+  executorlib pins.  `SlurmExecutor` reads the queues of a pysqa config through
+  pysqa instead of parsing `queue.yaml` with PyYAML.
+- Sweeps inject an executor's resource settings (`threads_per_core`, …) into a
+  GroupNode template, as `GroupNode.execute` does.
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
 - Stdlib port types now say what they accept: `SlurmExecutor`'s `memory_max`
   is `int | None` and `advanced` is `SlurmAdvancedSettings | None`;

@@ -1912,7 +1912,7 @@ class PyironFlowWidget:
         scheduler call each, and every other row has nothing to look up.
 
         ``master_hash`` narrows it to the cells of one sweep: the rows an
-        ``IterToDataFrame`` (or ``iterate``) wrote for each executed instance of
+        ``Map`` (or ``Reduce``) wrote for each executed instance of
         its template, which carry the sweep's hash as their master.  Each row
         reports ``n_cells`` so the panel can offer that view where it applies.
 

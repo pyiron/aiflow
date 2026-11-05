@@ -228,10 +228,9 @@ def _pysqa_queue(config_directory: str, partition: str) -> str:
     """
     import os
 
-    import yaml
+    from pysqa import QueueAdapter
 
-    with open(os.path.join(config_directory, "queue.yaml")) as f:
-        queues = list((yaml.safe_load(f) or {}).get("queues", {}))
+    queues = QueueAdapter(directory=config_directory).queue_list or []
     for name in (partition, str(partition).replace(".", "_")):
         if name in queues:
             return name

@@ -11,7 +11,7 @@ import pytest
 
 from aiflow.core import as_function_node
 from aiflow.core.graph import Graph
-from aiflow.core.stdlib.controls import _iterate_node, branch
+from aiflow.core.stdlib.controls import branch, run_sweep
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
 
@@ -73,7 +73,7 @@ def test_store_false_is_legacy_path():
     """Default store=False: every value executes, DB is never touched."""
     EXEC["n"] = 0
     node = Square(store=False)
-    out, _, _ = _iterate_node(node, "x", [1, 2, 3], collect_errors=True)
+    out, _, _ = run_sweep(node, "x", [1, 2, 3], collect_errors=True)
     assert out == [1, 4, 9]
     assert EXEC["n"] == 3
 
@@ -85,7 +85,7 @@ def test_per_iteration_storage_and_restore():
 
         EXEC["n"] = 0
         node = _with_db(Square(store=True), db)
-        out, _, _ = _iterate_node(node, "x", [1, 2, 3], collect_errors=True)
+        out, _, _ = run_sweep(node, "x", [1, 2, 3], collect_errors=True)
         assert out == [1, 4, 9]
         assert EXEC["n"] == 3
 
@@ -98,7 +98,7 @@ def test_per_iteration_storage_and_restore():
         # second pass over the same values restores everything (no execution)
         EXEC["n"] = 0
         node2 = _with_db(Square(store=True), db)
-        out2, _, _ = _iterate_node(node2, "x", [1, 2, 3], collect_errors=True)
+        out2, _, _ = run_sweep(node2, "x", [1, 2, 3], collect_errors=True)
         assert out2 == [1, 4, 9]
         assert EXEC["n"] == 0
 
@@ -157,7 +157,7 @@ def test_remote_sweep_never_ships_the_database():
         db = LockedDB(tmp)
         node = _with_db(Square(), db)
         pool = PicklingExecutor()
-        out, _, _ = _iterate_node(node, "x", [1, 2, 3], executor=pool)
+        out, _, _ = run_sweep(node, "x", [1, 2, 3], executor=pool)
         assert out == [1, 4, 9]
         assert pool.submitted == 3
         assert db.rows == {}
@@ -168,7 +168,7 @@ def test_remote_sweep_stores_and_restores_on_the_client():
         db = LockedDB(tmp)
         node = _with_db(Square(store=True), db)
         pool = PicklingExecutor()
-        out, _, _ = _iterate_node(node, "x", [1, 2, 3], executor=pool)
+        out, _, _ = run_sweep(node, "x", [1, 2, 3], executor=pool)
         assert out == [1, 4, 9]
         assert len(db.rows) == 3
         assert len({r.master_hash for r in db.rows.values()}) == 1
@@ -176,7 +176,7 @@ def test_remote_sweep_stores_and_restores_on_the_client():
         # Second pass: every cell restored, nothing submitted.
         pool2 = PicklingExecutor()
         node2 = _with_db(Square(store=True), db)
-        out2, _, _ = _iterate_node(node2, "x", [1, 2, 3], executor=pool2)
+        out2, _, _ = run_sweep(node2, "x", [1, 2, 3], executor=pool2)
         assert out2 == [1, 4, 9]
         assert pool2.submitted == 0
 
@@ -188,14 +188,14 @@ def test_unpicklable_template_fails_before_anything_is_submitted():
     node = Echo()
     node.inputs.x.value = threading.Lock()
     with pytest.raises(TypeError, match="cannot send 'Echo'"):
-        _iterate_node(node, "x", [1], executor=pool)
+        run_sweep(node, "x", [1], executor=pool)
     assert pool.submitted == 0
 
 
 def test_remote_sweep_restores_the_swept_port():
     with tempfile.TemporaryDirectory() as tmp:
         node = _with_db(Square(store=True, x=7), LockedDB(tmp))
-        _iterate_node(node, "x", [1, 2, 3], executor=PicklingExecutor())
+        run_sweep(node, "x", [1, 2, 3], executor=PicklingExecutor())
         assert node.inputs.x.value == 7
 
 
@@ -247,17 +247,15 @@ class CacheExecutor:
 def _sweep_graph(template, executor=None, values=(1, 2, 3)):
     """Build like a workflow file, run like the GUI: a *copy* holds the db."""
     from aiflow.core import Workflow
-    from aiflow.core.stdlib.controls import IterToDataFrame
+    from aiflow.core.stdlib.controls import Map
 
     wf = Workflow("cells")
     wf.T = template
     if executor is not None:
         wf.Ex = Provide(executor=executor)
-        wf.Iter = IterToDataFrame(
-            node=wf.T, input_label="x", values=list(values), executor=wf.Ex
-        )
+        wf.Iter = Map(node=wf.T, input_label="x", values=list(values), executor=wf.Ex)
     else:
-        wf.Iter = IterToDataFrame(node=wf.T, input_label="x", values=list(values))
+        wf.Iter = Map(node=wf.T, input_label="x", values=list(values))
     return wf._graph.copy()
 
 
@@ -285,7 +283,7 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
         g = _sweep_graph(Square(store=True), executor)
         g._db = MemDB(tmp)
         g.pull_node("Iter")
-        assert list(g.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
+        assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
         cells = _cells(g._db)
         assert len(cells) == 3
         assert {r.master_hash for r in cells} == {pdb.get_hash(g.nodes["Iter"])}
@@ -293,7 +291,7 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
 
         EXEC["n"] = 0
         g.pull_node("Iter")
-        assert list(g.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
+        assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
         if mode != "remote":  # remote runs in copies; no counter here
             assert EXEC["n"] == 0
     if mode == "threads":
@@ -327,7 +325,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         g._db = db
         g.pull_node("Iter")
         ex.shutdown()
-        assert list(g.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
+        assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
 
         sweep_hash = pdb.get_hash(g.nodes["Iter"])
         executor_hash = pdb.get_hash(g.nodes["Ex"])
@@ -345,7 +343,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         g2.pull_node("Iter")
         ex2.shutdown()
         assert ex2.keys == []
-        assert list(g2.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
+        assert g2.nodes["Iter"].outputs.results.value == [1, 4, 9]
 
 
 @pytest.mark.slow
@@ -380,5 +378,5 @@ def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
         g2.pull_node("Iter")
         ex2.shutdown()
         assert ex2.keys == []
-        assert list(g2.nodes["Iter"].outputs.df.value["y"]) == [1, 4, 9]
+        assert g2.nodes["Iter"].outputs.results.value == [1, 4, 9]
         assert all(r.output_path for r in _cells(db))

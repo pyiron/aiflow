@@ -20,6 +20,8 @@ queues:
 @pytest.fixture
 def config_dir(tmp_path):
     (tmp_path / "queue.yaml").write_text(QUEUE_YAML)
+    for script in ("cmti.sh", "cmmg.sh"):  # pysqa loads every queue's template
+        (tmp_path / script).write_text("#!/bin/bash\n{{command}}\n")
     return str(tmp_path)
 
 

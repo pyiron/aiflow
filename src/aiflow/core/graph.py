@@ -2079,7 +2079,7 @@ class Graph:
         i.e. it is passed as a Node object to another node rather than
         producing data that flows through output ports.
 
-        Such nodes are executed by their consumer (e.g. IterToDataFrame),
+        Such nodes are executed by their consumer (e.g. Map),
         not by the top-level graph run loop.
         """
         # Check if ALL outgoing edges from this node use sourceHandle="self"
@@ -3133,7 +3133,7 @@ class Graph:
         node_name:
             Label of the target node whose outputs should be computed.
             If this node is reference-only (e.g. a GroupNode only ever
-            wired into a consumer like IterToDataFrame via a "self" edge)
+            wired into a consumer like Map via a "self" edge)
             and the caller did not already pass an explicit
             ``force_execute``, it is force-executed anyway — pulling a
             node explicitly means computing that node, not silently
@@ -3189,7 +3189,7 @@ class Graph:
                 logger(
                     "warning",
                     f"'{node_name}' is only ever used as a template/iterator "
-                    "body (e.g. via IterToDataFrame) — running it directly "
+                    "body (e.g. via Map) — running it directly "
                     "executes just this one instance, not the full iteration.",
                 )
             force_execute = node_name
