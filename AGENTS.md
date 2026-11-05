@@ -49,11 +49,13 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 ## Invariants (enforced by tests or easy to break)
 
-- **The base install stays headless:** `numpy`, `executorlib`, `cloudpickle`,
-  `h5py`.
-  Everything else is an extra (`gui`, `ai`, `mcp`, `pandas`, `format`,
-  `sqlalchemy`, `postgresql`, `neo4j`, `queue`, `all`).  `aiflow.core.stdlib`
-  imports anything beyond that inside the node that needs it (as `SlurmExecutor` does pysqa);
+- **The base install is everything `aiflow.core` needs, and stays headless:**
+  numpy, h5py (`aiflow.database`'s HDF5 storage, through which core stores
+  and hashes nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
+  black.  The other subpackages have one extra each: `ai`, `database` (the SQL
+  and Neo4j backends) and `gui` (which includes the other two); `all` is
+  `gui`.  Test, lint and docs tooling is the `dev` dependency group.  Importing
+  `aiflow.core` and its stdlib loads none of these;
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
 - **`aiflow.ai` must not depend on a node library.**  Anything that needs
   `aiflow_nodes` belongs in that library or in `evals/`;
@@ -108,7 +110,8 @@ Setting up a standalone venv (aiflow only):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[all,dev]"
+pip install --upgrade "pip>=25.1"       # for --group
+pip install -e ".[all]" --group dev
 pre-commit install                      # once per clone, with the venv active
 ```
 
@@ -146,8 +149,9 @@ python -m pytest tests/unit/core/test_execution.py -v
   them (`--fix` applies the safe fixes and sorts imports).  CI and the
   pre-commit hook check both.  Markdown is not formatted.
 - Configuration lives in `[tool.ruff]` of `pyproject.toml`; never add a
-  `ruff.toml`.  ruff is pinned in both the `dev` extra and
-  `.pre-commit-config.yaml`; bump them together.
+  `ruff.toml`.  ruff is pinned in the `dev` group, in
+  `.pre-commit-config.yaml` and in the pixi workspace's `pixi.toml`; bump them
+  together.
 - `pylint src/aiflow evals/src tests evals/tests` checks for names that no
   longer exist, unbound variables and wrong calls; `deptry src` (and, from
   `evals/`, `deptry src`) checks that every imported package is declared.  Both
@@ -175,8 +179,8 @@ the widget in, and the wheel is built from the sdist.
 ## Docs
 
 The mkdocs site is built from `docs/` with `mkdocs build --strict` (warnings
-fail CI).  Install its dependencies with `pip install --group docs`
-(pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
+fail CI).  Its dependencies are in the `dev` group (`pip install --group dev`,
+pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
 `exclude_docs`.
 
 ## Branches, commits and changelog

@@ -9,8 +9,8 @@
 The nodes are re-exported here for convenience; a node keeps the path of its
 module (``aiflow.core.stdlib.controls.Map``) however it was imported, and
 that is the path workflows and stored results refer to.  Nothing here needs a
-third-party package at import time; only the cluster executors need one
-(executorlib, and pysqa from ``aiflow[queue]``), when they run.
+third-party package at import time; the cluster executors import executorlib
+and pysqa when they run.
 """
 
 from .controls import Map, Reduce, branch, loop_until

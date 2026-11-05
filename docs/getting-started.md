@@ -51,7 +51,8 @@ Node.js the GUI widget build is skipped with a warning):
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[all,dev]"
+pip install --upgrade "pip>=25.1"   # for --group
+pip install -e ".[all]" --group dev
 pip install git+https://github.com/pyiron/pyiron_nodes.git
 pre-commit install
 ```
@@ -81,34 +82,18 @@ pre-commit install
 
 ## Optional Dependencies
 
-### For Enhanced Functionality
-
-Install these optional packages based on your needs:
-
-```bash
-# For remote execution (database backend)
-pip install sqlalchemy
-
-# For HPC queue system integration
-pip install pysqa
-
-# For Work Queue distributed execution
-pip install work_queue
-
-# For Jupyter notebook support
-pip install jupyter jupyterlab
-
-# For testing
-pip install pytest pytest-cov
-```
-
-### For Documentation
-
-If you want to build the documentation locally:
+`pip install .` installs everything `aiflow.core` needs, including HDF5
+result storage and the Slurm and Flux executors.  The other parts are extras:
 
 ```bash
-pip install mkdocs mkdocs-material mkdocstrings mkdocs-bibtex mkdocs-glightbox
+pip install ".[ai]"         # the AI workflow assistant and its tool server
+pip install ".[database]"   # the SQL (SQLite, PostgreSQL) and Neo4j databases
+pip install ".[gui]"        # the Jupyter editor, with ai and database
+pip install ".[all]"        # everything
 ```
+
+The tests, the linters and the documentation build are in the `dev`
+dependency group (`pip install --group dev`, pip ≥ 25.1).
 
 ## Project Structure
 

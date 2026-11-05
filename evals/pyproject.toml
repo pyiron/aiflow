@@ -16,7 +16,7 @@ requires-python = ">=3.11"
 # when they run.  The harness itself only finds it through the plugin aiflow_nodes
 # registers, so it installs (and its tests run) without it.
 dependencies = [
-    "aiflow[ai,pandas]",
+    "aiflow[ai]",
     "numpy",
     "pandas",
     "matplotlib",

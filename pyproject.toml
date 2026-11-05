@@ -16,14 +16,23 @@ license = { text = "BSD-3-Clause" }
 readme = "README.md"
 requires-python = ">=3.11"
 version = "0.1.0"
-# The base install is the headless engine (aiflow.core, aiflow.database); the
-# assistant and the GUI need their extras.
+# The base install is everything aiflow.core needs, aiflow.database's HDF5
+# storage included: core stores and hashes nodes through it.  The other
+# subpackages, aiflow.ai, aiflow.database's SQL and Neo4j backends and
+# aiflow.gui, need their extras.
 dependencies = [
     "numpy",
-    "executorlib",
+    "h5py",
     # Checks that a sweep can be sent to a process or cluster executor.
     "cloudpickle",
-    "h5py",
+    # The cluster extra pins the pysqa that the Slurm and Flux executors and
+    # aiflow.core.remote_cache look jobs up with.
+    "executorlib[cluster]",
+    "pysqa",
+    # Graph.edges as a table; pysqa needs it anyway.
+    "pandas",
+    # Formats exported workflow code.
+    "black",
 ]
 classifiers = [
     "License :: OSI Approved :: BSD License",
@@ -38,21 +47,24 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# Tables in the GUI and the database; black formats exported workflow code.
-pandas = ["pandas"]
-format = ["black"]
-sqlalchemy = ["sqlalchemy"]
-neo4j = ["neo4j"]
+# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way
+# (Server(on_*=...)) and runs them with anyio.
 ai = [
     "keyring",
     "openai",
     "requests",
+    "mcp>=2",
+    "anyio",
 ]
-# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way (Server(on_*=...))
-# and runs them with anyio.
-mcp = ["aiflow[ai]", "mcp>=2", "anyio"]
+# The SQL (SQLite, PostgreSQL) and Neo4j instance databases.
+database = [
+    "sqlalchemy",
+    "psycopg2-binary",
+    "neo4j",
+]
+# The GUI has an assistant panel and a database panel.
 gui = [
-    "aiflow[pandas,format]",
+    "aiflow[ai,database]",
     "anywidget",
     "traitlets",
     "ipython",
@@ -62,27 +74,20 @@ gui = [
     "sim-atlas==0.0.19",
     "sim-atlas-toolkit==0.0.19",
 ]
-# aiflow.core.remote_cache and the Slurm executors look jobs up through pysqa.
-# executorlib's cluster extra pins the pysqa it was tested with.
-queue = ["executorlib[cluster]", "pysqa"]
-# The PostgreSQL instance database and the GUI's database settings use psycopg2.
-postgresql = ["aiflow[sqlalchemy]", "psycopg2-binary"]
-all = ["aiflow[gui,mcp,postgresql,queue,sqlalchemy]"]
-# Test and hook tooling; `pip install -e ".[all,dev]"` for development.
+all = ["aiflow[gui]"]
+
+# Tests, linting and the documentation build, for development:
+# `pip install -e ".[all]" --group dev` (pip >= 25.1).  The docs workflow
+# installs the group without aiflow itself, which mkdocstrings reads from
+# source.  Stay below MkDocs 2.0: it drops the plugin system the docs need.
+[dependency-groups]
 dev = [
     "pytest",
     "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
     "pre-commit",
-    "ruff==0.17.1",  # keep in step with .pre-commit-config.yaml
+    "ruff==0.17.1",  # keep in step with .pre-commit-config.yaml and ../pixi.toml
     "pylint>=4.1,<5",
     "deptry>=0.25.1,<0.26",
-]
-
-# Documentation build (.github/workflows/docs.yml): `pip install --group docs`
-# (pip >= 25.1) installs these without aiflow itself, which mkdocstrings reads
-# from source.  Stay below MkDocs 2.0: it drops the plugin system these need.
-[dependency-groups]
-docs = [
     "mkdocs>=1.6,<2",
     "mkdocs-material>=9.7,<10",
     "pymdown-extensions>=10.0",
@@ -159,7 +164,7 @@ build_cmd = "build"
 #   ruff check .           # lint (--fix applies the safe fixes)
 #
 # The formatter's output can change between ruff releases, so its version is
-# pinned (`dev` extra above, .pre-commit-config.yaml); bump both together and
+# pinned (`dev` group above, .pre-commit-config.yaml); bump both together and
 # reformat in a commit of its own.  Don't add a ruff.toml: ruff would use it
 # and silently ignore this section.
 [tool.ruff]
@@ -205,7 +210,7 @@ select = ["E4", "E7", "E9", "F", "I", "UP007", "UP045"]
 # pylint runs only the checks that need the installed packages and that ruff
 # cannot do: imported names that no longer exist, unbound variables and calls
 # that do not match the signature.  It reads the installed packages, so it runs
-# in CI after `pip install -e ".[all,dev]" -e ./evals`, not in pre-commit:
+# in CI after `pip install -e ".[all]" -e ./evals --group dev`, not in pre-commit:
 #
 #   pylint src/aiflow evals/src tests evals/tests
 [tool.pylint.main]
@@ -232,9 +237,9 @@ score = false
 # deptry checks that every package src/ imports is declared, not merely
 # installed because something else needs it (`deptry src`; evals/ has its own).
 [tool.deptry.per_rule_ignores]
-# aiflow itself (extras that combine others), the dev tools, and the
-# PostgreSQL driver, which sqlalchemy loads.
-DEP002 = ["aiflow", "psycopg2-binary", "pytest", "lxml", "pre-commit", "ruff", "pylint", "deptry"]
+# aiflow itself (extras that combine others) and the PostgreSQL driver, which
+# sqlalchemy loads.
+DEP002 = ["aiflow", "psycopg2-binary"]
 # Imported only if installed, with a fallback otherwise: thread limits before a
 # fork (torch, threadpoolctl), rendering in the GUI (ase, matplotlib, markdown)
 # and the default node library.  Each is DEP001 where it is missing and DEP003

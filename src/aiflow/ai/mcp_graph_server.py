@@ -58,7 +58,7 @@ def main() -> int:
     except ImportError:
         print(
             "The `mcp` package is required to give Claude Code access to the "
-            'canvas; install it with `pip install "aiflow.ai[mcp]"`.',
+            'canvas; install it with `pip install "aiflow[ai]"`.',
             file=sys.stderr,
         )
         return 1

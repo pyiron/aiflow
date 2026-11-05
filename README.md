@@ -43,10 +43,10 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
 pip install ./evals
 ```
 
-`pip install .` alone installs the headless engine (`aiflow.core`,
-`aiflow.database`) without the GUI or the assistant.  The extras are `gui`,
-`ai`, `mcp` (the assistant's tool server), `pandas`, `format`, `sqlalchemy`,
-`neo4j` and `all`.
+`pip install .` alone installs the headless engine (`aiflow.core`, with
+`aiflow.database`'s HDF5 storage) without the GUI or the assistant.  The
+extras are `ai` (the assistant and its tool server), `database` (the SQL and
+Neo4j databases), `gui` (which includes `ai` and `database`) and `all`.
 
 > **Python 3.11+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
 
@@ -58,7 +58,8 @@ For working on aiflow itself, install the packages in editable mode together wit
 
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[all,dev]"
+pip install --upgrade "pip>=25.1"   # for --group
+pip install -e ".[all]" --group dev
 pre-commit install
 ```
 
