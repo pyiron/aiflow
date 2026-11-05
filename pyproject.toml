@@ -210,6 +210,9 @@ select = ["E4", "E7", "E9", "F", "I", "UP007", "UP045"]
 #   pylint src/aiflow evals/src tests evals/tests
 [tool.pylint.main]
 jobs = 0
+# Imported only if installed, with a fallback otherwise (see the deptry
+# ignores below and in evals/pyproject.toml); CI does not install them.
+ignored-modules = ["markdown", "ase", "aiflow_nodes", "pyiron_lammps"]
 
 [tool.pylint."messages control"]
 disable = ["all"]
