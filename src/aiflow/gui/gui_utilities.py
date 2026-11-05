@@ -284,7 +284,7 @@ def _visible_input_ports(node: Node, hidden: frozenset = frozenset()) -> list:
 def _swept_ports(graph) -> dict:
     """``{template label: ports a sweep sets on it}``, for hiding on the canvas.
 
-    A template reaches its sweep (``IterToDataFrame``, ``iterate``) through a
+    A template reaches its sweep (``Map``, ``Reduce``) through a
     ``self`` edge, and the sweep names the ports it sets in its ``input_label``
     — comma-separated for several.  Those ports are overwritten for every
     cell, so a value typed into them on the template would silently do

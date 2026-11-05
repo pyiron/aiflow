@@ -1,19 +1,20 @@
-"""Control flow and sweeps: ``branch``, ``loop_until``, ``iterate``, ``IterToDataFrame``.
+"""Control flow and sweeps: ``branch``, ``loop_until``, ``Map``, ``Reduce``.
 
 These are higher-order nodes: they receive other nodes through ``Node``-typed
 ports (``self`` edges) and run them on demand.  Nothing here needs a
-third-party package except ``IterToDataFrame``, which returns a pandas
-DataFrame and imports pandas when it runs.
+third-party package.  :func:`run_sweep` is the engine under ``Map``, for node
+libraries that build their own sweeps (a DataFrame of the cells, say).
 """
 
 import logging
 import pathlib
 from concurrent.futures import as_completed
+from contextlib import contextmanager
 from copy import copy
-from typing import Any, List
+from typing import Any
 
 from aiflow.core import Node, as_function_node
-from aiflow.core.node import _node_wants_storage
+from aiflow.core.node import _node_wants_storage, inject_executor_resource_kwargs
 
 #: What a sweep records for a cell that failed (pandas reads it as missing).
 _NAN = float("nan")
@@ -28,23 +29,11 @@ def _is_sequence(value) -> bool:
     )
 
 
-def _pandas():
-    """The pandas module, or an error saying how to get it."""
-    try:
-        import pandas
-    except ImportError as exc:
-        raise ImportError(
-            "IterToDataFrame returns a pandas DataFrame and needs pandas: "
-            "pip install pandas (or aiflow[pandas])"
-        ) from exc
-    return pandas
-
-
 # ---------------------------------------------------------------------------
 # Per-iteration content-addressed storage for higher-order nodes
 # ---------------------------------------------------------------------------
 #
-# Higher-order nodes (IterToDataFrame, iterate) execute a *template* node once
+# Higher-order nodes (Map, Reduce) execute a *template* node once
 # per swept value.  When the template opts into storage (``store=True``) and a
 # database is reachable, each executed instance is persisted as its own node —
 # distinct input value -> distinct content hash -> separate stored row — with a
@@ -256,17 +245,6 @@ def loop_until(recursive_function: Node, max_steps: int = 10):
             break
 
     return x
-
-
-@as_function_node
-def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
-    """Toy example for a recursive function."""
-    x_new = x + 1
-
-    break_condition = False
-    if x_new > stop_at:
-        break_condition = True
-    return x_new, break_condition
 
 
 @as_function_node
@@ -595,7 +573,31 @@ def _submit_cells(
     return futures
 
 
-def _iterate_node(
+@contextmanager
+def _swept_ports_restored(node, labels: list[str]):
+    """Put the swept ports of *node* back as they were once the sweep is done.
+
+    The swept ports are set on the template for each cell, so without this the
+    template would end the sweep holding the last cell's values.  It would
+    carry them into the sweep's hash — making the next run's cache key depend
+    on run history — and, on the canvas, into ports the user cannot see.
+    """
+    _warn_about_set_swept_ports(node, labels)
+    saved = {
+        label: (port._value, port.ready)
+        for label in labels
+        if (port := node.inputs.ports.get(label)) is not None
+    }
+    try:
+        yield
+    finally:
+        for label, (value, ready) in saved.items():
+            port = node.inputs.ports[label]
+            port._value = value
+            port.ready = ready
+
+
+def run_sweep(
     node,
     input_label: str,
     values,
@@ -606,28 +608,18 @@ def _iterate_node(
 ) -> tuple[list, list, list[str | None]]:
     """Run *node* once per value of *values*, setting the port(s) *input_label*.
 
-    Returns ``(outputs, inputs, errors)``: one entry per cell that produced an
-    output, the swept value of that cell, and its error message (``None`` on
-    success).  With *collect_errors* a failing cell yields ``NaN`` and its
-    message; without it, a sequential sweep skips the cell and a parallel one
-    raises.
+    Returns ``(outputs, inputs, errors)``, one entry per value and in its
+    order: the cell's output, its swept value and its error message (``None``
+    on success).  With *collect_errors* a failing cell yields ``NaN`` and its
+    message; without it, the first failure raises.
 
-    The swept ports are set on the template for each cell and put back
-    afterwards, so the template ends the sweep exactly as it started.  Left
-    holding the last cell's values, it would carry them into the sweep's hash
-    — making the next run's cache key depend on run history — and, on the
-    canvas, into ports the user cannot see.
+    This is the engine of :func:`Map`, with per-cell storage and cluster
+    recovery; the template ends the sweep exactly as it started.
     """
     labels = _sweep_labels(input_label)
     _check_sweep_values(labels, values)
-    _warn_about_set_swept_ports(node, labels)
-    saved = {
-        label: (port._value, port.ready)
-        for label in labels
-        if (port := node.inputs.ports.get(label)) is not None
-    }
-    try:
-        return _iterate_node_unguarded(
+    with _swept_ports_restored(node, labels):
+        return _run_sweep_unguarded(
             node,
             input_label,
             values,
@@ -636,14 +628,9 @@ def _iterate_node(
             debug=debug,
             executor=executor,
         )
-    finally:
-        for label, (value, ready) in saved.items():
-            port = node.inputs.ports[label]
-            port._value = value
-            port.ready = ready
 
 
-def _iterate_node_unguarded(
+def _run_sweep_unguarded(
     node,
     input_label: str,
     values,
@@ -663,6 +650,11 @@ def _iterate_node_unguarded(
 
     # remotely computed cells to persist on this thread: future -> (outputs?, hash)
     to_store: dict = {}
+    # The executor lives on the sweep, not on the template, so a GroupNode
+    # template never injects its resource kwargs (threads_per_core, …) itself.
+    # Both parallel branches below carry the injected values: the in-process
+    # one copies the template per cell, the other pickles it.
+    inject_executor_resource_kwargs(node, executor)
     if executor is None:
         # Sequential execution
         for value in values:
@@ -678,7 +670,7 @@ def _iterate_node_unguarded(
                     out = _NAN
                     err = f"{type(e).__name__}: {e}"
                 else:
-                    continue
+                    raise
             out_lst.append(out)
             inp_lst.append(value)
             err_lst.append(err)
@@ -790,283 +782,45 @@ def _iterate_node_unguarded(
     return out_lst, inp_lst, err_lst
 
 
-def _expand_df_columns(data_dict: dict):
-    """
-    If any output column in *data_dict* contains ``pd.DataFrame`` values,
-    replace that column with the individual columns of the inner DataFrame.
-
-    Single-row inner DataFrames
-        Each inner column is spread directly into the outer dict.  Returns a
-        plain ``dict`` so the caller can still pass it to ``pd.DataFrame()``.
-
-    Multi-row inner DataFrames
-        Inner rows are concatenated; scalar column values are repeated for
-        every inner row.  Returns a fully merged ``pd.DataFrame`` so the
-        caller can return it immediately.
-
-    The input-label column (the first column, a scalar) is left in place and
-    is always the leftmost column in the result.
-    """
-    pd = _pandas()
-    # Identify which columns hold DataFrame values (skip plain scalars/NaN).
-    df_cols: dict[str, tuple] = {}
-    for col, vals in data_dict.items():
-        first_df = next((v for v in vals if isinstance(v, pd.DataFrame)), None)
-        if first_df is not None:
-            df_cols[col] = (vals, list(first_df.columns))
-
-    if not df_cols:
-        return data_dict  # nothing to expand — fast path
-
-    scalar_cols = {col: vals for col, vals in data_dict.items() if col not in df_cols}
-    n = len(next(iter(data_dict.values())))
-
-    has_multi = any(
-        isinstance(v, pd.DataFrame) and len(v) > 1
-        for vals, _ in df_cols.values()
-        for v in vals
-    )
-
-    if not has_multi:
-        # ── single-row case: spread inner columns into the dict ──────────
-        new_dict: dict[str, list] = dict(scalar_cols)
-        for col, (vals, inner_cols) in df_cols.items():
-            for icol in inner_cols:
-                new_dict[icol] = []
-            for v in vals:
-                if isinstance(v, pd.DataFrame) and len(v) >= 1:
-                    for icol in inner_cols:
-                        new_dict[icol].append(v[icol].iloc[0])
-                else:
-                    for icol in inner_cols:
-                        new_dict[icol].append(_NAN)
-        return new_dict
-
-    else:
-        # ── multi-row case: concat inner frames, repeat scalar values ────
-        frames = []
-        for i in range(n):
-            inner_parts = []
-            for col, (vals, inner_cols) in df_cols.items():
-                v = vals[i]
-                if isinstance(v, pd.DataFrame):
-                    inner_parts.append(v.reset_index(drop=True))
-                else:
-                    inner_parts.append(pd.DataFrame({c: [_NAN] for c in inner_cols}))
-
-            n_inner = max((len(df) for df in inner_parts), default=1)
-
-            parts = []
-            if scalar_cols:
-                parts.append(
-                    pd.DataFrame(
-                        {col: [vals[i]] * n_inner for col, vals in scalar_cols.items()}
-                    )
-                )
-            parts.extend(p.reset_index(drop=True) for p in inner_parts)
-            frames.append(pd.concat(parts, axis=1))
-
-        return pd.concat(frames, ignore_index=True)
-
-
-# --- Node iteration to DataFrame ---
 @as_function_node
-def IterToDataFrame(
-    node: Node,
-    input_label: str,
-    values: list,
-    debug: bool = False,
-    executor: object = None,
-    store: bool = False,
-):
+def Map(node: Node, input_label: str, values: list, executor: object = None) -> list:
+    """Run ``node`` once per entry of ``values`` and collect its results in a list.
+
+    Each entry is set on the port named ``input_label``; the results come back
+    in the order of ``values``.  Several ports are swept together by giving
+    ``input_label`` as a comma-separated list (``"x, y"``) and making every
+    entry a tuple with one item per label, or a dict keyed by label.  A failing
+    cell raises.
+
+    With an ``executor`` the cells run in parallel on it.  ``store=True`` on the
+    template stores every cell as its own row, linked to this sweep; on a
+    cluster executor the cells are check-pointed regardless and can be
+    collected after a crash.
     """
-    Iterate over ``values`` feeding each element into ``node`` under the name
-    ``input_label`` and collect the results in a pandas DataFrame.
+    results, _, _ = run_sweep(node, input_label, values, executor=executor)
+    return results
 
-    New feature:
-        – If the node returns a *dataclass* instance, each field of the
-          dataclass becomes its own column in the DataFrame.
-        – Several inputs can be swept together: give ``input_label`` as a
-          comma-separated list (``"task_index,model,rep"``) and make every
-          element of ``values`` a tuple with one entry per label, or a dict
-          keyed by label (the keys must match).  Each label gets its own
-          column.  For a full grid, wire a node that returns the cartesian
-          product, or collect the tuples with ``utilities.ListOf``.
-        – The swept ports belong to the sweep: they are set for every cell and
-          restored afterwards, the canvas hides them on the template, and a
-          value set on one in code is ignored with a warning.
-        – ``store=True`` on the *template* stores every cell as its own row
-          (linked to this sweep, restored on re-run).  On a cluster executor
-          the cells are check-pointed regardless and can be collected after a
-          crash; with ``non_modal`` the sweep submits them and returns.
 
-    Parameters
-    ----------
-    node : Node
-        The node that will be executed for each value.
-    input_label : str
-        Name of the input attribute on ``node`` that receives each element of
-        ``values`` — or several names, comma-separated, to sweep them jointly.
-    values : list
-        Iterable of input values (a numpy array works too); tuples of matching length when
-        ``input_label`` names several ports.
-    debug : bool, optional
-        Print debugging information.
-    executor : concurrent.futures.Executor, optional
-        If supplied, the iteration runs in parallel using the executor.
-    store : bool, optional
-        Used by decorator to implement hash storage (if set to True)
+@as_function_node
+def Reduce(node: Node, input_label: str, values: list, initial):
+    """Fold ``values`` into one result with ``node``, one value after another.
 
-    Returns
-    -------
-    pd.DataFrame
-        DataFrame where each column corresponds to an input or an output
-        field.  When the node returns a dataclass, each field of the
-        dataclass is a separate column.
+    ``input_label`` names two ports of ``node``, ``"acc, x"``: the first gets the
+    result so far (``initial`` for the first cell), the second the next value,
+    and the node's output is the new result.  With ``store=True`` on the
+    template every step is stored as its own row, linked to this sweep.
     """
-    from dataclasses import fields, is_dataclass
-
-    # Before anything runs or is queued: without pandas there is no result.
-    pd = _pandas()
-
-    # ------------------------------------------------------------------
-    # 1️⃣ Run the node over all values
-    # ------------------------------------------------------------------
-    out_lst, inp_lst, err_lst = _iterate_node(
-        node,
-        input_label,
-        values,
-        copy_results=True,
-        collect_errors=True,
-        debug=debug,
-        executor=executor,
-    )
-
-    # ------------------------------------------------------------------
-    # 2️⃣ Prepare a dict that will be fed to pd.DataFrame
-    # ------------------------------------------------------------------
-    data_dict: dict[str, List[Any]] = {}
-
-    # ------------------------------------------------------------------
-    # 2.1 Input column(s) – one per swept label, avoiding name clashes
-    #     with node outputs
-    # ------------------------------------------------------------------
-    output_labels = [label for label in node.outputs.keys() if label != "self"]
     labels = _sweep_labels(input_label)
-    for idx, label in enumerate(labels):
-        column = f"input_{label}" if label in output_labels else label
-        data_dict[column] = (
-            inp_lst
-            if len(labels) == 1
-            else [_sweep_items(labels, value)[idx] for value in inp_lst]
+    if len(labels) != 2:
+        raise ValueError(
+            f"input_label {input_label!r} must name two ports of the template: "
+            "the result so far and the next value, e.g. 'acc, x'"
         )
-
-    # ------------------------------------------------------------------
-    # 3️⃣ Analyse the first output to decide how to unpack the rest
-    # ------------------------------------------------------------------
-    first_out = next(
-        (o for o, e in zip(out_lst, err_lst) if e is None),
-        None,
-    )
-
-    # Helper: is the result a dataclass instance?
-    def _is_dataclass_instance(obj: Any) -> bool:
-        return is_dataclass(obj) and not isinstance(obj, type)
-
-    # ------------------------------------------------------------------
-    # 3.1 Tuple / list / array output (multiple scalar outputs)
-    # ------------------------------------------------------------------
-    multi_output = _is_sequence(first_out) and len(first_out) == len(output_labels)
-    # print("multioutput: ", multi_output, len(output_labels), output_labels, _is_dataclass_instance(first_out))
-
-    # ------------------------------------------------------------------
-    # 3.2 Dataclass output – each field becomes a column
-    # ------------------------------------------------------------------
-    if _is_dataclass_instance(first_out):
-        # Extract field names once – they will be the column names
-        dc_fields = [f.name for f in fields(first_out)]
-
-        # Initialise a list for each field
-        for f_name in dc_fields:
-            data_dict[f_name] = []
-
-        # Fill the column lists
-        for out in out_lst:
-            # Defensive: if a particular iteration returned something else,
-            # fall back to NaN for all fields.
-            if _is_dataclass_instance(out):
-                for f_name in dc_fields:
-                    data_dict[f_name].append(getattr(out, f_name))
-            else:
-                for f_name in dc_fields:
-                    data_dict[f_name].append(_NAN)
-
-    # ------------------------------------------------------------------
-    # 3.3 Regular scalar / single‑value output
-    # ------------------------------------------------------------------
-    elif multi_output:
-        # Node returns a sequence that matches the declared output labels
-        for idx, label in enumerate(output_labels):
-            data_dict[label] = [
-                out[idx] if e is None else _NAN for out, e in zip(out_lst, err_lst)
-            ]
-
-    else:
-        # Node returns a single scalar (or a single object) per iteration
-        if len(output_labels) == 1:
-            # Simple case – one declared output
-            data_dict[output_labels[0]] = out_lst
-        else:
-            # Ambiguous case – more declared outputs than we can unpack.
-            # We store the whole object under each label (the original
-            # behaviour) – this mirrors the previous implementation.
-            for label in output_labels:
-                data_dict[label] = out_lst
-
-    # ------------------------------------------------------------------
-    # 3.4 Error column — only added when at least one row errored
-    # ------------------------------------------------------------------
-    if any(e is not None for e in err_lst):
-        data_dict["error"] = [e if e is not None else "" for e in err_lst]
-
-    # ------------------------------------------------------------------
-    # 3.5 Expand any output column whose values are DataFrames
-    # ------------------------------------------------------------------
-    expanded = _expand_df_columns(data_dict)
-    if isinstance(expanded, pd.DataFrame):
-        return expanded  # multi-row expansion already produced a DataFrame
-    data_dict = expanded
-
-    # ------------------------------------------------------------------
-    # 4️⃣ Build the DataFrame (fallback to raw dict on error)
-    # ------------------------------------------------------------------
-    try:
-        df = pd.DataFrame(data_dict)
-    except Exception as e:
-        print(f"Error creating DataFrame: {e}")
-        df = pd.DataFrame.from_dict(data_dict, orient="columns")
-
-    return df
-
-
-# --- Simple iterator, parallel aware ---
-@as_function_node
-def iterate(
-    node: Node,
-    input_label: str,
-    values: list,
-    debug: bool = False,
-    executor: object = None,
-):
-    out_lst, _, _ = _iterate_node(
-        node,
-        input_label,
-        values,
-        copy_results=True,
-        debug=debug,
-        executor=executor,
-    )
-    # For compatibility: flatten if only one result
-    if out_lst and isinstance(out_lst, list) and len(out_lst) == 1:
-        out_lst = out_lst[0]
-    return out_lst
+    db, storage_path = _storage_context(node)
+    parent_hash = _parent_hash(node) if db is not None else None
+    result = initial
+    with _swept_ports_restored(node, labels):
+        for value in values:
+            _set_sweep_inputs(node, input_label, (result, value))
+            result = copy(_run_instance(node, db, storage_path, parent_hash))
+    return result

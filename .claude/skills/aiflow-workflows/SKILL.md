@@ -48,7 +48,7 @@ broken most often.
 - **Run** a complete workflow with `wf.run()`.  Call `node.pull()` only inside
   a higher-order node when a plugged-in node must be computed on demand.
 - **Group ports:** every parameter of a `@group_node` factory becomes an outer
-  boundary port.  A port that outside code (`IterToDataFrame`, a `Node`-typed
+  boundary port.  A port that outside code (`Map`, a `Node`-typed
   input) must set has to be in the factory signature.  Name scalar parameters
   after the inner port they feed, and don't give an inner node the outer
   group's label.
@@ -57,7 +57,7 @@ broken most often.
 
 ## Sweeps and templates
 
-- **`IterToDataFrame`:** type `input_label` on the sweep node, don't wire it,
+- **`Map` and `Reduce`:** type `input_label` on the sweep node, don't wire it,
   so the canvas knows (and hides) the template ports the sweep sets.  Several
   labels are comma-separated, with tuple or dict values.
 - **Template nodes can't take outer-workflow inputs through edges.**  Put fixed

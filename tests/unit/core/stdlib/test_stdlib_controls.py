@@ -1,13 +1,12 @@
-"""``aiflow.core.stdlib.controls``: branch, loop_until, iterate and IterToDataFrame."""
+"""``aiflow.core.stdlib.controls``: branch, loop_until, Map and Reduce."""
 
 import math
-import sys
 
 import numpy as np
 import pytest
 
 from aiflow.core import as_function_node
-from aiflow.core.stdlib.controls import IterToDataFrame, branch, iterate, loop_until
+from aiflow.core.stdlib.controls import Map, Reduce, branch, loop_until
 
 
 @as_function_node
@@ -25,6 +24,12 @@ def Fragile(x: float = 0.0):
 
 
 @as_function_node
+def Add(acc: float = 0.0, x: float = 0.0):
+    total = acc + x
+    return total
+
+
+@as_function_node
 def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
     """Count up until ``stop_at`` is passed."""
     x_new = x + 1
@@ -33,7 +38,7 @@ def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
 
 
 def test_nodes_live_in_the_stdlib():
-    for node in (IterToDataFrame(), iterate(), branch(), loop_until()):
+    for node in (Map(), Reduce(), branch(), loop_until()):
         assert type(node).__module__ == "aiflow.core.stdlib.controls"
 
 
@@ -41,7 +46,7 @@ def test_the_sweep_executor_port_has_the_reserved_port_type():
     from aiflow.core.node import _RESERVED_PORT_DEFAULTS
 
     executor_type, _ = _RESERVED_PORT_DEFAULTS["executor"]
-    for node in (IterToDataFrame(), iterate()):
+    for node in (Map(),):
         assert node.inputs.executor.type is executor_type
 
 
@@ -64,30 +69,42 @@ def test_loop_until_stops_after_max_steps():
 
 
 @pytest.mark.parametrize("values", [[1.0, 2.0, 3.0], np.array([1.0, 2.0, 3.0])])
-def test_iterate_over_a_list_or_an_array(values):
-    out = iterate(node=Square(), input_label="x", values=values).run()
-    assert list(out) == [1.0, 4.0, 9.0]
+def test_map_over_a_list_or_an_array(values):
+    out = Map(node=Square(), input_label="x", values=values).run()
+    assert out == [1.0, 4.0, 9.0]
 
 
-def test_iter_to_dataframe_records_a_failed_cell_as_missing():
-    sweep = IterToDataFrame(node=Fragile(), input_label="x", values=[4.0, -1.0, 9.0])
-    sweep.run()
-    df = sweep.outputs.df.value
-    assert list(df["x"]) == [4.0, -1.0, 9.0]
-    assert df["y"][0] == 2.0 and math.isnan(df["y"][1]) and df["y"][2] == 3.0
-    assert df["error"][1] == "ValueError: negative"
+def test_map_of_one_value_is_a_list():
+    assert Map(node=Square(), input_label="x", values=[3.0]).run() == [9.0]
 
 
-def test_iter_to_dataframe_without_pandas_says_how_to_get_it(monkeypatch):
-    monkeypatch.setitem(sys.modules, "pandas", None)
-    sweep = IterToDataFrame(node=Square(), input_label="x", values=[1.0])
-    with pytest.raises(Exception, match="pip install pandas"):
-        sweep.run()
+def test_map_raises_on_a_failing_cell():
+    with pytest.raises(ValueError, match="negative"):
+        Map(node=Fragile(), input_label="x", values=[4.0, -1.0]).run()
 
 
-def test_iterate_does_not_need_pandas(monkeypatch):
-    monkeypatch.setitem(sys.modules, "pandas", None)
-    assert iterate(node=Square(), input_label="x", values=[2.0, 3.0]).run() == [
-        4.0,
-        9.0,
-    ]
+def test_map_leaves_the_template_as_it_was():
+    template = Square(x=5.0)
+    Map(node=template, input_label="x", values=[1.0, 2.0]).run()
+    assert template.inputs.x.value == 5.0
+
+
+def test_reduce_folds_the_values_in_order():
+    @as_function_node
+    def Concat(acc: str = "", x: str = ""):
+        joined = acc + x
+        return joined
+
+    out = Reduce(
+        node=Concat(), input_label="acc, x", values=["a", "b", "c"], initial=">"
+    ).run()
+    assert out == ">abc"
+
+
+def test_reduce_of_no_values_is_the_initial_value():
+    assert Reduce(node=Add(), input_label="acc, x", values=[], initial=7.0).run() == 7.0
+
+
+def test_reduce_needs_two_labels():
+    with pytest.raises(ValueError, match="must name two ports"):
+        Reduce(node=Add(), input_label="x", values=[1.0], initial=0.0).run()

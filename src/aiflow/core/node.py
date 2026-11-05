@@ -1704,7 +1704,7 @@ class GroupNode(Node):
             # child receives the concrete value, not a Port proxy.  Without
             # resolution the value serialised into _dynamic_inputs would be a
             # Port object rather than the actual data, causing failures on
-            # remote workers (e.g. SLURM via IterToDataFrame).
+            # remote workers (e.g. SLURM via Map).
             val = group_port._value
             depth = 0
             while isinstance(val, Port) and depth < 100:
@@ -1975,7 +1975,7 @@ class GroupNode(Node):
         # which hold NotData for externally-wired inputs (cleared by
         # _clear_sentinels in the @group_node factory). Override with the live
         # surface values so the copy can execute standalone — e.g. on a SLURM
-        # worker dispatched by IterToDataFrame.
+        # worker dispatched by Map.
         for gport_name, orig_port in self.inputs.ports.items():
             copy_port = wg.inputs.ports.get(gport_name)
             if copy_port is not None and orig_port._value is not NotData:
@@ -3234,8 +3234,8 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
     target function actually declares.
 
     Used by :meth:`GroupNode.execute` when an executor is wired directly to
-    the GroupNode's own ``executor`` port, and by ``IterToDataFrame``'s
-    parallel dispatch (``aiflow.core.stdlib.controls._iterate_node``) when the
+    the GroupNode's own ``executor`` port, and by the sweeps'
+    dispatch (``aiflow.core.stdlib.controls.run_sweep``) when the
     executor instead lives on the *iterating* node rather than on the
     GroupNode being iterated — the two are separate submission paths that
     would otherwise each need this logic duplicated.

@@ -3904,7 +3904,7 @@ def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
 ):
     from concurrent.futures import ThreadPoolExecutor
 
-    from aiflow.core.stdlib.controls import IterToDataFrame
+    from aiflow_evals.sweeps import IterToDataFrame
 
     _scripted_agent(
         monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()], tmp_path
@@ -3995,7 +3995,7 @@ def test_a_wired_input_label_hides_nothing(bench_nodes):
     """Labels from an edge are unknown until the source runs: show every port."""
     gui = pytest.importorskip("aiflow.gui.gui_utilities")
     from aiflow.core import Workflow, as_function_node
-    from aiflow.core.stdlib.controls import IterToDataFrame
+    from aiflow_evals.sweeps import IterToDataFrame
 
     @as_function_node("label")
     def Label(text: str = "tier,rep"):

@@ -9,7 +9,7 @@ from aiflow.core.graph import Graph
 from aiflow.core.edge import Edge
 
 # Standard library — ships with core, available whatever node library is installed
-from aiflow.core.stdlib.controls import IterToDataFrame, iterate, branch, loop_until
+from aiflow.core.stdlib.controls import Map, Reduce, branch, loop_until
 from aiflow.core.stdlib.executors import ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor, SlurmExecutor
 from aiflow.core.stdlib.utilities import ListOf, Linspace, Range, GetItem
 ```
@@ -40,12 +40,12 @@ rather than from a library or a node of your own:
 
 | Module | Nodes |
 |---|---|
-| `aiflow.core.stdlib.controls` | `IterToDataFrame`, `iterate` (sweeps, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
+| `aiflow.core.stdlib.controls` | `Map`, `Reduce` (sweeps and folds, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
 | `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
 | `aiflow.core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
 
-`IterToDataFrame` returns a pandas DataFrame, so it needs pandas installed;
-everything else needs nothing beyond `core`.
+None of them needs anything beyond `core`; the cluster executors need a
+cluster to submit to.
 
 ---
 
@@ -103,7 +103,7 @@ literal into the GUI.  For parameters like `temperature`, `n_steps`, or
   contains a `@group_node` factory or a `@as_function_node` with a `: Node`-typed
   parameter.  That future-import turns every annotation into a plain string at
   parse time.  A parameter annotated `: Node` (or any Node subclass) becomes the
-  string `"Node"`, which breaks the self-edge injection that `IterToDataFrame` and
+  string `"Node"`, which breaks the self-edge injection that `Map` and
   similar higher-order nodes depend on.  `T | None`, `Optional` and `Literal`
   resolve correctly without the future import on all supported Python versions —
   just import `Optional` and `Literal` from `typing` at the top of the module.
@@ -643,7 +643,7 @@ node still queued behind it is marked `Cancelled` too.
 node.inputs.add("store", port_type=bool, default=False, value=True, has_explicit_default=True)
 ```
 
-When these ports exist **in the function signature** (like `IterToDataFrame`'s
+When these ports exist **in the function signature** (like `Map`'s
 `executor: object = None`), they behave as normal parameters and are passed to
 the function.  When added dynamically, they are handled by the framework and
 **not** passed to the function.
@@ -673,7 +673,7 @@ inner.relaxed.inputs.add("store", port_type=bool, default=False,
 
 **Template nodes used inside loops — don't declare `store`; switch it on deliberately.**
 A node passed as a template to a higher-order function (e.g.
-`RelaxStructuresDataFrame`, `IterToDataFrame`) should not declare `store` in its
+`RelaxStructuresDataFrame`, `Map`) should not declare `store` in its
 signature, so storing every cell is a deliberate choice and never a default.
 Setting the reserved port on the template (the `store` toggle in the canvas's
 `Ports ▾` menu, or `set_reserved_port(node, "store", True)`) makes the sweep
@@ -744,12 +744,12 @@ function, aiflow makes a shallow copy of it.  Mutations to input values inside t
 function body do not affect the original node in the workflow graph.
 
 **GroupNode port exposure:** a `@group_node` factory function only exposes the ports
-declared in its own parameter list.  If a higher-order consumer (e.g. `IterToDataFrame`
+declared in its own parameter list.  If a higher-order consumer (e.g. `Map`
 or a custom `Node`-typed function) needs to set a port on the template, that port
 **must** appear as a parameter of the factory function.
 
 ```python
-# WRONG — 'x' is not exposed; IterToDataFrame cannot set it
+# WRONG — 'x' is not exposed; Map cannot set it
 @group_node("result")
 def shift_square(offset=0.0):
     wf = Workflow("ss")
@@ -766,33 +766,23 @@ def shift_square(x=0.0, offset=0.0):          # ← x added here
     return wf.sq
 
 wf.pipeline = shift_square(offset=1.0)
-wf.sweep = IterToDataFrame(node=wf.pipeline, input_label="x", values=[...])
+wf.sweep = Map(node=wf.pipeline, input_label="x", values=[...])
 ```
 
 **`Node`-typed connected inputs cannot themselves be swept:** if a node has an input
-port of type `Node` that is already connected (via a self-edge), `IterToDataFrame`
+port of type `Node` that is already connected (via a self-edge), `Map`
 cannot use that node as a template — the framework sets `port._value = NotData` for
 connected `Node`-typed ports, so the inner node fails with
 `ValueError: Input '...' is not ready`.  Work around this by wrapping the composition
 in a `@group_node` that exposes only the scalar input to be swept.
 
-### For-loop over a list (`IterToDataFrame` pattern)
+### For-loop over a list — `Map`
 
-```python
-@as_function_node
-def IterToDataFrame(
-    node: Node,          # the computation template
-    input_label: str,    # which input port to sweep
-    values: list,        # the sweep values
-    executor=None,       # optional concurrent.futures executor for parallel runs
-):
-    results = []
-    for val in values:
-        node.inputs.__setattr__(input_label, val)
-        out = node.run()
-        results.append(copy(out))
-    return pd.DataFrame(results)
-```
+`Map(node, input_label, values, executor=None)` runs the template `node` once
+per entry of `values`, setting that entry on the port named `input_label`, and
+returns the results as a `list` (output port `results`) in the order of
+`values`.  A failing cell raises.  For a table of the results, feed the list
+to a node that builds one; a node library may also ship a DataFrame sweep.
 
 ### Wiring a loop node in a workflow
 
@@ -804,7 +794,7 @@ def Scale(x: float = 1.0, factor: float = 2.0):
 
 wf = Workflow("parameter_sweep")
 wf.scale_template = Scale(factor=3.0)          # template node with fixed factor
-wf.sweep = IterToDataFrame(
+wf.sweep = Map(
     node=wf.scale_template,                     # ← passes the node object via "self" edge
     input_label="x",
     values=[1.0, 2.0, 3.0, 4.0],
@@ -818,12 +808,12 @@ outputs.
 ### Sweeping several inputs at once
 
 `input_label` may name several ports, comma-separated.  Every element of
-`values` is then a tuple with one entry per label, and the DataFrame gets one
-column per label.  `input_label` stays a plain string, so it remains an
+`values` is then a tuple with one entry per label, and each label's port gets
+its entry.  `input_label` stays a plain string, so it remains an
 editable text field on the canvas.
 
 ```python
-wf.sweep = IterToDataFrame(
+wf.sweep = Map(
     node=wf.scale_template,
     input_label="x,factor",
     values=[(1.0, 2.0), (1.0, 3.0), (2.0, 2.0), (2.0, 3.0)],
@@ -848,9 +838,9 @@ iteration becomes its own database row, linked to the sweep, and is restored
 instead of recomputed on the next run.  Leave it off unless the template is
 expensive.
 
-### Parallel execution with `IterToDataFrame`
+### Parallel execution with `Map`
 
-By default `IterToDataFrame` runs iterations **sequentially**.  Pass a
+By default `Map` runs iterations **sequentially**.  Pass a
 `concurrent.futures`-compatible executor to run them in parallel.
 
 ```python
@@ -859,7 +849,7 @@ from aiflow.core.stdlib.executors import ThreadPoolExecutor
 wf = Workflow("parallel_sweep")
 wf.scale_template = Scale(factor=3.0)
 wf.pool  = ThreadPoolExecutor(max_workers=4)
-wf.sweep = IterToDataFrame(
+wf.sweep = Map(
     node=wf.scale_template,
     input_label="x",
     values=[1.0, 2.0, 3.0, 4.0],
@@ -879,12 +869,27 @@ in a `ForkExecutor` node (also in `aiflow.core.stdlib.executors`) or annotate th
 `isolate=True` — the run then becomes stoppable via the GUI Stop button.  See §6
 for details.
 
-### `iterate` — list-returning variant
+### Folding a list — `Reduce`
 
-`iterate(node, input_label, values, executor=None)` has the same signature and
-parallel-execution support as `IterToDataFrame` but returns a plain Python `list`
-instead of a `pd.DataFrame`.  Use it when downstream nodes expect a list, or when
-the results are not tabular.
+`Reduce(node, input_label, values, initial)` folds `values` into one result,
+one value after another.  `input_label` names two ports of the template: the
+first gets the result so far (`initial` for the first value), the second the
+next value, and the template's output becomes the new result (output port
+`result`).
+
+```python
+@as_function_node
+def Add(acc: float = 0.0, x: float = 0.0):
+    total = acc + x
+    return total
+
+wf.add_template = Add()
+wf.total = Reduce(node=wf.add_template, input_label="acc, x",
+                  values=[1.0, 2.0, 3.0], initial=0.0)    # → 6.0
+```
+
+The steps depend on each other, so `Reduce` runs them one after another;
+`store` on the template stores every step, as for `Map`.
 
 ### Why template nodes cannot receive outer-workflow inputs via edges
 
@@ -986,7 +991,7 @@ have rather than creating a separate bulk node purely for the potential lookup.
 
 ### For-loop pattern — custom sweep node
 
-When `IterToDataFrame` is not sufficient (multiple fixed inputs, structured
+When `Map` is not sufficient (multiple fixed inputs, structured
 output, or logic beyond a simple sweep), write a custom `@as_function_node`
 sweep.  Use Pattern B above: fixed inputs as data ports on the consumer,
 sweep variable mutated directly on the template.
@@ -1554,7 +1559,7 @@ Any engine node whose calculator object cannot be pickled must:
 | Adding the same node object to two different workflows | Undefined behaviour — node objects are not shareable; always instantiate a fresh node per workflow |
 | Using `label` as a function parameter name | `ValueError: Cannot use reserved keyword 'label' as an input port name` — rename to `title`, `name`, etc. |
 | `@as_function_node` return expression is not a plain variable name (e.g. `return a + b`) | Wrong or missing port name — supply an explicit label in the decorator |
-| `IterToDataFrame` on a GroupNode whose port is not in the factory signature | `AttributeError: Port 'x' not found` — add the port to the factory parameter list |
+| `Map` on a GroupNode whose port is not in the factory signature | `AttributeError: Port 'x' not found` — add the port to the factory parameter list |
 | Sweeping a node that has a connected `Node`-typed input | `ValueError: Input '...' is not ready` — wrap in a `@group_node` instead |
 
 ---

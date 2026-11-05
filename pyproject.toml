@@ -21,6 +21,8 @@ version = "0.1.0"
 dependencies = [
     "numpy",
     "executorlib",
+    # Checks that a sweep can be sent to a process or cluster executor.
+    "cloudpickle",
     "h5py",
 ]
 classifiers = [
@@ -36,7 +38,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# IterToDataFrame returns a pandas DataFrame; black formats exported workflow code.
+# Tables in the GUI and the database; black formats exported workflow code.
 pandas = ["pandas"]
 format = ["black"]
 sqlalchemy = ["sqlalchemy"]
@@ -60,7 +62,8 @@ gui = [
     "sim-atlas-toolkit==0.0.19",
 ]
 # aiflow.core.remote_cache and the Slurm executors look jobs up through pysqa.
-queue = ["pysqa"]
+# executorlib's cluster extra pins the pysqa it was tested with.
+queue = ["executorlib[cluster]", "pysqa"]
 # The PostgreSQL instance database and the GUI's database settings use psycopg2.
 postgresql = ["aiflow[sqlalchemy]", "psycopg2-binary"]
 all = ["aiflow[gui,mcp,postgresql,queue,sqlalchemy]"]
