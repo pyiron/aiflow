@@ -17,6 +17,8 @@ requires-python = ">=3.11"
 # registers, so it installs (and its tests run) without it.
 dependencies = [
     "aiflow[ai,pandas]",
+    "numpy",
+    "pandas",
     "matplotlib",
     "tabulate",  # DataFrame.to_markdown in the benchmark report
 ]
@@ -41,3 +43,14 @@ Repository = "https://github.com/pyiron/aiflow"
 packages = [
     "src/aiflow_evals"
 ]
+
+# `deptry src`, run from this directory: every package the harness imports is
+# declared.
+[tool.deptry.per_rule_ignores]
+# pandas loads tabulate for DataFrame.to_markdown.
+DEP002 = ["tabulate"]
+# Imported only if installed, with a fallback otherwise: the node library and
+# its LAMMPS potentials, and rendering the report as HTML.  Each is DEP001
+# where it is missing and DEP003 where something else installed it.
+DEP001 = ["aiflow_nodes", "pyiron_lammps", "markdown"]
+DEP003 = ["aiflow_nodes", "pyiron_lammps", "markdown"]

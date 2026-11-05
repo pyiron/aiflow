@@ -602,7 +602,7 @@ def list_module_functions(
     file_path : str or pathlib.Path
         Path to the Python file to parse
     nodes_path : str or pathlib.Path, optional
-        Base path for the nodes library (e.g., pyiron_nodes directory).
+        Base path for the nodes library (e.g., aiflow_nodes directory).
         Used to build the relative import path.
 
     Returns
@@ -667,16 +667,16 @@ def list_module_functions(
         return path.parent / path.stem  # Fallback: return parent/stem
 
     # Build the base import path
-    # Try to find pyiron_nodes or aiflow in the path to build the relative import
+    # Try to find aiflow_nodes or aiflow in the path to build the relative import
     import_base = None
     if nodes_path:
         nodes_path = pathlib.Path(nodes_path)
         if nodes_path.name in file_path.parts:
-            # Use the nodes_path name (e.g., "pyiron_nodes" or "src")
+            # Use the nodes_path name (e.g., "aiflow_nodes" or "src")
             import_base = nodes_path.name
     else:
         # Try common base names
-        for base_name in ["pyiron_nodes", "aiflow", "src"]:
+        for base_name in ["aiflow_nodes", "aiflow", "src"]:
             if base_name in file_path.parts:
                 import_base = base_name
                 break

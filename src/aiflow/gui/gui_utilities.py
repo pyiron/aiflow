@@ -2017,7 +2017,9 @@ def _run_on_main_thread(fn) -> None:
                 )
 
     try:
-        ip = get_ipython()  # noqa: F821
+        from IPython.core.getipython import get_ipython
+
+        ip = get_ipython()
         kernel = getattr(ip, "kernel", None)
         if kernel is not None:
             loop = getattr(kernel, "io_loop", None)

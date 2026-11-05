@@ -50,6 +50,15 @@ jobs:
     - name: Test
       run: |
         python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui evals/tests
+    # Both read the installed packages, so they run here and not in the lint job.
+    - name: Pylint
+      if: ${{ !cancelled() }}
+      run: pylint src/aiflow evals/src tests evals/tests
+    - name: Deptry
+      if: ${{ !cancelled() }}
+      run: |
+        deptry src
+        cd evals && deptry src
 
   frontend:
     runs-on: ubuntu-latest

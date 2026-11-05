@@ -3641,10 +3641,12 @@ def test_short_traceback_keeps_the_header_and_the_exception():
         deep(60)
     except ValueError:
         tb = wb._short_traceback(limit=800)
-    assert len(tb) <= 800
-    assert tb.startswith("Traceback (most recent call last):")
-    assert tb.rstrip().endswith("ValueError: the real cause")
-    assert "middle frames omitted" in tb
+        assert len(tb) <= 800
+        assert tb.startswith("Traceback (most recent call last):")
+        assert tb.rstrip().endswith("ValueError: the real cause")
+        assert "middle frames omitted" in tb
+    else:
+        pytest.fail("deep() did not raise")
 
 
 def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):

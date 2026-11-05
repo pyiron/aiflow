@@ -61,9 +61,9 @@ class PyironFlow:
             nodes_path = self._settings.nodes_path
             if not nodes_path:
                 try:
-                    import pyiron_nodes
+                    import aiflow_nodes
 
-                    nodes_path = pyiron_nodes.__path__[0]
+                    nodes_path = aiflow_nodes.__path__[0]
                 except ImportError:
                     nodes_path = paths.WORKFLOW_STORAGE
 

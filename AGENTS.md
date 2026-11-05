@@ -148,6 +148,11 @@ python -m pytest tests/unit/core/test_execution.py -v
 - Configuration lives in `[tool.ruff]` of `pyproject.toml`; never add a
   `ruff.toml`.  ruff is pinned in both the `dev` extra and
   `.pre-commit-config.yaml`; bump them together.
+- `pylint src/aiflow evals/src tests evals/tests` checks for names that no
+  longer exist, unbound variables and wrong calls; `deptry src` (and, from
+  `evals/`, `deptry src`) checks that every imported package is declared.  Both
+  read the installed packages, so they run in CI after the full install, not in
+  pre-commit.  Their configuration is in `pyproject.toml`.
 - Lint rules are listed explicitly; add new ones one family at a time.
 - Prefer fixing a finding over `# noqa`; when a `noqa` is right (a pandas
   `== True` mask, an availability-check import), say why in the comment.

@@ -232,9 +232,9 @@ def get_default_settings() -> ControlSettings:
         workflow_path = ""
 
     try:
-        import pyiron_nodes
+        import aiflow_nodes
 
-        nodes_path = pyiron_nodes.__path__[0]
+        nodes_path = aiflow_nodes.__path__[0]
     except ImportError:
         nodes_path = ""
 

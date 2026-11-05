@@ -48,8 +48,9 @@ ai = [
     "openai",
     "requests",
 ]
-# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way (Server(on_*=...)).
-mcp = ["aiflow[ai]", "mcp>=2"]
+# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way (Server(on_*=...))
+# and runs them with anyio.
+mcp = ["aiflow[ai]", "mcp>=2", "anyio"]
 gui = [
     "aiflow[pandas,format]",
     "anywidget",
@@ -73,6 +74,8 @@ dev = [
     "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
     "pre-commit",
     "ruff==0.17.1",  # keep in step with .pre-commit-config.yaml
+    "pylint>=4.1,<5",
+    "deptry>=0.25.1,<0.26",
 ]
 
 # Documentation build (.github/workflows/docs.yml): `pip install --group docs`
@@ -198,3 +201,43 @@ select = ["E4", "E7", "E9", "F", "I", "UP007", "UP045"]
 "tests/**" = ["E402"]
 # The demo notebooks show the imports a user would write.
 "docs/notebooks/**" = ["F401"]
+
+# pylint runs only the checks that need the installed packages and that ruff
+# cannot do: imported names that no longer exist, unbound variables and calls
+# that do not match the signature.  It reads the installed packages, so it runs
+# in CI after `pip install -e ".[all,dev]" -e ./evals`, not in pre-commit:
+#
+#   pylint src/aiflow evals/src tests evals/tests
+[tool.pylint.main]
+jobs = 0
+# Imported only if installed, with a fallback otherwise (see the deptry
+# ignores below and in evals/pyproject.toml); CI does not install them.
+ignored-modules = ["markdown", "ase", "aiflow_nodes", "pyiron_lammps"]
+
+[tool.pylint."messages control"]
+disable = ["all"]
+enable = [
+    "import-error",                    # E0401
+    "no-name-in-module",               # E0611
+    "used-before-assignment",          # E0601
+    "undefined-variable",              # E0602
+    "possibly-used-before-assignment", # E0606
+    "no-value-for-parameter",          # E1120
+    "unexpected-keyword-arg",          # E1123
+]
+
+[tool.pylint.reports]
+score = false
+
+# deptry checks that every package src/ imports is declared, not merely
+# installed because something else needs it (`deptry src`; evals/ has its own).
+[tool.deptry.per_rule_ignores]
+# aiflow itself (extras that combine others), the dev tools, and the
+# PostgreSQL driver, which sqlalchemy loads.
+DEP002 = ["aiflow", "psycopg2-binary", "pytest", "lxml", "pre-commit", "ruff", "pylint", "deptry"]
+# Imported only if installed, with a fallback otherwise: thread limits before a
+# fork (torch, threadpoolctl), rendering in the GUI (ase, matplotlib, markdown)
+# and the default node library.  Each is DEP001 where it is missing and DEP003
+# where something else installed it.
+DEP001 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
+DEP003 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
