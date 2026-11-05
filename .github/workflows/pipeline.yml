@@ -42,7 +42,9 @@ jobs:
     # skipped.  The frontend job builds and tests the widget.
     - name: Install
       timeout-minutes: 10
-      run: pip install -e ".[all,dev]" -e ./evals
+      run: |
+        python -m pip install --upgrade "pip>=25.1"
+        pip install -e ".[all]" -e ./evals --group dev
       env:
         SKIP_JUPYTER_BUILDER: "1"
     # aiflow_nodes is not installed here, so the evals tests that read the real

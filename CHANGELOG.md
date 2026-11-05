@@ -9,9 +9,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **One distribution, `aiflow`.** The four packages are now subpackages:
   `core` → `aiflow.core`, `pyiron_database` → `aiflow.database`,
   `pyiron_ai` → `aiflow.ai`, `pyironflow` → `aiflow.gui`.  Install with
-  `pip install ".[all]"`; `pip install .` alone is the headless engine.  Extras:
-  `gui`, `ai`, `mcp`, `pandas`, `format`, `sqlalchemy`, `neo4j`, `all`.  The
+  `pip install ".[all]"`; `pip install .` alone is the headless engine.  The
   widget's TypeScript project moved to `frontend/`.
+- **One extra per subpackage.**  The base install is everything `aiflow.core`
+  needs: numpy, h5py, cloudpickle, `executorlib[cluster]`, pysqa, pandas and
+  black.  The extras are `ai` (with the MCP server), `database` (sqlalchemy,
+  psycopg2-binary, neo4j), `gui` (which includes `ai` and `database`) and
+  `all`.  The extras `mcp`, `pandas`, `format`, `queue`, `sqlalchemy`,
+  `postgresql` and `neo4j` are gone; pip only warns about an unknown extra and
+  installs without it, so replace them in install commands and requirement
+  files.  The test, lint and docs tooling moved from the `dev` extra and the
+  `docs` group into the `dev` dependency group:
+  `pip install -e ".[all]" --group dev` (pip ≥ 25.1).
 - **No `core` alias.** Import `aiflow.core`; `import core` fails.  Workflow
   files, JSON graphs, database rows and pickles saved before the move that
   refer to `core.…` no longer load; rewrite `core.` to `aiflow.core.` in them.
@@ -49,8 +58,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `Map` and `Reduce` in `aiflow.core.stdlib.controls`, and `run_sweep`, the
   engine under `Map`, for node libraries that build their own sweeps.
-- Extras `queue` (pysqa, for remote job lookup) and `postgresql`
-  (psycopg2-binary, for the PostgreSQL instance database); `all` includes both.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
@@ -62,16 +69,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `docs/execution/remote-execution.md`, which documented `SubgraphExecutor`.
 
 ### Changed
-- The `mcp` extra declares `anyio`, and `aiflow-evals` declares `numpy` and
+- The `ai` extra declares `anyio`, and `aiflow-evals` declares `numpy` and
   `pandas`, which they import; before, other packages happened to install them.
 - The GUI looks for the default node library as `aiflow_nodes`; it still
   looked for `pyiron_nodes`.
 - CI runs pylint (a few checks that need the installed packages) and deptry.
 - `cloudpickle` is a base dependency: the sweeps import it, and it had only
   been installed because executorlib requires it.
-- The `queue` extra installs `executorlib[cluster]`, so pysqa is the version
-  executorlib pins.  `SlurmExecutor` reads the queues of a pysqa config through
-  pysqa instead of parsing `queue.yaml` with PyYAML.
+- pysqa comes with `executorlib[cluster]`, so it is the version executorlib
+  pins.  `SlurmExecutor` reads the queues of a pysqa config through pysqa
+  instead of parsing `queue.yaml` with PyYAML.
 - Sweeps inject an executor's resource settings (`threads_per_core`, …) into a
   GroupNode template, as `GroupNode.execute` does.
 - `.gitignore` no longer ignores `*.json` globally (JSON is a workflow save format).
