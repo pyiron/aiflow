@@ -3,7 +3,7 @@ from .gui import Graph, PyironFlow, PyironFlowWidget
 from .gui_utilities import GuiGraph
 
 try:
-    from IPython import get_ipython
+    from IPython.core.getipython import get_ipython
 
     _ip = get_ipython()
     if _ip is not None:

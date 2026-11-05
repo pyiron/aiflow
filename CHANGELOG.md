@@ -62,6 +62,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `docs/execution/remote-execution.md`, which documented `SubgraphExecutor`.
 
 ### Changed
+- The `mcp` extra declares `anyio`, and `aiflow-evals` declares `numpy` and
+  `pandas`, which they import; before, other packages happened to install them.
+- The GUI looks for the default node library as `aiflow_nodes`; it still
+  looked for `pyiron_nodes`.
+- CI runs pylint (a few checks that need the installed packages) and deptry.
 - `cloudpickle` is a base dependency: the sweeps import it, and it had only
   been installed because executorlib requires it.
 - The `queue` extra installs `executorlib[cluster]`, so pysqa is the version
