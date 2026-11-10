@@ -11,22 +11,35 @@ storage, an AI workflow assistant and a Jupyter GUI.  Python ≥ 3.11, pip-only.
 These guidelines favour care over speed; use judgement on trivial tasks.
 
 **Think before coding.**  State your assumptions.  If a request can be read in
-more than one way, name the readings instead of picking one silently.  If
-something is unclear, stop and ask.  If a simpler approach exists, say so.
+more than one way, name the readings instead of picking one silently.  Treat a
+bug report or feature request as one instance of a general rule: name the rule,
+and check whether the same problem exists elsewhere (other node types,
+executors, storage backends, the code ↔ graph converters).  If something is
+unclear, stop and ask.  If a simpler approach exists, say so.
 
 **Simplicity first.**  Write the least code that solves the problem: no
 features, options or abstractions nobody asked for, and no error handling for
-cases that cannot happen.  If 200 lines could be 50, rewrite them.
+cases that cannot happen.  A special case that patches one symptom is not
+simpler than a general fix; it adds a branch every future reader has to
+understand.  If 200 lines could be 50, rewrite them.
 
-**Surgical changes.**  Every changed line must trace back to the request.
-Don't reformat, refactor or "improve" neighbouring code, comments or docs;
-match the existing style.  Remove imports and helpers your own change made
-unused, but only *mention* pre-existing dead code.
+**Focused changes.**  Every changed line must trace back to the request, and
+the request includes the general rule behind it, not only the reported symptom.
+Refactoring the code the task touches is in scope when it removes a special
+case or puts the rule in one place; when such a refactor spans several
+subpackages or changes a public API, propose it (minimal patch vs. structural
+fix, with tradeoffs) and wait for confirmation.  Don't reformat or "improve"
+unrelated neighbouring code, comments or docs; match the existing style.
+Remove imports and helpers your own change made unused, but only *mention*
+pre-existing dead code.
 
-**Goal-driven execution.**  Turn a task into a check you can run: for a bug,
-write a failing test that reproduces it, then make it pass; for a feature,
-write tests for it first.  For multi-step work, state a short plan with a
-verification step per item.  "Done" means the relevant tests and
+**Goal-driven execution.**  Turn a task into a check you can run.  For a bug,
+first write a test for the rule the bug violates, written so it would also
+catch the same class of bug through other code paths; confirm it fails for the
+right reason, then make it pass.  For a feature, write tests for its behaviour
+first.  For multi-step work, state a short plan with a verification step per
+item.  Before finishing, review your diff: is any part of it a special case a
+reviewer would ask you to generalise?  "Done" means the relevant tests and
 `ruff check . && ruff format --check .` pass.
 
 ## Layout
@@ -142,6 +155,18 @@ python -m pytest tests/unit/core/test_execution.py -v
   without them; `git push --no-verify` skips it once.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `aiflow_nodes`.
+- Tests specify behaviour, not the current implementation: they should keep
+  passing after any correct refactor and fail for any change that breaks the
+  rule.  Test through the public API (workflows, nodes, ports, the database
+  interface), not private helpers.
+- Name a test by the rule it protects
+  (`test_port_types_accept_optional_and_pipe_unions`), not by the bug or issue
+  that prompted it.
+- When a rule applies across a range of inputs, parametrize over them (all
+  executors, all storage backends, `Optional[X]` and `X | None`) or extend a
+  corpus.  `test_roundtrip_corpus.py`, `test_stdlib_dependencies.py` and
+  `test_no_node_library_dependency.py` are good examples: each guards a rule
+  for all future code, not one past bug.
 
 ## Formatting and linting
 
