@@ -164,9 +164,7 @@ python -m pytest tests/unit/core/test_execution.py -v
   that prompted it.
 - When a rule applies across a range of inputs, parametrize over them (all
   executors, all storage backends, `Optional[X]` and `X | None`) or extend a
-  corpus.  `test_roundtrip_corpus.py`, `test_stdlib_dependencies.py` and
-  `test_no_node_library_dependency.py` are good examples: each guards a rule
-  for all future code, not one past bug.
+  corpus.
 
 ## Formatting and linting
 
