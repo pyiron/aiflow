@@ -14,7 +14,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **One extra per subpackage.**  The base install is everything `aiflow.core`
   needs: numpy, h5py, cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The extras are `ai` (with the MCP server), `database` (sqlalchemy,
-  psycopg2-binary, neo4j), `gui` (which includes `ai` and `database`) and
+  psycopg2-binary), `gui` (which includes `ai` and `database`) and
   `all`.  The extras `mcp`, `pandas`, `format`, `queue`, `sqlalchemy`,
   `postgresql` and `neo4j` are gone; pip only warns about an unknown extra and
   installs without it, so replace them in install commands and requirement
@@ -67,6 +67,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Notebook data: `notebooks/data/mgca.pckl.tgz` (40 MB), the LAMMPS `dump.out` files.
 - `aiflow.gui.themes` (`get_color`, `light_mode`): nothing used it.
 - `docs/execution/remote-execution.md`, which documented `SubgraphExecutor`.
+- `aiflow.database.instance_database.Neo4jInstanceDatabase` and the `neo4j`
+  dependency of the `database` extra: the backend was untested, could not
+  store the fields check-pointing and remote execution rely on, and raised on
+  a missing hash.
 
 ### Changed
 - The `ai` extra declares `anyio`, and `aiflow-evals` declares `numpy` and

@@ -262,7 +262,7 @@ def test_a_database_without_a_status_column_is_not_checkpointed():
 
 def test_a_backend_that_does_not_advertise_its_columns_is_trusted():
     pytest.importorskip("aiflow.database")
-    db = FakeDB()  # no has_column at all, like Neo4j
+    db = FakeDB()  # no has_column at all
     assert record_submission(Add(a=1, b=1), db=db) is not None
 
 
@@ -295,21 +295,6 @@ def test_a_second_finished_write_still_does_not_overwrite():
     written = database.store_node_in_database(db, node)
     database.store_node_in_database(db, node)
     assert [w[0] for w in db.writes] == ["create", "create"]
-    assert written in db.rows
-
-
-def test_a_backend_without_update_falls_back_to_create():
-    """Neo4j raises NotImplementedError; it must not take the run down with it."""
-    database = pytest.importorskip("aiflow.database")
-
-    class NoUpdateDB(FakeDB):
-        def update(self, hash, **kwargs):
-            raise NotImplementedError
-
-    db = NoUpdateDB()
-    node = Add()
-    written = record_submission(node, db=db)
-    database.store_node_in_database(db, node, node_hash=written)
     assert written in db.rows
 
 
