@@ -18,7 +18,7 @@ requires-python = ">=3.11"
 version = "0.1.0"
 # The base install is everything aiflow.core needs, aiflow.database's HDF5
 # storage included: core stores and hashes nodes through it.  The other
-# subpackages, aiflow.ai, aiflow.database's SQL and Neo4j backends and
+# subpackages, aiflow.ai, aiflow.database's SQL backends and
 # aiflow.gui, need their extras.
 dependencies = [
     "numpy",
@@ -56,11 +56,10 @@ ai = [
     "mcp>=2",
     "anyio",
 ]
-# The SQL (SQLite, PostgreSQL) and Neo4j instance databases.
+# The SQL (SQLite, PostgreSQL) instance databases.
 database = [
     "sqlalchemy",
     "psycopg2-binary",
-    "neo4j",
 ]
 # The GUI has an assistant panel and a database panel.
 gui = [

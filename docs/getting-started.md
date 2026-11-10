@@ -87,7 +87,7 @@ result storage and the Slurm and Flux executors.  The other parts are extras:
 
 ```bash
 pip install ".[ai]"         # the AI workflow assistant and its tool server
-pip install ".[database]"   # the SQL (SQLite, PostgreSQL) and Neo4j databases
+pip install ".[database]"   # the SQL (SQLite, PostgreSQL) databases
 pip install ".[gui]"        # the Jupyter editor, with ai and database
 pip install ".[all]"        # everything
 ```

@@ -36,7 +36,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 | Subpackage | What |
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, list helpers) |
-| `database` | Result storage (HDF5/JSON/pickle, SQL and Neo4j instance databases) |
+| `database` | Result storage (HDF5/JSON/pickle, SQL instance databases) |
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
@@ -53,7 +53,7 @@ One distribution, `aiflow` (`src/aiflow/`):
   numpy, h5py (`aiflow.database`'s HDF5 storage, through which core stores
   and hashes nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The other subpackages have one extra each: `ai`, `database` (the SQL
-  and Neo4j backends) and `gui` (which includes the other two); `all` is
+  backends) and `gui` (which includes the other two); `all` is
   `gui`.  Test, lint and docs tooling is the `dev` dependency group.  Importing
   `aiflow.core` and its stdlib loads none of these;
   `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.

@@ -592,9 +592,6 @@ def _write_node_data(
     write would be silently dropped and the node would stay "submitted" (or
     "pending") forever, with its outputs on disk but no ``output_path``
     pointing at them.
-
-    Backends whose ``update()`` is not implemented (Neo4j) keep the old
-    behaviour: they never write checkpoint rows in the first place.
     """
     existing = None
     try:
@@ -609,10 +606,7 @@ def _write_node_data(
 
     fields = {f.name: getattr(node_data, f.name) for f in dataclasses.fields(node_data)}
     fields.pop("hash", None)
-    try:
-        db.update(node_data.hash, **fields)
-    except NotImplementedError:
-        db.create(node_data)
+    db.update(node_data.hash, **fields)
 
 
 def store_node_in_database(

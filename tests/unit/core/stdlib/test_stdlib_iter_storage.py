@@ -1,7 +1,7 @@
 """Per-iteration content-addressed storage and the lazy `branch` primitive.
 
 Exercises the real ``aiflow.core.stdlib.controls`` code path with an in-memory database double,
-so no Postgres/Neo4j backend is required.
+so no Postgres backend is required.
 """
 
 import pathlib

@@ -1060,7 +1060,7 @@ def _records_status(db) -> bool:
     is exactly what :meth:`Graph._handle_node_storage` reads as "already ran,
     nothing to restore", and writing one would make the next run skip the node.
 
-    Backends that do not advertise their columns (Neo4j, test doubles) are taken
+    Backends that do not advertise their columns (test doubles) are taken
     at their word.
     """
     has_column = getattr(db, "has_column", None)
