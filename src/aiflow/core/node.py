@@ -847,6 +847,33 @@ def _reconstruct_group_node() -> "GroupNode":
     return object.__new__(GroupNode)
 
 
+_PICKLE_SCALAR_TYPES = (str, int, float, bool, type(None))
+
+
+def _live_nonscalar_group_inputs(group: "GroupNode") -> dict:
+    """Surface input values of *group* that the save format would drop.
+
+    Port-object chain references (stored by add_edge) are resolved to the
+    concrete value, as in GroupNode._push_value.  Reserved ports are skipped:
+    a live executor is not picklable, and the worker must not resubmit.
+    """
+    live = {}
+    for name, port in group.inputs.ports.items():
+        if name in RESERVED_PORTS or is_port_list_port(port):
+            continue
+        val = port._value
+        depth = 0
+        while isinstance(val, Port) and depth < 100:
+            val = val._value
+            depth += 1
+        if val is NotData or isinstance(val, Port):
+            continue
+        if isinstance(val, _PICKLE_SCALAR_TYPES):
+            continue
+        live[name] = val
+    return live
+
+
 def _serialise_port(port) -> dict:
     """
     Convert a Port to a JSON/pickle-safe dict.
@@ -2145,8 +2172,25 @@ class GroupNode(Node):
 
         _repair_unsubscripted_port_types(self)
 
+        # Live non-scalar input values carried by __reduce__ (pickle only).
+        for port_name, value in state.get("_pickle_live_inputs", {}).items():
+            port = self.inputs.ports.get(port_name)
+            if port is not None:
+                port._value = value
+                port.ready = True
+
     def __reduce__(self):
-        return (_reconstruct_group_node, (), self.__getstate__())
+        # Pickling (executors, deepcopy) goes through the save format, whose
+        # _serialise_port keeps only str/int/float/bool/None port values.  A
+        # group sent to a worker as a sweep template (iterate/IterToDataFrame)
+        # would then lose its Atoms/DataFrame/array inputs and fail there.
+        # Carry the live non-scalar surface values in the pickle state only;
+        # __getstate__ (saved files, DB) is unchanged.
+        state = self.__getstate__()
+        live = _live_nonscalar_group_inputs(self)
+        if live:
+            state["_pickle_live_inputs"] = live
+        return (_reconstruct_group_node, (), state)
 
     def __repr__(self) -> str:
         members = ", ".join(self.node_labels)
