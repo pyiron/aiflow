@@ -77,7 +77,7 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
 Verify the installation:
 
 ```python
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 
 @as_function_node
 def Double(x: float = 0.0):
@@ -97,7 +97,8 @@ print(wf.compute.outputs.result.value)  # 42.0
 Define node functions with a decorator, compose them into a workflow, and run:
 
 ```python
-from aiflow.core import Workflow, as_function_node, group_node
+from aiflow import Workflow, as_function_node
+from aiflow.core import group_node
 
 @as_function_node
 def Add(x: float = 0.0, y: float = 0.0):
@@ -140,7 +141,7 @@ Pure DAGs cannot express loops or conditionals. aiflow extends the model by lett
 `IterToDataFrame` receives a template node and sweeps one of its inputs over a list of values, collecting results in a DataFrame:
 
 ```python
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 from pyiron_nodes.controls import IterToDataFrame
 
 @as_function_node
@@ -165,7 +166,7 @@ wf.run()
 
 ```python
 import math
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 from pyiron_nodes.controls import loop_until
 
 @as_function_node
@@ -195,7 +196,7 @@ The same pattern supports `if/else` branching: a function node that receives two
 aiflow ships a complete node library for atomistic simulation workflows. The example below builds a Mg grain boundary, relaxes it with a machine-learning interatomic potential (GRACE), and computes formation energies across a set of Al defect concentrations — all as a reproducible, cacheable graph:
 
 ```python
-from aiflow.core import Workflow
+from aiflow import Workflow
 from pyiron_nodes.atomistic.structure.build import Bulk
 from pyiron_nodes.atomistic.structure.transform import RepeatXYZ, RotateAxisAngle, Stack
 from pyiron_nodes.atomistic.engine.ase import GRACE
@@ -283,7 +284,8 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 
 | Distribution | Import name | Role |
 |--------------|-------------|------|
-| `aiflow` | `aiflow.core` | Graph, node, edge, workflow engine |
+| `aiflow` | `aiflow` | Public API: `Workflow`, `as_function_node`, `as_inp_dataclass_node`, `as_out_dataclass_node` |
+| | `aiflow.core` | Graph, node, edge, workflow engine |
 | | `aiflow.database` | Hash-based result caching and persistent storage |
 | | `aiflow.ai` | AI workflow assistant, independent of any node library (extra `ai`) |
 | | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |

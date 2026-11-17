@@ -7,7 +7,7 @@ This guide will help you get up and running with PyIron AI Flow in just a few mi
 Let's create a simple workflow that calculates the result of a mathematical expression.
 
 ```python
-from aiflow.core import Workflow
+from aiflow import Workflow
 from pyiron_nodes.math import Add, Multiply
 
 # Create a workflow
@@ -51,7 +51,7 @@ from pyiron_nodes.math import Add
 workflow.addition = Add(x=10, y=5)
 
 # Using custom node classes with @as_function_node
-from aiflow.core import as_function_node
+from aiflow import as_function_node
 
 # Option 1: Explicitly specify output label
 @as_function_node("result")
@@ -117,7 +117,7 @@ All outputs are available through the `outputs` attribute of each node.
 Let's create a workflow that processes a list of numbers:
 
 ```python
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 import numpy as np
 
 # Define operations with explicit output labels
@@ -167,7 +167,7 @@ Execute independent operations in parallel:
 ```python
 from concurrent.futures import ThreadPoolExecutor
 
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 
 @as_function_node("result")
 def process_task(task_id, delay=1):
@@ -195,7 +195,7 @@ Operations with no dependencies execute in parallel automatically.
 PyIron AI Flow includes many pre-built nodes:
 
 ```python
-from aiflow.core import Workflow
+from aiflow import Workflow
 from pyiron_nodes.math import Add, Multiply, Sum
 
 # Create workflow
@@ -317,7 +317,7 @@ You've learned the basics! Now explore:
 ### Conditional Operations
 
 ```python
-from aiflow.core import as_function_node
+from aiflow import as_function_node
 
 @as_function_node("output")
 def conditional_output(condition, if_true, if_false):

@@ -186,13 +186,15 @@ def _build_namespace(
 
     def _patched_import(name, globals=None, locals=None, fromlist=(), level=0):
         module = _real_import(name, globals, locals, fromlist, level)
-        if name == "aiflow.core" and fromlist and "as_function_node" in fromlist:
-            return _ModuleProxy(module, {"as_function_node": exec_safe_anf})
-        if name == "aiflow.core" and not fromlist:
-            core_proxy = _ModuleProxy(module.core, {"as_function_node": exec_safe_anf})
-            # ``import aiflow.core`` binds the top-level package ``aiflow``.
-            return _ModuleProxy(module, {"core": core_proxy})
-        return module
+        if level or name not in ("aiflow", "aiflow.core"):
+            return module
+        safe = {"as_function_node": exec_safe_anf}
+        if fromlist:
+            return _ModuleProxy(module, safe)
+        # ``import aiflow`` and ``import aiflow.core`` both bind ``aiflow``.
+        if name == "aiflow.core":
+            safe = {**safe, "core": _ModuleProxy(module.core, safe)}
+        return _ModuleProxy(module, safe)
 
     ns: dict = {
         "__builtins__": {

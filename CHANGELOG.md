@@ -58,6 +58,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - `Map` and `Reduce` in `aiflow.core.stdlib.controls`, and `run_sweep`, the
   engine under `Map`, for node libraries that build their own sweeps.
+- **A public API at the top level:** `from aiflow import Workflow,
+  as_function_node, as_inp_dataclass_node, as_out_dataclass_node`.  They are
+  the `aiflow.core` objects themselves, loaded on first use, so
+  `import aiflow.database` still does not import the engine.  Generated
+  workflow code, the GUI's node templates, the docs and the assistant's guides
+  now import them from `aiflow`; `from aiflow.core import …` keeps working.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
@@ -94,6 +100,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- A node defined in a workflow file with a module-qualified decorator
+  (`@aiflow.core.as_function_node`, now also `@aiflow.as_function_node`) can
+  be copied and restored from its stored source; before, rebuilding it failed
+  with `NameError: name 'aiflow' is not defined`.
 - The workflow assistant works from an installed wheel.  Its guides
   (`llm_workflow_guide.md`, `workflow_optimization_guide.md`) moved from
   `docs/` into the package, `src/aiflow/ai/guides/`; before, the agent was

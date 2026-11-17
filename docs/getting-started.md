@@ -62,7 +62,7 @@ pre-commit install
   Verify your installation by running a simple test:
 
   ```python
-  from aiflow.core import Workflow, as_function_node
+  from aiflow import Workflow, as_function_node
 
   # Create a simple workflow
   @as_function_node("output")
@@ -159,7 +159,7 @@ The pre-built nodes live in the separate
 Let's create a simple workflow to get familiar with the system:
 
 ```python
-from aiflow.core import Workflow, as_function_node
+from aiflow import Workflow, as_function_node
 
 # 1. Define simple operations as nodes with explicit output labels
 @as_function_node("result")

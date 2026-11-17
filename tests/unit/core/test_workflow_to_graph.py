@@ -157,26 +157,29 @@ _WRAP = (
 )
 
 
-def test_from_imports_get_the_exec_safe_decorator():
+@pytest.mark.parametrize(
+    "header, prefix",
+    [
+        ("from aiflow import Workflow, as_function_node", ""),
+        ("from aiflow.core import Workflow, as_function_node", ""),
+        ("import aiflow", "aiflow."),
+        ("import aiflow.core", "aiflow.core."),
+        ("import aiflow.core", "aiflow."),
+    ],
+)
+def test_every_framework_import_gets_the_exec_safe_decorator(header, prefix):
     """Only the exec-safe ``as_function_node`` captures the definition, which
     is what lets a node whose class lives in the workflow file be copied."""
-    header = "from aiflow.core import Workflow, as_function_node"
     graph = workflow_code_to_graph(
-        header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
+        header
+        + "\n"
+        + _WRAP.format(deco=prefix + "as_function_node", wf=prefix + "Workflow")
     )
 
     duplicate = copy.deepcopy(graph.nodes["t"])
 
     assert list(duplicate.inputs.ports) == ["x"]
     assert duplicate.inputs["x"].value == 4
-
-
-def test_a_plain_module_import_builds_the_graph():
-    code = "import aiflow.core\n" + _WRAP.format(
-        deco="aiflow.core.as_function_node", wf="aiflow.core.Workflow"
-    )
-
-    assert list(workflow_code_to_graph(code).nodes) == ["t"]
 
 
 def test_a_node_that_cannot_stand_on_its_own_says_so():

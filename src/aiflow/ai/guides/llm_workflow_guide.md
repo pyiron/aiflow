@@ -3,7 +3,8 @@
 ## Imports
 
 ```python
-from aiflow.core import Workflow, as_function_node, group_node, PortList
+from aiflow import Workflow, as_function_node
+from aiflow.core import group_node, PortList
 from aiflow.core.node import Node, GroupNode, RESERVED_PORTS   # RESERVED_PORTS = {"store","executor","debug"}
 from aiflow.core.graph import Graph
 from aiflow.core.edge import Edge
@@ -117,7 +118,7 @@ def MyNode(element, n_steps=1000, temperature=300.0):
     ...
 
 # CORRECT — GUI shows text box for element, spinners for the numbers
-from aiflow.core import as_function_node
+from aiflow import as_function_node
 
 @as_function_node
 def MyNode(element: str, n_steps: int = 1000, temperature: float = 300.0):
@@ -155,7 +156,7 @@ validate it:
 ```python
 from __future__ import annotations
 from typing import Literal
-from aiflow.core import as_function_node
+from aiflow import as_function_node
 
 @as_function_node
 def InterstitialSite(site_type: Literal['octahedral', 'tetrahedral'] = 'tetrahedral'):
@@ -223,7 +224,8 @@ number of real input ports that the user can grow, rename and remove in the
 GUI with the **+** button on the node and the **✕** on each dynamic row.
 
 ```python
-from aiflow.core import as_function_node, PortList
+from aiflow import as_function_node
+from aiflow.core import PortList
 
 @as_function_node("result")
 def Combine(c: str, inputs_list: PortList = PortList[str](["a", "b"]), d: str = "test") -> list:
@@ -377,7 +379,8 @@ Use `@group_node(*output_aliases)` to bundle an inner workflow into a single
 reusable node with named boundary ports.
 
 ```python
-from aiflow.core import Workflow, group_node, as_function_node
+from aiflow import Workflow, as_function_node
+from aiflow.core import group_node
 
 @group_node("out")
 def AddAndScale(x: float = 1.0, factor: float = 2.0):
@@ -720,7 +723,8 @@ the edge is wired to the node's **`"self"` handle** rather than to one of its
 output ports.  The receiving function gets the live node object itself.
 
 ```python
-from aiflow.core import Node, as_function_node
+from aiflow import as_function_node
+from aiflow.core import Node
 
 @as_function_node
 def LoopUntil(recursive_function: Node, max_steps: int = 10):
@@ -1246,7 +1250,7 @@ instance.
   list/array that needs a safe mutable default.
 
 ```python
-from aiflow.core import as_inp_dataclass_node
+from aiflow import as_inp_dataclass_node
 from aiflow.core.data_fields import EmptyArrayField
 
 @as_inp_dataclass_node
@@ -1302,7 +1306,7 @@ field**.  Field types are unrestricted (arrays, objects, etc. are fine).
 Defaults are optional for output fields.
 
 ```python
-from aiflow.core import as_out_dataclass_node
+from aiflow import as_out_dataclass_node
 from aiflow.core.data_fields import EmptyArrayField
 
 @as_out_dataclass_node
@@ -1382,7 +1386,7 @@ def RunSimulation(structure, engine):
     return result
 
 # CORRECT — class lives at module scope, serializer can always find it
-from aiflow.core import as_out_dataclass_node
+from aiflow import as_out_dataclass_node
 from aiflow.core.data_fields import DataArray, EmptyArrayField
 
 @as_out_dataclass_node
@@ -1406,7 +1410,7 @@ has no access to function-local namespaces.
 ### Complete assembly / disassembly pattern
 
 ```python
-from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+from aiflow import Workflow, as_function_node, as_inp_dataclass_node, as_out_dataclass_node
 from aiflow.core.data_fields import EmptyArrayField
 
 @as_inp_dataclass_node
@@ -1567,7 +1571,8 @@ Any engine node whose calculator object cannot be pickled must:
 ## 12. Minimal complete example
 
 ```python
-from aiflow.core import Workflow, as_function_node, group_node
+from aiflow import Workflow, as_function_node
+from aiflow.core import group_node
 
 @as_function_node
 def Add(x: float = 0.0, y: float = 0.0):

@@ -202,8 +202,9 @@ def create_node_from_source(
     wrong, suitable for inclusion in a ``RuntimeError`` message.
 
     The source is executed in a namespace that already contains the most
-    commonly needed decorators and base types so that simple ``@as_function_node``
-    and ``@group_node`` snippets work without additional imports inside the
+    commonly needed decorators and base types, and the ``aiflow`` package, so
+    that simple ``@as_function_node``, ``@aiflow.as_function_node`` and
+    ``@group_node`` snippets work without additional imports inside the
     source.
 
     Parameters
@@ -228,6 +229,8 @@ def create_node_from_source(
 
         ns: dict = {
             "__name__": "__main__",
+            # for ``@aiflow.as_function_node`` and ``@aiflow.core.…``
+            "aiflow": importlib.import_module("aiflow"),
             "as_function_node": as_function_node,
             "as_inp_dataclass_node": as_inp_dataclass_node,
             "as_out_dataclass_node": as_out_dataclass_node,

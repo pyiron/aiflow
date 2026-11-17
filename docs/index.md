@@ -20,7 +20,7 @@
   ## 🚀 Quick Start
 
   ```python
-  from aiflow.core import Workflow, as_function_node
+  from aiflow import Workflow, as_function_node
 
   # Define simple operations
   @as_function_node

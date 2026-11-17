@@ -949,13 +949,13 @@ def _group_node_decorator_fn_only(
     for module in sorted(sub_module_to_names):
         names = sorted(sub_module_to_names[module])
         body.append(f"from {module} import {', '.join(names)}")
-    body.append("from aiflow.core import Workflow")
+    body.append("from aiflow import Workflow")
 
     sub_local_sources: Dict[str, str] = {}
     if inline_local:
         sub_local_sources = _collect_local_node_sources(group_node.subgraph)
     if sub_local_sources:
-        body.append("from aiflow.core import as_function_node")
+        body.append("from aiflow import as_function_node")
         for _class_name, src in sub_local_sources.items():
             body.append("")
             for sline in src.splitlines():
@@ -1026,7 +1026,7 @@ def group_node_definition_code(
     )
     header = ["from aiflow.core import group_node"]
     if inline_local_nodes and _collect_local_node_sources(group_node.subgraph):
-        header.append("from aiflow.core import as_function_node")
+        header.append("from aiflow import as_function_node")
     header.append("")
     return "\n".join(header + fn_lines)
 
@@ -1133,13 +1133,13 @@ def graph_to_workflow_code(
     for imp_line in annotation_imports:
         lines.append(imp_line)
 
-    lines.append("from aiflow.core import Workflow")
+    lines.append("from aiflow import Workflow")
 
     if group_style == "decorator" and has_local_groups:
         lines.append("from aiflow.core import group_node")
 
     if local_sources:
-        lines.append("from aiflow.core import as_function_node")
+        lines.append("from aiflow import as_function_node")
 
     # Placeholder: `PortList` is needed only when the generated source actually
     # names it (a @group_node signature default or a recovered stub), which is

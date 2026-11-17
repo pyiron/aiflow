@@ -507,7 +507,7 @@ def _validate_child(
         if not isinstance(wf, Workflow):
             result["error"] = (
                 "The module imported but left no module-level `wf` bound to a "
-                f"aiflow.core.Workflow (found {type(wf).__name__})."
+                f"aiflow.Workflow (found {type(wf).__name__})."
             )
             return result
     except BaseException:

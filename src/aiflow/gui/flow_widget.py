@@ -4976,7 +4976,7 @@ class PyironFlowWidget:
             file_path = opts.get("file_path", "")
 
             template = (
-                "from aiflow.core import as_function_node\n"
+                "from aiflow import as_function_node\n"
                 "\n"
                 "\n"
                 "@as_function_node\n"
@@ -5025,13 +5025,11 @@ class PyironFlowWidget:
             )
 
             if not existing_code.strip():
-                full_code = (
-                    "from aiflow.core import as_function_node\n" + new_func_template
-                )
+                full_code = "from aiflow import as_function_node\n" + new_func_template
             elif "as_function_node" not in existing_code:
                 full_code = (
                     existing_code.rstrip()
-                    + "\nfrom aiflow.core import as_function_node\n"
+                    + "\nfrom aiflow import as_function_node\n"
                     + new_func_template
                 )
             else:
@@ -5228,7 +5226,7 @@ class PyironFlowWidget:
                 return
             file_path.write_text(
                 f'"""\n{name} — node functions.\n"""\n'
-                f"from aiflow.core import as_function_node\n",
+                f"from aiflow import as_function_node\n",
                 encoding="utf-8",
             )
             self._add_log_entry("info", f"Created module: {file_path}")

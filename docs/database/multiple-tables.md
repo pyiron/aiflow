@@ -161,7 +161,7 @@ db = PostgreSQLInstanceDatabase(
 storage_dir = db.storage_path  # e.g., ~/pyiron_core_data/.storage/my_table
 
 # Use it with workflows
-from aiflow.core import Workflow
+from aiflow import Workflow
 wf = Workflow("my_workflow", db=db, storage_path=db.storage_path)
 ```
 

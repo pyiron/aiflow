@@ -229,7 +229,7 @@ class TestDecoratorModeImports(unittest.TestCase):
 
         body = _extract_group_function_block(code, "AddGroup")
         self.assertIn("import Add", body)
-        self.assertIn("from aiflow.core import Workflow", body)
+        self.assertIn("from aiflow import Workflow", body)
 
     def test_file_header_uses_core_import_for_group_node(self):
         wf = Workflow("hdr")
@@ -318,7 +318,7 @@ class TestDecoratorModeImports(unittest.TestCase):
         # to tolerate either ordering and the combined form.
         self.assertRegex(body, r"from \S+ import [^\n]*\bAdd\b")
         self.assertRegex(body, r"from \S+ import [^\n]*\bMul\b")
-        self.assertIn("from aiflow.core import Workflow", body)
+        self.assertIn("from aiflow import Workflow", body)
 
 
 # =========================================================================== #
@@ -358,7 +358,7 @@ class TestPortabilityOfGroupBody(unittest.TestCase):
 
         # Sanity: the extracted block is non-trivial and self-imports
         self.assertIn("import Add", block)
-        self.assertIn("from aiflow.core import Workflow", block)
+        self.assertIn("from aiflow import Workflow", block)
 
         # Exec the block in a fresh namespace that knows only `group_node`
         # (the decorator name itself must be resolvable — that's the only
