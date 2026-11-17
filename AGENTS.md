@@ -152,7 +152,10 @@ python -m pytest tests/unit/core/test_execution.py -v
   leaves out `evals/tests`.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the CI directories
-  without them; `git push --no-verify` skips it once.
+  without them; `git push --no-verify` skips it once.  Markers must be
+  registered in `pytest.ini` (`--strict-markers`).  The hook uses the active
+  environment and stops without one; from a non-activated shell, push with
+  `. .venv/bin/activate && git push` or the workspace's `pixi run git push`.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `aiflow_nodes`.
 - Tests specify behaviour, not the current implementation: they should keep
