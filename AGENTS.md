@@ -137,6 +137,32 @@ Install the evals with `pip install -e ./evals`.  Install `aiflow_nodes`
 evals tests that read the real library; the simulation codes its nodes drive
 (LAMMPS and others) are set up as that repository describes.
 
+### Git worktrees
+
+Independent work (an agent's task, a second branch) goes into a git worktree
+off `origin/main`: in the `aiflow_env` workspace into its gitignored
+`worktrees/` folder, otherwise next to the clone.
+
+```bash
+git fetch origin
+git worktree add -b <branch> ../worktrees/aiflow-<branch> origin/main
+git -C ../worktrees/aiflow-<branch> branch --unset-upstream  # a bare `git push` must not reach main
+```
+
+- **Don't create an environment in it.**  Use the clone's: in the workspace,
+  `pixi run` finds its `pixi.toml` upwards from `worktrees/` as well;
+  otherwise use the clone's venv (`<clone>/.venv/bin/python -m pytest …`),
+  since the worktree has no `.venv/`.
+- **pytest tests the worktree's code** (`pythonpath = src`); everything else
+  imports the clone the environment's editable install points at.  Run
+  scripts, notebooks and the `aiflow.__file__` check above with
+  `PYTHONPATH=src`, and add aiflow_nodes' worktree when the work spans both
+  repositories: `PYTHONPATH=src:../aiflow_nodes-<branch>/src`.
+- **Gitignored files are missing**: the local environment note (copy
+  `CLAUDE.local.md` / `AGENTS.local.md` from the clone) and the built GUI
+  widget, which the Python tests don't need.
+- Remove the worktree (`git worktree remove`) once its PR is merged.
+
 ## Tests
 
 ```bash
