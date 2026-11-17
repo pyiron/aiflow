@@ -16,7 +16,8 @@
 #
 # On push, the hook runs the unit tests CI runs, minus those marked `slow`
 # (child processes, real timeouts); CI still runs all of them.  It uses the
-# active Python environment, so activate your venv before pushing.
+# active Python environment, so activate your venv (or `pixi shell` in the
+# aiflow_env workspace) before pushing; without one the hook stops.
 default_install_hook_types: [pre-commit, pre-push]
 
 repos:
@@ -59,7 +60,13 @@ repos:
         exclude: ^(docs/.*\.(pdf|png|jpe?g|gif|svg)|frontend/.*\.(png|jpe?g|gif|ico|svg|woff2?))$
       - id: unit-tests
         name: unit tests (not slow)
-        entry: python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui
+        entry: >-
+          bash -c '
+          if [ -z "$VIRTUAL_ENV$PIXI_PROJECT_ROOT" ] && [ "${CONDA_DEFAULT_ENV:-base}" = base ]; then
+          echo "No environment is active: activate your venv (or run pixi shell in the aiflow_env workspace) and push again, or push with --no-verify." >&2;
+          exit 1;
+          fi;
+          exec python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui'
         language: system
         pass_filenames: false
         always_run: true
