@@ -2,7 +2,7 @@
 
 [![GitHub stars](https://img.shields.io/github/stars/pyiron/aiflow?style=social)](https://github.com/pyiron/aiflow)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/pyiron/aiflow/blob/main/LICENSE)
-[![Python](https://img.shields.io/badge/python-3.9+-green.svg)](https://www.python.org/downloads/)
+[![Python](https://img.shields.io/badge/python-3.11+-green.svg)](https://www.python.org/downloads/)
 
 **PyIron AI Flow** is a powerful graph-based workflow system designed for scientific computing and complex data processing pipelines. It provides a flexible, scalable framework for building, executing, and managing computational workflows with support for parallel execution, remote processing, and HPC integration.
 
@@ -10,54 +10,43 @@
 
 - **Graph-Based Workflows**: Build complex workflows as directed acyclic graphs (DAGs) with nodes and edges
 - **Flexible Execution**: Execute workflows sequentially, in parallel, or remotely on HPC clusters
-- **Hash-Based Storage**: Automatic caching and resume capability for long-running computations
+- **Hash-Based Storage**: Outputs of nodes marked `store=True` are cached by hash, so a re-run restores them instead of recomputing
 - **Grouping & Hierarchy**: Organize complex workflows into logical groups and subgraphs
-- **Remote Execution**: Deploy workflows to remote machines and HPC schedulers (SLURM, PBS)
+- **Remote Execution**: Deploy workflows to remote machines and HPC clusters (Slurm, Flux)
 - **Interactive GUI**: Visual workflow editor with ReactFlow integration
 - **Extensible**: Easy to create custom nodes and executors
 - **Python-Native**: Pure Python implementation with excellent compatibility
 
-  ## 🚀 Quick Start
+## 🚀 Quick Start
 
-  ```python
-  from aiflow.core import Workflow, as_function_node
+```python
+from aiflow.core import Workflow, as_function_node
 
-  # Define simple operations
-  @as_function_node
-  def add(a, b):
-      return a + b
 
-  @as_function_node
-  def multiply(value, factor):
-      return value * factor
+# Define simple operations; the decorator argument names the output port
+@as_function_node("result")
+def add(a: float, b: float):
+    return a + b
 
-  # Create a workflow
-  workflow = Workflow("my_workflow")
 
-  # Add operations
-  workflow.add = add("add", a=5, b=3)
-  workflow.multiply = multiply("multiply", factor=2)
+@as_function_node("result")
+def multiply(value: float, factor: float):
+    return value * factor
 
-  # Connect operations automatically
-  workflow.multiply.value = workflow.add
 
-  # Execute workflow
-  workflow.run()
-  print(workflow.multiply.outputs.result.value)  # Output: 16
-  ```
+# Create a workflow
+workflow = Workflow("my_workflow")
 
-  For a complete introduction, see the [Getting Started](getting-started.md) guide.
+# Add operations; passing a node as an input connects them
+workflow.add = add(a=5, b=3)
+workflow.multiply = multiply(value=workflow.add, factor=2)
 
-## 🏢 Use Cases
+# Execute workflow
+workflow.run()
+print(workflow.multiply.outputs.result.value)  # Output: 16.0
+```
 
-PyIron AI Flow is designed for a wide range of scientific and engineering applications:
-
-- **Materials Science**: High-throughput screening, workflow orchestration for atomistic simulations
-- **Computational Chemistry**: Automated parameter studies, multi-scale modeling workflows
-- **Data Science**: Complex data processing pipelines, machine learning workflows
-- **Bioinformatics**: Analysis pipelines, sequence processing workflows
-- **Physics**: Simulation workflows, data analysis pipelines
-- **Engineering**: Optimization workflows, parameter sweep studies
+For a complete introduction, see the [Getting Started](getting-started.md) guide.
 
 ## 📚 Documentation
 
@@ -110,7 +99,7 @@ Execute workflows locally with sequential or parallel execution:
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
-    results = graph.run(executor=executor)
+    results = workflow.run(executor=executor)
 ```
 
 ### HPC Integration
@@ -131,10 +120,8 @@ See [Executors](execution/executors.md) for details.
 
 Explore our example notebooks to see PyIron AI Flow in action:
 
-- [Basic Workflow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/graph_demo.ipynb) - Simple graph creation and execution
-- [Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/executor_demo.ipynb) - Parallel execution and storage
-- [Grouping Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/grouping_ungrouping_demo.ipynb) - Node grouping and hierarchy
-- [Atomistic Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/atomistic_executor_demo.ipynb) - Remote execution for atomistic workflows
+- [Basic Workflow Demo](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/graph_demo.ipynb) - Simple graph creation and execution
+- [Grouping Demo](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/grouping_ungrouping_demo.ipynb) - Node grouping and hierarchy
 
 ## 📄 License
 

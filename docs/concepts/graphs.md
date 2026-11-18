@@ -19,10 +19,16 @@ graph = Graph("my_workflow")
 ### Adding Nodes
 
 ```python
-from aiflow.core import Node
+from aiflow.core import as_function_node
 
-node = Node("my_node")
-graph.add_node(node)
+
+@as_function_node("result")
+def add(a: float, b: float):
+    return a + b
+
+
+graph.add_node(add(a=1, b=2))  # label "add"; a taken label gets a suffix: "add_1"
+graph.add_node(add(b=10))
 ```
 
 ### Adding Edges
@@ -30,33 +36,37 @@ graph.add_node(node)
 ```python
 from aiflow.core import Edge
 
-edge = Edge("source_node", "output_port", "target_node", "input_port")
+edge = Edge("add", "result", "add_1", "a")  # source, sourceHandle, target, targetHandle
 graph.add_edge(edge)
+print(graph.run())  # 13.0
 ```
 
 ### Graph Properties
 
-- **name**: Unique identifier for the graph
+- **label**: Name of the graph
 - **nodes**: Dictionary of nodes in the graph
 - **edges**: Collection of edges connecting nodes
 
 ## Graph Validation
 
-Graphs are automatically validated to ensure:
-- No cycles exist (acyclic)
-- All edges reference valid nodes and ports
-- All node inputs are connected (optional)
+- `Graph.add_edge` rejects an edge that duplicates an existing one or whose
+  source and target nodes are both missing.
+- A cycle is reported when the graph is sorted for execution.
+- `Graph.validate()` returns `(ok, errors)` and lists every edge whose node or
+  port does not exist.
 
 ## Serialization
 
-Graphs can be serialized to JSON for storage and transmission:
+A graph saves to and loads from a JSON file, or a Python workflow script:
 
 ```python
-# Serialize
-json_data = graph.to_json()
+# JSON
+graph.save("my_workflow.json")
+graph = Graph.load("my_workflow.json")
 
-# Deserialize
-graph = Graph.from_json(json_data)
+# Python code, as written by the GUI
+graph.save_as_code("my_workflow.py")
+graph = Graph.load_from_code("my_workflow.py")
 ```
 
 ## See Also

@@ -366,7 +366,7 @@ workflow.safe_task = safe_compute(data=workflow.input)
 ## Getting Help
 
 - **Documentation**: [Home](index.md)
-- **Examples**: [Example Notebooks](https://github.com/pyiron/aiflow/tree/develop/docs/notebooks)
+- **Examples**: [Example Notebooks](https://github.com/pyiron/aiflow/tree/main/docs/notebooks)
 - **Issues**: [GitHub Issues](https://github.com/pyiron/aiflow/issues)
 
 ---

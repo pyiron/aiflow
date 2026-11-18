@@ -10,21 +10,10 @@ Control settings are global configuration parameters that influence how PyIron A
 
 Control settings manage:
 
-- **Debugging behavior** - Enable detailed logging for troubleshooting
+- **Debugging behavior** - Print how nodes are imported
 - **Module reloading** - Control when Python modules are reloaded
-- **Node caching** - Optimize execution through node hashing
 - **Path configurations** - Where workflows and node modules are stored
-- **Database connections** - Configure storage backends (coming soon)
-
-### Why Settings Matter
-
-Properly configured settings help you:
-
-- **Debug workflows** more effectively with detailed logging
-- **Control execution behavior** for development vs. production
-- **Optimize performance** through intelligent caching
-- **Organize workflows** with custom storage paths
-- **Maintain consistency** across different projects
+- **Database connection** - The instance database node results are recorded in
 
 ## Available Settings
 
@@ -33,21 +22,15 @@ Properly configured settings help you:
 **Type**: `boolean`  
 **Default**: `false`
 
-Enable detailed logging for troubleshooting workflow execution issues.
+Print diagnostic output when a node is added from the node library: its import
+path, and whether its module is reloaded.
 
 ```python
+from aiflow.gui import PyironFlow
+
 # Enable debug mode
 flow = PyironFlow(debug=True)
 ```
-
-When enabled:
-- Detailed execution logs are generated
-- Error messages include stack traces
-- Performance timing information is logged
-- Node state changes are tracked
-
-!!! tip
-    Use debug mode during development and debugging, but disable it in production for better performance.
 
 ### Force Module Reload
 
@@ -70,7 +53,7 @@ flow = PyironFlow(force_module_reload=None)
 **Values**:
 - `true`: **Always reload modules** - Ensures you have the latest code changes
 - `false`: **Never reload modules** - Faster, but may use stale code
-- `None`: **Use global default** - PyIron Flow's automatic behavior
+- `None`: **Use global default** - the `PYIRONFLOW_RELOAD_MODULES` environment variable
 
 !!! note
     See [Module Reloading Guide](../MODULE_RELOADING.md) for detailed information about module reloading behavior.
@@ -80,67 +63,65 @@ flow = PyironFlow(force_module_reload=None)
 **Type**: `boolean`  
 **Default**: `false`
 
-Enable node hashing for caching and optimization.
-
-```python
-# Enable node hashing for caching
-flow = PyironFlow(hash_nodes=True)
-```
-
-When enabled:
-- Node inputs are hashed before execution
-- Cached results are reused for identical inputs
-- Execution time is reduced for repeated operations
-- Memory usage increases slightly
-
-!!! warning
-    Hashing assumes deterministic node execution. Ensure your nodes produce consistent outputs for the same inputs.
+Saved with the other settings and shown in the Settings panel, but no part of
+aiflow reads it at present.  Caching is switched on per node with its `store`
+input; see [Hash-Based Storage](../execution/executors.md#hash-based-storage).
 
 ### Workflow Path
 
 **Type**: `string` (path)  
-**Default**: `None` (uses `aiflow.core.config.paths.WORKFLOW_STORAGE`)
+**Default**: `""` (uses `aiflow.core.config.paths.WORKFLOW_STORAGE`)
 
-Directory where workflow JSON files are stored.
+Directory where the GUI saves and opens workflows.
 
 ```python
 # Custom workflow storage location
-flow = PyironFlow(workflow_path="/my/custom/workflows")
+flow = PyironFlow(workflow_path="my_workflows")
 ```
 
 The workflow path:
-- Stores saved workflows as JSON files
+- Stores saved workflows as Python (`.py`) files
 - Must be a writable directory
 - Is created automatically if it doesn't exist
-- Affects all workflow save/load operations
+
+### Extra Workflow Paths
+
+**Type**: `list[string]` (paths)  
+**Default**: `[]`
+
+Additional directories shown as their own roots in the sidebar tree and
+searched when a workflow file is opened.
+
+```python
+flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
+```
 
 ### Nodes Path
 
 **Type**: `string` (path)  
-**Default**: `None` (tries to import `pyiron_nodes`)
+**Default**: `""` (the installed `aiflow_nodes` package, if any)
 
 Directory containing node modules.
 
 ```python
 # Custom node modules location
-flow = PyironFlow(nodes_path="/my/custom/nodes")
+flow = PyironFlow(nodes_path="my_nodes")
 ```
 
-The nodes path:
-- Points to Python packages containing custom nodes
-- Is added to `sys.path` automatically
-- Allows importing custom node classes
-- Should be the parent directory of node packages
+The parent directory of the nodes path is added to `sys.path`, so the node
+package can be imported by name.
 
-### Database Configuration
+### Database
 
 **Type**: `DatabaseConfig | None`  
-**Default**: `None` (not implemented yet)
+**Default**: `None` (no database)
 
-Database connection settings for persistent storage.
-
-!!! info
-    Database configuration is coming soon. This feature will allow you to connect to SQL databases for workflow storage.
+The instance database the GUI records stored node results in: its type
+(`"none"` or `"postgresql"`), host, port, database name, user, table name and
+storage path.  Set it in the **Database** section of the Settings panel; the
+password goes to the system keyring, not to the config file.  `PyironFlow()`
+connects to the configured database on start; a `db=` argument takes its
+place.
 
 ## Settings Priority System
 
@@ -156,16 +137,18 @@ Hardcoded Defaults (Lowest Priority)
 
 ### 1. Constructor Parameters (Highest Priority)
 
-Settings passed to `PyironFlow()` constructor always take precedence:
+Settings passed to the `PyironFlow()` constructor take precedence:
 
 ```python
-# Constructor params override everything
+# Constructor params override the config file
 flow = PyironFlow(
-    debug=True,                      # Overrides config file
-    force_module_reload=False,       # Overrides config file
-    workflow_path="/custom/path"     # Overrides config file
+    force_module_reload=False,
+    workflow_path="my_workflows",
 )
 ```
+
+`debug` and `hash_nodes` are the exception: the constructor can only switch
+them on.  `debug=False` keeps a `true` from the config file.
 
 ### 2. Config File (Medium Priority)
 
@@ -179,6 +162,10 @@ Settings loaded from `~/.pyiron_aiflow_config.json`:
     "hash_nodes": false,
     "workflow_path": "/my/workflows",
     "nodes_path": "/my/nodes",
+    "extra_workflow_paths": [],
+    "allow_remote_source_exec": false,
+    "recording_enabled": true,
+    "node_catalog_url": "",
     "database": null
   }
 }
@@ -189,14 +176,20 @@ Settings loaded from `~/.pyiron_aiflow_config.json`:
 Fallback values used when no other source provides settings:
 
 ```python
-# From settings_manager.py
+from aiflow.gui.settings_manager import ControlSettings
+
+# The defaults
 ControlSettings(
     debug=False,
     force_module_reload=None,
     hash_nodes=False,
     workflow_path="",
     nodes_path="",
-    database=None
+    extra_workflow_paths=[],
+    database=None,
+    allow_remote_source_exec=False,
+    recording_enabled=True,
+    node_catalog_url="",
 )
 ```
 
@@ -218,17 +211,17 @@ flow = PyironFlow()
 
 **Example 3: Constructor Override**
 ```python
-# Config has debug=True
-flow = PyironFlow(debug=False)
-# Disabled (constructor wins)
+# Config has workflow_path="/config/path"
+flow = PyironFlow(workflow_path="my_workflows")
+# workflow_path: "my_workflows" (constructor wins)
 ```
 
 **Example 4: Mixed Configuration**
 ```python
 # Config has debug=True, workflow_path="/config/path"
-flow = PyironFlow(debug=False)
-# debug: False (constructor)
-# workflow_path: "/config/path" (config file)
+flow = PyironFlow(force_module_reload=True)
+# force_module_reload: True (constructor)
+# debug: True, workflow_path: "/config/path" (config file)
 # hash_nodes: False (default)
 ```
 
@@ -238,40 +231,27 @@ flow = PyironFlow(debug=False)
 
 1. Open a Jupyter notebook with PyIron Flow
 2. Initialize your workflow
-3. Click the **Settings** tab in the sidebar (next to Log, AI, Output)
+3. Open the **Settings** sub-tab of the Flow panel
 
 ### Settings Panel Features
 
-The settings panel has two modes:
+The panel is one form, always editable, in sections:
 
-#### Read-Only Mode
-
-- Displays current settings values
-- Shows enabled/disabled status for boolean flags
-- Shows path configurations
-- Click **Edit** button to modify
-
-#### Edit Mode
-
-- Modify settings with form controls
-- **Debug mode**: Checkbox
-- **Force module reload**: Checkbox
-- **Hash nodes**: Checkbox
-- **Workflow path**: Text input
-- **Nodes path**: Text input
-- **Database**: Coming soon
+- **General**: debug mode, force module reload, hash nodes, recording results to
+  the database, allowing remote source execution
+- **Paths**: workflow path, nodes path, additional workflow paths
+- **Node catalog**: the URL of the remote node catalog
+- **Database**: the instance database connection
+- **AI credentials**: API keys, stored in the system keyring
 
 ### Saving Settings
 
-1. Make your changes in edit mode
-2. Click **Save** button
+1. Make your changes
+2. Click **Save** (or **Revert** to discard them)
 3. Settings are:
    - Applied immediately to all workflow tabs
    - Saved to `~/.pyiron_aiflow_config.json`
    - Persisted for future Jupyter sessions
-
-!!! tip
-    Changes to `force_module_reload` only affect new workflow executions. Existing workflows continue with their current settings.
 
 ## Config File Management
 
@@ -292,20 +272,8 @@ You can manually edit the config file:
 nano ~/.pyiron_aiflow_config.json
 ```
 
-**Format**:
-
-```json
-{
-  "CONTROL_SETTINGS": {
-    "debug": false,
-    "force_module_reload": null,
-    "hash_nodes": false,
-    "workflow_path": "/my/workflows",
-    "nodes_path": "/my/nodes",
-    "database": null
-  }
-}
-```
+The control settings are its `CONTROL_SETTINGS` section, in the format shown
+[above](#2-config-file-medium-priority).
 
 **Important notes**:
 - JSON format must be valid
@@ -337,9 +305,8 @@ from aiflow.gui import PyironFlow
 flow = PyironFlow(
     debug=True,
     force_module_reload=True,
-    hash_nodes=True,
-    workflow_path="/tmp/my_workflows",
-    nodes_path="/tmp/my_nodes"
+    workflow_path="my_workflows",
+    nodes_path="my_nodes",
 )
 ```
 
@@ -367,14 +334,12 @@ from aiflow.gui.settings_manager import ControlSettings
 new_settings = ControlSettings(
     debug=True,
     force_module_reload=False,
-    hash_nodes=True,
-    workflow_path="/new/path",
-    nodes_path="/new/nodes",
-    database=None
+    workflow_path="new_workflows",
+    nodes_path="new_nodes",
 )
 
-# Apply changes
-flow.update_settings(new_settings)
+# Apply changes; also saves them to the config file
+ok, message = flow.update_settings(new_settings)
 
 # Changes propagate to all workflow tabs
 ```
@@ -389,31 +354,23 @@ Enable all debugging features:
 flow = PyironFlow(
     debug=True,
     force_module_reload=True,
-    hash_nodes=False
 )
 ```
 
 **Benefits**:
-- See detailed execution logs
+- See how each node is imported
 - Always load latest code changes
-- No caching (slower but predictable)
 
 ### Production Workflow
 
-Optimize for performance:
-
 ```python
 flow = PyironFlow(
-    debug=False,
     force_module_reload=False,
-    hash_nodes=True
 )
 ```
 
 **Benefits**:
-- Minimal logging (faster)
 - Use cached modules
-- Enable result caching
 
 ### Custom Project Structure
 
@@ -421,8 +378,8 @@ Organize workflows by project:
 
 ```python
 project_flow = PyironFlow(
-    workflow_path="/projects/my_project/workflows",
-    nodes_path="/projects/my_project/nodes"
+    workflow_path="my_project/workflows",
+    nodes_path="my_project/nodes",
 )
 ```
 
@@ -439,7 +396,7 @@ Test changes without restarting kernel:
 # Development iteration
 flow = PyironFlow(
     force_module_reload=True,
-    debug=True
+    debug=True,
 )
 
 # Build and test workflow
@@ -490,14 +447,6 @@ cat ~/.pyiron_aiflow_config.json
 2. Verify write permissions
 3. Use absolute paths for clarity
 
-```python
-import os
-
-# Verify paths
-workflow_path = "/my/workflows"
-assert os.path.exists(os.path.dirname(workflow_path))
-```
-
 ### Module Reload Not Working
 
 **Problem**: Code changes not reflected in workflows.
@@ -508,15 +457,17 @@ assert os.path.exists(os.path.dirname(workflow_path))
 3. Verify nodes are imported correctly
 
 ```python
+import os
+import sys
+
 # Force reload and verify path
 flow = PyironFlow(
     force_module_reload=True,
-    nodes_path="/path/to/nodes"
+    nodes_path="my_nodes",
 )
 
-# Check sys.path
-import sys
-print("/path/to/nodes" in sys.path)
+# The parent directory of nodes_path is on sys.path
+print(os.path.dirname(os.path.abspath("my_nodes")) in sys.path)
 ```
 
 ## Next Steps
