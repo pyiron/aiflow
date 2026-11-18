@@ -36,12 +36,36 @@ def test_executor_nodes_build_their_executor(factory, cls):
             shutdown(wait=True)
 
 
-def test_remote_graph_executor_node_builds_a_remote_graph_executor():
-    from aiflow.core.remote_graph_executor import RemoteGraphExecutor
+# Not run-level executors: the cluster ones need a scheduler, and ForkExecutor
+# goes into one node's ``executor`` port.
+NOT_RUN_LEVEL = {"SlurmExecutor", "FluxClusterExecutor", "ForkExecutor"}
+RUN_LEVEL_EXECUTORS = sorted(
+    name
+    for name in dir(ex)
+    if name.endswith("Executor")
+    and name not in NOT_RUN_LEVEL
+    and type(getattr(ex, name)()).__module__ == ex.__name__
+)
 
-    executor = ex.RemoteGraphExecutor(max_workers=1).run()
-    assert isinstance(executor, RemoteGraphExecutor)
-    executor.shutdown(wait=True)
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", RUN_LEVEL_EXECUTORS)
+def test_every_run_level_executor_node_runs_a_workflow_like_a_plain_run(name):
+    # stdlib nodes, so that a worker in a fresh interpreter can import them
+    from aiflow.core.stdlib.utilities import Len, ListOf
+
+    def build():
+        wf = core.Workflow("executed")
+        wf.a = ListOf(items={"x1": 1, "x2": 2})
+        wf.b = Len(obj=wf.a)
+        return wf
+
+    expected = build().run(global_store=False)
+    executor = getattr(ex, name)().run()
+    try:
+        assert build().run(executor=executor) == expected
+    finally:
+        executor.shutdown(wait=True)
 
 
 def test_a_thread_pool_runs_a_sweep_in_order():

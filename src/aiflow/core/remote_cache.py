@@ -150,8 +150,8 @@ def is_recoverable_executor(executor) -> bool:
     Probed rather than ``isinstance``-checked so that ``core`` never imports
     executorlib.  ``info`` and ``future_queue`` are the two properties every
     ``executorlib.executor.base.BaseExecutor`` exposes and that no
-    ``concurrent.futures`` executor — nor :class:`aiflow.core.ForkExecutor`, nor
-    ``RemoteGraphExecutor`` — has.
+    ``concurrent.futures`` executor — nor :class:`aiflow.core.ForkExecutor` —
+    has.
     """
     if executor is None:
         return False

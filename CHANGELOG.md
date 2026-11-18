@@ -39,6 +39,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
   workflows that contain the node no longer load.
+- `ProcessPoolExecutorNode`, `aiflow.core.remote_graph_executor` and its
+  `RemoteGraphExecutor` are removed.  `Graph.run()` returns the last node's
+  output, not the per-node dict the client read back, so every run through
+  them failed; they never worked.  Use `ProcessPoolExecutor`, or
+  `ForkExecutor` for a node with unpicklable inputs.  Saved workflows that
+  contain the node no longer load.
 - **`pyiron_ai_nodes` is gone.**  Its node-library plugin and guide now ship
   with `aiflow_nodes`, which registers itself with `aiflow.ai`.  The
   agentic-workflow benchmark is the new distribution `aiflow-evals` in `evals/`
@@ -56,8 +62,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and returned a single result unwrapped.  `aiflow_nodes.controls` still has
   `IterToDataFrame` and `iterate`.  The benchmark's `IterToDataFrame` is now
   `aiflow_evals.sweeps.IterToDataFrame`, so its cached cells hash differently.
-- **The stdlib is cleaned up.**  `branch` is `Branch` and
-  `ProcessPoolExecutorNode` is `RemoteGraphExecutor`.  Rewrite workflow `.py`
+- **The stdlib is cleaned up.**  `branch` is `Branch`.  Rewrite workflow `.py`
   files and database rows with `aiflow.core.rename_node_type`, e.g.
   `rename_node_type("aiflow.core.stdlib.controls.branch",
   "aiflow.core.stdlib.controls.Branch", targets=[...])`, and replace the old
