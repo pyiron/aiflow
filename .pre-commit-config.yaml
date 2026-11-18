@@ -66,7 +66,7 @@ repos:
           echo "No environment is active: activate your venv (or run pixi shell in the aiflow_env workspace) and push again, or push with --no-verify." >&2;
           exit 1;
           fi;
-          exec python -m pytest -q -x -m "not slow" tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui'
+          exec python -m pytest -q -x -m "not slow"'
         language: system
         pass_filenames: false
         always_run: true

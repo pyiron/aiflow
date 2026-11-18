@@ -166,18 +166,18 @@ git -C ../worktrees/aiflow-<branch> branch --unset-upstream  # a bare `git push`
 ## Tests
 
 ```bash
-CI_TESTS="tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui"
-python -m pytest $CI_TESTS evals/tests -q            # what CI runs
-python -m pytest $CI_TESTS -x -q -m "not slow"       # what the pre-push hook runs
+python -m pytest -q                       # what CI runs
+python -m pytest -x -q -m "not slow"      # what the pre-push hook runs
 python -m pytest tests/unit/core/test_execution.py -v
 ```
 
-- CI runs `core`, `ai`, `database` and `gui` (~1,780 tests, ~40 s, ~15 s
-  without `slow`), and `evals/tests` (~230 tests, ~90 s), whose tests that
-  read the real node library skip without `aiflow_nodes`.  The pre-push hook
-  leaves out `evals/tests`.
+- Bare `pytest` collects the directories in `testpaths` of `pytest.ini`;
+  CI and the pre-push hook name none themselves, so a new test directory
+  needs no other change.  `testpaths` is `tests` (~1,830 tests, ~40 s,
+  ~15 s without `slow`).  `evals/tests` is not run until its tests are
+  rearranged; run it by hand with `python -m pytest evals/tests`.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
-  processes, real timeouts).  The pre-push hook runs the CI directories
+  processes, real timeouts).  The pre-push hook runs the same tests
   without them; `git push --no-verify` skips it once.  Markers must be
   registered in `pytest.ini` (`--strict-markers`).  The hook uses the active
   environment and stops without one; from a non-activated shell, push with

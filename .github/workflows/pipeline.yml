@@ -47,11 +47,9 @@ jobs:
         pip install -e ".[all]" -e ./evals --group dev
       env:
         SKIP_JUPYTER_BUILDER: "1"
-    # aiflow_nodes is not installed here, so the evals tests that read the real
-    # node library skip.
     - name: Test
       run: |
-        python -m pytest -q tests/unit/core tests/unit/ai tests/unit/database tests/unit/gui evals/tests
+        python -m pytest -q
     # Both read the installed packages, so they run here and not in the lint job.
     - name: Pylint
       if: ${{ !cancelled() }}
