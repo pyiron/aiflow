@@ -90,6 +90,13 @@ dev = [
     "mkdocstrings-python>=2.0,<3",
     "mkdocstrings>=1.0,<2",
     "pymdown-extensions>=11",  # mkdocs.yml imports pymdownx
+    # Tests of the docs (tests/docs, docs/conftest.py)
+    "pytest-markdown-docs==0.9.2",  # docs/conftest.py uses its private runner API
+    "nbclient",
+    "nbformat",
+    "ipykernel",
+    "pyyaml",
+    "pathspec",
 ]
 
 [project.urls]

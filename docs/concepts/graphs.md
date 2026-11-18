@@ -18,7 +18,7 @@ graph = Graph("my_workflow")
 
 ### Adding Nodes
 
-```python
+```{.python continuation}
 from aiflow.core import as_function_node
 
 
@@ -33,7 +33,7 @@ graph.add_node(add(b=10))
 
 ### Adding Edges
 
-```python
+```{.python continuation}
 from aiflow.core import Edge
 
 edge = Edge("add", "result", "add_1", "a")  # source, sourceHandle, target, targetHandle
@@ -61,7 +61,7 @@ print(graph.run())  # 13.0
 
 A graph saves to and loads from a JSON file, or a Python workflow script:
 
-```python
+```{.python continuation}
 # JSON
 graph.save("my_workflow.json")
 graph = Graph.load("my_workflow.json")

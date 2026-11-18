@@ -154,7 +154,7 @@ A **Workflow** is a complete, executable graph with all nodes, edges, and execut
 
 ### Workflow Execution
 
-```python
+```{.python continuation}
 from aiflow.core import Workflow, as_function_node
 
 
@@ -183,7 +183,7 @@ print(wf.first.outputs.result.value)  # 3.0: every node keeps its outputs
 
 ### Sequential Execution
 
-```python
+```{.python continuation}
 result = wf.run()
 ```
 
@@ -191,7 +191,7 @@ Nodes execute in topological order, ensuring dependencies are satisfied.
 
 ### Parallel Execution
 
-```python
+```{.python continuation}
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
@@ -203,7 +203,7 @@ Nodes at the same dependency level execute in parallel.  With an executor,
 
 ### Cluster Execution
 
-```python
+```{.python notest}
 from aiflow.core.stdlib.executors import SlurmExecutor
 
 wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)
@@ -226,7 +226,7 @@ See [Execution Strategies](../execution/executors.md) for more details.
 
 ### Grouping Operations
 
-```python
+```{.python continuation}
 # Group nodes (here the two nodes of the graph built under Edges)
 graph.group_nodes(["add", "add_ten"], group_name="my_group")
 
@@ -274,7 +274,7 @@ See [Grouping](grouping.md) for detailed information.
 
 ### Data Propagation
 
-```python
+```{.python continuation}
 # After wf.run() above, the edge has carried the output into the connected input port
 print(wf.first.outputs.result.value)  # 3.0
 print(wf.second.inputs.a.value)  # 3.0

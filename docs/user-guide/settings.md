@@ -39,7 +39,7 @@ flow = PyironFlow(debug=True)
 
 Control whether Python modules are reloaded when loading workflows.
 
-```python
+```{.python continuation}
 # Always reload modules (good for development)
 flow = PyironFlow(force_module_reload=True)
 
@@ -74,7 +74,7 @@ input; see [Hash-Based Storage](../execution/executors.md#hash-based-storage).
 
 Directory where the GUI saves and opens workflows.
 
-```python
+```{.python continuation}
 # Custom workflow storage location
 flow = PyironFlow(workflow_path="my_workflows")
 ```
@@ -92,7 +92,7 @@ The workflow path:
 Additional directories shown as their own roots in the sidebar tree and
 searched when a workflow file is opened.
 
-```python
+```{.python continuation}
 flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
 ```
 
@@ -103,7 +103,7 @@ flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
 
 Directory containing node modules.
 
-```python
+```{.python continuation}
 # Custom node modules location
 flow = PyironFlow(nodes_path="my_nodes")
 ```
@@ -141,7 +141,7 @@ Hardcoded Defaults (Lowest Priority)
 
 Settings passed to the `PyironFlow()` constructor take precedence:
 
-```python
+```{.python continuation}
 # Constructor params override the config file
 flow = PyironFlow(
     force_module_reload=False,
@@ -177,7 +177,7 @@ Settings loaded from `~/.pyiron_aiflow_config.json`:
 
 Fallback values used when no other source provides settings:
 
-```python
+```{.python continuation}
 from aiflow.gui.settings_manager import ControlSettings
 
 # The defaults
@@ -198,28 +198,28 @@ ControlSettings(
 ### Practical Examples
 
 **Example 1: All Defaults**
-```python
+```{.python continuation}
 # No config file, no constructor params
 flow = PyironFlow()
 # Uses hardcoded defaults
 ```
 
 **Example 2: Config File Only**
-```python
+```{.python continuation}
 # Config has debug=True
 flow = PyironFlow()
 # Debug enabled from config file
 ```
 
 **Example 3: Constructor Override**
-```python
+```{.python continuation}
 # Config has workflow_path="/config/path"
 flow = PyironFlow(workflow_path="my_workflows")
 # workflow_path: "my_workflows" (constructor wins)
 ```
 
 **Example 4: Mixed Configuration**
-```python
+```{.python continuation}
 # Config has debug=True, workflow_path="/config/path"
 flow = PyironFlow(force_module_reload=True)
 # force_module_reload: True (constructor)
@@ -316,7 +316,7 @@ flow = PyironFlow(
 
 Get current settings programmatically:
 
-```python
+```{.python continuation}
 # Get settings as ControlSettings object
 settings = flow.get_settings()
 
@@ -329,7 +329,7 @@ print(f"Workflow path: {settings.workflow_path}")
 
 Update settings after initialization:
 
-```python
+```{.python continuation}
 from dataclasses import replace
 
 # Start from the current settings: update_settings applies and saves every
@@ -354,7 +354,7 @@ ok, message = flow.update_settings(new_settings)
 
 Enable all debugging features:
 
-```python
+```{.python continuation}
 flow = PyironFlow(
     debug=True,
     force_module_reload=True,
@@ -367,7 +367,7 @@ flow = PyironFlow(
 
 ### Production Workflow
 
-```python
+```{.python continuation}
 flow = PyironFlow(
     force_module_reload=False,
 )
@@ -380,7 +380,7 @@ flow = PyironFlow(
 
 Organize workflows by project:
 
-```python
+```{.python continuation}
 project_flow = PyironFlow(
     workflow_path="my_project/workflows",
     nodes_path="my_project/nodes",
@@ -396,7 +396,7 @@ project_flow = PyironFlow(
 
 Test changes without restarting kernel:
 
-```python
+```{.python continuation}
 # Development iteration
 flow = PyironFlow(
     force_module_reload=True,
@@ -422,7 +422,7 @@ flow = PyironFlow(
 3. Verify JSON format in config file
 4. Check for typos in parameter names
 
-```python
+```{.python continuation}
 # Verify settings loaded
 settings = flow.get_settings()
 print(settings.to_dict())
@@ -460,7 +460,7 @@ cat ~/.pyiron_aiflow_config.json
 2. Check if node modules are in `nodes_path`
 3. Verify nodes are imported correctly
 
-```python
+```{.python continuation}
 import os
 import sys
 
