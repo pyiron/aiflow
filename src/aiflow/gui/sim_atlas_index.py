@@ -198,6 +198,10 @@ class _ModuleEntry:
     error: str = ""
 
 
+def _node_ids(entry: _ModuleEntry) -> set[str]:
+    return {f["atlasId"] for f in entry.functions if f.get("atlasId")}
+
+
 def _leaf_name(node) -> str:
     """The bare node name.
 
@@ -246,6 +250,11 @@ class NodeIndex:
     guards the index's state and the store, and is only ever held briefly.
     ``_index_lock`` lets one module at a time be imported and parsed, which
     can take seconds; only a caller that needs a module (re)indexed takes it.
+    Whatever changes ``_modules`` and ``_refs`` holds it too, so no module is
+    dropped between a parse storing its nodes and the parse recording them.
+    Never index while holding ``_lock``: the parse may store its nodes from
+    a helper thread (see :func:`_run_coroutine`), which would then wait on
+    the lock forever.
     """
 
     def __init__(self, nodes_path: str | pathlib.Path):
@@ -283,17 +292,21 @@ class NodeIndex:
     def build(self) -> None:
         """(Re)index every module, re-importing those changed on disk."""
         try:
-            names = []
             for path in self.module_files():
-                name = module_name_for(path, self.nodes_path)
-                names.append(name)
                 try:
                     self.index_file(path)
                 except Exception:
                     logger.exception("Indexing %s failed", path)
-            with self._lock:
-                for gone in set(self._modules) - set(names):
-                    self._drop_module(gone)
+            with self._index_lock:
+                # Listed afresh: a module another thread indexed after the
+                # walk above began is not gone.
+                present = {
+                    module_name_for(path, self.nodes_path)
+                    for path in self.module_files()
+                }
+                with self._lock:
+                    for gone in set(self._modules) - present:
+                        self._drop_module(gone)
         finally:
             self.built_once = True
 
@@ -337,12 +350,13 @@ class NodeIndex:
         """
         file_path = pathlib.Path(file_path).resolve()
         name = module_name_for(file_path, self.nodes_path)
-        mtime = file_path.stat().st_mtime
-        if self._is_current(name, mtime) and not force:
+        if not force and self._is_current(name, file_path.stat().st_mtime):
             return
         with self._index_lock:
-            # Another thread may have indexed it while this one waited.
-            if self._is_current(name, mtime) and not force:
+            # Stat again: another thread may have indexed a newer version
+            # while this one waited.
+            mtime = file_path.stat().st_mtime
+            if not force and self._is_current(name, mtime):
                 return
             with self._lock:
                 reload = name in self._modules or force
@@ -354,11 +368,15 @@ class NodeIndex:
             else:
                 new_entry.functions = _run_coroutine(self._parse_module(module))
             with self._lock:
-                self._drop_module(name)
+                old = self._modules.get(name)
                 self._modules[name] = new_entry
-                for func in new_entry.functions:
-                    if func.get("atlasId"):
-                        self._refs.setdefault(func["atlasId"], set()).add(name)
+                new_ids = _node_ids(new_entry)
+                for node_id in new_ids:
+                    self._refs.setdefault(node_id, set()).add(name)
+                # Only after the new refs: a node the module still defines is
+                # stored under the same id, and must not lose its record.
+                if old is not None:
+                    self._unref(name, _node_ids(old) - new_ids)
 
     def _is_current(self, name: str, mtime: float) -> bool:
         with self._lock:
@@ -410,10 +428,12 @@ class NodeIndex:
 
     def _drop_module(self, name: str) -> None:
         entry = self._modules.pop(name, None)
-        if entry is None:
-            return
-        for func in entry.functions:
-            node_id = func.get("atlasId")
+        if entry is not None:
+            self._unref(name, _node_ids(entry))
+
+    def _unref(self, name: str, node_ids: set[str]) -> None:
+        """Drop *name*'s refs to *node_ids*; delete nodes no module refers to."""
+        for node_id in node_ids:
             refs = self._refs.get(node_id)
             if refs is None:
                 continue

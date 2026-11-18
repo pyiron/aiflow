@@ -236,6 +236,48 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
     assert errors == []
 
 
+@pytest.mark.parametrize("force", [False, True], ids=["touched", "forced"])
+def test_reindexing_an_unchanged_module_keeps_its_nodes_findable(index, package, force):
+    """Re-saving a module or pressing Refresh re-parses it into the same ids."""
+    ops = package / "ops.py"
+    if not force:
+        _rewrite(ops, ops.read_text())
+    index.functions_for_file(ops, force=force)
+
+    (hit,) = index.search_nodes("multiply")
+    assert hit.python_import == f"{package.name}.ops.Multiply"
+    assert [h.name for h in index.filter_nodes("negate")] == ["Negate"]
+    assert index.file_for_node_id(hit.artifact_id) == ops
+
+
+def test_a_build_keeps_a_module_indexed_after_it_listed_the_files(
+    index, package, monkeypatch
+):
+    """A build forgets modules gone from disk, not ones it did not walk."""
+    fresh = package / "fresh.py"
+    listed = index.module_files
+
+    def _listing_then_the_user_adds_a_module():
+        files = listed()
+        if not fresh.exists():
+            fresh.write_text(
+                "from aiflow.core import as_function_node\n\n\n"
+                "@as_function_node\n"
+                "def Halve(x: float = 1.0):\n"
+                "    half = x / 2\n"
+                "    return half\n"
+            )
+            index.functions_for_file(fresh)
+        return files
+
+    monkeypatch.setattr(index, "module_files", _listing_then_the_user_adds_a_module)
+    index.build()
+
+    assert [h.python_import for h in index.search_nodes("halve")] == [
+        f"{package.name}.fresh.Halve"
+    ]
+
+
 def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_path):
     """Importing a node module can take seconds; the widget asks the index
     for listings, searches and new builds from the kernel thread meanwhile.

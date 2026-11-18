@@ -117,6 +117,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the code itself calls `wf.run()`.
 - Saving a workflow, searching the node library or expanding an indexed module
   in the GUI no longer waits while the background node index imports a module.
+- Re-saving a node module or refreshing the node library no longer drops the
+  module's unchanged nodes from the sidebar search.
 - A node dropped onto the canvas under a name that is already taken (so it is
   renamed, e.g. `Add_1`) is drawn where it was dropped; before, the position
   went to the existing node of that name.
