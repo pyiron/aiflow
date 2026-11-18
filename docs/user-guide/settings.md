@@ -119,7 +119,9 @@ package can be imported by name.
 The instance database the GUI records stored node results in: its type
 (`"none"` or `"postgresql"`), host, port, database name, user, table name and
 storage path.  Set it in the **Database** section of the Settings panel; the
-password goes to the system keyring, not to the config file.  `PyironFlow()`
+password goes to the system keyring; on a machine without a usable keyring
+it is written to the config file's `SECRETS` section instead (the file is kept
+readable by its owner only).  `PyironFlow()`
 connects to the configured database on start; a `db=` argument takes its
 place.
 
@@ -328,14 +330,16 @@ print(f"Workflow path: {settings.workflow_path}")
 Update settings after initialization:
 
 ```python
-from aiflow.gui.settings_manager import ControlSettings
+from dataclasses import replace
 
-# Create new settings object
-new_settings = ControlSettings(
+# Start from the current settings: update_settings applies and saves every
+# field, so a fresh ControlSettings would reset the others (and disconnect
+# the database)
+new_settings = replace(
+    flow.get_settings(),
     debug=True,
     force_module_reload=False,
     workflow_path="new_workflows",
-    nodes_path="new_nodes",
 )
 
 # Apply changes; also saves them to the config file

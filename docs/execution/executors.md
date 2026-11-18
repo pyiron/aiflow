@@ -170,7 +170,7 @@ from pathlib import Path
 from aiflow.core import Workflow, as_function_node
 
 
-@as_function_node("result")
+@as_function_node
 def expensive(x: float):
     result = x**2
     return result
@@ -183,11 +183,19 @@ for _ in range(2):  # the second run restores the result
     print(wf.square.outputs.result.value)  # 9.0
 ```
 
-The outputs are written as HDF5 files to the workflow's `storage_path`, or to
-the `DATA_STORAGE` directory of `~/.pyiron_aiflow_config.json`
-(`~/pyiron_core_data/.storage` by default) without one.  With a database
-(`Workflow(name, db=...)`), each stored node is also recorded there; see
-[PostgreSQL tables](../database/multiple-tables.md).
+The outputs are written as HDF5 files to the first of:
+
+1. the database's `storage_path`, when the workflow has one
+   (`Workflow(name, db=...)`), which also records each stored node; see
+   [PostgreSQL tables](../database/multiple-tables.md)
+2. the workflow's `storage_path`
+3. the `DATA_STORAGE` directory of `~/.pyiron_aiflow_config.json`
+   (`~/pyiron_core_data/.storage` by default)
+
+!!! warning
+    Pass `storage_path` as a `pathlib.Path`.  A `str` currently disables
+    storing and restoring without an error
+    ([#104](https://github.com/pyiron/aiflow/issues/104)).
 
 ### Benefits
 

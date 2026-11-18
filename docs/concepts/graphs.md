@@ -49,8 +49,10 @@ print(graph.run())  # 13.0
 
 ## Graph Validation
 
-- `Graph.add_edge` rejects an edge that duplicates an existing one or whose
-  source and target nodes are both missing.
+- `Graph.add_edge` rejects an edge that duplicates an existing one, whose
+  source and target nodes are both missing, that targets a `PortList`
+  declaration, or (once the graph has an edge) that names a port the node
+  lacks.
 - A cycle is reported when the graph is sorted for execution.
 - `Graph.validate()` returns `(ok, errors)` and lists every edge whose node or
   port does not exist.

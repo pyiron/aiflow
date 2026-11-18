@@ -127,55 +127,6 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     results = workflow.run(executor=executor)
 ```
 
-## Example Patterns
-
-### Pattern 1: Conditional Execution
-
-```python
-class ConditionalNode(Node):
-    def execute(self):
-        if self.inputs.condition.value:
-            self.outputs.result.value = self.inputs.if_true.value
-        else:
-            self.outputs.result.value = self.inputs.if_false.value
-```
-
-### Pattern 2: Iteration
-
-```python
-class IterationNode(Node):
-    def execute(self):
-        results = []
-        for item in self.inputs.items.value:
-            processed = self.process_item(item)
-            results.append(processed)
-        self.outputs.results.value = results
-```
-
-### Pattern 3: Error Handling
-
-```python
-class SafeCompute(Node):
-    def execute(self):
-        try:
-            result = self.computation(self.inputs.data.value)
-            self.outputs.result.value = result
-            self.outputs.error.value = None
-        except Exception as e:
-            self.outputs.error.value = str(e)
-            self.outputs.result.value = None
-```
-
-### Pattern 4: Data Aggregation
-
-```python
-class AggregateData(Node):
-    def execute(self):
-        data_list = self.inputs.data_list.value
-        aggregated = self.aggregate(data_list)
-        self.outputs.aggregate.value = aggregated
-```
-
 ## Project-Based Examples
 
 ### Example 1: Structure Optimization

@@ -37,7 +37,7 @@ A per-graph configuration flag `force_module_reload` that controls module reload
      - `True`: Always reload modules
      - `False`: Never reload modules (use cached imports)
      - `None`: Use environment variable (default)
-   - Preserved when saving/loading workflows
+   - Preserved when saving/loading the graph as JSON (`Graph.save` / `Graph.load`); a workflow saved as Python code does not keep it
    - Example:
      ```python
      from aiflow.core import Graph
@@ -51,11 +51,14 @@ A per-graph configuration flag `force_module_reload` that controls module reload
 
 ### Priority Order
 
-The system checks configuration in this order:
-1. Graph's explicit `force_module_reload` setting (if not None)
-2. PyironFlow's `force_module_reload` setting (if not None)
-3. Environment variable `PYIRONFLOW_RELOAD_MODULES`
-4. Default: `False` (no reloading)
+When a node is loaded, the graph's `force_module_reload` decides; if it is
+`None`, the environment variable `PYIRONFLOW_RELOAD_MODULES` does, and without
+that nothing is reloaded.
+
+Inside a `PyironFlow` widget, the widget's setting is copied onto every tab's
+graph, `None` included, when the widget is created, when a tab is added and when
+the settings are updated.  So in the GUI the widget's setting wins over a
+graph's own.
 
 ## Usage Examples
 
@@ -124,7 +127,8 @@ This is particularly useful in interactive development environments where you wa
 
 ### Example 5: Per-Workflow JSON Files
 
-The `force_module_reload` setting is preserved in saved workflows:
+The `force_module_reload` setting is preserved in workflows saved as JSON (not
+in workflows saved as Python code, which is how the GUI saves them):
 
 ```python
 from aiflow.core import Graph
@@ -182,8 +186,8 @@ If you've set `force_module_reload=True` but changes aren't appearing:
 
 2. Check if you're loading from a saved workflow:
    ```python
-   # Workflow files preserve their original flag
-   # Check the loaded graph's setting
+   # JSON workflow files preserve their original flag; inside the GUI the
+   # widget's setting replaces it.  Check the loaded graph's setting
    loaded_graph = Graph.load("my_workflow.json")
    print(loaded_graph.force_module_reload)
    ```
