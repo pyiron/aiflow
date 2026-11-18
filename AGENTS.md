@@ -48,7 +48,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 | Subpackage | What |
 |---|---|
-| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, list helpers) |
+| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | Result storage (HDF5/JSON/pickle, PostgreSQL instance database) |
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
@@ -68,8 +68,10 @@ One distribution, `aiflow` (`src/aiflow/`):
   black.  The other subpackages have one extra each: `ai`, `database` (the
   PostgreSQL backend) and `gui` (which includes the other two); `all` is
   `gui`.  Test, lint and docs tooling is the `dev` dependency group.  Importing
-  `aiflow.core` and its stdlib loads none of these;
-  `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
+  `aiflow.core` and its stdlib loads none of these, and the stdlib runs
+  without pandas: no stdlib node uses pandas or takes or returns a DataFrame
+  (DataFrame nodes belong in a node library, on top of `Sweep`'s records).
+  `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces both.
 - **`aiflow.ai` must not depend on a node library.**  Anything that needs
   `aiflow_nodes` belongs in that library or in `evals/`;
   `tests/unit/ai/test_no_node_library_dependency.py` enforces this.

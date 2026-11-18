@@ -137,11 +137,11 @@ Pure DAGs cannot express loops or conditionals. aiflow extends the model by lett
 
 ### For-loop — parameter sweep
 
-`IterToDataFrame` receives a template node and sweeps one of its inputs over a list of values, collecting results in a DataFrame:
+`Sweep` receives a template node and sweeps one of its inputs over a list of values, returning one record per value (`Map` returns just the results):
 
 ```python
 from aiflow.core import Workflow, as_function_node
-from pyiron_nodes.controls import IterToDataFrame
+from aiflow.core.stdlib.controls import Sweep
 
 @as_function_node
 def Scale(x: float = 1.0, factor: float = 2.0):
@@ -150,41 +150,39 @@ def Scale(x: float = 1.0, factor: float = 2.0):
 
 wf = Workflow("parameter_sweep")
 wf.template = Scale(factor=3.0)          # template — factor is fixed
-wf.sweep = IterToDataFrame(
+wf.sweep = Sweep(
     node=wf.template,                    # ← a node, not a value
     input_label="x",
     values=[1.0, 2.0, 3.0, 4.0],
 )
 wf.run()
-# wf.sweep.outputs.df.value → DataFrame with columns x, result
+print(wf.sweep.outputs.records.value[0])   # {'x': 1.0, 'result': 3.0, 'error': None}
 ```
+
+`pandas.DataFrame(records)` turns the records into a table.
 
 ### While-loop — convergence iteration
 
-`loop_until` calls a node repeatedly until a stopping condition is met. The iterative step must return `(new_x, converged: bool)`; `loop_until` seeds `x` from the node's initial input value.
+`WhileLoop` calls a node repeatedly until it says it is done. The step returns `(new_x, done: bool)`; the loop starts from the step's own `x` and feeds each `new_x` back into it.
 
 ```python
-import math
 from aiflow.core import Workflow, as_function_node
-from pyiron_nodes.controls import loop_until
+from aiflow.core.stdlib.controls import WhileLoop
 
 @as_function_node
-def SqrtStep(x: float = 1.0, tolerance: float = 1e-6) -> tuple[float, bool]:
+def SqrtStep(x: float = 1.0, tolerance: float = 1e-6):
     x_new = 0.5 * (x + 2.0 / x)          # Heron's method for sqrt(2)
     converged = abs(x_new - x) < tolerance
     return x_new, converged
 
 wf = Workflow("convergence")
-wf.step    = SqrtStep(x=1.0, tolerance=1e-6)
-wf.converge = loop_until(
-    recursive_function=wf.step,
-    max_steps=100,
-)
+wf.step     = SqrtStep(x=1.0, tolerance=1e-6)
+wf.converge = WhileLoop(step=wf.step, max_steps=100)
 wf.run()
 print(wf.converge.outputs.x.value)   # ≈ 1.4142135623730951  (sqrt(2))
 ```
 
-The same pattern supports `if/else` branching: a function node that receives two alternative nodes and calls the appropriate one based on a condition.
+The same pattern gives lazy `if/else`: `Branch` receives two alternative nodes and runs only the one its condition selects.
 
 ---
 

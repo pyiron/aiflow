@@ -18,9 +18,10 @@ broken most often.
   For `aiflow_nodes`, its `guides/node_guide.md` (in the aiflow_nodes
   repository, `src/aiflow_nodes/guides/`) describes the package layout and how
   to search it.
-- **Control flow, sweeps, executors and list helpers come from
-  `aiflow.core.stdlib`** (`controls`, `executors`, `utilities`), not from a
-  node library and not from a node of your own.
+- **Control flow, sweeps, executors, value and list helpers, conditions and
+  file I/O come from `aiflow.core.stdlib`** (`controls`, `executors`,
+  `utilities`, `files`), not from a node library and not from a node of your
+  own.
 - In aiflow's own tests use `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture (`tests/unit/fixtures/toy_nodes`), not `pyiron_nodes`.
 

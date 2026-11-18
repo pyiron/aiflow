@@ -30,7 +30,7 @@ The notebooks are in [`docs/notebooks`](https://github.com/pyiron/aiflow/tree/ma
 **[Functional Approach](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/functional_approach.ipynb)**
 - Passing a node as an input to another node
 - `pull()` vs `run()`
-- Sweeps, branches and convergence loops with `Map`, `branch` and `loop_until`
+- Sweeps, branches and convergence loops with `Map`, `Branch` and `WhileLoop`
 - Writing your own higher-order nodes
 
 ## Running the Examples

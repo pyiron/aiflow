@@ -2384,7 +2384,7 @@ class FunctionNode(Node):
         """The keyword arguments :attr:`func` is called with, and the executor.
 
         Shared by :meth:`execute` and by sweeps that send this node's function
-        to a cluster themselves (``aiflow.core.stdlib.controls``), so that a cell
+        to a cluster themselves (``aiflow.core.sweep``), so that a cell
         computed in a job receives exactly the arguments a local run would.
         The executor is the one wired to a reserved ``executor`` port that the
         function does not declare, or ``None``.
@@ -3235,7 +3235,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
 
     Used by :meth:`GroupNode.execute` when an executor is wired directly to
     the GroupNode's own ``executor`` port, and by the sweeps'
-    dispatch (``aiflow.core.stdlib.controls.run_sweep``) when the
+    dispatch (``aiflow.core.sweep.run_sweep``) when the
     executor instead lives on the *iterating* node rather than on the
     GroupNode being iterated — the two are separate submission paths that
     would otherwise each need this logic duplicated.
