@@ -78,7 +78,7 @@ all = ["aiflow[gui]"]
 # Tests, linting and the documentation build, for development:
 # `pip install -e ".[all]" --group dev` (pip >= 25.1).  The docs workflow
 # installs the group without aiflow itself, which mkdocstrings reads from
-# source.  Stay below MkDocs 2.0: it drops the plugin system the docs need.
+# source.  Zensical is pinned exactly: it is pre-1.0 and releases weekly.
 [dependency-groups]
 dev = [
     "pytest",
@@ -87,14 +87,10 @@ dev = [
     "ruff==0.17.5",  # keep in step with .pre-commit-config.yaml and ../pixi.toml
     "pylint>=4.1,<5",
     "deptry>=0.25.1,<0.26",
-    "mkdocs>=1.6,<2",
-    "mkdocs-material>=9.7,<10",
-    "pymdown-extensions>=10.0",
-    "mkdocs-glightbox>=0.5",
-    "mkdocstrings[python]>=1.0,<2",
-    "mkdocs-gen-files>=0.5",
-    "mkdocs-literate-nav>=0.6",
-    "mkdocs-section-index>=0.3",
+    "zensical==0.1.2",  # keep in step with ../pixi.toml
+    "mkdocstrings-python>=2.0,<3",
+    "mkdocstrings>=1.0,<2",
+    "pymdown-extensions>=11",  # mkdocs.yml imports pymdownx
 ]
 
 [project.urls]
