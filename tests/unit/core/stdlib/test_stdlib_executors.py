@@ -36,10 +36,10 @@ def test_executor_nodes_build_their_executor(factory, cls):
             shutdown(wait=True)
 
 
-def test_process_pool_executor_node_builds_a_remote_graph_executor():
+def test_remote_graph_executor_node_builds_a_remote_graph_executor():
     from aiflow.core.remote_graph_executor import RemoteGraphExecutor
 
-    executor = ex.ProcessPoolExecutorNode(max_workers=1).run()
+    executor = ex.RemoteGraphExecutor(max_workers=1).run()
     assert isinstance(executor, RemoteGraphExecutor)
     executor.shutdown(wait=True)
 

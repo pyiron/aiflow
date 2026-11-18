@@ -54,10 +54,45 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and returned a single result unwrapped.  `aiflow_nodes.controls` still has
   `IterToDataFrame` and `iterate`.  The benchmark's `IterToDataFrame` is now
   `aiflow_evals.sweeps.IterToDataFrame`, so its cached cells hash differently.
+- **The stdlib is cleaned up.**  `branch` is `Branch` and
+  `ProcessPoolExecutorNode` is `RemoteGraphExecutor`.  Rewrite workflow `.py`
+  files and database rows with `aiflow.core.rename_node_type`, e.g.
+  `rename_node_type("aiflow.core.stdlib.controls.branch",
+  "aiflow.core.stdlib.controls.Branch", targets=[...])`, and replace the old
+  path in JSON graphs by hand.  `utilities.Index` is gone: use `GetItem`,
+  whose input `values` is `obj` and whose output `value` is `item`.
+  `SetAttribute` (it changed its input in place) and `Sleep` are gone too;
+  saved workflows that use any of the three no longer load.  `GetAttribute`
+  raises `AttributeError` for a missing attribute instead of returning
+  `None`.  `Or` is a logical condition, `bool(x) or bool(y)`, like the new
+  `And` and `Not`; it no longer combines array masks element-wise.
+- **`loop_until` is `WhileLoop`.**  Its port `recursive_function` is `step`,
+  the port of the template it feeds back into is named by `loop_variable`
+  (default `"x"`, as before), it also returns `n_steps`, and it raises
+  instead of returning an unconverged value after `max_steps` (default 100,
+  was 10).  Migrate workflow `.py` files and database rows with
+  `rename_node_type("aiflow.core.stdlib.controls.loop_until",
+  "aiflow.core.stdlib.controls.WhileLoop")` followed by
+  `rename_port("aiflow.core.stdlib.controls.WhileLoop", "recursive_function",
+  "step")`.
+- The workflow guide (`llm_workflow_guide.md`), the README, the
+  functional-approach notebook and the `aiflow-workflows` skill describe the
+  new stdlib.  The guide is hashed into the benchmark's freeze manifest, so
+  benchmark runs made before this hash differently and are not resumed.
 
 ### Added
-- `Map` and `Reduce` in `aiflow.core.stdlib.controls`, and `run_sweep`, the
-  engine under `Map`, for node libraries that build their own sweeps.
+- `Map`, `Sweep`, `Reduce` and `WhileLoop` in `aiflow.core.stdlib.controls`.
+  `Sweep` is `Map` that goes on past a failing cell and returns one flat
+  record per cell (swept inputs, outputs, `error`), so a library can make a
+  table of it without the stdlib needing pandas.  The engine under them is
+  `aiflow.core.sweep`: `run_sweep`, `run_fold`, `run_until` and
+  `sweep_records`, for node libraries that build their own sweeps.  A failed
+  cell's output is `None`, not `NaN`.
+- Stdlib helpers: `Zip` and `Product` (the values of a multi-label sweep),
+  `Len`, `DictOf`, `Value` (a Python literal, parsed with `ast.literal_eval`),
+  the conditions `Equal`, `Less`, `Greater`, `And` and `Not` (next to `Or`),
+  and the new module `aiflow.core.stdlib.files` with `ReadText`, `WriteText`,
+  `ReadJSON` and `WriteJSON`.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
