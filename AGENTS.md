@@ -253,9 +253,11 @@ python -m pytest tests/docs -q                 # the notebooks in docs/notebooks
 ```
 
 Each ```` ```python ```` block runs in a temporary working directory and
-`HOME`, as `__main__`.  Mark a block ```` ```{.python continuation} ```` to
-run it after the previous blocks of the page, and an illustrative fragment
-(`...`, undefined names, cluster submission) ```` ```{.python notest} ````.
+`HOME`, as the `__main__` script.  Mark an illustrative fragment (`...`,
+undefined names, cluster submission) ```` ```{.python notest} ````.  Mark a
+block ```` ```{.python continuation} ```` to run it after the block before it,
+together with that block's own chain of continuations; `notest` blocks are left
+out of the chain.
 
 ## Branches, commits and changelog
 

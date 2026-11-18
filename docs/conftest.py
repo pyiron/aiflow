@@ -1,13 +1,16 @@
 """Runs the Python snippets in the docs' Markdown pages.
 
 Every ```python block in docs/**/*.md is a test (pytest-markdown-docs, marked
-slow).  Mark a block ```{.python notest} to skip it, or ```{.python continuation}
-to run it after the blocks before it on the same page.
+slow).  Mark a block ```{.python notest} to skip it.  Mark it
+```{.python continuation} to run it after the block before it, which runs after
+the one before it if that is a continuation too, and so on; notest blocks are
+left out of the chain.
 """
 
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -15,7 +18,7 @@ import pytest
 from pytest_markdown_docs._runners import DefaultRunner, register_runner
 from pytest_markdown_docs.plugin import MarkdownTextFile
 
-from aiflow.core.config import paths
+from aiflow.core import config
 
 
 def pytest_collect_file(file_path, parent):
@@ -33,33 +36,57 @@ def pytest_collection_modifyitems(items):
             item.add_marker(pytest.mark.slow)
 
 
+class SnippetTypeError(Exception):
+    """A `TypeError` raised by a snippet.
+
+    pytest-markdown-docs runs a snippet again when it raises `TypeError`,
+    taking the error for a runner that doesn't accept `asyncio_runner`.
+    """
+
+
 @register_runner(default=True)
 class MainModuleRunner(DefaultRunner):
-    """Runs a snippet as the `__main__` module, as a script or notebook would.
+    """Runs a snippet as the `__main__` script, as `python snippet.py` would.
 
     Nodes a snippet defines are then importable by their module path
-    (`__main__.<name>`), which storage and `Graph.save_as_code` rely on.
+    (`__main__.<name>`), which storage and `Graph.save_as_code` rely on, also
+    in worker processes started with spawn or forkserver, which run the
+    script's file again.
     """
 
     def runtest(self, test, args, **kwargs):
+        script = Path.cwd() / "snippet.py"  # the cwd is the test's tmp_path
+        script.write_text(test.source)
         main = types.ModuleType("__main__")
-        main.__dict__.update(args, __name__="__main__")
+        main.__dict__.update(args, __name__="__main__", __file__=str(script))
         saved = sys.modules["__main__"]
         sys.modules["__main__"] = main
         try:
             super().runtest(test, main.__dict__, **kwargs)
+        except TypeError as error:
+            raise SnippetTypeError(f"TypeError: {error}").with_traceback(
+                error.__traceback__
+            ) from None
         finally:
             sys.modules["__main__"] = saved
+
+
+_STORAGE_PATHS = ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE")
 
 
 @pytest.fixture(autouse=True)
 def _isolate_snippet(tmp_path, monkeypatch):
     # Snippets write files and set environment variables; keep both local.
-    environ = dict(os.environ)
+    # HOME holds the GUI's settings file and aiflow's storage paths, which are
+    # set up for it as on a fresh install.
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))  # the GUI's settings file
-    for name in ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE"):
-        monkeypatch.setattr(paths, name, tmp_path / "pyiron_core_data" / name.lower())
+    environ = dict(os.environ)
+    os.environ["HOME"] = str(tmp_path)
+    for name in _STORAGE_PATHS:
+        monkeypatch.setattr(config.paths, name, getattr(config.paths, name))
+    config._load_paths()
+    for name in _STORAGE_PATHS:
+        getattr(config.paths, name).mkdir(parents=True, exist_ok=True)
     yield
     os.environ.clear()
     os.environ.update(environ)

@@ -73,10 +73,13 @@ def test_pages_do_not_link_to_files_left_out_of_the_site():
     for page in _pages():
         for link in _LINK.findall((DOCS / page).read_text()):
             target = (DOCS / page).parent.joinpath(link).resolve()
-            if (
-                "://" not in link
-                and target.is_relative_to(DOCS)
-                and excluded.match_file(target.relative_to(DOCS).as_posix())
-            ):
+            if "://" in link or not target.is_relative_to(DOCS):
+                continue
+            # A trailing slash, so that a directory pattern like `notebooks/`
+            # matches a link to the directory itself.
+            path = target.relative_to(DOCS).as_posix() + (
+                "/" if target.is_dir() else ""
+            )
+            if excluded.match_file(path):
                 to_excluded.append(f"{page}: {link}")
     assert not to_excluded, f"links to files in `exclude_docs`: {to_excluded}"
