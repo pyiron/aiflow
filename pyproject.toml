@@ -56,7 +56,7 @@ ai = [
     "mcp>=2",
     "anyio",
 ]
-# The SQL (SQLite, PostgreSQL) instance databases.
+# The PostgreSQL instance database.
 database = [
     "sqlalchemy",
     "psycopg2-binary",
