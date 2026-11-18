@@ -14,7 +14,6 @@ site_dir: site
 exclude_docs: |
   gen_ref_pages.py
   notebooks/
-  benchmark_exec_vs_repairs.pdf
 
 # Navigation structure
 nav:
@@ -35,7 +34,6 @@ nav:
     - PostgreSQL tables: database/multiple-tables.md
   - Examples:
     - Overview: examples/overview.md
-  - Benchmarks: benchmark_report.md
   - API Reference: reference/
 
 # Theme configuration
