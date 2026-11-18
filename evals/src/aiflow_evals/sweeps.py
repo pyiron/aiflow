@@ -3,7 +3,7 @@
 The benchmark's sweeps need a table, with one row per cell, a column per swept
 label and per output, and an ``error`` column for the cells that failed.  The
 sweep itself — parallel execution, per-cell storage, cluster recovery — is
-:func:`aiflow.core.stdlib.controls.run_sweep`, the engine under ``Map``; this
+:func:`aiflow.core.sweep.run_sweep`, the engine under ``Map``; this
 module only arranges its results.
 """
 
@@ -13,9 +13,10 @@ from typing import Any
 import pandas as pd
 
 from aiflow.core import Node, as_function_node
-from aiflow.core.stdlib.controls import run_sweep
+from aiflow.core.sweep import run_sweep
 
-#: What a sweep records for a cell that failed (pandas reads it as missing).
+#: What the table records for a cell that failed (pandas reads it as missing);
+#: ``run_sweep`` itself gives ``None``.
 _NAN = float("nan")
 
 
@@ -187,6 +188,7 @@ def IterToDataFrame(
         debug=debug,
         executor=executor,
     )
+    out_lst = [_NAN if err is not None else out for out, err in zip(out_lst, err_lst)]
 
     # ------------------------------------------------------------------
     # 2️⃣ Prepare a dict that will be fed to pd.DataFrame

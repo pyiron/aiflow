@@ -236,6 +236,94 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
     assert errors == []
 
 
+@pytest.mark.parametrize("force", [False, True], ids=["touched", "forced"])
+def test_reindexing_an_unchanged_module_keeps_its_nodes_findable(index, package, force):
+    """Re-saving a module or pressing Refresh re-parses it into the same ids."""
+    ops = package / "ops.py"
+    if not force:
+        _rewrite(ops, ops.read_text())
+    index.functions_for_file(ops, force=force)
+
+    (hit,) = index.search_nodes("multiply")
+    assert hit.python_import == f"{package.name}.ops.Multiply"
+    assert [h.name for h in index.filter_nodes("negate")] == ["Negate"]
+    assert index.file_for_node_id(hit.artifact_id) == ops
+
+
+def test_a_build_keeps_a_module_indexed_after_it_listed_the_files(
+    index, package, monkeypatch
+):
+    """A build forgets modules gone from disk, not ones it did not walk."""
+    fresh = package / "fresh.py"
+    listed = index.module_files
+
+    def _listing_then_the_user_adds_a_module():
+        files = listed()
+        if not fresh.exists():
+            fresh.write_text(
+                "from aiflow.core import as_function_node\n\n\n"
+                "@as_function_node\n"
+                "def Halve(x: float = 1.0):\n"
+                "    half = x / 2\n"
+                "    return half\n"
+            )
+            index.functions_for_file(fresh)
+        return files
+
+    monkeypatch.setattr(index, "module_files", _listing_then_the_user_adds_a_module)
+    index.build()
+
+    assert [h.python_import for h in index.search_nodes("halve")] == [
+        f"{package.name}.fresh.Halve"
+    ]
+
+
+def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_path):
+    """Importing a node module can take seconds; the widget asks the index
+    for listings, searches and new builds from the kernel thread meanwhile.
+    None of those needs the module being imported, so none may wait for it.
+    """
+    import threading
+    import time
+
+    started, gate = tmp_path / "started", tmp_path / "gate"
+    (package / "stalls.py").write_text(
+        textwrap.dedent(
+            f"""
+            import pathlib, time
+            pathlib.Path({str(started)!r}).touch()
+            deadline = time.monotonic() + 30
+            while not pathlib.Path({str(gate)!r}).exists():
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.01)
+            """
+        )
+    )
+    build = index.build_in_background()
+    answered = threading.Event()
+
+    def _ask():
+        index.build_in_background()
+        index.search_nodes("multiply")
+        index.filter_nodes("mul")
+        index.file_for_node_id("unknown")
+        index.functions_for_file(package / "ops.py")
+        answered.set()
+
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline, "the build never imported stalls.py"
+            time.sleep(0.01)
+        threading.Thread(target=_ask, daemon=True).start()
+        assert answered.wait(10), "a query waited for an unrelated module import"
+        assert build.is_alive()
+    finally:
+        gate.touch()
+        build.join()
+
+
 def test_a_blank_filter_query_matches_nothing(index):
     """Not everything.
 

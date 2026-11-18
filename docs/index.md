@@ -95,7 +95,7 @@ For detailed installation instructions, see the [Installation Guide](getting-sta
 ### Local Execution
 Execute workflows locally with sequential or parallel execution:
 
-```python
+```{.python continuation}
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
@@ -106,7 +106,7 @@ with ThreadPoolExecutor(max_workers=4) as executor:
 Run nodes as jobs on a SLURM or Flux cluster by wiring a cluster executor into
 their `executor` port:
 
-```python
+```{.python notest}
 from aiflow.core.stdlib.executors import SlurmExecutor
 
 wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)

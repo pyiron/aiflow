@@ -1001,100 +1001,6 @@ def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
         p._portlist_parent = pdata["portlist_parent"]
 
 
-def _resolve_upstream_node(
-    node: "Node",
-    port_name: str,
-    graph: "Graph",
-) -> "Node | None":
-    """
-    Find the upstream node that feeds ``node.port_name`` via an edge.
-
-    Parameters
-    ----------
-    node:
-        The node whose input port we want to trace upstream.
-    port_name:
-        The name of the input port on *node*.
-    graph:
-        The graph that contains the edges to search.
-
-    Returns
-    -------
-    Node or None
-        The upstream source node, or ``None`` if the port has no incoming
-        edge or the source node is not found in the graph.
-    """
-    for edge in graph.edges:
-        if edge.target == node.label and edge.targetHandle == port_name:
-            return graph.nodes.get(edge.source)
-    return None
-
-
-def _get_node_hash(node: "Node", graph: "Graph") -> str:
-    """
-    Return a stable hash string for *node*.
-
-    Resolution order
-    ----------------
-    1. ``node.get_canonical_hash(graph)`` — used when the node is a
-       :class:`GroupNode` (or any node that implements the method).
-    2. ``aiflow.database.get_hash(node)`` — used for plain
-       :class:`FunctionNode` instances when aiflow.database is available.
-    3. A fallback SHA-256 over the node's ``_module_path`` and the
-       current values of all scalar input ports — always available and
-       deterministic for nodes without mutable state.
-
-    Parameters
-    ----------
-    node:
-        The node to hash.
-    graph:
-        The containing graph (passed to ``get_canonical_hash`` when used).
-
-    Returns
-    -------
-    str
-        A hex-digest hash string.
-    """
-    import hashlib
-    import json
-
-    # Priority 1: node implements its own canonical hash
-    if isinstance(node, GroupNode):
-        try:
-            return node.get_canonical_hash(graph)
-        except Exception:
-            pass
-
-    # Priority 2: aiflow.database
-    try:
-        from aiflow import database
-
-        return database.get_hash(node)
-    except Exception:
-        pass
-
-    # Priority 3: deterministic fallback
-    module_path = getattr(
-        node,
-        "_module_path",
-        f"{node.__class__.__module__}.{node.__class__.__name__}",
-    )
-    scalar_inputs = {
-        pname: port._value
-        for pname, port in node.inputs.ports.items()
-        if pname not in RESERVED_PORTS
-        and isinstance(port._value, (str, int, float, bool, type(None)))
-    }
-    fingerprint = {
-        "module_path": module_path,
-        "label": node.label,
-        "inputs": scalar_inputs,
-    }
-    canonical = json.dumps(fingerprint, sort_keys=True, default=str)
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
 class GroupNode(Node):
     """Node wrapping an executable subgraph with boundary port propagation.
 
@@ -1771,90 +1677,6 @@ class GroupNode(Node):
     def _node_wants_storage(self) -> bool:
         return _node_wants_storage(self)
 
-    def _compute_subgraph_hash(self) -> str:
-        import hashlib
-        import json
-
-        exposed_child_ports = set(self._exposed_input_map.values()) | {
-            pair for extras in self._extra_exposed_input_map.values() for pair in extras
-        }
-
-        def _node_identity(n):
-            base = getattr(
-                n,
-                "_module_path",
-                f"{n.__class__.__module__}.{n.__class__.__name__}",
-            )
-            if isinstance(n, GroupNode):
-                return f"{base}::{n._compute_subgraph_hash()}"
-            return base
-
-        structural = {
-            "nodes": {
-                label: _node_identity(n) for label, n in self.subgraph.nodes.items()
-            },
-            "edges": sorted(
-                [
-                    (e.source, e.sourceHandle, e.target, e.targetHandle)
-                    for e in self.subgraph.edges
-                ]
-            ),
-            "child_defaults": {
-                label: {
-                    pname: port._value
-                    for pname, port in n.inputs.ports.items()
-                    if not port._connected
-                    and (label, pname) not in exposed_child_ports
-                    and isinstance(port._value, (str, int, float, bool, type(None)))
-                }
-                for label, n in self.subgraph.nodes.items()
-            },
-        }
-        canonical = json.dumps(structural, sort_keys=True, default=str)
-        return hashlib.sha256(canonical.encode()).hexdigest()
-
-    def get_canonical_hash(self, graph: "Graph") -> str:
-        import hashlib
-        import json
-
-        subgraph_hash = self._compute_subgraph_hash()
-
-        inputs = {}
-        for pname, port in self.inputs.ports.items():
-            if pname in RESERVED_PORTS:
-                continue
-            if port._connected:
-                upstream = _resolve_upstream_node(self, pname, graph)
-                if upstream is not None:
-                    inputs[pname] = {
-                        "type": "upstream_hash",
-                        "hash": _get_node_hash(upstream, graph),
-                    }
-            elif isinstance(port._value, (str, int, float, bool, type(None))):
-                inputs[pname] = {
-                    "type": "value",
-                    "value": port._value,
-                }
-
-        # Use factory_name when available (distinguishes two different
-        # @group_node factories that happen to contain the same node types).
-        # Fall back to module_path + label so plain GroupNode objects created
-        # by Graph.group_nodes() are also uniquely identified.
-        qualname = (
-            self._factory_name
-            if self._factory_name is not None
-            else f"{self._module_path}::{self.label}"
-        )
-
-        hash_dict = {
-            "qualname": qualname,
-            "module": self._factory_module or self._module_path,
-            "version": subgraph_hash,
-            "inputs": inputs,
-        }
-        canonical = json.dumps(hash_dict, sort_keys=True, default=str)
-        return hashlib.sha256(canonical.encode()).hexdigest()
-
     # ------------------------------------------------------------------ #
     #  Copy                                                                #
     # ------------------------------------------------------------------ #
@@ -2428,7 +2250,7 @@ class FunctionNode(Node):
         """The keyword arguments :attr:`func` is called with, and the executor.
 
         Shared by :meth:`execute` and by sweeps that send this node's function
-        to a cluster themselves (``aiflow.core.stdlib.controls``), so that a cell
+        to a cluster themselves (``aiflow.core.sweep``), so that a cell
         computed in a job receives exactly the arguments a local run would.
         The executor is the one wired to a reserved ``executor`` port that the
         function does not declare, or ``None``.
@@ -3279,7 +3101,7 @@ def inject_executor_resource_kwargs(node: Node, executor: Any) -> None:
 
     Used by :meth:`GroupNode.execute` when an executor is wired directly to
     the GroupNode's own ``executor`` port, and by the sweeps'
-    dispatch (``aiflow.core.stdlib.controls.run_sweep``) when the
+    dispatch (``aiflow.core.sweep.run_sweep``) when the
     executor instead lives on the *iterating* node rather than on the
     GroupNode being iterated — the two are separate submission paths that
     would otherwise each need this logic duplicated.

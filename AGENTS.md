@@ -48,7 +48,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 | Subpackage | What |
 |---|---|
-| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, list helpers) |
+| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | Result storage (HDF5/JSON/pickle, PostgreSQL instance database) |
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
@@ -68,8 +68,10 @@ One distribution, `aiflow` (`src/aiflow/`):
   black.  The other subpackages have one extra each: `ai`, `database` (the
   PostgreSQL backend) and `gui` (which includes the other two); `all` is
   `gui`.  Test, lint and docs tooling is the `dev` dependency group.  Importing
-  `aiflow.core` and its stdlib loads none of these;
-  `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces this.
+  `aiflow.core` and its stdlib loads none of these, and the stdlib runs
+  without pandas: no stdlib node uses pandas or takes or returns a DataFrame
+  (DataFrame nodes belong in a node library, on top of `Sweep`'s records).
+  `tests/unit/core/stdlib/test_stdlib_dependencies.py` enforces both.
 - **`aiflow.ai` must not depend on a node library.**  Anything that needs
   `aiflow_nodes` belongs in that library or in `evals/`;
   `tests/unit/ai/test_no_node_library_dependency.py` enforces this.
@@ -174,7 +176,8 @@ python -m pytest tests/unit/core/test_execution.py -v
 - Bare `pytest` collects the directories in `testpaths` of `pytest.ini`;
   CI and the pre-push hook name none themselves, so a new test directory
   needs no other change.  `testpaths` is `tests` (~1,830 tests, ~40 s,
-  ~15 s without `slow`).  `evals/tests` is not run until its tests are
+  ~15 s without `slow`) and `docs`, whose ```` ```python ```` blocks are
+  tests (see "Docs").  `evals/tests` is not run until its tests are
   rearranged; run it by hand with `python -m pytest evals/tests`.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the same tests
@@ -240,7 +243,23 @@ zensical build --strict         # or `zensical serve` to preview
 Warnings fail CI, and so do griffe's docstring warnings, which `--strict`
 doesn't count.  The dependencies are in the `dev` group (`pip install --group
 dev`, pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
-`exclude_docs`.
+`exclude_docs`; `tests/docs/test_site_structure.py` checks this, and that no
+page links to an excluded file, which Zensical builds without a warning.
+
+The docs' code is tested with the other tests (all `slow`, so not in the
+pre-push hook):
+
+```bash
+python -m pytest docs -q                       # every ```python block in docs/**/*.md
+python -m pytest tests/docs -q                 # the notebooks in docs/notebooks, site structure
+```
+
+Each ```` ```python ```` block runs in a temporary working directory and
+`HOME`, as the `__main__` script.  Mark an illustrative fragment (`...`,
+undefined names, cluster submission) ```` ```{.python notest} ````.  Mark a
+block ```` ```{.python continuation} ```` to run it after the block before it,
+together with that block's own chain of continuations; `notest` blocks are left
+out of the chain.
 
 ## Branches, commits and changelog
 

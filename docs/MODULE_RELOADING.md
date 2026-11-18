@@ -180,12 +180,12 @@ print(loaded_graph.force_module_reload)  # Output: True
 If you've set `force_module_reload=True` but changes aren't appearing:
 
 1. Verify the graph's setting:
-   ```python
+   ```{.python continuation}
    print(graph.force_module_reload)  # Should be True
    ```
 
 2. Check if you're loading from a saved workflow:
-   ```python
+   ```{.python continuation}
    # JSON workflow files preserve their original flag; inside the GUI the
    # widget's setting replaces it.  Check the loaded graph's setting
    loaded_graph = Graph.load("my_workflow.json")
@@ -195,7 +195,7 @@ If you've set `force_module_reload=True` but changes aren't appearing:
 3. Ensure you load the node after enabling reloading: the flag is checked
    when a node is imported (from the Node Library or a saved workflow), not
    when it runs.
-   ```python
+   ```{.python continuation}
    graph.force_module_reload = True
    ```
 
@@ -219,13 +219,13 @@ ImportError: cannot import name 'X' from partially initialized module
 ## Best Practices
 
 1. **Development Workflows:**
-   ```python
+   ```{.python continuation}
    # In your notebook/dev environment
    dev_graph = Graph(label="Dev", force_module_reload=True)
    ```
 
 2. **Production Workflows:**
-   ```python
+   ```{.python continuation}
    # In production code
    prod_graph = Graph(label="Prod", force_module_reload=False)
    ```
@@ -236,7 +236,7 @@ ImportError: cannot import name 'X' from partially initialized module
    - Test workflows with both settings before deployment
 
 4. **Testing:**
-   ```python
+   ```{.python continuation}
    # Unit tests should typically disable reloading
    test_graph = Graph(label="Test", force_module_reload=False)
    ```
@@ -245,7 +245,7 @@ ImportError: cannot import name 'X' from partially initialized module
 
 ### Graph Class
 
-```python
+```{.python notest}
 class Graph:
     def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
         """
@@ -265,7 +265,7 @@ class Graph:
 
 ### get_node_from_path Function
 
-```python
+```{.python notest}
 def get_node_from_path(import_path, log=None, graph=None, debug=False):
     """
     Retrieve a Python object from an import path.

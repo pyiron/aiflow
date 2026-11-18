@@ -65,8 +65,30 @@ def test_a_label_that_clashes_with_an_output_gets_the_input_prefix():
     assert df.iloc[0].tolist() == [1.0, 0.5, 1.5]
 
 
-def test_a_failed_cell_is_recorded_as_missing():
-    df = _df(Fragile(), "x", [4.0, -1.0, 9.0])
-    assert list(df["x"]) == [4.0, -1.0, 9.0]
-    assert df["y"][0] == 2.0 and math.isnan(df["y"][1]) and df["y"][2] == 3.0
+@as_function_node
+def Describe(x: float = 0.0):
+    if x < 0:
+        raise ValueError("negative")
+    text = f"x={x}"
+    return text
+
+
+@as_function_node
+def SplitSign(x: float = 0.0):
+    if x < 0:
+        raise ValueError("negative")
+    sign = "+"
+    size = abs(x)
+    return sign, size
+
+
+@pytest.mark.parametrize(
+    "node, column, ok",
+    [(Fragile(), "y", 2.0), (Describe(), "text", "x=4.0"), (SplitSign(), "sign", "+")],
+)
+def test_a_failed_cell_is_recorded_as_nan_whatever_the_output(node, column, ok):
+    df = _df(node, "x", [4.0, -1.0])
+    assert list(df["x"]) == [4.0, -1.0]
+    assert df[column][0] == ok
+    assert isinstance(df[column][1], float) and math.isnan(df[column][1])
     assert df["error"][1] == "ValueError: negative"

@@ -30,7 +30,7 @@ The notebooks are in [`docs/notebooks`](https://github.com/pyiron/aiflow/tree/ma
 **[Functional Approach](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/functional_approach.ipynb)**
 - Passing a node as an input to another node
 - `pull()` vs `run()`
-- Sweeps, branches and convergence loops with `Map`, `branch` and `loop_until`
+- Sweeps, branches and convergence loops with `Map`, `Branch` and `WhileLoop`
 - Writing your own higher-order nodes
 
 ## Running the Examples
@@ -55,11 +55,14 @@ jupyter notebook docs/notebooks/
 jupyter lab docs/notebooks/
 ```
 
+<!-- The pyiron_nodes examples on this page are marked notest: they are rewritten
+     with the node-discovery rework (see #101). -->
+
 ## Example Workflows by Use Case
 
 ### Materials Science
 
-```python
+```{.python notest}
 # High-throughput screening workflow
 from pyiron_nodes.atomistic import StructureGenerator, EnergyCalculation, Analyzer
 
@@ -77,7 +80,7 @@ results = workflow.run()
 
 ### Data Processing
 
-```python
+```{.python notest}
 # Data processing pipeline
 from pyiron_nodes.dataframe import LoadData, ProcessData, SaveData
 
@@ -95,7 +98,7 @@ results = workflow.run()
 
 ### Parameter Studies
 
-```python
+```{.python notest}
 # Parameter sweep
 from pyiron_nodes.math import Multiply
 
@@ -111,7 +114,7 @@ results = workflow.run()
 
 ### Parallel Execution
 
-```python
+```{.python notest}
 # Parallel data processing
 from concurrent.futures import ThreadPoolExecutor
 from pyiron_nodes.dataframe import ProcessData

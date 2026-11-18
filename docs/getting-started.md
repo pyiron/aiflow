@@ -105,7 +105,7 @@ After installation, you'll have access to the following main components:
 aiflow/
 ├── src/aiflow/
 │   ├── core/              # Engine: nodes, ports, graphs, workflows, executors
-│   │   └── stdlib/        # Control flow, sweeps, executors, list helpers
+│   │   └── stdlib/        # Control flow, sweeps, executors, helpers, file I/O
 │   ├── database/          # Result storage (HDF5/JSON/pickle, PostgreSQL)
 │   ├── ai/                # AI workflow assistant
 │   │   └── guides/        # Prompts shipped with the assistant

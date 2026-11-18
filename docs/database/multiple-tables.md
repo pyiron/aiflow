@@ -16,7 +16,7 @@ PostgreSQL server.
 
 ## Constructor
 
-```python
+```{.python notest}
 class PostgreSQLInstanceDatabase:
     def __init__(
         self,
@@ -47,7 +47,7 @@ it again with the same two arguments returns the existing instance, and its
 other arguments are ignored.
 
 ### `cleanup_storage()`
-```python
+```{.python notest}
 def cleanup_storage(self) -> None: ...
 ```
 Removes all `.hdf5` files from the storage directory associated with this database instance.
@@ -63,7 +63,7 @@ Drops the SQL table.
 
 ### Production vs Testing
 
-```python
+```{.python notest}
 from aiflow.database import PostgreSQLInstanceDatabase
 
 connection_string = "postgresql://user:password@localhost:5432/mydb"
@@ -119,7 +119,7 @@ def test_something(test_db):
 
 ### Custom Storage Path
 
-```python
+```{.python notest}
 # Use an absolute path for storage
 custom_db = PostgreSQLInstanceDatabase(
     connection_string="postgresql://user:password@localhost:5432/mydb",
@@ -133,7 +133,7 @@ print(f"Storage: {custom_db.storage_path}")
 
 ### Multiple Environments
 
-```python
+```{.python continuation}
 # Development, Staging, Production - all separate
 conn = "postgresql://user:password@localhost:5432/mydb"
 dev_db = PostgreSQLInstanceDatabase(conn, table_name="nodes_dev")
@@ -166,7 +166,7 @@ When `storage_path=None` (default):
 Pass the database to a workflow; nodes with `store=True` are recorded in its
 table, and their HDF5 files go to its `storage_path`:
 
-```python
+```{.python continuation}
 from aiflow.core import Workflow
 
 db = PostgreSQLInstanceDatabase(
