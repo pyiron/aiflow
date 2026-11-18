@@ -2,11 +2,14 @@
 
 This guide will help you get up and running with PyIron AI Flow in just a few minutes.
 
+<!-- The pyiron_nodes examples on this page are marked notest: they are rewritten
+     with the node-discovery rework (see #101). -->
+
   ## Your First Workflow
 
 Let's create a simple workflow that calculates the result of a mathematical expression.
 
-```python
+```{.python notest}
 from aiflow.core import Workflow
 from pyiron_nodes.math import Add, Multiply
 
@@ -33,6 +36,8 @@ print(f"Final result: {wf.multiply.outputs.result.value}")
 A `Workflow` is a container for your computational tasks:
 
 ```python
+from aiflow.core import Workflow
+
 workflow = Workflow("my_workflow_name")
 ```
 
@@ -45,7 +50,7 @@ The workflow automatically manages:
 
 Add operations to your workflow by assigning nodes as attributes:
 
-```python
+```{.python notest}
 # Using pre-built nodes
 from pyiron_nodes.math import Add
 workflow.addition = Add(x=10, y=5)
@@ -81,7 +86,7 @@ When you assign a node to a workflow attribute, it:
 
 Connect operations by passing node references directly when creating nodes:
 
-```python
+```{.python notest}
 # Connection is made by passing a node reference as a parameter
 workflow.multiplies = Multiply(x=workflow.add, y=2)
 
@@ -102,7 +107,7 @@ workflow.total = Sum(x=[workflow.add1, workflow.add2])
 
 Run your workflow and access results:
 
-```python
+```{.python notest}
 # Execute the workflow
 workflow.run()
 
@@ -194,7 +199,7 @@ Operations with no dependencies execute in parallel automatically.
 
 PyIron AI Flow includes many pre-built nodes:
 
-```python
+```{.python notest}
 from aiflow.core import Workflow
 from pyiron_nodes.math import Add, Multiply, Sum
 
@@ -222,7 +227,7 @@ print(f"Total: {workflow.total.outputs.result.value}")  # 22
 
 Use the built-in GUI to visualize and interact with your workflow:
 
-```python
+```{.python continuation}
 from aiflow.gui import PyironFlow
 
 # Create GUI with your workflow
@@ -237,7 +242,7 @@ flow.workflow_name = "my_workflow"
 
 You can customize workflow behavior through settings:
 
-```python
+```{.python continuation}
 from aiflow.gui import PyironFlow
 
 # Create GUI with custom settings
@@ -259,7 +264,7 @@ For complete details on all settings and their priority system, see the **[Setti
 
 Enable automatic caching for resumable workflows:
 
-```python
+```{.python continuation}
 # Run with global storage enabled
 results = workflow.run(global_store=True, verbose=True)
 
@@ -271,7 +276,7 @@ results = workflow.run(global_store=True, verbose=True)
 
 ### 1. Use Descriptive Names
 
-```python
+```{.python notest}
 # Good
 workflow.calculate_total_force = ForceCalc("calc_force", ...)
 
@@ -281,7 +286,7 @@ workflow.task1 = ForceCalc("task1", ...)
 
 ### 2. Reuse Pre-built Nodes
 
-```python
+```{.python notest}
 # Prefer pre-built nodes when available
 from pyiron_nodes.math import Add, Multiply
 
@@ -290,14 +295,14 @@ from pyiron_nodes.math import Add, Multiply
 
 ### 3. Enable Storage for Expensive Operations
 
-```python
+```{.python continuation}
 # Cache expensive computations
 workflow.run(global_store=True, verbose=True)
 ```
 
 ### 4. Use Parallel Execution for Independent Tasks
 
-```python
+```{.python continuation}
 from concurrent.futures import ThreadPoolExecutor
 
 # Independent operations run in parallel automatically
@@ -316,7 +321,7 @@ You've learned the basics! Now explore:
 
 ### Conditional Operations
 
-```python
+```{.python notest}
 from aiflow.core import as_function_node
 
 @as_function_node("output")
@@ -335,7 +340,7 @@ workflow.condition_check = conditional_output(
 
 ### Processing Lists
 
-```python
+```{.python notest}
 @as_function_node("results")
 def process_all_items(items):
     results = []
@@ -351,7 +356,7 @@ workflow.batch_process = process_all_items(
 
 ### Error Handling
 
-```python
+```{.python notest}
 @as_function_node("result_error")  # Returns tuple (result, error)
 def safe_compute(data):
     try:

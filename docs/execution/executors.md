@@ -63,7 +63,7 @@ Execute independent nodes in parallel using threads. Best for I/O-bound tasks.
 
 ### Usage
 
-```python
+```{.python continuation}
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
@@ -99,7 +99,7 @@ Execute independent nodes in parallel using processes. Best for CPU-bound tasks.
 
 ### Usage
 
-```python
+```{.python continuation}
 from concurrent.futures import ProcessPoolExecutor
 
 if __name__ == "__main__":  # required where worker processes are spawned
@@ -118,7 +118,7 @@ if __name__ == "__main__":  # required where worker processes are spawned
 `SlurmExecutor` and `FluxClusterExecutor` from `aiflow.core.stdlib.executors`
 submit each node wired to them as a job on the cluster, through executorlib.
 
-```python
+```{.python notest}
 from aiflow.core.stdlib.executors import SlurmExecutor
 
 wf.slurm = SlurmExecutor(partition="normal", run_time_max=3600)
