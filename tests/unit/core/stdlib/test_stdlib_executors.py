@@ -46,7 +46,7 @@ RUN_LEVEL_EXECUTORS = sorted(
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", RUN_LEVEL_EXECUTORS)
-def test_every_run_level_executor_node_runs_a_workflow_like_a_plain_run(name):
+def test_every_run_level_executor_node_runs_a_workflow_like_a_sequential_run(name):
     # stdlib nodes, so that a worker in a fresh interpreter can import them
     from aiflow.core.stdlib.utilities import Len, ListOf
 

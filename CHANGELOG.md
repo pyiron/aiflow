@@ -39,12 +39,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
   workflows that contain the node no longer load.
-- `ProcessPoolExecutorNode`, `aiflow.core.remote_graph_executor` and its
-  `RemoteGraphExecutor` are removed.  `Graph.run()` returns the last node's
-  output, not the per-node dict the client read back, so every run through
-  them failed; they never worked.  Use `ProcessPoolExecutor`, or
-  `ForkExecutor` for a node with unpicklable inputs.  Saved workflows that
-  contain the node no longer load.
+- The executor node `aiflow.core.stdlib.executors.RemoteGraphExecutor`
+  (formerly `ProcessPoolExecutorNode`) and the module
+  `aiflow.core.remote_graph_executor` are removed.  `Graph.run()` returns the
+  last node's output, not the per-node dict the client read back, so every
+  run through them failed; they never worked.  Pass a `ProcessPoolExecutor`
+  to `wf.run(executor=...)` instead.  Saved workflows that contain the node
+  no longer load; rewrite them with `rename_node_type(
+  "aiflow.core.stdlib.executors.RemoteGraphExecutor",
+  "aiflow.core.stdlib.executors.ProcessPoolExecutor")` (or the old
+  `ProcessPoolExecutorNode` path), and note that `max_workers` defaults to 1
+  there, not 4.
 - **`pyiron_ai_nodes` is gone.**  Its node-library plugin and guide now ship
   with `aiflow_nodes`, which registers itself with `aiflow.ai`.  The
   agentic-workflow benchmark is the new distribution `aiflow-evals` in `evals/`
