@@ -34,7 +34,6 @@ from aiflow.core import (
     get_node_from_path,
 )
 from aiflow.core.config import paths
-from aiflow.gui import backend_api
 from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.reactflow import ReactFlowWidget
 
@@ -47,6 +46,7 @@ from .gui_utilities import (
     _nodes_to_gui,
     _run_on_main_thread,
     _try_widget_repr,
+    get_file_tree,
     kernel_thread,
     validate_gui_consistency,
 )
@@ -120,11 +120,18 @@ def _default_openai_base_url() -> str:
         return ""
 
 
+def _load_workflow(path: pathlib.Path, force_module_reload: bool | None) -> Graph:
+    """Load the graph stored in a workflow file, as code (``.py``) or JSON."""
+    if path.suffix == ".py":
+        return Graph.load_from_code(path, force_module_reload=force_module_reload)
+    return Graph.load(str(path), force_module_reload=force_module_reload)
+
+
 def _looks_like_workflow_source(source: str) -> bool:
     """
     Return True if *source* binds a module-level ``wf``/``graph``/``workflow``/``g``.
 
-    A cheap pre-check for ``backend_api.load_workflow``, which has to *exec* the
+    A cheap pre-check for ``_load_workflow``, which has to *exec* the
     file to find out.  Plain Python that merely happens to live in a ``.py``
     file — a from-scratch benchmark solution, say — is rejected here and shown
     as source instead of being executed.
@@ -768,19 +775,6 @@ class PyironFlowWidget:
         else:
             entries.append(
                 _e("warning", "  ⚠ nodes_path does not exist or is not a directory")
-            )
-
-        has_fn = hasattr(backend_api, "get_file_tree")
-        entries.append(
-            _e(
-                "info",
-                f"backend_api   : {getattr(backend_api, '__file__', 'unknown')}",
-            )
-        )
-        entries.append(_e("info", f"  get_file_tree available: {has_fn}"))
-        if not has_fn:
-            entries.append(
-                _e("warning", "  ⚠ get_file_tree missing — tree will use fallback")
             )
 
         self._push_tab_trait("log_data", json.dumps(entries))
@@ -1458,15 +1452,10 @@ class PyironFlowWidget:
         np_ = pathlib.Path(self.nodes_path)
 
         if wp.exists() and wp.is_dir():
-            if hasattr(backend_api, "get_file_tree"):
-                try:
-                    workflow_tree = backend_api.get_file_tree(
-                        str(wp), extensions=_WORKFLOW_EXTS
-                    )
-                except Exception as e:
-                    self._add_log_entry("error", f"[tree] get_file_tree(workflow): {e}")
-                    workflow_tree = self._manual_file_tree(wp, _WORKFLOW_EXTS)
-            else:
+            try:
+                workflow_tree = get_file_tree(str(wp), extensions=_WORKFLOW_EXTS)
+            except Exception as e:
+                self._add_log_entry("error", f"[tree] get_file_tree(workflow): {e}")
                 workflow_tree = self._manual_file_tree(wp, _WORKFLOW_EXTS)
             self._tag_workflow_nodes(workflow_tree)
         else:
@@ -1476,13 +1465,10 @@ class PyironFlowWidget:
             )
 
         if np_.exists() and np_.is_dir():
-            if hasattr(backend_api, "get_file_tree"):
-                try:
-                    node_tree = backend_api.get_file_tree(str(np_), extensions=[".py"])
-                except Exception as e:
-                    self._add_log_entry("error", f"[tree] get_file_tree(nodes): {e}")
-                    node_tree = self._manual_file_tree(np_, [".py"])
-            else:
+            try:
+                node_tree = get_file_tree(str(np_), extensions=[".py"])
+            except Exception as e:
+                self._add_log_entry("error", f"[tree] get_file_tree(nodes): {e}")
                 node_tree = self._manual_file_tree(np_, [".py"])
         else:
             self._add_log_entry(
@@ -1508,17 +1494,12 @@ class PyironFlowWidget:
 
         for ep in self.extra_workflow_paths:
             if ep.exists() and ep.is_dir():
-                if hasattr(backend_api, "get_file_tree"):
-                    try:
-                        extra_tree = backend_api.get_file_tree(
-                            str(ep), extensions=_WORKFLOW_EXTS
-                        )
-                    except Exception as e:
-                        self._add_log_entry(
-                            "error", f"[tree] get_file_tree({ep.name}): {e}"
-                        )
-                        extra_tree = self._manual_file_tree(ep, _WORKFLOW_EXTS)
-                else:
+                try:
+                    extra_tree = get_file_tree(str(ep), extensions=_WORKFLOW_EXTS)
+                except Exception as e:
+                    self._add_log_entry(
+                        "error", f"[tree] get_file_tree({ep.name}): {e}"
+                    )
                     extra_tree = self._manual_file_tree(ep, _WORKFLOW_EXTS)
                 self._tag_workflow_nodes(extra_tree)
                 combined.append(
@@ -3017,9 +2998,7 @@ class PyironFlowWidget:
                 return
 
             self._add_log_entry("info", f"open_workflow_file: loading {path.name} …")
-            graph = backend_api.load_workflow(
-                path, force_module_reload=self._force_reload()
-            )
+            graph = _load_workflow(path, force_module_reload=self._force_reload())
             graph._db = self.db
             self._seed_recording(graph)
             if not graph.label:
@@ -4173,7 +4152,7 @@ class PyironFlowWidget:
     def _cmd_browse_dir(self, payload: str):
         """List the subdirectories of one directory for a path picker.
 
-        Reuses ``backend_api.get_file_tree`` with files switched off and depth
+        Reuses ``get_file_tree`` with files switched off and depth
         capped at one level, so this is a listing rather than a walk of a tree
         that could be enormous.
         """
@@ -4194,7 +4173,7 @@ class PyironFlowWidget:
                 target = target.parent
 
             target = target.resolve()
-            entries = backend_api.get_file_tree(
+            entries = get_file_tree(
                 str(target),
                 include_files=False,
                 max_depth=1,
@@ -4537,9 +4516,7 @@ class PyironFlowWidget:
             return f"The workflow could not be stored as code: {e}"
 
         try:
-            reloaded = backend_api.load_workflow(
-                path, force_module_reload=self._force_reload()
-            )
+            reloaded = _load_workflow(path, force_module_reload=self._force_reload())
         except Exception as e:
             self._add_log_entry("error", f"[roundtrip] reload failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
@@ -6322,9 +6299,7 @@ class PyironFlowWidget:
 
         if p is not None:
             try:
-                self.graph = backend_api.load_workflow(
-                    p, force_module_reload=self._force_reload()
-                )
+                self.graph = _load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
@@ -6356,9 +6331,7 @@ class PyironFlowWidget:
                     break
         if p.is_file():
             try:
-                self.graph = backend_api.load_workflow(
-                    p, force_module_reload=self._force_reload()
-                )
+                self.graph = _load_workflow(p, force_module_reload=self._force_reload())
                 self.graph._db = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p

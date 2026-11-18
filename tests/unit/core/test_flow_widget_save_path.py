@@ -106,7 +106,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
             fake_graph = MagicMock()
             fake_graph._db = None
             with patch(
-                "aiflow.gui.flow_widget.backend_api.load_workflow",
+                "aiflow.gui.flow_widget._load_workflow",
                 return_value=fake_graph,
             ):
                 w._cmd_load_workflow(str(file_path))
@@ -135,7 +135,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
 
         try:
             with patch(
-                "aiflow.gui.flow_widget.backend_api.load_workflow",
+                "aiflow.gui.flow_widget._load_workflow",
                 side_effect=RuntimeError("parse error"),
             ):
                 w._cmd_load_workflow(str(file_path))
@@ -387,7 +387,7 @@ class TestRestoreFlowSearchOrder(unittest.TestCase):
 
             loaded = MagicMock()
             with patch(
-                "aiflow.gui.flow_widget.backend_api.load_workflow",
+                "aiflow.gui.flow_widget._load_workflow",
                 return_value=loaded,
             ) as load:
                 w._show_workflow_description = MagicMock()

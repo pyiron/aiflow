@@ -519,7 +519,7 @@ class TestBrowseDir(unittest.TestCase):
 
     def test_a_failure_still_answers_the_field_that_asked(self):
         widget = _browse_widget()
-        with patch("aiflow.gui.backend_api.get_file_tree", side_effect=OSError("boom")):
+        with patch("aiflow.gui.flow_widget.get_file_tree", side_effect=OSError("boom")):
             result = _browse(widget, field="nodes_path", path=str(self.root))
         self.assertEqual(result["field"], "nodes_path")
         self.assertIn("boom", result["error"])

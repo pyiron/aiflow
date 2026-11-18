@@ -410,9 +410,8 @@ class NodeIndex:
     ) -> list[dict]:
         """Tree-data function entries for *file_path*, indexing it on demand.
 
-        Returns the same dict shape ``backend_api.list_module_functions`` did —
-        ``name``, ``type``, ``decorator``, ``import_path``, ``error`` — so
-        callers keep building the sidebar nodes exactly as before.
+        Each entry has ``name``, ``type``, ``decorator``, ``import_path`` and
+        ``error``, which callers turn into sidebar nodes.
         """
         file_path = pathlib.Path(file_path)
         self.index_file(file_path, force=force)
