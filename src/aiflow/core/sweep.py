@@ -782,7 +782,8 @@ def run_until(node, loop_variable: str, max_steps: int):
     with _swept_ports_restored(node, [loop_variable]):
         for n_steps in range(1, max_steps + 1):
             _set_sweep_inputs(node, loop_variable, x)
-            x, done = copy(_run_instance(node, db, storage_path, parent_hash))
+            x, done = _run_instance(node, db, storage_path, parent_hash)
+            x = copy(x)
             if done:
                 return x, n_steps
     raise RuntimeError(
