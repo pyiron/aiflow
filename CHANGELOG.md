@@ -73,6 +73,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   "aiflow.core.stdlib.controls.WhileLoop")` followed by
   `rename_port("aiflow.core.stdlib.controls.WhileLoop", "recursive_function",
   "step")`.
+- The workflow guide (`llm_workflow_guide.md`), the README, the
+  functional-approach notebook and the `aiflow-workflows` skill describe the
+  new stdlib.  The guide is hashed into the benchmark's freeze manifest, so
+  benchmark runs made before this hash differently and are not resumed.
 
 ### Added
 - `Map`, `Sweep`, `Reduce` and `WhileLoop` in `aiflow.core.stdlib.controls`.

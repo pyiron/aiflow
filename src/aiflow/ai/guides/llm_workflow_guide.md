@@ -9,9 +9,10 @@ from aiflow.core.graph import Graph
 from aiflow.core.edge import Edge
 
 # Standard library — ships with core, available whatever node library is installed
-from aiflow.core.stdlib.controls import Map, Reduce, branch, loop_until
+from aiflow.core.stdlib.controls import Map, Sweep, Reduce, Branch, WhileLoop
 from aiflow.core.stdlib.executors import ThreadPoolExecutor, ProcessPoolExecutor, ForkExecutor, SlurmExecutor
-from aiflow.core.stdlib.utilities import ListOf, Linspace, Range, GetItem
+from aiflow.core.stdlib.utilities import ListOf, Linspace, Range, GetItem, Product, Zip, Value, Less
+from aiflow.core.stdlib.files import ReadJSON, WriteJSON
 ```
 
 ---
@@ -34,18 +35,21 @@ when there is one.
 
 ### The standard library — `aiflow.core.stdlib`
 
-Control flow, sweeps, executors and small list helpers come with `core` itself,
-so they are there even when no node library is.  Take them from `aiflow.core.stdlib`
-rather than from a library or a node of your own:
+Control flow, sweeps, executors, small value and list helpers, conditions and
+file I/O come with `core` itself, so they are there even when no node library
+is.  Take them from `aiflow.core.stdlib` rather than from a library or a node of
+your own:
 
 | Module | Nodes |
 |---|---|
-| `aiflow.core.stdlib.controls` | `Map`, `Reduce` (sweeps and folds, §7), `branch` (lazy if/else), `loop_until` (convergence loop) |
-| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `ProcessPoolExecutorNode`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
-| `aiflow.core.stdlib.utilities` | `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `Range`, `Linspace`, `Index`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `SetAttribute`, `Print`, `Or`, `Sleep` |
+| `aiflow.core.stdlib.controls` | `Map`, `Sweep`, `Reduce` (sweeps and folds, §7), `Branch` (lazy if/else), `WhileLoop` (convergence loop) |
+| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `RemoteGraphExecutor`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
+| `aiflow.core.stdlib.utilities` | values and lists: `Value`, `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `DictOf`, `Range`, `Linspace`, `Zip`, `Product`, `Len`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `Print`; conditions: `Equal`, `Less`, `Greater`, `And`, `Or`, `Not` |
+| `aiflow.core.stdlib.files` | `ReadText`, `WriteText`, `ReadJSON`, `WriteJSON` |
 
-None of them needs anything beyond `core`; the cluster executors need a
-cluster to submit to.
+None of them needs anything beyond `core`, and none uses pandas; the cluster
+executors need a cluster to submit to.  For a DataFrame, use a node library's
+nodes on top of `Sweep`'s records.
 
 ---
 
@@ -781,8 +785,19 @@ in a `@group_node` that exposes only the scalar input to be swept.
 `Map(node, input_label, values, executor=None)` runs the template `node` once
 per entry of `values`, setting that entry on the port named `input_label`, and
 returns the results as a `list` (output port `results`) in the order of
-`values`.  A failing cell raises.  For a table of the results, feed the list
-to a node that builds one; a node library may also ship a DataFrame sweep.
+`values`.  A failing cell raises.
+
+`Sweep` takes the same inputs but goes on past a failing cell and returns one
+record per cell (output port `records`): a flat dict with a key per swept
+label, a key per output of the template, and `error` — the message of a failed
+cell, whose outputs are `None`, or `None`.  A swept label that is also an
+output is keyed `input_<label>`.  `pandas.DataFrame(records)` makes a table of
+it.
+
+```python
+wf.sweep = Sweep(node=wf.scale_template, input_label="x", values=[1.0, 2.0])
+# records: [{"x": 1.0, "result": 3.0, "error": None}, {"x": 2.0, "result": 6.0, "error": None}]
+```
 
 ### Wiring a loop node in a workflow
 
@@ -822,8 +837,9 @@ wf.sweep = Map(
 
 A value may also be a dict keyed by label (`{"x": 1.0, "factor": 2.0}`); its
 keys must match `input_label` exactly.  `values` cannot be typed on the canvas,
-so wire it in: from a node that returns the list of tuples (or of dicts, one
-per cell — e.g. a cartesian product), or from `ListOf` collecting them.  A tuple
+so wire it in: `Product` gives every combination of several lists (the full
+grid), `Zip` pairs them up entry by entry, and `Value` parses a list typed as a
+Python literal (`"[(1.0, 2.0), (2.0, 3.0)]"`).  A tuple
 of the wrong length, or a dict with the wrong keys, raises `ValueError` before
 the first iteration, which means before anything is queued.
 
@@ -1019,61 +1035,62 @@ def gsfe_sweep(node: Node, reference_surface, reference_energy: float, engine, v
     return pd.DataFrame(records)
 ```
 
-### Built-in convergence loop — `loop_until`
+### Built-in convergence loop — `WhileLoop`
 
-`aiflow.core.stdlib.controls` provides a ready-made `loop_until` node for simple convergence jobs.
+`WhileLoop(step, loop_variable="x", max_steps=100)` runs the template `step`
+repeatedly, feeding its result back, until it says it is done.
 
-**Contract**: the template node must return a **2-tuple `(value, done: bool)`**.
-`loop_until` repeats the call until `done` is `True` or `max_steps` is reached,
-then exposes the final `value` as its output.
-
-```python
-from aiflow.core.stdlib.controls import loop_until
-# loop_until(recursive_function: Node, max_steps: int = 10)
-```
-
-A self-contained example with a counter that returns `(x + 1, x + 1 >= stop_at)`:
+**Contract**: `step` has an input port named `loop_variable` and two outputs,
+in this order: the next value of the loop variable and a boolean `done`.  The
+loop starts from the template's own value on that port, so set the start
+there.  `WhileLoop` returns `x` (the value from the step that set `done`) and
+`n_steps`; it **raises** when `max_steps` steps did not finish it.  The loop
+variable can be anything the step accepts and returns: a number, a structure,
+a dataclass.
 
 ```python
-from aiflow.core.stdlib.controls import loop_until
+from aiflow.core.stdlib.controls import WhileLoop
 
 @as_function_node
-def recursive(x: int = 0, stop_at: int = 10):
+def CountUp(x: int = 0, stop_at: int = 10):
     x_new = x + 1
     done = x_new >= stop_at
     return x_new, done
 
 wf = Workflow("counter_loop")
-wf.counter  = recursive(x=0, stop_at=5)          # template: returns (x+1, done)
-wf.converge = loop_until(recursive_function=wf.counter, max_steps=20)
+wf.counter  = CountUp(x=0, stop_at=5)            # template: start x=0
+wf.converge = WhileLoop(step=wf.counter, max_steps=20)
 wf.run()
-# wf.converge.outputs.x.value == 5
+# wf.converge.outputs.x.value == 5, wf.converge.outputs.n_steps.value == 5
 ```
 
-To use `loop_until` with a custom node, define the function so it returns
-`(result_value, converged: bool)`:
+A port with another name is fed back by naming it:
 
 ```python
 @as_function_node
-def RefineEstimate(x: float = 0.0, target: float = 1.0, step: float = 0.1):
-    x_new = x + step
-    done  = abs(x_new - target) < 1e-3
-    return x_new, done
+def RefineEstimate(estimate: float = 0.0, target: float = 1.0, step: float = 0.1):
+    new_estimate = estimate + step
+    done = abs(new_estimate - target) < 1e-3
+    return new_estimate, done
 
 wf = Workflow("refinement")
 wf.refine   = RefineEstimate(target=1.0, step=0.1)
-wf.converge = loop_until(recursive_function=wf.refine, max_steps=50)
+wf.converge = WhileLoop(step=wf.refine, loop_variable="estimate", max_steps=50)
 ```
 
-**When to use `loop_until` vs. a custom convergence node:**
+Use a `@group_node` as the step when the stopping test needs its own nodes;
+the conditions `Less`, `Greater`, `Equal`, `And`, `Or` and `Not` from
+`aiflow.core.stdlib.utilities` give it the boolean.
 
-- **`loop_until`** — when convergence depends only on the *current* return value
-  and the template itself can signal `done`.  Right choice for DFT energy-cutoff
+**When to use `WhileLoop` vs. a custom convergence node:**
+
+- **`WhileLoop`** — when convergence depends only on the *current* step and
+  the step itself can signal `done`.  Right choice for DFT energy-cutoff
   convergence, geometry relaxation steps, or any fixed-point iteration.
 - **Custom `@as_function_node`** — when the stopping criterion requires a
   **history** of outputs (e.g. `|energy[-2] - energy[-1]| < threshold`), or when
-  you need to return multiple named outputs (convergence flag, history list, final
-  parameter value).  See the pattern below.
+  you need to return more named outputs (history list, final parameter value).
+  See the pattern below.
 
 ### While-loop pattern — convergence node
 
