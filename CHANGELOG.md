@@ -66,6 +66,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The generated mkdocs output `site/` is no longer tracked (now in `.gitignore`).
 - Notebook data: `notebooks/data/mgca.pckl.tgz` (40 MB), the LAMMPS `dump.out` files.
 - `aiflow.gui.themes` (`get_color`, `light_mode`): nothing used it.
+- `aiflow.gui.treeview` (`TreeView`, `RemoteNode`, `remote_artifact_to_node`)
+  and the `ipytree` dependency of the `gui` extra: the widget never built the
+  ipytree node browser; its node tree is drawn by the frontend.
 - `aiflow.gui.backend_api`: the widget used only `get_file_tree` (now in
   `aiflow.gui.gui_utilities`) and `load_workflow`; the other functions were
   unused wrappers of `Graph` methods.  Load a workflow file with
