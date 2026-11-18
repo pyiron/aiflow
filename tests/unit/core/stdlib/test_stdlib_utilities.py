@@ -60,3 +60,101 @@ def test_get_attribute_output_is_untyped():
 
 def test_or():
     assert u.Or(x=True, y=False).run() is True
+
+
+def test_dict_of_keys_each_input_by_its_port_name():
+    assert u.DictOf(key1=1, key2="b").run() == {"key1": 1, "key2": "b"}
+    assert u.DictOf(items={"a": 1, "b": None}).run() == {"a": 1, "b": None}
+
+
+@pytest.mark.parametrize(
+    "literal, expected",
+    [
+        ("3", 3),
+        ("2.5", 2.5),
+        ("['Al', 'Cu']", ["Al", "Cu"]),
+        ("[(1, 'a'), (2, 'b')]", [(1, "a"), (2, "b")]),
+    ],
+)
+def test_value_parses_a_python_literal(literal, expected):
+    assert u.Value(literal=literal).run() == expected
+
+
+def test_value_does_not_evaluate_code():
+    with pytest.raises(ValueError):
+        u.Value(literal="__import__('os').getcwd()").run()
+
+
+def test_zip_pairs_up_lists_of_equal_length():
+    assert u.Zip(a=[1, 2], b=["x", "y"]).run() == [(1, "x"), (2, "y")]
+    with pytest.raises(ValueError):
+        u.Zip(a=[1, 2], b=["x"]).run()
+
+
+def test_product_gives_every_combination_last_list_fastest():
+    out = u.Product(lists={"a": [1, 2], "b": ["x", "y"], "c": [True]}).run()
+    assert out == [(1, "x", True), (1, "y", True), (2, "x", True), (2, "y", True)]
+
+
+def test_zip_and_product_feed_a_multi_label_sweep():
+    from aiflow.core import as_function_node
+    from aiflow.core.stdlib.controls import Map
+
+    @as_function_node
+    def Join(a: int = 0, b: str = ""):
+        joined = f"{a}{b}"
+        return joined
+
+    cells = u.Product(a=[1, 2], b=["x", "y"]).run()
+    assert Map(node=Join(), input_label="a, b", values=cells).run() == [
+        "1x",
+        "1y",
+        "2x",
+        "2y",
+    ]
+
+
+def test_len():
+    assert u.Len(obj=[1, 2, 3]).run() == 3
+
+
+@pytest.mark.parametrize(
+    "node, x, y, expected",
+    [
+        (u.Equal, 1, 1, True),
+        (u.Equal, "a", "b", False),
+        (u.Less, 1, 2, True),
+        (u.Less, 2, 2, False),
+        (u.Greater, 3, 2, True),
+        (u.Greater, 2, 2, False),
+        (u.And, True, False, False),
+        (u.And, True, True, True),
+        (u.Or, False, False, False),
+    ],
+)
+def test_comparisons_and_boolean_nodes(node, x, y, expected):
+    assert node(x=x, y=y).run() is expected
+
+
+def test_comparisons_and_boolean_nodes_work_element_wise_on_arrays():
+    a, b = np.array([1, 2, 3]), np.array([3, 2, 1])
+    np.testing.assert_array_equal(u.Less(x=a, y=b).run(), [True, False, False])
+    np.testing.assert_array_equal(u.And(x=a > 1, y=b > 1).run(), [False, True, False])
+
+
+@pytest.mark.parametrize("x, expected", [(True, False), (False, True)])
+def test_not(x, expected):
+    assert u.Not(x=x).run() is expected
+
+
+def test_a_comparison_drives_a_branch():
+    from aiflow.core import Workflow
+    from aiflow.core.stdlib.controls import Branch
+
+    wf = Workflow("pick")
+    wf.small = u.Value(literal="1")
+    wf.large = u.Value(literal="2")
+    wf.is_small = u.Less(x=3, y=5)
+    wf.pick = Branch(condition=wf.is_small, then_node=wf.small, else_node=wf.large)
+    wf.run()
+    assert wf.pick.outputs.result.value == 1

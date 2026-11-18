@@ -1,7 +1,8 @@
-"""Small helpers for lists, sequences and objects.
+"""Small helpers for values, lists, objects and conditions.
 
 Pure Python: nothing here imports a third-party package, so they work in any
-workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`.
+workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`;
+the comparisons and boolean nodes give ``Branch`` and loops their conditions.
 """
 
 from aiflow.core import PortList, as_function_node
@@ -136,3 +137,86 @@ def Print(x):
 def Or(x, y):
     """Element-wise / boolean ``x | y``, e.g. to combine two masks."""
     return x | y
+
+
+@as_function_node("dict")
+def DictOf(items: PortList = PortList(["key1", "key2"])) -> dict:
+    """Collect a variable number of inputs into a dict keyed by port name.
+
+    Add, rename and remove inputs with the "+" and "x" buttons on the node;
+    each port's name is its key.
+    """
+    return dict(items)
+
+
+@as_function_node("value")
+def Value(literal: str = "None"):
+    """The Python literal written in ``literal``: a number, string, list, tuple, dict, …
+
+    Parsed with :func:`ast.literal_eval`, which evaluates literals only, never
+    code.  Use it for a value the canvas has no input box for, such as the list
+    of tuples a multi-label sweep takes: ``"[(1, 'a'), (2, 'b')]"``.  A port
+    drops the quotes around a whole string, so a plain string goes into a
+    ``str`` port directly, not through this node.
+    """
+    import ast
+
+    return ast.literal_eval(literal)
+
+
+@as_function_node("tuples")
+def Zip(lists: PortList = PortList(["a", "b"])) -> list:
+    """Pair up the entries of several lists: ``[(a[0], b[0]), (a[1], b[1]), …]``.
+
+    The values a sweep over several labels takes, one tuple per cell.  The
+    lists must have the same length.
+    """
+    return list(zip(*lists.values(), strict=True))
+
+
+@as_function_node("tuples")
+def Product(lists: PortList = PortList(["a", "b"])) -> list:
+    """Every combination of the entries of several lists, as tuples.
+
+    The values of a sweep over the full grid of several labels, one tuple per
+    cell, the last list varying fastest.
+    """
+    import itertools
+
+    return list(itertools.product(*lists.values()))
+
+
+@as_function_node("length")
+def Len(obj) -> int:
+    """The number of entries of ``obj``."""
+    return len(obj)
+
+
+@as_function_node("equal")
+def Equal(x, y):
+    """``x == y`` (element-wise for arrays)."""
+    return x == y
+
+
+@as_function_node("less")
+def Less(x, y):
+    """``x < y`` (element-wise for arrays)."""
+    return x < y
+
+
+@as_function_node("greater")
+def Greater(x, y):
+    """``x > y`` (element-wise for arrays)."""
+    return x > y
+
+
+@as_function_node("and")
+def And(x, y):
+    """Element-wise / boolean ``x & y``, e.g. to combine two masks."""
+    return x & y
+
+
+@as_function_node("not")
+def Not(x: bool):
+    """The negation of the condition ``x``."""
+    return not x

@@ -4,7 +4,9 @@
   ``WhileLoop``, ``Map``, ``Sweep``, ``Reduce``).
 * :mod:`aiflow.core.stdlib.executors` — executors for a node's ``executor`` port,
   from thread pools to Slurm.
-* :mod:`aiflow.core.stdlib.utilities` — lists, ranges and object access.
+* :mod:`aiflow.core.stdlib.utilities` — values, lists, object access and
+  conditions.
+* :mod:`aiflow.core.stdlib.files` — reading and writing text and JSON files.
 
 The nodes are re-exported here for convenience; a node keeps the path of its
 module (``aiflow.core.stdlib.controls.Map``) however it was imported, and
@@ -24,18 +26,29 @@ from .executors import (
     SlurmExecutor,
     ThreadPoolExecutor,
 )
+from .files import ReadJSON, ReadText, WriteJSON, WriteText
 from .utilities import (
+    And,
     Append,
+    DictOf,
+    Equal,
     GetAttribute,
     GetItem,
+    Greater,
+    Len,
+    Less,
     Linspace,
     ListOf,
     ListOfBooleans,
     ListOfFloats,
     ListOfIntegers,
     ListOfStrings,
+    Not,
     Or,
     Prepend,
     Print,
+    Product,
     Range,
+    Value,
+    Zip,
 )

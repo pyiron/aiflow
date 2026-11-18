@@ -82,6 +82,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `aiflow.core.sweep`: `run_sweep`, `run_fold`, `run_until` and
   `cell_records`, for node libraries that build their own sweeps.  A failed
   cell's output is `None`, not `NaN`.
+- Stdlib helpers: `Zip` and `Product` (the values of a multi-label sweep),
+  `Len`, `DictOf`, `Value` (a Python literal, parsed with `ast.literal_eval`),
+  the conditions `Equal`, `Less`, `Greater`, `And` and `Not` (next to `Or`),
+  and the new module `aiflow.core.stdlib.files` with `ReadText`, `WriteText`,
+  `ReadJSON` and `WriteJSON`.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
