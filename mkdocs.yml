@@ -12,6 +12,7 @@ site_dir: site
 
 # Files in docs/ that are not pages
 exclude_docs: |
+  conftest.py
   gen_ref_pages.py
   notebooks/
 
