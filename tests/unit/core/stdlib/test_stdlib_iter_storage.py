@@ -1,6 +1,6 @@
 """Per-iteration content-addressed storage and the lazy `branch` primitive.
 
-Exercises the real ``aiflow.core.stdlib.controls`` code path with an in-memory database double,
+Exercises the real ``aiflow.core.sweep`` code path with an in-memory database double,
 so no Postgres backend is required.
 """
 
@@ -11,7 +11,8 @@ import pytest
 
 from aiflow.core import as_function_node
 from aiflow.core.graph import Graph
-from aiflow.core.stdlib.controls import branch, run_sweep
+from aiflow.core.stdlib.controls import branch
+from aiflow.core.sweep import run_sweep
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
 

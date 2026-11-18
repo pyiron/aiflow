@@ -9,7 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from aiflow.core import as_function_node
-from aiflow.core.stdlib.controls import Map, run_sweep
+from aiflow.core.stdlib.controls import Map
+from aiflow.core.sweep import run_sweep
 
 
 @as_function_node

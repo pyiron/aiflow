@@ -56,8 +56,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `aiflow_evals.sweeps.IterToDataFrame`, so its cached cells hash differently.
 
 ### Added
-- `Map` and `Reduce` in `aiflow.core.stdlib.controls`, and `run_sweep`, the
-  engine under `Map`, for node libraries that build their own sweeps.
+- `Map` and `Reduce` in `aiflow.core.stdlib.controls`.  The engine under
+  them is `aiflow.core.sweep`: `run_sweep` and `run_fold`, for node libraries
+  that build their own sweeps.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
