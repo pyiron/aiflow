@@ -1,4 +1,4 @@
-"""``aiflow.core.stdlib.controls``: branch, loop_until, Map and Reduce."""
+"""``aiflow.core.stdlib.controls``: Branch, loop_until, Map and Reduce."""
 
 import math
 
@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from aiflow.core import as_function_node
-from aiflow.core.stdlib.controls import Map, Reduce, branch, loop_until
+from aiflow.core.stdlib.controls import Branch, Map, Reduce, loop_until
 
 
 @as_function_node
@@ -38,7 +38,7 @@ def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
 
 
 def test_nodes_live_in_the_stdlib():
-    for node in (Map(), Reduce(), branch(), loop_until()):
+    for node in (Map(), Reduce(), Branch(), loop_until()):
         assert type(node).__module__ == "aiflow.core.stdlib.controls"
 
 
@@ -52,7 +52,7 @@ def test_the_sweep_executor_port_has_the_reserved_port_type():
 
 @pytest.mark.parametrize("condition, expected", [(True, 4.0), (False, 9.0)])
 def test_branch_pulls_only_the_selected_node(condition, expected):
-    out = branch(
+    out = Branch(
         condition=condition, then_node=Square(x=2.0), else_node=Square(x=3.0)
     ).run()
     assert out == expected

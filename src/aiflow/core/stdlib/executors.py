@@ -166,7 +166,6 @@ def ForkExecutor(poll_interval: float = 0.1):
     return Executor(poll_interval=poll_interval)
 
 
-# SLURM version - same interface, just swap the executor
 #: Submission script for the embedded (non-pysqa-configured) Slurm path.
 #:
 #: Note the absence of ``--get-user-env``: Slurm only accepts it without an
@@ -311,22 +310,17 @@ def SlurmExecutor(
     if advanced.slurm_cmd_args:
         resource_dict["slurm_cmd_args"] = advanced.slurm_cmd_args
 
-    # advanced.pysqa_config_directory is kept as a fallback so that any
-    # existing workflow that passed a directory via advanced continues to work.
-    _pysqa_dir = pysqa_config_directory or getattr(
-        advanced, "pysqa_config_directory", None
-    )
     # pysqa picks the batch script by *queue* and never looks at "partition";
     # without a queue it silently uses the site's queue_primary — another
     # group's partition, typically.  Translate it here, where a bad name still
     # fails on the canvas instead of on executorlib's background thread.
-    if _pysqa_dir:
-        resource_dict["queue"] = _pysqa_queue(_pysqa_dir, partition)
+    if pysqa_config_directory:
+        resource_dict["queue"] = _pysqa_queue(pysqa_config_directory, partition)
 
     executor = SlurmClusterExecutor(
         cache_directory=cache_directory,
         resource_dict=resource_dict,
-        pysqa_config_directory=_pysqa_dir,
+        pysqa_config_directory=pysqa_config_directory,
         hostname_localhost=advanced.hostname_localhost,
         block_allocation=advanced.block_allocation,
         init_function=advanced.init_function,
@@ -342,57 +336,21 @@ def SlurmExecutor(
     )
     # Pressing Stop cancels the jobs in `cache_directory` — see _make_stoppable
     # for why that is the whole directory rather than just this node's job.
-    _make_stoppable(executor, cache_directory, _pysqa_dir, "slurm")
+    _make_stoppable(executor, cache_directory, pysqa_config_directory, "slurm")
     if non_modal:
         _make_non_modal(executor)
     return executor
 
 
 @as_function_node("Executor")
-def ProcessPoolExecutorNode(max_workers: int = 4):
+def RemoteGraphExecutor(max_workers: int = 4):
+    """Run a whole workflow graph in another process.
+
+    The graph is serialised to JSON and executed in a worker of a process pool,
+    so its nodes and closures never have to be pickled.  Pass the executor to
+    the workflow run, ``wf.run(executor=...)``; for a cluster use
+    ``SlurmExecutor`` or ``FluxClusterExecutor`` instead.
     """
-    Create a ProcessPoolExecutor for remote workflow execution.
+    from aiflow.core.remote_graph_executor import RemoteGraphExecutor as Executor
 
-    This executor serializes the entire workflow graph to JSON and executes
-    it on remote processes, bypassing the pickling limitations of standard
-    ProcessPoolExecutor. This provides true process-based parallelism with
-    full CPU utilization.
-
-    Use this for CPU-intensive workflows where you want to leverage multiple
-    cores with process isolation. The entire graph is executed on a remote
-    worker process, avoiding pickling issues.
-
-    Parameters
-    ----------
-    max_workers : int
-        Number of worker processes (default: 4)
-
-    Returns
-    -------
-    RemoteGraphExecutor
-        Configured executor instance
-
-    Examples
-    --------
-    >>> wf = Workflow("my_workflow")
-    >>>
-    >>> # Set executor
-    >>> wf.executor = ProcessPoolExecutorNode(max_workers=4)
-    >>>
-    >>> # Add workflow nodes
-    >>> wf.calc = ExpensiveCalculation(...)
-    >>> wf.process = AnotherCalculation(...)
-    >>>
-    >>> # Execute - entire graph runs on remote process
-    >>> results = wf.run(verbose=True)
-
-    Note
-    ----
-    - Entire graph serialized as JSON (no pickling of nodes/closures)
-    - True process isolation for CPU-bound workloads
-    - Compatible with standard executor interface
-    - For execution on a cluster, use SlurmExecutor or FluxClusterExecutor instead
-    """
-    from aiflow.core.remote_graph_executor import RemoteGraphExecutor
-
-    return RemoteGraphExecutor(max_workers=max_workers)
+    return Executor(max_workers=max_workers)

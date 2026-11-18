@@ -1,4 +1,4 @@
-"""Per-iteration content-addressed storage and the lazy `branch` primitive.
+"""Per-iteration content-addressed storage and the lazy `Branch` primitive.
 
 Exercises the real ``aiflow.core.sweep`` code path with an in-memory database double,
 so no Postgres backend is required.
@@ -11,7 +11,7 @@ import pytest
 
 from aiflow.core import as_function_node
 from aiflow.core.graph import Graph
-from aiflow.core.stdlib.controls import branch
+from aiflow.core.stdlib.controls import Branch
 from aiflow.core.sweep import run_sweep
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
@@ -105,14 +105,14 @@ def test_per_iteration_storage_and_restore():
 
 
 def test_branch_runs_only_selected_node():
-    assert branch(condition=True, then_node=Echo(x=42), else_node=Boom(x=0)).run() == 42
-    assert branch(condition=False, then_node=Boom(x=0), else_node=Echo(x=7)).run() == 7
+    assert Branch(condition=True, then_node=Echo(x=42), else_node=Boom(x=0)).run() == 42
+    assert Branch(condition=False, then_node=Boom(x=0), else_node=Echo(x=7)).run() == 7
 
 
 def test_branch_unselected_side_never_executes():
     # If the unselected branch ran, Boom would raise.
     with pytest.raises(RuntimeError):
-        branch(condition=True, then_node=Boom(x=0), else_node=Echo(x=1)).run()
+        Branch(condition=True, then_node=Boom(x=0), else_node=Echo(x=1)).run()
 
 
 # ---------------------------------------------------------------------------

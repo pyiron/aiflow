@@ -54,6 +54,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and returned a single result unwrapped.  `aiflow_nodes.controls` still has
   `IterToDataFrame` and `iterate`.  The benchmark's `IterToDataFrame` is now
   `aiflow_evals.sweeps.IterToDataFrame`, so its cached cells hash differently.
+- **The stdlib is cleaned up.**  `branch` is `Branch` and
+  `ProcessPoolExecutorNode` is `RemoteGraphExecutor`.  Rewrite workflow `.py`
+  files and database rows with `aiflow.core.rename_node_type`, e.g.
+  `rename_node_type("aiflow.core.stdlib.controls.branch",
+  "aiflow.core.stdlib.controls.Branch", targets=[...])`, and replace the old
+  path in JSON graphs by hand.  `utilities.Index`
+  (use `GetItem`), `SetAttribute` (it changed its input in place) and `Sleep`
+  are gone; saved workflows that use them no longer load.  `GetAttribute`
+  raises `AttributeError` for a missing attribute instead of returning
+  `None`.
 
 ### Added
 - `Map` and `Reduce` in `aiflow.core.stdlib.controls`.  The engine under

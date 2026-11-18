@@ -9,7 +9,7 @@ from aiflow.core.stdlib import utilities as u
 
 
 def test_list_helpers():
-    assert u.Index(values=[1, 2, 3], index=1).run() == 2
+    assert u.GetItem(obj=[1, 2, 3], index=1).run() == 2
     assert u.GetItem(obj={"a": 1}, index="a").run() == 1
     assert u.Prepend(x=0, xs=[1, 2]).run() == [0, 1, 2]
     assert u.Prepend(x=0).run() == [0]
@@ -47,15 +47,14 @@ def test_linspace_edge_cases(num_points, expected):
     assert u.Linspace(x_min=2.0, x_max=5.0, num_points=num_points).run() == expected
 
 
-def test_attributes():
+def test_get_attribute_raises_for_a_missing_attribute():
     obj = SimpleNamespace(a=1)
     assert u.GetAttribute(obj=obj, attr="a").run() == 1
-    assert u.GetAttribute(obj=obj, attr="missing").run() is None
-    assert u.SetAttribute(obj=obj, attr="b", val=2).run().b == 2
+    with pytest.raises(AttributeError):
+        u.GetAttribute(obj=obj, attr="missing").run()
 
 
-def test_set_attribute_output_is_untyped_like_get_attribute():
-    assert u.SetAttribute().outputs.obj.type is None
+def test_get_attribute_output_is_untyped():
     assert u.GetAttribute().outputs.value.type is None
 
 

@@ -7,11 +7,6 @@ workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`.
 from aiflow.core import PortList, as_function_node
 
 
-@as_function_node("value")
-def Index(values: list, index: int):
-    return values[index]
-
-
 @as_function_node("item")
 def GetItem(obj, index: int | str):
     return obj[index]
@@ -125,22 +120,9 @@ def Linspace(
 
 @as_function_node
 def GetAttribute(obj, attr: str):
-    """Get an attribute from an object."""
-    try:
-        value = obj.__getattribute__(attr)
-    except AttributeError:
-        value = None
+    """The attribute ``attr`` of ``obj``; a missing one raises ``AttributeError``."""
+    value = getattr(obj, attr)
     return value
-
-
-@as_function_node
-def SetAttribute(obj, attr: str, val: str):
-    """Set an attribute on an object."""
-    try:
-        obj.__setattr__(attr, val)
-    except AttributeError:
-        print(f"Attribute {attr} not found in object {obj}")
-    return obj
 
 
 @as_function_node
@@ -154,24 +136,3 @@ def Print(x):
 def Or(x, y):
     """Element-wise / boolean ``x | y``, e.g. to combine two masks."""
     return x | y
-
-
-@as_function_node
-def Sleep(seconds: float = 1.0, a: float = 0) -> None:
-    """Sleep for a specified number of seconds.
-
-    Parameters
-    ----------
-    seconds : float, optional
-        Number of seconds to sleep (default: 1.0)
-
-    Returns
-    -------
-    None
-    """
-    import time
-
-    print("sleep: ", a)
-    time.sleep(seconds)
-    status = None
-    return status

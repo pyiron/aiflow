@@ -1,4 +1,4 @@
-"""Control flow and sweeps: ``branch``, ``loop_until``, ``Map``, ``Reduce``.
+"""Control flow and sweeps: ``Branch``, ``loop_until``, ``Map``, ``Reduce``.
 
 These are higher-order nodes: they receive other nodes through ``Node``-typed
 ports (``self`` edges) and run them on demand.  Nothing here needs a
@@ -24,7 +24,7 @@ def loop_until(recursive_function: Node, max_steps: int = 10):
 
 
 @as_function_node
-def branch(condition: bool, then_node: Node, else_node: Node):
+def Branch(condition: bool, then_node: Node, else_node: Node):
     """Lazy conditional: execute exactly one of two template nodes.
 
     A higher-order control-flow primitive. ``then_node`` and ``else_node`` are

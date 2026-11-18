@@ -1,6 +1,6 @@
 """aiflow's standard library: nodes every workflow can use, whatever node library is installed.
 
-* :mod:`aiflow.core.stdlib.controls` — control flow and sweeps (``branch``,
+* :mod:`aiflow.core.stdlib.controls` — control flow and sweeps (``Branch``,
   ``loop_until``, ``Map``, ``Reduce``).
 * :mod:`aiflow.core.stdlib.executors` — executors for a node's ``executor`` port,
   from thread pools to Slurm.
@@ -13,12 +13,12 @@ third-party package at import time; the cluster executors import executorlib
 and pysqa when they run.
 """
 
-from .controls import Map, Reduce, branch, loop_until
+from .controls import Branch, Map, Reduce, loop_until
 from .executors import (
     FluxClusterExecutor,
     ForkExecutor,
     ProcessPoolExecutor,
-    ProcessPoolExecutorNode,
+    RemoteGraphExecutor,
     SingleNodeExecutor,
     SlurmAdvancedSettings,
     SlurmExecutor,
@@ -28,7 +28,6 @@ from .utilities import (
     Append,
     GetAttribute,
     GetItem,
-    Index,
     Linspace,
     ListOf,
     ListOfBooleans,
@@ -39,6 +38,4 @@ from .utilities import (
     Prepend,
     Print,
     Range,
-    SetAttribute,
-    Sleep,
 )
