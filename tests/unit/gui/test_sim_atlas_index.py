@@ -236,6 +236,52 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
     assert errors == []
 
 
+def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_path):
+    """Importing a node module can take seconds; the widget asks the index
+    for listings, searches and new builds from the kernel thread meanwhile.
+    None of those needs the module being imported, so none may wait for it.
+    """
+    import threading
+    import time
+
+    started, gate = tmp_path / "started", tmp_path / "gate"
+    (package / "stalls.py").write_text(
+        textwrap.dedent(
+            f"""
+            import pathlib, time
+            pathlib.Path({str(started)!r}).touch()
+            deadline = time.monotonic() + 30
+            while not pathlib.Path({str(gate)!r}).exists():
+                if time.monotonic() > deadline:
+                    break
+                time.sleep(0.01)
+            """
+        )
+    )
+    build = index.build_in_background()
+    answered = threading.Event()
+
+    def _ask():
+        index.build_in_background()
+        index.search_nodes("multiply")
+        index.filter_nodes("mul")
+        index.file_for_node_id("unknown")
+        index.functions_for_file(package / "ops.py")
+        answered.set()
+
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline, "the build never imported stalls.py"
+            time.sleep(0.01)
+        threading.Thread(target=_ask, daemon=True).start()
+        assert answered.wait(10), "a query waited for an unrelated module import"
+        assert build.is_alive()
+    finally:
+        gate.touch()
+        build.join()
+
+
 def test_a_blank_filter_query_matches_nothing(index):
     """Not everything.
 

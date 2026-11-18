@@ -128,9 +128,14 @@ def _as_response(stored) -> NodeResponse:
 
 
 class LocalSimAtlas(NodeStore):
-    """A sim-atlas ``NodeStore`` backed by an in-process ``FileSystemStorage``."""
+    """A sim-atlas ``NodeStore`` backed by an in-process ``FileSystemStorage``.
 
-    def __init__(self, path: pathlib.Path | None = None):
+    Every storage call runs under *lock*: ``FileSystemStorage`` does no
+    locking of its own (see :class:`NodeIndex`).
+    """
+
+    def __init__(self, lock: threading.RLock, path: pathlib.Path | None = None):
+        self.lock = lock
         # FileSystemStorage announces itself with print(), which would land in
         # the notebook above the widget.
         with contextlib.redirect_stdout(io.StringIO()):
@@ -144,7 +149,8 @@ class LocalSimAtlas(NodeStore):
         request = AtlasNodeRequest.model_validate(node.model_dump())
         metadata = compose_node(request, _LOCAL_CREATOR)
         try:
-            stored = self.storage.create_node(metadata)
+            with self.lock:
+                stored = self.storage.create_node(metadata)
         except (NodeAlreadyExistsError, NodeDuplicateError) as exc:
             # ``.node``, not ``args[0]``: the exception's first argument is its
             # message, so reading args[0] would hand a *string* to callers that
@@ -154,7 +160,8 @@ class LocalSimAtlas(NodeStore):
 
     async def read_node(self, node_id: str) -> NodeResponse | None:
         try:
-            return _as_response(self.storage.read_node(node_id))
+            with self.lock:
+                return _as_response(self.storage.read_node(node_id))
         except KeyError:
             return None
 
@@ -234,17 +241,23 @@ class NodeIndex:
 
     Every method is thread-safe: a full build runs on a background thread
     while the widget answers single-module requests from the kernel thread.
+
+    Two locks keep the kernel thread from waiting on a build.  ``_lock``
+    guards the index's state and the store, and is only ever held briefly.
+    ``_index_lock`` lets one module at a time be imported and parsed, which
+    can take seconds; only a caller that needs a module (re)indexed takes it.
     """
 
     def __init__(self, nodes_path: str | pathlib.Path):
         self.nodes_path = pathlib.Path(nodes_path).resolve()
-        self.store = LocalSimAtlas()
+        self._lock = threading.RLock()
+        self._index_lock = threading.RLock()
+        self.store = LocalSimAtlas(lock=self._lock)
         self._settings = ToolkitSettings(llm_docstrings="no", embed=False)
         self._modules: dict[str, _ModuleEntry] = {}
         #: node id → modules whose listing refers to it.  An id is dropped
         #: from the store once no module refers to it any more.
         self._refs: dict[str, set[str]] = {}
-        self._lock = threading.RLock()
         self._build_thread: threading.Thread | None = None
         self._build_callbacks: list = []
         #: Set once the first full build has finished.
@@ -325,11 +338,14 @@ class NodeIndex:
         file_path = pathlib.Path(file_path).resolve()
         name = module_name_for(file_path, self.nodes_path)
         mtime = file_path.stat().st_mtime
-        with self._lock:
-            entry = self._modules.get(name)
-            if entry is not None and entry.mtime == mtime and not force:
+        if self._is_current(name, mtime) and not force:
+            return
+        with self._index_lock:
+            # Another thread may have indexed it while this one waited.
+            if self._is_current(name, mtime) and not force:
                 return
-            reload = entry is not None or force
+            with self._lock:
+                reload = name in self._modules or force
             new_entry = _ModuleEntry(mtime=mtime, path=file_path)
             try:
                 module = self._import(name, reload=reload)
@@ -337,11 +353,17 @@ class NodeIndex:
                 new_entry.error = f"Import failed: {type(exc).__name__}: {exc}"
             else:
                 new_entry.functions = _run_coroutine(self._parse_module(module))
-            self._drop_module(name)
-            self._modules[name] = new_entry
-            for func in new_entry.functions:
-                if func.get("atlasId"):
-                    self._refs.setdefault(func["atlasId"], set()).add(name)
+            with self._lock:
+                self._drop_module(name)
+                self._modules[name] = new_entry
+                for func in new_entry.functions:
+                    if func.get("atlasId"):
+                        self._refs.setdefault(func["atlasId"], set()).add(name)
+
+    def _is_current(self, name: str, mtime: float) -> bool:
+        with self._lock:
+            entry = self._modules.get(name)
+            return entry is not None and entry.mtime == mtime
 
     @staticmethod
     def _import(name: str, reload: bool):

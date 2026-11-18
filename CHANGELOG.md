@@ -115,6 +115,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   3.11–3.13, the GUI treated them as non-primitive.
 - Running workflow code from the GUI no longer runs the workflow twice when
   the code itself calls `wf.run()`.
+- Saving a workflow, searching the node library or expanding an indexed module
+  in the GUI no longer waits while the background node index imports a module.
 - A node dropped onto the canvas under a name that is already taken (so it is
   renamed, e.g. `Add_1`) is drawn where it was dropped; before, the position
   went to the existing node of that name.
