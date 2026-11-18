@@ -45,7 +45,7 @@ graph = Graph("my_workflow")
 - `add_edge(edge)` - Add an edge between nodes
 - `remove_node(name)` - Remove a node from the graph
 - `remove_edge(edge)` - Remove an edge from the graph
-- `group_nodes(node_list, name)` - Group nodes into a subgraph
+- `group_nodes(node_names, group_name)` - Group nodes into a subgraph
 - `expand(group_name)` - Expand a grouped node
 - `collapse(group_name)` - Collapse a grouped node
 
@@ -74,26 +74,22 @@ graph TD
 3. **Execute Method**: The function that processes inputs and produces outputs
 4. **Metadata**: Name, description, labels, etc.
 
-### Node Types
+### Creating Nodes
 
-**Simple Node**:
+Decorate a Python function with `@as_function_node`: each parameter becomes an
+input port, and the decorator argument names the output port.  The decorator
+returns a node class; calling it with keyword arguments creates a node.
+
 ```python
-from aiflow.core import Node
+from aiflow.core import as_function_node
 
-node = Node("my_node")
-node.add_input("param1", value=10)
-node.add_output("result")
-```
 
-**Custom Node (Subclassing)**:
-```python
-class MyNode(Node):
-    def execute(self):
-        a = self.inputs.param1.value
-        b = self.inputs.param2.value
-        self.outputs.result.value = a * b
+@as_function_node("result")
+def multiply(a: float, b: float):
+    return a * b
 
-node = MyNode("my_node", param1=5, param2=3)
+
+node = multiply(a=5, b=3)
 ```
 
 ### Node Lifecycle
@@ -117,11 +113,27 @@ An **Edge** defines a data connection between two nodes, specifying which output
 ### Creating Edges
 
 ```python
-from aiflow.core import Edge
+from aiflow.core import Edge, Graph, as_function_node
 
-edge = Edge("source_node", "output_port", "target_node", "input_port")
+
+@as_function_node("result")
+def add(a: float, b: float):
+    return a + b
+
+
+graph = Graph("my_workflow")
+graph.add_node(add(a=1, b=2))  # the node's label is "add"
+second = add(b=10)
+second.label = "add_ten"
+graph.add_node(second)
+
+edge = Edge("add", "result", "add_ten", "a")  # source, sourceHandle, target, targetHandle
 graph.add_edge(edge)
+print(graph.run())  # 13.0
 ```
+
+A `Workflow` creates these edges for you when a node or port is passed as an
+input (see [Workflows](#workflows)).
 
 ### Edge Types
 
@@ -130,38 +142,33 @@ graph.add_edge(edge)
 
 ### Edge Validation
 
-Edges are validated to ensure:
-- Source and target nodes exist in the graph
-- Source and target ports exist
-- No cycles are created
-- Data types are compatible (if type hints are provided)
+`Graph.add_edge` rejects an edge that duplicates an existing one, whose
+source and target nodes are both missing, that targets a `PortList`
+declaration, or (once the graph has an edge) that names a port the node lacks.  A cycle is reported when the graph
+is sorted for execution.  `Graph.validate()` returns `(ok, errors)` and lists
+every edge whose node or port does not exist.
 
 ## Workflows
 
 A **Workflow** is a complete, executable graph with all nodes, edges, and execution logic defined. Workflows can be executed sequentially, in parallel, or remotely.
 
-### Workflow States
-
-1. **Constructed**: Graph is built with nodes and edges
-2. **Validated**: Graph structure is checked for correctness
-3. **Executing**: Workflow is being executed
-4. **Completed**: Execution is finished with results
-5. **Error**: Execution failed with an error
-
 ### Workflow Execution
 
 ```python
-# Execute workflow
-results = graph.run()
+from aiflow.core import Workflow, as_function_node
 
-# Results structure:
-# {
-#   "node_name": {
-#     "output_port": value,
-#     ...
-#   },
-#   ...
-# }
+
+@as_function_node("result")
+def add(a: float, b: float):
+    return a + b
+
+
+wf = Workflow("my_workflow")
+wf.first = add(a=1, b=2)
+wf.second = add(a=wf.first, b=10)  # passing a node creates an edge
+
+result = wf.run()  # 13.0: the output of the last node
+print(wf.first.outputs.result.value)  # 3.0: every node keeps its outputs
 ```
 
 ## Execution
@@ -177,7 +184,7 @@ results = graph.run()
 ### Sequential Execution
 
 ```python
-results = graph.run()
+result = wf.run()
 ```
 
 Nodes execute in topological order, ensuring dependencies are satisfied.
@@ -188,10 +195,11 @@ Nodes execute in topological order, ensuring dependencies are satisfied.
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
-    results = graph.run(executor=executor)
+    results = wf.run(executor=executor)
 ```
 
-Nodes at the same dependency level execute in parallel.
+Nodes at the same dependency level execute in parallel.  With an executor,
+`run()` returns the outputs of every node as `{node_label: {port: value}}`.
 
 ### Cluster Execution
 
@@ -219,8 +227,8 @@ See [Execution Strategies](../execution/executors.md) for more details.
 ### Grouping Operations
 
 ```python
-# Group nodes
-graph.group_nodes(["node1", "node2", "node3"], group_name="my_group")
+# Group nodes (here the two nodes of the graph built under Edges)
+graph.group_nodes(["add", "add_ten"], group_name="my_group")
 
 # Expand group
 graph.expand("my_group")
@@ -241,7 +249,7 @@ graph TD
     B --> D[Node 2]
     B --> E[Node 3]
     
-    A --> F[Synthetic Ports]
+    A --> F[Boundary Ports]
     F -->|external| G[External Node]
     
     C -->|internal| D
@@ -249,9 +257,8 @@ graph TD
 ```
 
 Group nodes have:
-- A subgraph containing the grouped nodes
-- Synthetic ports for external connections
-- Hidden edges for internal connections
+- A subgraph containing the grouped nodes and the edges between them
+- Boundary ports for external connections
 
 See [Grouping](grouping.md) for detailed information.
 
@@ -264,16 +271,13 @@ See [Grouping](grouping.md) for detailed information.
 1. **Directional**: Data flows from outputs to inputs
 2. **Dependency-Based**: Node executes when all inputs are available
 3. **Type-Safe**: Data types should match (when type hints are provided)
-4. **Copying**: Values are copied between nodes (not referenced)
 
 ### Data Propagation
 
 ```python
-# When node_a executes:
-node_a.outputs.result.value = 42
-
-# Value is automatically propagated to connected nodes:
-node_b.inputs.input1.value = 42  # Set by edge
+# After wf.run() above, the edge has carried the output into the connected input port
+print(wf.first.outputs.result.value)  # 3.0
+print(wf.second.inputs.a.value)  # 3.0
 ```
 
 ### Data Types

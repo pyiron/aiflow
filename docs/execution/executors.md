@@ -27,13 +27,20 @@ The default execution mode where nodes run one at a time in topological order.
 ### Usage
 
 ```python
-from aiflow.core import Graph, Node
+from aiflow.core import Workflow, as_function_node
 
-graph = Graph("my_workflow")
-# ... add nodes and edges ...
 
-# Sequential execution (default)
-results = graph.run()
+@as_function_node("result")
+def add(a: float, b: float):
+    return a + b
+
+
+wf = Workflow("my_workflow")
+wf.first = add(a=1, b=2)
+wf.second = add(a=wf.first, b=10)
+
+# Sequential execution (default); returns the output of the last node
+result = wf.run()
 ```
 
 ### When to Use
@@ -58,14 +65,13 @@ Execute independent nodes in parallel using threads. Best for I/O-bound tasks.
 
 ```python
 from concurrent.futures import ThreadPoolExecutor
-from aiflow.core import Graph
-
-graph = Graph("parallel_workflow")
-# ... add nodes ...
 
 with ThreadPoolExecutor(max_workers=4) as executor:
-    results = graph.run(executor=executor, verbose=True)
+    results = wf.run(executor=executor, verbose=True)
 ```
+
+With an executor, `run()` returns the outputs of every node as
+`{node_label: {port: value}}`.
 
 ### When to Use
 
@@ -89,19 +95,16 @@ Execute independent nodes in parallel using processes. Best for CPU-bound tasks.
 - **Multi-process**: True parallelism across CPU cores
 - **CPU-optimal**: Great for numerical computations
 - **Isolated memory**: Each process has its own memory space
-- **Requires pickling**: Nodes must be importable modules
+- **Requires pickling**: Each node is pickled to send it to a worker process
 
 ### Usage
 
 ```python
 from concurrent.futures import ProcessPoolExecutor
-from aiflow.core import Graph
 
-graph = Graph("cpu_intensive_workflow")
-# ... add nodes ...
-
-with ProcessPoolExecutor(max_workers=4) as executor:
-    results = graph.run(executor=executor, verbose=True)
+if __name__ == "__main__":  # required where worker processes are spawned
+    with ProcessPoolExecutor(max_workers=4) as executor:
+        results = wf.run(executor=executor, verbose=True)
 ```
 
 ### When to Use
@@ -109,42 +112,6 @@ with ProcessPoolExecutor(max_workers=4) as executor:
 - CPU-bound tasks (numerical computations, simulations)
 - When you want to use multiple CPU cores
 - When tasks are independent and isolated
-
-### Requirements
-
-**Important**: Nodes must be defined in importable Python modules, not in Jupyter notebooks or script main scope.
-
-**Correct structure:**
-```
-my_workflow/
-├── custom_nodes.py  # Define Node classes here
-└── main.py          # Import from custom_nodes
-```
-
-```python
-# custom_nodes.py
-from aiflow.core import Node
-
-class MyNode(Node):
-    def execute(self):
-        # Your computation
-        pass
-
-# main.py
-from custom_nodes import MyNode
-from concurrent.futures import ProcessPoolExecutor
-
-graph = Graph()
-graph.add_node(MyNode())
-```
-
-**Incorrect (will fail):**
-```python
-# Defining Node class in Jupyter or __main__
-class MyNode(Node):  # This won't work with ProcessPoolExecutor
-    def execute(self):
-        pass
-```
 
 ## Cluster Execution (SLURM / Flux)
 
@@ -191,33 +158,44 @@ graph TD
 **Level 1**: Nodes depending on Level 0 (run in parallel)  
 **Level 2**: Nodes depending on Level 1 (run in parallel)
 
-### Accessing Execution Levels
-
-```python
-from aiflow.core.executor import GraphExecutor
-
-executor = GraphExecutor(graph)
-levels = executor._get_execution_levels()
-```
-
-Returns a list where each element is a list of nodes that can run in parallel.
-
 ## Hash-Based Storage
 
-Enable automatic caching for resumable workflows:
+Every node has a reserved `store` input.  Set it to `True` and the node's
+outputs are saved under a hash of the node and its inputs; a later run with the
+same hash restores them instead of running the node again:
 
 ```python
-from aiflow.core.executor import run_graph
+from pathlib import Path
 
-# Enable storage for expensive nodes
-expensive_node.inputs.store.value = True
+from aiflow.core import Workflow, as_function_node
 
-# First run - executes and stores
-results1 = run_graph(graph, verbose=True)
 
-# Second run - restores from storage
-results2 = run_graph(graph, verbose=True)
+@as_function_node
+def expensive(x: float):
+    result = x**2
+    return result
+
+
+for _ in range(2):  # the second run restores the result
+    wf = Workflow("cached", storage_path=Path("storage"))
+    wf.square = expensive(x=3.0, store=True)
+    wf.run()
+    print(wf.square.outputs.result.value)  # 9.0
 ```
+
+The outputs are written as HDF5 files to the first of:
+
+1. the database's `storage_path`, when the workflow has one
+   (`Workflow(name, db=...)`), which also records each stored node; see
+   [PostgreSQL tables](../database/multiple-tables.md)
+2. the workflow's `storage_path`
+3. the `DATA_STORAGE` directory of `~/.pyiron_aiflow_config.json`
+   (`~/pyiron_core_data/.storage` by default)
+
+!!! warning
+    Pass `storage_path` as a `pathlib.Path`.  A `str` currently disables
+    storing and restoring without an error
+    ([#104](https://github.com/pyiron/aiflow/issues/104)).
 
 ### Benefits
 
@@ -226,23 +204,6 @@ results2 = run_graph(graph, verbose=True)
 - **Reproducible**: Same inputs always produce same cached outputs
 - **Debugging**: Focus on failing parts
 
-
-## Execution Statistics
-
-Track execution metrics:
-
-```python
-from aiflow.core.executor import GraphExecutor, execution_stats
-
-executor = GraphExecutor(graph)
-results = executor.run(verbose=True)
-
-stats = executor.stats
-print(f"Nodes executed: {stats.nodes_executed}")
-print(f"Nodes restored: {stats.nodes_restored}")
-print(f"Execution time: {stats.execution_time:.2f}s")
-print(f"Total nodes: {stats.nodes_total}")
-```
 
 ## Choosing the Right Executor
 
@@ -274,20 +235,7 @@ graph TD
 | HPC cluster execution | SlurmExecutor or FluxClusterExecutor |
 | Jupyter notebook development | Sequential or ThreadPoolExecutor |
 
-## Performance Tips
-
-1. **Enable storage** for expensive, repeated computations
-2. **Use appropriate executor** based on task type (I/O vs CPU)
-3. **Monitor statistics** to identify bottlenecks
-4. **Optimize graph structure** for parallelization opportunities
-5. **Tune worker pools** to match available resources
-
 ## Troubleshooting
-
-### ProcessPoolExecutor Issues
-
-**Error: `AttributeError: Can't get attribute 'X'`**
-- **Solution**: Define Node classes in importable modules, not in notebooks
 
 ### Storage Issues
 

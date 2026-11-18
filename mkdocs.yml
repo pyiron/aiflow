@@ -13,10 +13,7 @@ site_dir: site
 # Files in docs/ that are not pages
 exclude_docs: |
   gen_ref_pages.py
-  requirements.txt
-  grouping_concepts.md
   notebooks/
-  examples/notebooks.md
 
 # Navigation structure
 nav:
@@ -33,6 +30,8 @@ nav:
     - Module Reloading: MODULE_RELOADING.md
   - Execution:
     - Executors: execution/executors.md
+  - Storage:
+    - PostgreSQL tables: database/multiple-tables.md
   - Examples:
     - Overview: examples/overview.md
   - API Reference: reference/

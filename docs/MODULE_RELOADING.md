@@ -37,7 +37,7 @@ A per-graph configuration flag `force_module_reload` that controls module reload
      - `True`: Always reload modules
      - `False`: Never reload modules (use cached imports)
      - `None`: Use environment variable (default)
-   - Preserved when saving/loading workflows
+   - Preserved when saving/loading the graph as JSON (`Graph.save` / `Graph.load`); a workflow saved as Python code does not keep it
    - Example:
      ```python
      from aiflow.core import Graph
@@ -51,11 +51,14 @@ A per-graph configuration flag `force_module_reload` that controls module reload
 
 ### Priority Order
 
-The system checks configuration in this order:
-1. Graph's explicit `force_module_reload` setting (if not None)
-2. PyironFlow's `force_module_reload` setting (if not None)
-3. Environment variable `PYIRONFLOW_RELOAD_MODULES`
-4. Default: `False` (no reloading)
+When a node is loaded, the graph's `force_module_reload` decides; if it is
+`None`, the environment variable `PYIRONFLOW_RELOAD_MODULES` does, and without
+that nothing is reloaded.
+
+Inside a `PyironFlow` widget, the widget's setting is copied onto every tab's
+graph, `None` included, when the widget is created, when a tab is added and when
+the settings are updated.  So in the GUI the widget's setting wins over a
+graph's own.
 
 ## Usage Examples
 
@@ -67,8 +70,8 @@ from aiflow.core import Graph
 # Create a graph that always reloads modules
 dev_graph = Graph(label="MyDevWorkflow", force_module_reload=True)
 
-# Now any nodes loaded will use the latest code
-dev_graph.add_node(my_node)
+# Nodes loaded into it from the node library or a saved workflow now
+# re-import their module, so they use the latest code
 ```
 
 ### Example 2: Production Workflow (Never Reload)
@@ -79,8 +82,7 @@ from aiflow.core import Graph
 # Create a graph that never reloads modules for better performance
 prod_graph = Graph(label="MyProdWorkflow", force_module_reload=False)
 
-# Uses cached modules - faster execution
-prod_graph.add_node(my_node)
+# Nodes loaded into it use the cached modules - faster loading
 ```
 
 ### Example 3: Using Environment Variable
@@ -125,7 +127,8 @@ This is particularly useful in interactive development environments where you wa
 
 ### Example 5: Per-Workflow JSON Files
 
-The `force_module_reload` setting is preserved in saved workflows:
+The `force_module_reload` setting is preserved in workflows saved as JSON (not
+in workflows saved as Python code, which is how the GUI saves them):
 
 ```python
 from aiflow.core import Graph
@@ -158,27 +161,6 @@ print(loaded_graph.force_module_reload)  # Output: True
 - Need easy toggling between dev/prod modes
 - Running multiple workflows with same requirements
 
-## Implementation Details
-
-### Modified Files
-
-1. **src/aiflow/core/graph.py**
-   - Added `force_module_reload` parameter to `Graph.__init__()`
-   - Updated `__getstate__()` to save the flag
-   - Updated `__setstate__()` to restore the flag
-   - Calls to `get_node_from_path()` now pass the graph instance
-
-2. **src/aiflow/core/node.py**
-   - Updated `get_node_from_path()` to accept `graph` parameter
-   - Added logic to use `importlib.reload()` when appropriate
-   - Checks graph's `force_module_reload` flag first
-   - Falls back to environment variable if graph flag is None
-
-3. **src/aiflow/gui/gui.py**
-   - Updated `PyironFlowWidget.add_node()` to respect graph's flag
-   - Passes graph instance to `get_node_from_path()`
-   - Fallback import logic also respects the flag
-
 ## Performance Considerations
 
 **With reloading enabled (`True`):**
@@ -204,22 +186,17 @@ If you've set `force_module_reload=True` but changes aren't appearing:
 
 2. Check if you're loading from a saved workflow:
    ```python
-   # Workflow files preserve their original flag
-   # Check the loaded graph's setting
-   loaded_graph = Graph.load("workflow.json")
+   # JSON workflow files preserve their original flag; inside the GUI the
+   # widget's setting replaces it.  Check the loaded graph's setting
+   loaded_graph = Graph.load("my_workflow.json")
    print(loaded_graph.force_module_reload)
    ```
 
-3. Ensure you're adding nodes after enabling reloading:
+3. Ensure you load the node after enabling reloading: the flag is checked
+   when a node is imported (from the Node Library or a saved workflow), not
+   when it runs.
    ```python
-   # This won't reload - flag is checked at load time
-   graph.add_node(my_node)
-   
-   # Update the flag
    graph.force_module_reload = True
-   
-   # Now this will reload
-   graph.add_node(my_node)
    ```
 
 ### Syntax Errors in Modified Modules
@@ -232,7 +209,7 @@ If a modified module has syntax errors:
 ### Circular Dependencies
 
 Rare, but possible with complex module structures. If you encounter:
-```python
+```text
 ImportError: cannot import name 'X' from partially initialized module
 ```
 - Disable reloading temporarily: `force_module_reload=False`
@@ -270,7 +247,7 @@ ImportError: cannot import name 'X' from partially initialized module
 
 ```python
 class Graph:
-    def __init__(self, label="", force_module_reload=None):
+    def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
         """
         Parameters
         ----------
@@ -281,16 +258,18 @@ class Graph:
             - True: Always reload modules
             - False: Never reload modules
             - None: Use PYIRONFLOW_RELOAD_MODULES env var (default)
+        db, storage_path : optional
+            Where stored node results go
         """
 ```
 
 ### get_node_from_path Function
 
 ```python
-def get_node_from_path(import_path, log=None, graph=None):
+def get_node_from_path(import_path, log=None, graph=None, debug=False):
     """
     Retrieve a Python object from an import path.
-    
+
     Parameters
     ----------
     import_path : str
@@ -299,6 +278,8 @@ def get_node_from_path(import_path, log=None, graph=None):
         Logger object
     graph : Graph or None
         Graph instance for configuration access
+    debug : bool
+        Print the import path and whether the module is reloaded
     """
 ```
 
@@ -319,14 +300,6 @@ If you have existing code or workflows:
 3. **Code Changes Required:**
    - None for basic usage
    - Optional: Add `force_module_reload=True` to Graph constructors in dev environments
-
-## Future Enhancements
-
-Potential future improvements:
-- GUI toggle button for easy switching
-- Per-node override settings
-- selective reloading (only specified modules)
-- automatic change detection and smart reloading
 
 ## Testing
 
@@ -383,5 +356,5 @@ Then:
 1. Click on a node in the Node Library
 2. Edit the node's source file (e.g., add a `print` statement)
 3. Click on the same node again
-4. Check the Logging Info tab for "RELOADING module" message
+4. Check the output for a `-> RELOADING module: …` line
 5. Verify the edited code is executed

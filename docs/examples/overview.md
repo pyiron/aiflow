@@ -11,52 +11,27 @@ This section showcases various examples demonstrating PyIron AI Flow capabilitie
 - Node connections
 - Simple execution
 
-### Core Functionality
+### Notebooks
 
-**[Basic Graph Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/graph_demo.ipynb)**
+The notebooks are in [`docs/notebooks`](https://github.com/pyiron/aiflow/tree/main/docs/notebooks).
+
+**[Basic Graph Demo](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/graph_demo.ipynb)**
 - Creating graphs
 - Adding nodes and edges
 - Basic execution
 - Accessing results
 
-**[Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/executor_demo.ipynb)**
-- Sequential execution
-- Parallel execution with ThreadPoolExecutor
-- ProcessPoolExecutor for CPU-bound tasks
-- Hash-based storage demonstration
-- Execution statistics
-- Resumable workflows
-
-**[Grouping Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/grouping_ungrouping_demo.ipynb)**
+**[Grouping Demo](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/grouping_ungrouping_demo.ipynb)**
 - Node grouping
 - Expanding and collapsing groups
 - Nested grouping
 - Managing grouped workflows
 
-### Advanced Features
-
-**[Node Store Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/nodestore_demo.ipynb)**
-- Using the node store
-- Saving and loading nodes
-- Node serialization
-
-**[Atomistic Executor Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/atomistic_executor_demo.ipynb)**
-- Atomistic simulation workflows
-- Remote execution for atomistic calculations
-- HPC integration examples
-- ProcessPoolExecutor usage
-
-### GUI and Visualization
-
-**[PyIron Flow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/pyiron_flow.ipynb)**
-- Using the visual workflow editor
-- Interactive graph manipulation
-- GUI features and controls
-
-**[AI Flow Demo](https://github.com/pyiron/aiflow/blob/develop/docs/notebooks/aiflow_demo.ipynb)**
-- AI-powered workflow generation
-- LLM integration
-- Dynamic node creation
+**[Functional Approach](https://github.com/pyiron/aiflow/blob/main/docs/notebooks/functional_approach.ipynb)**
+- Passing a node as an input to another node
+- `pull()` vs `run()`
+- Sweeps, branches and convergence loops with `Map`, `branch` and `loop_until`
+- Writing your own higher-order nodes
 
 ## Running the Examples
 
@@ -72,20 +47,12 @@ pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
 
 **Using Jupyter:**
 ```bash
-jupyter notebook notebooks/
+jupyter notebook docs/notebooks/
 ```
 
 **Using JupyterLab:**
 ```bash
-jupyter lab notebooks/
-```
-
-### Running Python Scripts
-
-Some examples may be available as standalone Python scripts:
-
-```bash
-python examples/basic_workflow.py
+jupyter lab docs/notebooks/
 ```
 
 ## Example Workflows by Use Case
@@ -160,55 +127,6 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     results = workflow.run(executor=executor)
 ```
 
-## Example Patterns
-
-### Pattern 1: Conditional Execution
-
-```python
-class ConditionalNode(Node):
-    def execute(self):
-        if self.inputs.condition.value:
-            self.outputs.result.value = self.inputs.if_true.value
-        else:
-            self.outputs.result.value = self.inputs.if_false.value
-```
-
-### Pattern 2: Iteration
-
-```python
-class IterationNode(Node):
-    def execute(self):
-        results = []
-        for item in self.inputs.items.value:
-            processed = self.process_item(item)
-            results.append(processed)
-        self.outputs.results.value = results
-```
-
-### Pattern 3: Error Handling
-
-```python
-class SafeCompute(Node):
-    def execute(self):
-        try:
-            result = self.computation(self.inputs.data.value)
-            self.outputs.result.value = result
-            self.outputs.error.value = None
-        except Exception as e:
-            self.outputs.error.value = str(e)
-            self.outputs.result.value = None
-```
-
-### Pattern 4: Data Aggregation
-
-```python
-class AggregateData(Node):
-    def execute(self):
-        data_list = self.inputs.data_list.value
-        aggregated = self.aggregate(data_list)
-        self.outputs.aggregate.value = aggregated
-```
-
 ## Project-Based Examples
 
 ### Example 1: Structure Optimization
@@ -270,9 +188,4 @@ If you encounter issues running examples:
 
 ## Next Steps
 
-- **[Jupyter Notebooks](notebooks.md)** - Detailed notebook examples
 - **[API Reference](../reference/aiflow/core/index.md)** - Complete API documentation
-
----
-
-**Ready to try examples?** → [Jupyter Notebooks](notebooks.md)

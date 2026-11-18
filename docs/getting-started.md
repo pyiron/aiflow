@@ -57,28 +57,30 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
 pre-commit install
 ```
 
-  ## Verification
+## Verification
 
-  Verify your installation by running a simple test:
+Verify your installation by running a simple test:
 
-  ```python
-  from aiflow.core import Workflow, as_function_node
+```python
+from aiflow.core import Workflow, as_function_node
 
-  # Create a simple workflow
-  @as_function_node("output")
-  def simple_calculation(x):
-      return x * 2
 
-  workflow = Workflow("test_workflow")
-  workflow.compute = simple_calculation(x=21)
+# Create a simple workflow
+@as_function_node("output")
+def simple_calculation(x: int):
+    return x * 2
 
-  # Execute
-  workflow.run()
-  result = workflow.compute.outputs.output.value
-  print(f"Success! Node output: {result}")
-  ```
 
-  If you see `Success! Node output: 42`, your installation is working correctly.
+workflow = Workflow("test_workflow")
+workflow.compute = simple_calculation(x=21)
+
+# Execute
+workflow.run()
+result = workflow.compute.outputs.output.value
+print(f"Success! Node output: {result}")
+```
+
+If you see `Success! Node output: 42`, your installation is working correctly.
 
 ## Optional Dependencies
 
@@ -87,7 +89,7 @@ result storage and the Slurm and Flux executors.  The other parts are extras:
 
 ```bash
 pip install ".[ai]"         # the AI workflow assistant and its tool server
-pip install ".[database]"   # the SQL (SQLite, PostgreSQL) databases
+pip install ".[database]"   # the PostgreSQL instance database
 pip install ".[gui]"        # the Jupyter editor, with ai and database
 pip install ".[all]"        # everything
 ```
@@ -102,59 +104,53 @@ After installation, you'll have access to the following main components:
 ```
 aiflow/
 ├── src/aiflow/
-│   ├── core/              # Graph and execution engine
-│   │   ├── graph.py       # Graph container
-│   │   ├── node.py        # Node implementation
-│   │   ├── edge.py        # Edge implementation
-│   │   ├── executor.py    # Local executors
-│   │   ├── workflow.py    # Workflow interface
+│   ├── core/              # Engine: nodes, ports, graphs, workflows, executors
 │   │   └── stdlib/        # Control flow, sweeps, executors, list helpers
-│   ├── database/          # Storage and persistence
+│   ├── database/          # Result storage (HDF5/JSON/pickle, PostgreSQL)
 │   ├── ai/                # AI workflow assistant
+│   │   └── guides/        # Prompts shipped with the assistant
 │   └── gui/               # Jupyter widget (Python side)
 ├── frontend/js/           # ReactFlow components (TypeScript)
-├── evals/                # Evaluation suite for the assistant (benchmark)
+├── evals/                 # Evaluation suite for the assistant (benchmark)
 └── docs/notebooks/        # Example notebooks
 ```
 
 The pre-built nodes live in the separate
 [pyiron_nodes](https://github.com/pyiron/pyiron_nodes) repository.
 
-  ## Configuration
+## Configuration
 
-  After installation, you can configure PyIron AI Flow to suit your workflow needs. Configuration options include:
+After installation, you can configure PyIron AI Flow to suit your workflow needs. Configuration options include:
 
-  - **Debug mode** - Enable detailed logging for troubleshooting
-  - **Module reloading** - Control when Python modules are reloaded
-  - **Node caching** - Optimize execution through node hashing
-  - **Path configurations** - Set custom workflow and node storage paths
-  - **Database settings** - Configure storage backends (coming soon)
+- **Debug mode** - Print how nodes are imported when you add them in the GUI
+- **Module reloading** - Control when Python modules are reloaded
+- **Path configurations** - Set custom workflow and node storage paths
+- **Database settings** - Connect the GUI to a PostgreSQL instance database
 
-  Settings can be configured:
-  - **Via constructor parameters** when creating a workflow
-  - **Through the GUI Settings panel** in the sidebar
-  - **Using a config file** `~/.pyiron_aiflow_config.json`
+Settings can be configured:
+- **Via constructor parameters** when creating the `PyironFlow` widget
+- **Through the GUI Settings panel** in the sidebar
+- **Using a config file** `~/.pyiron_aiflow_config.json`
 
-  For detailed information about all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.
+For detailed information about all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.
 
-  ### Quick Configuration Example
+### Quick Configuration Example
 
-  ```python
-  from aiflow.gui import PyironFlow
+```python
+from aiflow.gui import PyironFlow
 
-  # Create workflow with custom settings
-  flow = PyironFlow(
-      debug=True,                      # Enable detailed logging
-      force_module_reload=True,       # Always reload modules
-      hash_nodes=False,                # Disable caching for development
-      workflow_path="/my/workflows",   # Custom workflow storage
-      nodes_path="/my/nodes"          # Custom node modules location
-  )
+# Create the GUI with custom settings
+flow = PyironFlow(
+    debug=True,  # Print node-import details
+    force_module_reload=True,  # Always reload modules
+    workflow_path="my_workflows",  # Custom workflow storage
+    nodes_path="my_nodes",  # Custom node modules location
+)
 
-  print("Workflow initialized with custom settings!")
-  ```
+print("Workflow initialized with custom settings!")
+```
 
-  ## Quick Start Example
+## Quick Start Example
 
 Let's create a simple workflow to get familiar with the system:
 
@@ -217,7 +213,7 @@ If you encounter import errors, ensure that:
 
 ```bash
 # Check installed packages
-pip list | grep pyiron
+pip list | grep aiflow
 ```
 
 ### Version Conflicts
@@ -238,35 +234,21 @@ aiflow_env\Scripts\activate
 pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
 ```
 
-### Missing Dependencies
-
-If you see errors about missing dependencies:
-
-```bash
-# Install missing package
-pip install <package_name>
-
-# Or install all optional dependencies
-pip install ".[all]"
-```
-
 ## Getting Help
 
 If you run into issues:
 
 1. Check the [Documentation](index.md) for more detailed guides
-2. Look at the [Example Notebooks](https://github.com/pyiron/aiflow/tree/develop/docs/notebooks) for working examples
+2. Look at the [Example Notebooks](https://github.com/pyiron/aiflow/tree/main/docs/notebooks) for working examples
 3. Search [GitHub Issues](https://github.com/pyiron/aiflow/issues) for similar problems
 4. Create a [new issue](https://github.com/pyiron/aiflow/issues/new) if your problem isn't addressed
 
 ## Uninstallation
 
-To uninstall PyIron AI Flow components:
+To uninstall PyIron AI Flow:
 
 ```bash
-pip uninstall aiflow pyiron-core pyiron-ai-nodes pyiron_nodes
-# installs from before aiflow became one package also have:
-pip uninstall pyiron-database pyiron-ai pyironflow
+pip uninstall aiflow
 ```
 
 ---

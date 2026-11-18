@@ -18,7 +18,7 @@ requires-python = ">=3.11"
 version = "0.1.0"
 # The base install is everything aiflow.core needs, aiflow.database's HDF5
 # storage included: core stores and hashes nodes through it.  The other
-# subpackages, aiflow.ai, aiflow.database's SQL backends and
+# subpackages, aiflow.ai, aiflow.database's PostgreSQL backend and
 # aiflow.gui, need their extras.
 dependencies = [
     "numpy",
@@ -56,7 +56,7 @@ ai = [
     "mcp>=2",
     "anyio",
 ]
-# The SQL (SQLite, PostgreSQL) instance databases.
+# The PostgreSQL instance database.
 database = [
     "sqlalchemy",
     "psycopg2-binary",
@@ -175,8 +175,6 @@ extend-exclude = [
     ".claude/",
     # Deliberately unparsable fixture for the workflow benchmark.
     "tests/unit/fixtures/bench_workflows/bad_syntax.py",
-    # Empty (0-byte) placeholder, not a valid notebook.
-    "docs/notebooks/demo.ipynb",
 ]
 # Where first-party modules live, for import sorting: aiflow, aiflow_evals,
 # and the tests' `fixtures` package (on sys.path).
