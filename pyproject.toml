@@ -68,7 +68,6 @@ gui = [
     "traitlets",
     "ipython",
     "ipywidgets",
-    "ipytree",
     "pygments",
     "sim-atlas==0.0.19",
     "sim-atlas-toolkit==0.0.19",

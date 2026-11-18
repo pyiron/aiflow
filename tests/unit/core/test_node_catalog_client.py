@@ -294,53 +294,6 @@ class TestSearch(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# Tests: remote_artifact_to_node mapper (imported from treeview)
-# ---------------------------------------------------------------------------
-
-
-def _import_treeview_module():
-    """Import treeview.py directly, bypassing aiflow/gui/__init__.py."""
-    return _load_submodule("treeview", "treeview.py")
-
-
-class TestRemoteArtifactToNode(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls._tv = _import_treeview_module()
-
-    def _make_artifact(self, **kw):
-        defaults = dict(
-            artifact_id="id1",
-            name="MyNode",
-            python_import="pkg.module.MyNode",
-            description="desc",
-            tags=["a", "b"],
-        )
-        defaults.update(kw)
-        return RemoteFunctionArtifact(**defaults)
-
-    def test_mapper_preserves_all_fields(self):
-        art = self._make_artifact()
-        node = self._tv.remote_artifact_to_node(art)
-        self.assertIsInstance(node, self._tv.RemoteNode)
-        self.assertEqual(node.name, "MyNode")
-        self.assertEqual(node.python_import, "pkg.module.MyNode")
-        self.assertEqual(node.artifact_id, "id1")
-        self.assertEqual(node.description, "desc")
-        self.assertEqual(node.tags, ["a", "b"])
-
-    def test_mapper_returns_none_for_missing_python_import(self):
-        art = self._make_artifact(python_import="")
-        result = self._tv.remote_artifact_to_node(art)
-        self.assertIsNone(result)
-
-    def test_mapper_falls_back_to_last_segment_for_empty_name(self):
-        art = self._make_artifact(name="", python_import="pkg.module.FallbackName")
-        node = self._tv.remote_artifact_to_node(art)
-        self.assertEqual(node.name, "FallbackName")
-
-
-# ---------------------------------------------------------------------------
 # Tests: get_filter_options()
 # ---------------------------------------------------------------------------
 

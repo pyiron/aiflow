@@ -2,62 +2,12 @@
 # import tempfile
 
 # import pytest
-# import ipytree
 # import ipywidgets as widgets
 
 # from aiflow.core.graph import Graph, Node, GroupNode
 # from aiflow.core.edge import Edge
 # from aiflow.gui.gui import PyironFlowWidget
-# from aiflow.gui.treeview import TreeView
 
-
-# def _create_dummy_flow():
-#     """Create a minimal dummy flow_widget with a tree_container attribute."""
-#     class DummyContainer:
-#         def __init__(self):
-#             self.children = []
-
-#     class DummyFlow:
-#         def __init__(self):
-#             self.tree_container = DummyContainer()
-
-#     return DummyFlow()
-
-# def test_treeview_basic_widget():
-#     """TreeView should instantiate its search box and tree widget."""
-#     with tempfile.TemporaryDirectory() as tmpdir:
-#         log_widget = widgets.Output()
-#         layout = {"width": "100%"}
-#         tv = TreeView(log=log_widget, layout=layout, root_path=tmpdir)
-
-#         # Basic attributes
-#         assert isinstance(tv.search_box, widgets.Text)
-#         assert isinstance(tv.gui, ipytree.Tree)
-
-#         # flow_widget is None until the surrounding widget sets it
-#         assert tv.flow_widget is None
-
-# def test_treeview_search_clears_previous_trees():
-#     """Calling a search should clear any previous tree and show only one."""
-#     with tempfile.TemporaryDirectory() as tmpdir:
-#         log_widget = widgets.Output()
-#         layout = {"width": "100%"}
-#         tree = TreeView(log=log_widget, layout=layout, root_path=tmpdir)
-
-#         # Attach a dummy flow widget that mimics the container used by PyironFlow
-#         dummy_flow = _create_dummy_flow()
-#         tree.flow_widget = dummy_flow
-
-#         # Simulate a search change – this rebuilds the tree
-#         tree._on_search_change({"new": "Bulk"})
-
-#         # The dummy flow's container should now have exactly two children:
-#         # the search box and a single Tree widget.
-#         children = dummy_flow.tree_container.children
-#         # Ensure the container was updated
-#         assert len(children) == 2, f"Expected 2 children, got {len(children)}"
-#         assert children[0] is tree.search_box, "First child should be the search box"
-#         assert isinstance(children[1], ipytree.Tree), "Second child should be a Tree widget"
 
 # def test_pyironflowwidget_updates_gui_correctly():
 #     """PyironFlowWidget should serialize a simple graph into the ReactFlow payload."""
