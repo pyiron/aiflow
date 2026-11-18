@@ -1,4 +1,4 @@
-"""Control flow and sweeps: ``Branch``, ``loop_until``, ``Map``, ``Reduce``.
+"""Control flow and sweeps: ``Branch``, ``WhileLoop``, ``Map``, ``Sweep``, ``Reduce``.
 
 These are higher-order nodes: they receive other nodes through ``Node``-typed
 ports (``self`` edges) and run them on demand.  Nothing here needs a
@@ -7,20 +7,24 @@ per-cell storage and cluster recovery, is :mod:`aiflow.core.sweep`.
 """
 
 from aiflow.core import Node, as_function_node
-from aiflow.core.sweep import run_fold, run_sweep
+from aiflow.core.sweep import cell_records, run_fold, run_sweep, run_until
 
 
 @as_function_node
-def loop_until(recursive_function: Node, max_steps: int = 10):
-    x = recursive_function.inputs.x.value
-    for i in range(max_steps):
-        x, break_condition = recursive_function(x)
-        print("loop: ", i, x, break_condition)
+def WhileLoop(step: Node, loop_variable: str = "x", max_steps: int = 100):
+    """Run ``step`` repeatedly, feeding its result back, until it says it is done.
 
-        if break_condition:
-            break
+    ``step`` has an input port named ``loop_variable``, whose value on the
+    template is the start, and two outputs, in this order: the next value of the
+    loop variable and a boolean that ends the loop.  The loop variable can be
+    anything ``step`` accepts and returns: a number, a structure, a dataclass.
 
-    return x
+    Returns the value from the step that ended the loop and how many steps ran.
+    Raises when ``max_steps`` steps did not end it.  With ``store=True`` on the
+    template every step is stored as its own row, linked to this loop.
+    """
+    x, n_steps = run_until(step, loop_variable, max_steps)
+    return x, n_steps
 
 
 @as_function_node
@@ -72,6 +76,24 @@ def Map(node: Node, input_label: str, values: list, executor: object = None) -> 
     """
     results, _, _ = run_sweep(node, input_label, values, executor=executor)
     return results
+
+
+@as_function_node
+def Sweep(node: Node, input_label: str, values: list, executor: object = None) -> list:
+    """Run ``node`` once per entry of ``values`` and return one record per cell.
+
+    Takes the same inputs as ``Map``, but a failing cell does not stop the
+    sweep.  Each record is a flat dict, in the order of ``values``: a key per
+    swept label, a key per output of ``node`` and ``"error"``, the message of a
+    failed cell (whose outputs are ``None``) or ``None``.  A swept label that is
+    also an output is keyed ``input_<label>``.  ``pandas.DataFrame(records)``
+    turns them into a table.
+    """
+    outputs, inputs, errors = run_sweep(
+        node, input_label, values, collect_errors=True, executor=executor
+    )
+    records = cell_records(node, input_label, outputs, inputs, errors)
+    return records
 
 
 @as_function_node

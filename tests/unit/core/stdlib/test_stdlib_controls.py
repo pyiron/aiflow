@@ -1,12 +1,13 @@
-"""``aiflow.core.stdlib.controls``: Branch, loop_until, Map and Reduce."""
+"""``aiflow.core.stdlib.controls``: Branch, WhileLoop, Map, Sweep and Reduce."""
 
+import concurrent.futures
 import math
 
 import numpy as np
 import pytest
 
 from aiflow.core import as_function_node
-from aiflow.core.stdlib.controls import Branch, Map, Reduce, loop_until
+from aiflow.core.stdlib.controls import Branch, Map, Reduce, Sweep, WhileLoop
 
 
 @as_function_node
@@ -30,15 +31,29 @@ def Add(acc: float = 0.0, x: float = 0.0):
 
 
 @as_function_node
-def recursive(x: int, stop_at: int = 10) -> tuple[int, bool]:
+def CountUp(x: int = 0, stop_at: int = 10):
     """Count up until ``stop_at`` is passed."""
     x_new = x + 1
-    break_condition = x_new > stop_at
-    return x_new, break_condition
+    done = x_new > stop_at
+    return x_new, done
+
+
+@as_function_node
+def AppendStep(history: list | None = None, length: int = 3):
+    """Grow a list by one entry; done once it has ``length`` entries."""
+    history = [*(history or []), len(history or [])]
+    done = len(history) >= length
+    return history, done
+
+
+@as_function_node
+def DivMod(x: int = 0, divisor: int = 1):
+    quotient, remainder = divmod(x, divisor)
+    return quotient, remainder
 
 
 def test_nodes_live_in_the_stdlib():
-    for node in (Map(), Reduce(), Branch(), loop_until()):
+    for node in (Map(), Sweep(), Reduce(), Branch(), WhileLoop()):
         assert type(node).__module__ == "aiflow.core.stdlib.controls"
 
 
@@ -46,7 +61,7 @@ def test_the_sweep_executor_port_has_the_reserved_port_type():
     from aiflow.core.node import _RESERVED_PORT_DEFAULTS
 
     executor_type, _ = _RESERVED_PORT_DEFAULTS["executor"]
-    for node in (Map(),):
+    for node in (Map(), Sweep()):
         assert node.inputs.executor.type is executor_type
 
 
@@ -58,14 +73,32 @@ def test_branch_pulls_only_the_selected_node(condition, expected):
     assert out == expected
 
 
-def test_loop_until_stops_at_the_break_condition():
-    out = loop_until(recursive_function=recursive(x=0, stop_at=3), max_steps=10).run()
-    assert out == 4
+def test_while_loop_starts_from_the_template_and_stops_when_done():
+    x, n_steps = WhileLoop(step=CountUp(x=2, stop_at=5), max_steps=10).run()
+    assert (x, n_steps) == (6, 4)
 
 
-def test_loop_until_stops_after_max_steps():
-    out = loop_until(recursive_function=recursive(x=0, stop_at=100), max_steps=5).run()
-    assert out == 5
+def test_while_loop_raises_when_max_steps_do_not_finish_it():
+    with pytest.raises(RuntimeError, match="did not finish within 5 steps"):
+        WhileLoop(step=CountUp(x=0, stop_at=100), max_steps=5).run()
+
+
+def test_while_loop_carries_any_type_through_the_named_port():
+    history, n_steps = WhileLoop(
+        step=AppendStep(length=3), loop_variable="history"
+    ).run()
+    assert (history, n_steps) == ([0, 1, 2], 3)
+
+
+def test_while_loop_rejects_a_loop_variable_that_is_not_a_port():
+    with pytest.raises(ValueError, match="'y' is not an input port"):
+        WhileLoop(step=CountUp(), loop_variable="y").run()
+
+
+def test_while_loop_leaves_the_template_as_it_was():
+    template = CountUp(x=1, stop_at=3)
+    WhileLoop(step=template).run()
+    assert template.inputs.x.value == 1
 
 
 @pytest.mark.parametrize("values", [[1.0, 2.0, 3.0], np.array([1.0, 2.0, 3.0])])
@@ -108,3 +141,60 @@ def test_reduce_of_no_values_is_the_initial_value():
 def test_reduce_needs_two_labels():
     with pytest.raises(ValueError, match="must name two ports"):
         Reduce(node=Add(), input_label="x", values=[1.0], initial=0.0).run()
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_sweep_returns_one_record_per_cell_in_order(parallel):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        records = Sweep(
+            node=Square(),
+            input_label="x",
+            values=[3.0, 1.0, 2.0],
+            executor=pool if parallel else None,
+        ).run()
+    assert records == [
+        {"x": 3.0, "y": 9.0, "error": None},
+        {"x": 1.0, "y": 1.0, "error": None},
+        {"x": 2.0, "y": 4.0, "error": None},
+    ]
+
+
+def test_sweep_records_a_failing_cell_and_goes_on():
+    records = Sweep(node=Fragile(), input_label="x", values=[4.0, -1.0]).run()
+    assert records[0] == {"x": 4.0, "y": 2.0, "error": None}
+    assert records[1] == {"x": -1.0, "y": None, "error": "ValueError: negative"}
+
+
+def test_sweep_records_every_label_and_every_output():
+    records = Sweep(
+        node=DivMod(),
+        input_label="x, divisor",
+        values=[(7, 2), {"x": 9, "divisor": 4}, (1, 0)],
+    ).run()
+    assert records == [
+        {"x": 7, "divisor": 2, "quotient": 3, "remainder": 1, "error": None},
+        {"x": 9, "divisor": 4, "quotient": 2, "remainder": 1, "error": None},
+        {
+            "x": 1,
+            "divisor": 0,
+            "quotient": None,
+            "remainder": None,
+            "error": "ZeroDivisionError: integer division or modulo by zero",
+        },
+    ]
+
+
+def test_sweep_keys_an_input_named_like_an_output_with_a_prefix():
+    @as_function_node
+    def Increment(y: float = 0.0):
+        y = y + 1
+        return y
+
+    records = Sweep(node=Increment(), input_label="y", values=[1.0]).run()
+    assert records == [{"input_y": 1.0, "y": 2.0, "error": None}]
+
+
+def test_sweep_leaves_the_template_as_it_was():
+    template = Square(x=5.0)
+    Sweep(node=template, input_label="x", values=[1.0, 2.0]).run()
+    assert template.inputs.x.value == 5.0

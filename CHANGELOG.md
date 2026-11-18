@@ -64,11 +64,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are gone; saved workflows that use them no longer load.  `GetAttribute`
   raises `AttributeError` for a missing attribute instead of returning
   `None`.
+- **`loop_until` is `WhileLoop`.**  Its port `recursive_function` is `step`,
+  the port of the template it feeds back into is named by `loop_variable`
+  (default `"x"`, as before), it also returns `n_steps`, and it raises
+  instead of returning an unconverged value after `max_steps` (default 100,
+  was 10).  Migrate workflow `.py` files and database rows with
+  `rename_node_type("aiflow.core.stdlib.controls.loop_until",
+  "aiflow.core.stdlib.controls.WhileLoop")` followed by
+  `rename_port("aiflow.core.stdlib.controls.WhileLoop", "recursive_function",
+  "step")`.
 
 ### Added
-- `Map` and `Reduce` in `aiflow.core.stdlib.controls`.  The engine under
-  them is `aiflow.core.sweep`: `run_sweep` and `run_fold`, for node libraries
-  that build their own sweeps.
+- `Map`, `Sweep`, `Reduce` and `WhileLoop` in `aiflow.core.stdlib.controls`.
+  `Sweep` is `Map` that goes on past a failing cell and returns one flat
+  record per cell (swept inputs, outputs, `error`), so a library can make a
+  table of it without the stdlib needing pandas.  The engine under them is
+  `aiflow.core.sweep`: `run_sweep`, `run_fold`, `run_until` and
+  `cell_records`, for node libraries that build their own sweeps.  A failed
+  cell's output is `None`, not `NaN`.
 
 ### Removed
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),

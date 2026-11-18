@@ -17,9 +17,6 @@ from typing import Any
 
 from aiflow.core.node import _node_wants_storage, inject_executor_resource_kwargs
 
-#: What a sweep records for a cell that failed (pandas reads it as missing).
-_NAN = float("nan")
-
 
 def _is_sequence(value) -> bool:
     """Whether *value* is a tuple, list, numpy array or similar — not text."""
@@ -538,7 +535,6 @@ def _swept_ports_restored(node, labels: list[str]):
     carry them into the sweep's hash — making the next run's cache key depend
     on run history — and, on the canvas, into ports the user cannot see.
     """
-    _warn_about_set_swept_ports(node, labels)
     saved = {
         label: (port._value, port.ready)
         for label in labels
@@ -566,7 +562,7 @@ def run_sweep(
 
     Returns ``(outputs, inputs, errors)``, one entry per value and in its
     order: the cell's output, its swept value and its error message (``None``
-    on success).  With *collect_errors* a failing cell yields ``NaN`` and its
+    on success).  With *collect_errors* a failing cell yields ``None`` and its
     message; without it, the first failure raises.
 
     This is the engine of :func:`Map`, with per-cell storage and cluster
@@ -574,6 +570,7 @@ def run_sweep(
     """
     labels = _sweep_labels(input_label)
     _check_sweep_values(labels, values)
+    _warn_about_set_swept_ports(node, labels)
     with _swept_ports_restored(node, labels):
         return _run_sweep_unguarded(
             node,
@@ -621,9 +618,8 @@ def _run_sweep_unguarded(
                     out = copy(out)
                 err = None
             except Exception as e:
-                print("execution error: ", e)
                 if collect_errors:
-                    out = _NAN
+                    out = None
                     err = f"{type(e).__name__}: {e}"
                 else:
                     raise
@@ -721,9 +717,8 @@ def _run_sweep_unguarded(
                     out = copy(out)
                 err = None
             except Exception as e:
-                print("execution error: ", e)
                 if collect_errors:
-                    out = _NAN
+                    out = None
                     err = f"{type(e).__name__}: {e}"
                 else:
                     raise
@@ -755,9 +750,71 @@ def run_fold(node, input_label: str, values, initial):
         )
     db, storage_path = _storage_context(node)
     parent_hash = _parent_hash(node) if db is not None else None
+    _warn_about_set_swept_ports(node, labels)
     result = initial
     with _swept_ports_restored(node, labels):
         for value in values:
             _set_sweep_inputs(node, input_label, (result, value))
             result = copy(_run_instance(node, db, storage_path, parent_hash))
     return result
+
+
+def run_until(node, loop_variable: str, max_steps: int):
+    """Run *node* repeatedly, feeding its result back, until it says it is done.
+
+    *node* has an input port *loop_variable*, whose current value is the start,
+    and two outputs: the next value of the loop variable and a boolean that
+    ends the loop.  Returns ``(x, n_steps)``: the value from the step that
+    ended the loop and how many steps ran.  Raises ``RuntimeError`` when
+    *max_steps* steps did not end it.  Each step is stored as its own row when
+    the template opts into storage; the template ends the loop exactly as it
+    started.
+    """
+    if loop_variable not in node.inputs.ports:
+        raise ValueError(
+            f"{loop_variable!r} is not an input port of "
+            f"'{getattr(node, 'label', node)}'; available ports: "
+            f"{list(node.inputs.ports)}"
+        )
+    db, storage_path = _storage_context(node)
+    parent_hash = _parent_hash(node) if db is not None else None
+    x = node.inputs.ports[loop_variable].value
+    with _swept_ports_restored(node, [loop_variable]):
+        for n_steps in range(1, max_steps + 1):
+            _set_sweep_inputs(node, loop_variable, x)
+            x, done = copy(_run_instance(node, db, storage_path, parent_hash))
+            if done:
+                return x, n_steps
+    raise RuntimeError(
+        f"'{getattr(node, 'label', node)}' did not finish within {max_steps} steps"
+    )
+
+
+def cell_records(node, input_label: str, outputs, inputs, errors) -> list[dict]:
+    """One flat dict per cell of a sweep, from what :func:`run_sweep` returns.
+
+    ``cell_records(node, input_label, *run_sweep(node, input_label, values,
+    collect_errors=True))`` gives, per cell, a key per swept label, a key per
+    output port of *node* and ``"error"``: the message of a failed cell, whose
+    outputs are ``None``, or ``None`` on success.  A swept label that is also
+    an output is keyed ``input_<label>``.  No pandas needed; a library turns
+    the records into a table with ``pandas.DataFrame(records)``.
+    """
+    labels = _sweep_labels(input_label)
+    output_labels = [label for label in node.outputs.ports if label != "self"]
+    input_keys = [
+        f"input_{label}" if label in output_labels else label for label in labels
+    ]
+    records = []
+    for out, value, err in zip(outputs, inputs, errors):
+        items = [value] if len(labels) == 1 else _sweep_items(labels, value)
+        record = dict(zip(input_keys, items))
+        if len(output_labels) == 1:
+            record[output_labels[0]] = out
+        else:
+            record.update(
+                zip(output_labels, out if err is None else [None] * len(output_labels))
+            )
+        record["error"] = err
+        records.append(record)
+    return records
