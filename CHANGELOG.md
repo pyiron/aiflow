@@ -59,11 +59,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   files and database rows with `aiflow.core.rename_node_type`, e.g.
   `rename_node_type("aiflow.core.stdlib.controls.branch",
   "aiflow.core.stdlib.controls.Branch", targets=[...])`, and replace the old
-  path in JSON graphs by hand.  `utilities.Index`
-  (use `GetItem`), `SetAttribute` (it changed its input in place) and `Sleep`
-  are gone; saved workflows that use them no longer load.  `GetAttribute`
+  path in JSON graphs by hand.  `utilities.Index` is gone: use `GetItem`,
+  whose input `values` is `obj` and whose output `value` is `item`.
+  `SetAttribute` (it changed its input in place) and `Sleep` are gone too;
+  saved workflows that use any of the three no longer load.  `GetAttribute`
   raises `AttributeError` for a missing attribute instead of returning
-  `None`.
+  `None`.  `Or` is a logical condition, `bool(x) or bool(y)`, like the new
+  `And` and `Not`; it no longer combines array masks element-wise.
 - **`loop_until` is `WhileLoop`.**  Its port `recursive_function` is `step`,
   the port of the template it feeds back into is named by `loop_variable`
   (default `"x"`, as before), it also returns `n_steps`, and it raises
@@ -84,7 +86,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   record per cell (swept inputs, outputs, `error`), so a library can make a
   table of it without the stdlib needing pandas.  The engine under them is
   `aiflow.core.sweep`: `run_sweep`, `run_fold`, `run_until` and
-  `cell_records`, for node libraries that build their own sweeps.  A failed
+  `sweep_records`, for node libraries that build their own sweeps.  A failed
   cell's output is `None`, not `NaN`.
 - Stdlib helpers: `Zip` and `Product` (the values of a multi-label sweep),
   `Len`, `DictOf`, `Value` (a Python literal, parsed with `ast.literal_eval`),

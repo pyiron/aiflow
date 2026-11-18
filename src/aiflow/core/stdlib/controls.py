@@ -7,7 +7,7 @@ per-cell storage and cluster recovery, is :mod:`aiflow.core.sweep`.
 """
 
 from aiflow.core import Node, as_function_node
-from aiflow.core.sweep import cell_records, run_fold, run_sweep, run_until
+from aiflow.core.sweep import run_fold, run_sweep, run_until, sweep_records
 
 
 @as_function_node
@@ -86,13 +86,11 @@ def Sweep(node: Node, input_label: str, values: list, executor: object = None) -
     sweep.  Each record is a flat dict, in the order of ``values``: a key per
     swept label, a key per output of ``node`` and ``"error"``, the message of a
     failed cell (whose outputs are ``None``) or ``None``.  A swept label that is
-    also an output is keyed ``input_<label>``.  ``pandas.DataFrame(records)``
-    turns them into a table.
+    also an output, or is called ``error``, is keyed ``input_<label>``; a
+    ``node`` with an output called ``error`` is rejected.
+    ``pandas.DataFrame(records)`` turns the records into a table.
     """
-    outputs, inputs, errors = run_sweep(
-        node, input_label, values, collect_errors=True, executor=executor
-    )
-    records = cell_records(node, input_label, outputs, inputs, errors)
+    records = sweep_records(node, input_label, values, executor=executor)
     return records
 
 

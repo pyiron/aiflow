@@ -57,6 +57,17 @@ def _is_sequence(value) -> bool:
 
 
 def _storage_context(node):
+    """``(db, storage_path, parent_hash)`` for the cells a run of *node* stores.
+
+    All three are ``None`` when nothing is stored: no database is reachable or
+    recording is off.  *parent_hash* is what each cell's row links back to.
+    """
+    db, storage_path = _database(node)
+    parent_hash = _parent_hash(node) if db is not None else None
+    return db, storage_path, parent_hash
+
+
+def _database(node):
     """Return (db, storage_path) the sweep of *node* may store into, or (None, None).
 
     The graph executing the sweep publishes itself (``current_run_node``); that
@@ -598,8 +609,7 @@ def _run_sweep_unguarded(
 
     # Resolve per-iteration storage context: the database of the run executing
     # the sweep, if recording is on.
-    db, storage_path = _storage_context(node)
-    parent_hash = _parent_hash(node) if db is not None else None
+    db, storage_path, parent_hash = _storage_context(node)
 
     # remotely computed cells to persist on this thread: future -> (outputs?, hash)
     to_store: dict = {}
@@ -748,8 +758,7 @@ def run_fold(node, input_label: str, values, initial):
             f"input_label {input_label!r} must name two ports of the template: "
             "the result so far and the next value, e.g. 'acc, x'"
         )
-    db, storage_path = _storage_context(node)
-    parent_hash = _parent_hash(node) if db is not None else None
+    db, storage_path, parent_hash = _storage_context(node)
     _warn_about_set_swept_ports(node, labels)
     result = initial
     with _swept_ports_restored(node, labels):
@@ -776,8 +785,14 @@ def run_until(node, loop_variable: str, max_steps: int):
             f"'{getattr(node, 'label', node)}'; available ports: "
             f"{list(node.inputs.ports)}"
         )
-    db, storage_path = _storage_context(node)
-    parent_hash = _parent_hash(node) if db is not None else None
+    outputs = _output_labels(node)
+    if len(outputs) != 2:
+        raise ValueError(
+            f"'{getattr(node, 'label', node)}' has the outputs {outputs}; a loop "
+            "step needs two: the next value of the loop variable and a boolean "
+            "that ends the loop"
+        )
+    db, storage_path, parent_hash = _storage_context(node)
     x = node.inputs.ports[loop_variable].value
     with _swept_ports_restored(node, [loop_variable]):
         for n_steps in range(1, max_steps + 1):
@@ -791,21 +806,34 @@ def run_until(node, loop_variable: str, max_steps: int):
     )
 
 
-def cell_records(node, input_label: str, outputs, inputs, errors) -> list[dict]:
-    """One flat dict per cell of a sweep, from what :func:`run_sweep` returns.
+def _output_labels(node) -> list[str]:
+    """The labels of *node*'s output ports, in order."""
+    return [label for label in node.outputs.ports if label != "self"]
 
-    ``cell_records(node, input_label, *run_sweep(node, input_label, values,
-    collect_errors=True))`` gives, per cell, a key per swept label, a key per
-    output port of *node* and ``"error"``: the message of a failed cell, whose
-    outputs are ``None``, or ``None`` on success.  A swept label that is also
-    an output is keyed ``input_<label>``.  No pandas needed; a library turns
-    the records into a table with ``pandas.DataFrame(records)``.
+
+def sweep_records(node, input_label: str, values, executor=None) -> list[dict]:
+    """Run a sweep like :func:`run_sweep` and return one flat dict per cell.
+
+    A failing cell does not stop the sweep.  Each record has a key per swept
+    label, a key per output port of *node* and ``"error"``: the message of a
+    failed cell, whose outputs are ``None``, or ``None`` on success.  A swept
+    label that is also an output, or is called ``error``, is keyed
+    ``input_<label>``; an output called ``error`` is rejected before anything
+    runs.  No pandas needed; a library turns the records into a table with
+    ``pandas.DataFrame(records)``.
     """
     labels = _sweep_labels(input_label)
-    output_labels = [label for label in node.outputs.ports if label != "self"]
-    input_keys = [
-        f"input_{label}" if label in output_labels else label for label in labels
-    ]
+    output_labels = _output_labels(node)
+    if "error" in output_labels:
+        raise ValueError(
+            f"'{getattr(node, 'label', node)}' has an output called 'error', "
+            "which sweep records use for the error of a failed cell; rename it"
+        )
+    taken = {*output_labels, "error"}
+    input_keys = [f"input_{label}" if label in taken else label for label in labels]
+    outputs, inputs, errors = run_sweep(
+        node, input_label, values, collect_errors=True, executor=executor
+    )
     records = []
     for out, value, err in zip(outputs, inputs, errors):
         items = [value] if len(labels) == 1 else _sweep_items(labels, value)

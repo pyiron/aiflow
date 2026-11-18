@@ -47,6 +47,14 @@ def AppendStep(history: list | None = None, length: int = 3):
 
 
 @as_function_node
+def ThreeOutputs(x: float = 0.0):
+    x_new = x + 1
+    done = True
+    residual = 0.0
+    return x_new, done, residual
+
+
+@as_function_node
 def DivMod(x: int = 0, divisor: int = 1):
     quotient, remainder = divmod(x, divisor)
     return quotient, remainder
@@ -93,6 +101,12 @@ def test_while_loop_carries_any_type_through_the_named_port():
 def test_while_loop_rejects_a_loop_variable_that_is_not_a_port():
     with pytest.raises(ValueError, match="'y' is not an input port"):
         WhileLoop(step=CountUp(), loop_variable="y").run()
+
+
+@pytest.mark.parametrize("step", [Square, ThreeOutputs])
+def test_while_loop_needs_a_step_with_two_outputs(step):
+    with pytest.raises(ValueError, match="a loop step needs two"):
+        WhileLoop(step=step()).run()
 
 
 def test_while_loop_leaves_the_template_as_it_was():
@@ -143,15 +157,37 @@ def test_reduce_needs_two_labels():
         Reduce(node=Add(), input_label="x", values=[1.0], initial=0.0).run()
 
 
-@pytest.mark.parametrize("parallel", [False, True])
-def test_sweep_returns_one_record_per_cell_in_order(parallel):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        records = Sweep(
-            node=Square(),
-            input_label="x",
-            values=[3.0, 1.0, 2.0],
-            executor=pool if parallel else None,
-        ).run()
+class SerialisingExecutor:
+    """Serialises every task as a process or cluster executor does, then runs it."""
+
+    def submit(self, fn, *args, **kwargs):
+        import cloudpickle
+
+        fn, args, kwargs = cloudpickle.loads(cloudpickle.dumps((fn, args, kwargs)))
+        future = concurrent.futures.Future()
+        try:
+            future.set_result(fn(*args, **kwargs))
+        except Exception as exc:  # surfaced through the future, as in a real pool
+            future.set_exception(exc)
+        return future
+
+
+@pytest.fixture(params=["sequential", "threads", "serialising"])
+def executor(request):
+    """No executor, one in this process, and one that serialises every task."""
+    if request.param == "sequential":
+        yield None
+    elif request.param == "threads":
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            yield pool
+    else:
+        yield SerialisingExecutor()
+
+
+def test_sweep_returns_one_record_per_cell_in_order(executor):
+    records = Sweep(
+        node=Square(), input_label="x", values=[3.0, 1.0, 2.0], executor=executor
+    ).run()
     assert records == [
         {"x": 3.0, "y": 9.0, "error": None},
         {"x": 1.0, "y": 1.0, "error": None},
@@ -159,17 +195,22 @@ def test_sweep_returns_one_record_per_cell_in_order(parallel):
     ]
 
 
-def test_sweep_records_a_failing_cell_and_goes_on():
-    records = Sweep(node=Fragile(), input_label="x", values=[4.0, -1.0]).run()
-    assert records[0] == {"x": 4.0, "y": 2.0, "error": None}
-    assert records[1] == {"x": -1.0, "y": None, "error": "ValueError: negative"}
+def test_sweep_records_a_failing_cell_and_goes_on(executor):
+    records = Sweep(
+        node=Fragile(), input_label="x", values=[4.0, -1.0], executor=executor
+    ).run()
+    assert records == [
+        {"x": 4.0, "y": 2.0, "error": None},
+        {"x": -1.0, "y": None, "error": "ValueError: negative"},
+    ]
 
 
-def test_sweep_records_every_label_and_every_output():
+def test_sweep_records_every_label_and_every_output(executor):
     records = Sweep(
         node=DivMod(),
         input_label="x, divisor",
         values=[(7, 2), {"x": 9, "divisor": 4}, (1, 0)],
+        executor=executor,
     ).run()
     assert records == [
         {"x": 7, "divisor": 2, "quotient": 3, "remainder": 1, "error": None},
@@ -182,6 +223,45 @@ def test_sweep_records_every_label_and_every_output():
             "error": "ZeroDivisionError: integer division or modulo by zero",
         },
     ]
+
+
+@pytest.mark.slow
+def test_sweep_runs_its_cells_in_a_process_pool():
+    from fixtures.nodes import Square as SquareInt
+
+    with concurrent.futures.ProcessPoolExecutor(max_workers=2) as pool:
+        records = Sweep(
+            node=SquareInt(), input_label="n", values=[3, 2], executor=pool
+        ).run()
+    assert records == [
+        {"n": 3, "out": 9, "error": None},
+        {"n": 2, "out": 4, "error": None},
+    ]
+
+
+def test_sweep_rejects_a_node_with_an_output_called_error():
+    ran = []
+
+    @as_function_node
+    def Fit(x: float = 0.0):
+        ran.append(x)
+        value = 2 * x
+        error = 0.1
+        return value, error
+
+    with pytest.raises(ValueError, match="output called 'error'"):
+        Sweep(node=Fit(), input_label="x", values=[1.0]).run()
+    assert ran == [], "the check must come before any cell runs"
+
+
+def test_sweep_keys_an_input_called_error_with_a_prefix():
+    @as_function_node
+    def Scaled(error: float = 0.0):
+        y = 2 * error
+        return y
+
+    records = Sweep(node=Scaled(), input_label="error", values=[1.0]).run()
+    assert records == [{"input_error": 1.0, "y": 2.0, "error": None}]
 
 
 def test_sweep_keys_an_input_named_like_an_output_with_a_prefix():

@@ -2,7 +2,9 @@
 
 Pure Python: nothing here imports a third-party package, so they work in any
 workflow.  Sweeps over these values are in :mod:`aiflow.core.stdlib.controls`;
-the comparisons and boolean nodes give ``Branch`` and loops their conditions.
+the comparisons and the logical ``And``, ``Or`` and ``Not`` give ``Branch`` and
+loops their conditions.  They work on truth values: element-wise operations on
+arrays belong in a node library.
 """
 
 from aiflow.core import PortList, as_function_node
@@ -134,9 +136,9 @@ def Print(x):
 
 
 @as_function_node("or")
-def Or(x, y):
-    """Element-wise / boolean ``x | y``, e.g. to combine two masks."""
-    return x | y
+def Or(x, y) -> bool:
+    """Whether ``x`` or ``y`` is true, as a condition (``bool(x) or bool(y)``)."""
+    return bool(x) or bool(y)
 
 
 @as_function_node("dict")
@@ -194,29 +196,29 @@ def Len(obj) -> int:
 
 @as_function_node("equal")
 def Equal(x, y):
-    """``x == y`` (element-wise for arrays)."""
+    """Whether ``x == y``."""
     return x == y
 
 
 @as_function_node("less")
 def Less(x, y):
-    """``x < y`` (element-wise for arrays)."""
+    """Whether ``x < y``."""
     return x < y
 
 
 @as_function_node("greater")
 def Greater(x, y):
-    """``x > y`` (element-wise for arrays)."""
+    """Whether ``x > y``."""
     return x > y
 
 
 @as_function_node("and")
-def And(x, y):
-    """Element-wise / boolean ``x & y``, e.g. to combine two masks."""
-    return x & y
+def And(x, y) -> bool:
+    """Whether ``x`` and ``y`` are both true, as a condition (``bool(x) and bool(y)``)."""
+    return bool(x) and bool(y)
 
 
 @as_function_node("not")
-def Not(x: bool):
-    """The negation of the condition ``x``."""
+def Not(x) -> bool:
+    """Whether ``x`` is false, as a condition (``not x``)."""
     return not x

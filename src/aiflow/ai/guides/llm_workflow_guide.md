@@ -791,8 +791,9 @@ returns the results as a `list` (output port `results`) in the order of
 record per cell (output port `records`): a flat dict with a key per swept
 label, a key per output of the template, and `error` — the message of a failed
 cell, whose outputs are `None`, or `None`.  A swept label that is also an
-output is keyed `input_<label>`.  `pandas.DataFrame(records)` makes a table of
-it.
+output, or is called `error`, is keyed `input_<label>`; a template with an
+output called `error` is rejected.  `pandas.DataFrame(records)` makes a table
+of it.
 
 ```python
 wf.sweep = Sweep(node=wf.scale_template, input_label="x", values=[1.0, 2.0])

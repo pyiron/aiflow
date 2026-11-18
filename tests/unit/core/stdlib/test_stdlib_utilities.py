@@ -58,10 +58,6 @@ def test_get_attribute_output_is_untyped():
     assert u.GetAttribute().outputs.value.type is None
 
 
-def test_or():
-    assert u.Or(x=True, y=False).run() is True
-
-
 def test_dict_of_keys_each_input_by_its_port_name():
     assert u.DictOf(key1=1, key2="b").run() == {"key1": 1, "key2": "b"}
     assert u.DictOf(items={"a": 1, "b": None}).run() == {"a": 1, "b": None}
@@ -136,14 +132,24 @@ def test_comparisons_and_boolean_nodes(node, x, y, expected):
     assert node(x=x, y=y).run() is expected
 
 
-def test_comparisons_and_boolean_nodes_work_element_wise_on_arrays():
-    a, b = np.array([1, 2, 3]), np.array([3, 2, 1])
-    np.testing.assert_array_equal(u.Less(x=a, y=b).run(), [True, False, False])
-    np.testing.assert_array_equal(u.And(x=a > 1, y=b > 1).run(), [False, True, False])
+@pytest.mark.parametrize(
+    "x, y, expected_and, expected_or",
+    [
+        (1, 2, True, True),
+        (0, 2, False, True),
+        ("", None, False, False),
+        ([1], 0, False, True),
+    ],
+)
+def test_and_and_or_combine_truth_values_into_a_bool(x, y, expected_and, expected_or):
+    assert u.And(x=x, y=y).run() is expected_and
+    assert u.Or(x=x, y=y).run() is expected_or
 
 
-@pytest.mark.parametrize("x, expected", [(True, False), (False, True)])
-def test_not(x, expected):
+@pytest.mark.parametrize(
+    "x, expected", [(True, False), (False, True), (0, True), ([1], False)]
+)
+def test_not_negates_a_truth_value(x, expected):
     assert u.Not(x=x).run() is expected
 
 
