@@ -217,13 +217,13 @@ def resolve_cache_directory(cache_directory: str) -> str:
     the same anchoring, or it lands on a path relative to wherever the kernel
     happens to have been started.
 
-    An absolute path is honoured as given.
+    An absolute or home-relative (``~/...``) path is honoured as given.
     """
     import pathlib
 
     if not cache_directory:
         return ""
-    path = pathlib.Path(cache_directory)
+    path = pathlib.Path(cache_directory).expanduser()
     if path.is_absolute():
         return str(path)
     try:

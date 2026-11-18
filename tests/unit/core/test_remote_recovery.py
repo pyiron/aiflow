@@ -24,6 +24,7 @@ from aiflow.core.remote_cache import (
     is_recoverable_executor,
     record_submission,
     recovery_hash,
+    resolve_cache_directory,
 )
 
 
@@ -586,3 +587,13 @@ def test_a_mismatched_result_leaves_the_ports_alone():
     node.run()
     _apply_remote_outputs(node, (1, 2, 3))
     assert (node.outputs.low.value, node.outputs.high.value) == (0, 5)
+
+
+# ── where the cache directory lands ──────────────────────────────────────────
+
+
+def test_a_home_relative_cache_directory_lands_in_the_home_directory(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert resolve_cache_directory("~/cache_slurm") == str(tmp_path / "cache_slurm")

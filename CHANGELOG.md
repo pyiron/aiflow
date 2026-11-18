@@ -141,6 +141,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- An executor's `cache_directory` of `~/...` lands in the home directory.
+  Before, `~` was not expanded, so the path counted as relative and the cache
+  went to `<data storage>/executorlib_cache/~/...`.
 - The workflow assistant works from an installed wheel.  Its guides
   (`llm_workflow_guide.md`, `workflow_optimization_guide.md`) moved from
   `docs/` into the package, `src/aiflow/ai/guides/`; before, the agent was
