@@ -40,11 +40,7 @@ def test_executor_nodes_build_their_executor(factory, cls):
 # goes into one node's ``executor`` port.
 NOT_RUN_LEVEL = {"SlurmExecutor", "FluxClusterExecutor", "ForkExecutor"}
 RUN_LEVEL_EXECUTORS = sorted(
-    name
-    for name in dir(ex)
-    if name.endswith("Executor")
-    and name not in NOT_RUN_LEVEL
-    and type(getattr(ex, name)()).__module__ == ex.__name__
+    name for name in dir(ex) if name.endswith("Executor") and name not in NOT_RUN_LEVEL
 )
 
 
