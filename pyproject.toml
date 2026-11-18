@@ -89,6 +89,8 @@ dev = [
     "deptry>=0.25.1,<0.26",
     "zensical==0.1.2",  # keep in step with ../pixi.toml
     "mkdocstrings-python>=2.0,<3",
+    "mkdocstrings>=1.0,<2",
+    "pymdown-extensions>=11",  # mkdocs.yml imports pymdownx
 ]
 
 [project.urls]
