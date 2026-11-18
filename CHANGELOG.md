@@ -106,6 +106,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `aiflow.gui.treeview` (`TreeView`, `RemoteNode`, `remote_artifact_to_node`)
   and the `ipytree` dependency of the `gui` extra: the widget never built the
   ipytree node browser; its node tree is drawn by the frontend.
+- `GroupNode.get_canonical_hash`: an unused second hashing scheme that
+  disagreed with `aiflow.database.get_hash`, the hash results are cached
+  under.  Use `aiflow.database.get_hash`.
 - `aiflow.gui.backend_api`: the widget used only `get_file_tree` (now in
   `aiflow.gui.gui_utilities`) and `load_workflow`; the other functions were
   unused wrappers of `Graph` methods.  Load a workflow file with
