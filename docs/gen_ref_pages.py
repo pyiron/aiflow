@@ -1,43 +1,43 @@
-"""Generate one API-reference page per module for mkdocstrings.
+"""Write one API-reference page per module for mkdocstrings.
 
-Run by the ``gen-files`` plugin at build time.  Pages are virtual: nothing is
-written to ``docs/``.  ``reference/SUMMARY.md`` drives the navigation through
+Run from the repository root before building the site::
+
+    python docs/gen_ref_pages.py
+
+It rewrites the gitignored ``docs/reference/``: a ``::: module`` page per
+public module and ``SUMMARY.md``, which drives the navigation through
 ``literate-nav``.  Modules are only read statically, so the packages do not
 have to be installed to build the docs.
 """
 
+import shutil
 from pathlib import Path
-
-import mkdocs_gen_files
 
 SOURCE_ROOTS = [
     "src",
     "evals/src",
 ]
+REFERENCE = Path("docs/reference")
 
-nav = mkdocs_gen_files.Nav()
-
+pages = {}  # module name parts -> page path
 for root in SOURCE_ROOTS:
-    for path in sorted(Path(root).rglob("*.py")):
-        rel = path.relative_to(root).with_suffix("")
-        parts = tuple(rel.parts)
+    for path in Path(root).rglob("*.py"):
+        parts = path.relative_to(root).with_suffix("").parts
         if parts[-1] == "__init__":
             parts = parts[:-1]
-        elif parts[-1].startswith("_"):
-            continue
-        if not parts or any(p.startswith("_") or p == "static" for p in parts):
-            continue
-
-        if path.name == "__init__.py":
-            doc_path = Path(*parts, "index.md")
+            pages[parts] = Path(*parts, "index.md")
         else:
-            doc_path = Path(*parts).with_suffix(".md")
-        full_doc_path = Path("reference") / doc_path
+            pages[parts] = Path(*parts).with_suffix(".md")
 
-        nav[parts] = doc_path.as_posix()
-        with mkdocs_gen_files.open(full_doc_path, "w") as fd:
-            fd.write(f"::: {'.'.join(parts)}\n")
-        mkdocs_gen_files.set_edit_path(full_doc_path, path)
+shutil.rmtree(REFERENCE, ignore_errors=True)
+summary = []
+# Sorting by name parts lists each package before its modules.
+for parts, doc_path in sorted(pages.items()):
+    if not parts or any(p.startswith("_") or p == "static" for p in parts):
+        continue
+    (REFERENCE / doc_path).parent.mkdir(parents=True, exist_ok=True)
+    (REFERENCE / doc_path).write_text(f"::: {'.'.join(parts)}\n")
+    indent = "    " * (len(parts) - 1)
+    summary.append(f"{indent}* [{parts[-1]}]({doc_path.as_posix()})\n")
 
-with mkdocs_gen_files.open("reference/SUMMARY.md", "w") as nav_file:
-    nav_file.writelines(nav.build_literate_nav())
+(REFERENCE / "SUMMARY.md").write_text("".join(summary))

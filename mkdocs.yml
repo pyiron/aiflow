@@ -55,6 +55,7 @@ theme:
   features:
     - navigation.tabs
     - navigation.sections
+    - navigation.indexes
     - navigation.top
     - search.suggest
     - search.highlight
@@ -65,14 +66,8 @@ theme:
 
 # Plugins
 plugins:
-  - search:
-      separator: '[\s\-\.]+'
-  - gen-files:
-      scripts:
-        - docs/gen_ref_pages.py
   - literate-nav:
       nav_file: SUMMARY.md
-  - section-index
   - mkdocstrings:
       handlers:
         python:

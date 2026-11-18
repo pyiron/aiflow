@@ -86,7 +86,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 - **`src/aiflow/ai/guides/llm_workflow_guide.md` is a runtime prompt** for
   the workflow assistant, shipped as package data, and is hashed into the
   benchmark's freeze manifest.  Edit it deliberately, and keep it in step
-  with the API.  It is not part of the mkdocs site.
+  with the API.  It is not part of the docs site.
 
 ## Writing node or workflow code
 
@@ -230,9 +230,16 @@ the widget in, and the wheel is built from the sdist.
 
 ## Docs
 
-The mkdocs site is built from `docs/` with `mkdocs build --strict` (warnings
-fail CI).  Its dependencies are in the `dev` group (`pip install --group dev`,
-pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
+The docs site is built from `docs/` with Zensical, which reads `mkdocs.yml`:
+
+```bash
+python docs/gen_ref_pages.py    # writes the API reference into docs/reference/
+zensical build --strict         # or `zensical serve` to preview
+```
+
+Warnings fail CI, and so do griffe's docstring warnings, which `--strict`
+doesn't count.  The dependencies are in the `dev` group (`pip install --group
+dev`, pip ≥ 25.1).  A new page must be added to `nav` in `mkdocs.yml` or to
 `exclude_docs`.
 
 ## Branches, commits and changelog

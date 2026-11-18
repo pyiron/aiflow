@@ -32,6 +32,7 @@ bench_runs/
 calphy_workdir/
 calphy/
 site/
+docs/reference/
 .coverage
 .ruff_cache/
 # sim-atlas writes this into the working directory on import when no config

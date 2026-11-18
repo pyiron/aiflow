@@ -27,10 +27,14 @@ jobs:
       run: |
         python -m pip install --upgrade "pip>=25.1"
         pip install --group dev
+    - name: Generate the API reference pages
+      run: python docs/gen_ref_pages.py
     - name: Build (warnings are errors)
-      run: mkdocs build --strict
-      env:
-        DISABLE_MKDOCS_2_WARNING: "true"
+      # --strict doesn't count griffe's docstring warnings, so fail on them here.
+      shell: bash  # -eo pipefail
+      run: |
+        zensical build --strict 2>&1 | tee build.log
+        ! grep '^griffe:' build.log
     - uses: actions/upload-pages-artifact@v3
       with:
         path: site
