@@ -173,7 +173,7 @@ export interface GraphEdge {
 
 /**
  * A file or directory entry in the sidebar tree.
- * Mirrors the dict produced by backend_api.get_file_tree().
+ * Mirrors the dict produced by gui_utilities.get_file_tree().
  */
 export interface TreeNode {
   name: string;

@@ -1910,6 +1910,101 @@ def _capture_rich_output(callable_fn) -> tuple:
 
 
 # ---------------------------------------------------------------------------
+# File tree (sidebar, path pickers)
+# ---------------------------------------------------------------------------
+
+
+def get_file_tree(
+    root_path: str | pathlib.Path,
+    extensions: list[str] | None = None,
+    max_depth: int | None = None,
+    include_files: bool = True,
+    include_directories: bool = True,
+) -> list[dict[str, Any]]:
+    """
+    Build a tree structure of files and directories.
+
+    Parameters
+    ----------
+    root_path : str or pathlib.Path
+        Root directory to scan
+    extensions : list of str, optional
+        File extensions to filter (e.g., [".py", ".json"]). If None, all files included.
+    max_depth : int, optional
+        Maximum recursion depth. If None, no limit.
+    include_files : bool
+        Whether to include files in the tree
+    include_directories : bool
+        Whether to include directories in the tree
+
+    Returns
+    -------
+    list of dict
+        Tree structure where each item is a dict with:
+        - name: file/directory name
+        - path: full path
+        - type: "file" or "directory"
+        - extension: file extension (for files)
+        - children: list of child items (for directories)
+    """
+    root_path = pathlib.Path(root_path)
+    if not root_path.exists():
+        return []
+
+    def _build_tree(path: pathlib.Path, depth: int) -> list[dict[str, Any]]:
+        result = []
+
+        if include_directories:
+            for dir_path in sorted(path.iterdir()):
+                if dir_path.is_dir():
+                    # Skip hidden directories and common cache directories
+                    if dir_path.name.startswith(".") or dir_path.name in [
+                        "__pycache__",
+                        "node_modules",
+                    ]:
+                        continue
+
+                    item = {
+                        "name": dir_path.name,
+                        "path": str(dir_path),
+                        "type": "directory",
+                        "children": [],
+                    }
+
+                    if max_depth is None or depth < max_depth:
+                        item["children"] = _build_tree(dir_path, depth + 1)
+
+                    result.append(item)
+
+        if include_files:
+            for file_path in sorted(path.iterdir()):
+                if file_path.is_file():
+                    # Skip hidden files and files starting with "_"
+                    if file_path.name.startswith(".") or file_path.stem.startswith("_"):
+                        continue
+
+                    # Filter by extension if provided
+                    if extensions is not None:
+                        if file_path.suffix not in extensions:
+                            continue
+
+                    item = {
+                        "name": file_path.stem,
+                        "path": str(file_path),
+                        "type": "file",
+                        "extension": file_path.suffix,
+                    }
+                    result.append(item)
+
+        return result
+
+    try:
+        return _build_tree(root_path, 0)
+    except PermissionError:
+        return []
+
+
+# ---------------------------------------------------------------------------
 # GuiGraph — lightweight standalone helper
 # ---------------------------------------------------------------------------
 
