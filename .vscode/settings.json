@@ -1,11 +1,5 @@
 {
-    "python.testing.unittestArgs": [
-        "-v",
-        "-s",
-        "tests/unit/core",
-        "-p",
-        "test_*.py"
-    ],
-    "python.testing.pytestEnabled": false,
-    "python.testing.unittestEnabled": true
+    "python.testing.pytestArgs": [],
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false
 }
