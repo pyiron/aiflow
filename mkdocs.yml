@@ -17,7 +17,6 @@ exclude_docs: |
   grouping_concepts.md
   notebooks/
   examples/notebooks.md
-  benchmark_exec_vs_repairs.pdf
 
 # Navigation structure
 nav:
@@ -36,7 +35,6 @@ nav:
     - Executors: execution/executors.md
   - Examples:
     - Overview: examples/overview.md
-  - Benchmarks: benchmark_report.md
   - API Reference: reference/
 
 # Theme configuration
