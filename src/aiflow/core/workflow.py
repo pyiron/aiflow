@@ -565,6 +565,45 @@ class Workflow:
         return new_wf
 
     # ================================================================== #
+    #  Pickle / deepcopy                                                   #
+    # ================================================================== #
+
+    def __getstate__(self) -> dict:
+        # A registered node is both an attribute and an entry of _graph.nodes
+        # (and a group also one of _groups).  Pickled as separate references
+        # they would come back as separate objects, so that ``wf.a`` is no
+        # longer the node the graph runs.  Only the graph carries the nodes;
+        # the other references are rebound to its nodes in __setstate__.
+        state = dict(self.__dict__)
+        nodes = self._graph.nodes
+
+        def _in_graph(value) -> bool:
+            return isinstance(value, Node) and nodes.get(value.label) is value
+
+        node_attrs = {k: v.label for k, v in state.items() if _in_graph(v)}
+        for attr in node_attrs:
+            del state[attr]
+        state["_groups"] = {k: v for k, v in self._groups.items() if not _in_graph(v)}
+        state["_node_attrs"] = node_attrs
+        state["_group_labels"] = [k for k, v in self._groups.items() if _in_graph(v)]
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        state = dict(state)
+        node_attrs = state.pop("_node_attrs", {})
+        group_labels = state.pop("_group_labels", [])
+        self.__dict__.update(state)
+        nodes = self._graph.nodes
+        for attr, label in node_attrs.items():
+            node = nodes.get(label)
+            if node is not None:
+                self.__dict__[attr] = node
+                node._workflow = self
+        for label in group_labels:
+            if label in nodes:
+                self._groups[label] = nodes[label]
+
+    # ================================================================== #
     #  Persistence                                                         #
     # ================================================================== #
 

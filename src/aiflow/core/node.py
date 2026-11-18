@@ -37,6 +37,7 @@ from .ports import (
     get_port_list,
     is_port_list_port,
 )
+from .transport import apply_transport_overlay, resolve_port_value, transport_state
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -847,33 +848,6 @@ def _reconstruct_group_node() -> "GroupNode":
     return object.__new__(GroupNode)
 
 
-_PICKLE_SCALAR_TYPES = (str, int, float, bool, type(None))
-
-
-def _live_nonscalar_group_inputs(group: "GroupNode") -> dict:
-    """Surface input values of *group* that the save format would drop.
-
-    Port-object chain references (stored by add_edge) are resolved to the
-    concrete value, as in GroupNode._push_value.  Reserved ports are skipped:
-    a live executor is not picklable, and the worker must not resubmit.
-    """
-    live = {}
-    for name, port in group.inputs.ports.items():
-        if name in RESERVED_PORTS or is_port_list_port(port):
-            continue
-        val = port._value
-        depth = 0
-        while isinstance(val, Port) and depth < 100:
-            val = val._value
-            depth += 1
-        if val is NotData or isinstance(val, Port):
-            continue
-        if isinstance(val, _PICKLE_SCALAR_TYPES):
-            continue
-        live[name] = val
-    return live
-
-
 def _serialise_port(port) -> dict:
     """
     Convert a Port to a JSON/pickle-safe dict.
@@ -1388,9 +1362,7 @@ class GroupNode(Node):
 
     def execute(self) -> None:
         """Forward inputs → run subgraph → collect outputs."""
-        self._reset_injected_flags()
-        self._forward_inputs()
-        self._unmark_boundary_connected()
+        self._prepare_subgraph_inputs()
 
         # Check for a reserved executor port.
         external_executor = None
@@ -1403,54 +1375,28 @@ class GroupNode(Node):
             # inner FunctionNode whose function signature declares them.
             inject_executor_resource_kwargs(self, external_executor)
 
-            # Capture: static schema (structure + edges + primitive defaults)
-            # and dynamic runtime state (boundary-injected non-primitive values).
-            _graph_state = self.subgraph.__getstate__()
-            _dynamic_inputs = {
-                _label: {
-                    _name: _port._value
-                    for _name, _port in _node.inputs.ports.items()
-                    if getattr(_port, "_injected", False)
-                }
-                for _label, _node in self.subgraph.nodes.items()
-                if any(
-                    getattr(_p, "_injected", False)
-                    for _p in _node.inputs.ports.values()
-                )
-            }
-
-            # Define the runner as a local function so cloudpickle serialises
-            # it by value (bytecode), not by reference.  A module-level
-            # function would be pickled as "aiflow.core.node._execute_subgraph_remotely"
-            # and fail on a remote worker that runs the installed package
-            # (which may not have this function yet).
-            _required_labels = frozenset(self._output_source_labels())
-
-            def _subgraph_runner(g_state, d_inputs):
-                from aiflow.core.graph import Graph as _Graph
+            # The group itself is sent: pickling it goes through __reduce__,
+            # whose transport state carries every input value, at any depth.
+            # The runner runs the subgraph where it lands.  It must not call
+            # execute(): an in-process executor hands over this very object,
+            # executor port and all, and execute() would submit it again.
+            #
+            # The runner is a local function so cloudpickle serialises it by
+            # value (bytecode), not by reference.  A module-level function
+            # would be pickled by name and fail on a remote worker whose
+            # installed package does not have it yet.
+            def _subgraph_runner(group):
                 from aiflow.core.ports import NotData as _NotData
 
-                _graph = _Graph()
-                _graph.__setstate__(g_state)
-                _graph._required_labels = _required_labels
-                for _nl, _pvs in d_inputs.items():
-                    _n = _graph.nodes.get(_nl)
-                    if _n is None:
-                        continue
-                    for _pn, _pv in _pvs.items():
-                        _p = _n.inputs.ports.get(_pn)
-                        if _p is not None:
-                            _p._value = _pv
-                            _p.ready = True
-                            _p._injected = True
-                _graph.run()
+                group._prepare_subgraph_inputs()
+                group._run_subgraph_here()
                 return {
                     _nl: {
                         _pn: _p._value
                         for _pn, _p in _n.outputs.ports.items()
                         if _p._value is not _NotData
                     }
-                    for _nl, _n in _graph.nodes.items()
+                    for _nl, _n in group.subgraph.nodes.items()
                 }
 
             # Submit the entire subgraph as one remote job.  Arguments go as
@@ -1464,7 +1410,7 @@ class GroupNode(Node):
                 self,
                 external_executor,
                 _subgraph_runner,
-                {"g_state": _graph_state, "d_inputs": _dynamic_inputs},
+                {"group": self},
                 label=self.label,
             )
 
@@ -1472,19 +1418,29 @@ class GroupNode(Node):
             # _collect_subgraph_outputs() can pull them onto GroupNode ports.
             self._apply_subgraph_snapshot(_result_snapshot)
         else:
-            # Propagate _db from the outer graph so inner nodes with store=True
-            # can persist their results.  Done here (at execution time) so that
-            # _db set after graph construction (e.g. by flow_widget) is picked up.
-            outer_db = getattr(self._graph, "_db", None)
-            if outer_db is not None:
-                self.subgraph._db = outer_db
-            # The run-status callback that lets child nodes report individually
-            # on the canvas is lent to self.subgraph by the driving graph — see
-            # Graph._status_reporting_subgraph_of.  Nothing to do here.
-            self.subgraph._required_labels = frozenset(self._output_source_labels())
-            self.subgraph.run()
+            self._run_subgraph_here()
 
         self._collect_subgraph_outputs()
+
+    def _prepare_subgraph_inputs(self) -> None:
+        """Push the surface values into the subgraph and pin them there."""
+        self._reset_injected_flags()
+        self._forward_inputs()
+        self._unmark_boundary_connected()
+
+    def _run_subgraph_here(self) -> None:
+        """Run the subgraph in this process (locally, or on the worker)."""
+        # Propagate _db from the outer graph so inner nodes with store=True
+        # can persist their results.  Done here (at execution time) so that
+        # _db set after graph construction (e.g. by flow_widget) is picked up.
+        outer_db = getattr(self._graph, "_db", None)
+        if outer_db is not None:
+            self.subgraph._db = outer_db
+        # The run-status callback that lets child nodes report individually
+        # on the canvas is lent to self.subgraph by the driving graph — see
+        # Graph._status_reporting_subgraph_of.  Nothing to do here.
+        self.subgraph._required_labels = frozenset(self._output_source_labels())
+        self.subgraph.run()
 
     def _reset_injected_flags(self) -> None:
         """Clear _injected flags left over from the previous execution cycle."""
@@ -1634,16 +1590,10 @@ class GroupNode(Node):
             return
         if group_port.ready or group_port._has_explicit_default:
             # Resolve Port-object chain references stored by add_edge() so the
-            # child receives the concrete value, not a Port proxy.  Without
-            # resolution the value serialised into _dynamic_inputs would be a
-            # Port object rather than the actual data, causing failures on
-            # remote workers (e.g. SLURM via Map).
-            val = group_port._value
-            depth = 0
-            while isinstance(val, Port) and depth < 100:
-                val = val._value
-                depth += 1
-            child_port._value = val
+            # child receives the concrete value, not a Port proxy.
+            child_port._value = resolve_port_value(
+                group_port._value, label=group_port.label
+            )
             child_port.ready = group_port.ready
             child_port._connected = False
             child_port._injected = True
@@ -1994,25 +1944,16 @@ class GroupNode(Node):
 
         _repair_unsubscripted_port_types(self)
 
-        # Live non-scalar input values carried by __reduce__ (pickle only).
-        for port_name, value in state.get("_pickle_live_inputs", {}).items():
-            port = self.inputs.ports.get(port_name)
-            if port is not None:
-                port._value = value
-                port.ready = True
+        # Present only in a transport state (pickle, deepcopy), never in a
+        # save file — see aiflow.core.transport.
+        apply_transport_overlay(self, state)
 
     def __reduce__(self):
-        # Pickling (executors, deepcopy) goes through the save format, whose
-        # _serialise_port keeps only str/int/float/bool/None port values.  A
-        # group sent to a worker as a sweep template (iterate/IterToDataFrame)
-        # would then lose its Atoms/DataFrame/array inputs and fail there.
-        # Carry the live non-scalar surface values in the pickle state only;
-        # __getstate__ (saved files, DB) is unchanged.
-        state = self.__getstate__()
-        live = _live_nonscalar_group_inputs(self)
-        if live:
-            state["_pickle_live_inputs"] = live
-        return (_reconstruct_group_node, (), state)
+        # Pickle and deepcopy hand the group to a worker or a sweep cell, so
+        # the copy must be equivalent: the transport state is the save state
+        # plus every input value the save format drops.  __getstate__ itself
+        # stays the save format (files, database, hashes).
+        return (_reconstruct_group_node, (), transport_state(self))
 
     def __repr__(self) -> str:
         members = ", ".join(self.node_labels)

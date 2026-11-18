@@ -41,6 +41,7 @@ from .remote_cache import (
     publish_retry,
     publish_run_node,
 )
+from .transport import apply_transport_overlay, resolve_port_value, transport_state
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -333,6 +334,15 @@ class NodesDict(dict):
 # ---------------------------------------------------------------------------
 # Graph
 # ---------------------------------------------------------------------------
+
+
+def _reconstruct_graph(cls: type) -> "Graph":
+    """Pickle reconstruction helper for Graph — an uninitialised shell.
+
+    The same as the default pickle path: ``__setstate__`` builds the graph
+    without ``__init__`` (see the class-level defaults on :class:`Graph`).
+    """
+    return cls.__new__(cls)
 
 
 class Graph:
@@ -2200,18 +2210,7 @@ class Graph:
         Any
             The actual value, with all Port-object indirections removed.
         """
-        val = port._value
-        depth = 0
-        max_depth = 100
-        while isinstance(val, Port):
-            depth += 1
-            if depth > max_depth:
-                raise RuntimeError(
-                    f"Circular Port reference detected after {max_depth} "
-                    f"dereferences on port '{port.label}'"
-                )
-            val = val._value
-        return val
+        return resolve_port_value(port._value, label=port.label)
 
     def _handle_node_storage(
         self,
@@ -3259,6 +3258,14 @@ class Graph:
     # Serialisation
     # ------------------------------------------------------------------
 
+    def __reduce__(self):
+        # Pickle and deepcopy (a Workflow sent to a worker, a sweep cell) must
+        # give back an equivalent graph, so they carry the transport state:
+        # the save state plus every input value it drops, at any depth.
+        # __getstate__ stays the save format (Graph.save, the database,
+        # RemoteGraphExecutor, hashes).
+        return (_reconstruct_graph, (type(self),), transport_state(self))
+
     def __getstate__(self) -> dict:
         nodes_state: dict = {}
 
@@ -3622,6 +3629,13 @@ class Graph:
                     _sync_ports(node.subgraph)
 
         _sync_ports(self)
+
+        # ----------------------------------------------------------
+        # Pass 7: input values carried by a transport state (pickle,
+        # deepcopy) — never present in a save file.  Last, so the
+        # structure, PortList children and edges all exist.
+        # ----------------------------------------------------------
+        apply_transport_overlay(self, state)
 
     # ------------------------------------------------------------------
     # Persistence

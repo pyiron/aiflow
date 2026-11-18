@@ -141,6 +141,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- Groups and workflows sent to workers or deep-copied keep their non-primitive
+  input values (arrays, DataFrames, structures), at any depth: on group
+  surface ports, on nodes inside a group body, and in nested groups.  Before,
+  pickle, cloudpickle and `copy.deepcopy` of a `GroupNode`, `Graph` or
+  `Workflow` went through the save format, which keeps only str/int/float/
+  bool/None, so a sweep template or a group run on an executor arrived with
+  those inputs empty.  Pickling now uses a transport state (the save state plus
+  the values it drops, `aiflow.core.transport`); `__getstate__`, saved files
+  and hashes are unchanged.  A copied `Workflow` also keeps one object per
+  node: `wf.a` is again the node its graph runs.
 - The workflow assistant works from an installed wheel.  Its guides
   (`llm_workflow_guide.md`, `workflow_optimization_guide.md`) moved from
   `docs/` into the package, `src/aiflow/ai/guides/`; before, the agent was

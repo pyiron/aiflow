@@ -162,3 +162,59 @@ def BroadcastGroup(x: float = 0.0):
     wf.scaled = Mul(x=x, y=2.0)
     wf.combined = Add(x=wf.shifted, y=wf.scaled)
     return wf.combined
+
+
+# ── Non-primitive inputs (copies sent to workers) ─────────────────────────────
+# ``data`` takes an array or a DataFrame: a value the save format drops.  Every
+# constant below sums to 6.0, so a test can compare run results directly.
+
+
+@as_function_node("total")
+def Total(data: object = None, offset: float = 0.0) -> float:
+    import numpy as np
+
+    total = float(np.asarray(data).sum()) + offset
+    return total
+
+
+@as_function_node("data")
+def PassOn(data: object = None) -> object:
+    """Hands its input on: an upstream node for an edge into a group."""
+    return data
+
+
+@group_node("total")
+def TotalGroup(data: object = None, offset: float = 0.0):
+    wf = Workflow("TotalGroup")
+    wf.total = Total(data=data, offset=offset)
+    return wf.total
+
+
+@group_node("total")
+def ArrayConstTotalGroup(offset: float = 0.0):
+    """A non-primitive constant inside the body, not on the surface."""
+    import numpy as np
+
+    wf = Workflow("ArrayConstTotalGroup")
+    wf.total = Total(data=np.arange(4.0), offset=offset)
+    return wf.total
+
+
+@group_node("total")
+def FrameConstTotalGroup(offset: float = 0.0):
+    """As ArrayConstTotalGroup, with a DataFrame constant."""
+    import pandas as pd
+
+    wf = Workflow("FrameConstTotalGroup")
+    wf.total = Total(
+        data=pd.DataFrame({"a": [0.0, 1.0], "b": [2.0, 3.0]}), offset=offset
+    )
+    return wf.total
+
+
+@group_node("total")
+def NestedTotalGroup():
+    """A TotalGroup one level down; its ``data`` is set on the inner group."""
+    wf = Workflow("NestedTotalGroup")
+    wf.inner = TotalGroup()
+    return wf.inner
