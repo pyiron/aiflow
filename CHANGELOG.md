@@ -13,9 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   widget's TypeScript project moved to `frontend/`.
 - **One extra per subpackage.**  The base install is everything `aiflow.core`
   needs: numpy, h5py, cloudpickle, `executorlib[cluster]`, pysqa, pandas and
-  black.  The extras are `ai` (with the MCP server), `database` (sqlalchemy,
-  psycopg2-binary), `gui` (which includes `ai` and `database`) and
-  `all`.  The extras `mcp`, `pandas`, `format`, `queue`, `sqlalchemy`,
+  black.  The extras are `ai` (with the MCP server), `database` (sqlalchemy
+  ≥ 2.1 and the psycopg 3 driver, `psycopg[binary]`, which a `postgresql://`
+  URL uses from SQLAlchemy 2.1 on; a URL naming `postgresql+psycopg2://`
+  needs psycopg2 installed separately), `gui` (which includes `ai` and
+  `database`) and `all`.  The extras `mcp`, `pandas`, `format`, `queue`, `sqlalchemy`,
   `postgresql` and `neo4j` are gone; pip only warns about an unknown extra and
   installs without it, so replace them in install commands and requirement
   files.  The test, lint and docs tooling moved from the `dev` extra and the
