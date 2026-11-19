@@ -541,12 +541,43 @@ def _annotation_names_in_source(source: str) -> Set[str]:
     return names
 
 
+def _locally_bound_names(func_node: ast.AST) -> Set[str]:
+    """Names bound anywhere inside *func_node* (its own scope and nested ones).
+
+    Covers parameters, assignment/loop/``with``/comprehension targets,
+    function-level imports, nested ``def``/``class`` names and ``except ... as``
+    names.  Nested scopes are folded in deliberately: a name bound there is far
+    more likely a local than a global the outer body also reads.
+    """
+    bound: Set[str] = set()
+    for child in ast.walk(func_node):
+        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+            bound.add(child.id)
+        elif isinstance(child, ast.arg):
+            bound.add(child.arg)
+        elif isinstance(child, (ast.Import, ast.ImportFrom)):
+            for alias in child.names:
+                bound.add((alias.asname or alias.name).split(".")[0])
+        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if child is not func_node:
+                bound.add(child.name)
+        elif isinstance(child, ast.ExceptHandler) and child.name:
+            bound.add(child.name)
+    return bound
+
+
 def _body_names_in_source(source: str) -> Set[str]:
-    """Return all bare names (ast.Name) used in function bodies in *source*.
+    """Return the free (global) names read by the functions in *source*.
 
     These are candidates for global dependencies (e.g. ``pd`` from
     ``pd.DataFrame(...)``).  The caller filters them against the function's
     ``__globals__`` so only real imports survive.
+
+    Names bound inside the function — parameters, local variables, loop
+    variables, function-level imports — are excluded.  Otherwise a local such
+    as ``_`` in ``popt, _ = curve_fit(...)`` would be matched against a
+    same-named notebook global (IPython's ``_``, ``a``, ``i`` …) and emitted as
+    a bogus import that breaks the generated code.
     """
     names: Set[str] = set()
     try:
@@ -554,9 +585,14 @@ def _body_names_in_source(source: str) -> Set[str]:
     except SyntaxError:
         return names
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            bound = _locally_bound_names(node)
             for child in ast.walk(node):
-                if isinstance(child, ast.Name):
+                if (
+                    isinstance(child, ast.Name)
+                    and isinstance(child.ctx, ast.Load)
+                    and child.id not in bound
+                ):
                     names.add(child.id)
     return names
 

@@ -151,6 +151,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Saved code no longer imports a local node's local variables.**  The code
+  export matched every name in a notebook-defined node's body against the
+  notebook's globals, so a local such as `_` in `popt, _ = curve_fit(...)`
+  became `from aiflow.gui.gui import _` (IPython's `_`) and the saved
+  workflow failed to load.  Only names the node reads without binding them
+  itself (parameters, assignments, loop variables, local imports and
+  functions) are now treated as imports.
 - The workflow assistant works from an installed wheel.  Its guides
   (`llm_workflow_guide.md`, `workflow_optimization_guide.md`) moved from
   `docs/` into the package, `src/aiflow/ai/guides/`; before, the agent was
