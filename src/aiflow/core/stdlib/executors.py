@@ -9,7 +9,7 @@ cheap.
 from dataclasses import field
 from typing import Callable, Literal
 
-from aiflow.core import as_function_node, as_inp_dataclass_node
+from aiflow.core import as_function_node, as_inp_dataclass_node, watch_queue
 
 
 @as_function_node("Executor")
@@ -26,6 +26,7 @@ def FluxClusterExecutor(cache_directory: str = "./cache", non_modal: bool = Fals
     cache_directory = _resolve_cache_directory(cache_directory)
     executor = Executor(cache_directory=cache_directory, wait=not non_modal)
     _make_stoppable(executor, cache_directory, None, "flux")
+    watch_queue(executor)
     if non_modal:
         _make_non_modal(executor)
     return executor
@@ -337,6 +338,7 @@ def SlurmExecutor(
     # Pressing Stop cancels the jobs in `cache_directory` — see _make_stoppable
     # for why that is the whole directory rather than just this node's job.
     _make_stoppable(executor, cache_directory, pysqa_config_directory, "slurm")
+    watch_queue(executor)
     if non_modal:
         _make_non_modal(executor)
     return executor

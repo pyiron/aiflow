@@ -28,9 +28,11 @@ from .node import (
 from .ports import PortList
 from .remote_cache import (
     NodeSubmitted,
+    QueueJobDied,
     QueueJobFailed,
     format_job_report,
     job_report,
     mark_non_modal,
+    watch_queue,
 )
 from .workflow import Workflow
