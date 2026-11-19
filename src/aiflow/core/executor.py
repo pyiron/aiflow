@@ -16,20 +16,6 @@ from pathlib import Path
 from .graph import Graph
 from .node import Node
 
-# Import remote executors when available
-try:
-    import json
-
-    from .remote_graph_executor import (
-        RemoteGraphExecutor,
-        _execute_graph_on_remote,
-        _json_converter,
-    )
-
-    REMOTE_GRAPH_EXECUTOR_AVAILABLE = True
-except ImportError:
-    REMOTE_GRAPH_EXECUTOR_AVAILABLE = False
-
 
 def _apply_remote_outputs(node: Node, result) -> None:
     """Write a remotely computed result back onto the local node's ports.
@@ -178,14 +164,6 @@ class GraphExecutor:
                 if verbose:
                     print("Executing sequentially...")
                 self._execute_sequential(execution_plan, db, verbose)
-            elif REMOTE_GRAPH_EXECUTOR_AVAILABLE and isinstance(
-                executor, RemoteGraphExecutor
-            ):
-                if verbose:
-                    print(
-                        "Executing with RemoteGraphExecutor (entire graph on remote process)..."
-                    )
-                self._execute_remote(executor, verbose)
             else:
                 if verbose:
                     print(f"Executing with {type(executor).__name__}...")
@@ -452,73 +430,6 @@ class GraphExecutor:
                                 print(
                                     f"  [DB] Warning: Failed to store {plan['node'].label} in database: {e}"
                                 )
-
-    def _execute_remote(self, executor: RemoteGraphExecutor, verbose: bool):
-        """
-        Execute entire graph on remote process by serializing to JSON.
-
-        This method bypasses node pickling issues by:
-        1. Serializing entire graph to JSON
-        2. Submitting to ProcessPoolExecutor (only pickles JSON string)
-        3. Worker deserializes and executes graph
-        4. Results are returned and restored to output ports
-
-        Parameters
-        ----------
-        executor : RemoteGraphExecutor
-            The remote graph executor to use
-        verbose : bool
-            Print execution progress
-        """
-        if not REMOTE_GRAPH_EXECUTOR_AVAILABLE:
-            raise ImportError(
-                "RemoteGraphExecutor support not available. "
-                "Ensure aiflow.core.remote_graph_executor is importable."
-            )
-
-        if verbose:
-            print("Serializing graph for remote execution...")
-
-        # Serialize entire graph to JSON
-        graph_json = json.dumps(self.graph.__getstate__(), default=_json_converter)
-
-        if verbose:
-            print(f"Graph serialized ({len(graph_json)} bytes)")
-            print(
-                f"Submitting to remote process with {executor.max_workers} workers..."
-            )
-
-        # Submit to remote executor
-        future = executor.submit(_execute_graph_on_remote, graph_json)
-
-        # Wait for results
-        if verbose:
-            print("Waiting for remote execution...")
-
-        result = future.result()
-
-        # Check for errors
-        if not result["success"]:
-            error_msg = f"Remote execution failed: {result['error']['message']}"
-            if verbose:
-                print(f"Error traceback:\n{result['error']['traceback']}")
-            raise RuntimeError(error_msg)
-
-        if verbose:
-            print("Remote execution successful, restoring outputs...")
-
-        # Outside the verbose branch: what ran does not depend on who is watching.
-        self.stats.nodes_executed = self.stats.nodes_total
-        self.stats.nodes_restored = 0
-
-        # Restore outputs to graph nodes
-        outputs = result["outputs"]
-        for node_label, node_outputs in outputs.items():
-            if node_label in self.graph.nodes:
-                node = self.graph.nodes[node_label]
-                for port_label, port_value in node_outputs.items():
-                    if port_label in node.outputs.ports:
-                        node.outputs.ports[port_label].value = port_value
 
     def _wire_node_inputs(self, node):
         """

@@ -20,7 +20,6 @@ from .executors import (
     FluxClusterExecutor,
     ForkExecutor,
     ProcessPoolExecutor,
-    RemoteGraphExecutor,
     SingleNodeExecutor,
     SlurmAdvancedSettings,
     SlurmExecutor,

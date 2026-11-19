@@ -340,17 +340,3 @@ def SlurmExecutor(
     if non_modal:
         _make_non_modal(executor)
     return executor
-
-
-@as_function_node("Executor")
-def RemoteGraphExecutor(max_workers: int = 4):
-    """Run a whole workflow graph in another process.
-
-    The graph is serialised to JSON and executed in a worker of a process pool,
-    so its nodes and closures never have to be pickled.  Pass the executor to
-    the workflow run, ``wf.run(executor=...)``; for a cluster use
-    ``SlurmExecutor`` or ``FluxClusterExecutor`` instead.
-    """
-    from aiflow.core.remote_graph_executor import RemoteGraphExecutor as Executor
-
-    return Executor(max_workers=max_workers)

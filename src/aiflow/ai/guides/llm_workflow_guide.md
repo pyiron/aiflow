@@ -43,7 +43,7 @@ your own:
 | Module | Nodes |
 |---|---|
 | `aiflow.core.stdlib.controls` | `Map`, `Sweep`, `Reduce` (sweeps and folds, §7), `Branch` (lazy if/else), `WhileLoop` (convergence loop) |
-| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `RemoteGraphExecutor`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
+| `aiflow.core.stdlib.executors` | `ThreadPoolExecutor`, `ProcessPoolExecutor`, `ForkExecutor`, `SingleNodeExecutor`, `SlurmExecutor` (+ `SlurmAdvancedSettings`), `FluxClusterExecutor` |
 | `aiflow.core.stdlib.utilities` | values and lists: `Value`, `ListOf`, `ListOfStrings`/`Integers`/`Floats`/`Booleans`, `DictOf`, `Range`, `Linspace`, `Zip`, `Product`, `Len`, `GetItem`, `Prepend`, `Append`, `GetAttribute`, `Print`; conditions: `Equal`, `Less`, `Greater`, `And`, `Or`, `Not` |
 | `aiflow.core.stdlib.files` | `ReadText`, `WriteText`, `ReadJSON`, `WriteJSON` |
 
