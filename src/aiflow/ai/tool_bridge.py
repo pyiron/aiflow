@@ -72,8 +72,9 @@ class ToolBridge:
 
 def _handler_for(ctx: GraphToolContext, kernel_context: list):
     class Handler(socketserver.StreamRequestHandler):
-        # A tool that waits for the user to confirm can legitimately take
-        # minutes, so the read timeout has to outlast the confirmation dialog.
+        # Bounds only the wait for a request to arrive.  A tool waiting for the
+        # user to confirm it is not reading the socket, so this does not limit
+        # how long the user may take.
         timeout = 600
 
         def handle(self) -> None:
@@ -222,9 +223,14 @@ def call_over_bridge(
     args: dict,
     address: str | None = None,
     token: str | None = None,
-    timeout: float = 600.0,
+    connect_timeout: float = 10.0,
 ) -> str:
     """Ask the kernel to run *tool*, and return what it said.
+
+    Only reaching the canvas is timed.  The reply is waited for as long as it
+    takes, because a destructive tool waits for the user to approve it, and
+    giving up first would tell the model the call failed while the kernel
+    still runs it once the user clicks.
 
     Errors come back as text rather than exceptions for the same reason they do
     in :meth:`GraphToolContext.call`: the model is the reader, and it can act on
@@ -238,13 +244,14 @@ def call_over_bridge(
     try:
         if address.startswith("/"):
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(timeout)
+            sock.settimeout(connect_timeout)
             sock.connect(address)
         else:
             host, _, port = address.rpartition(":")
-            sock = socket.create_connection((host, int(port)), timeout=timeout)
+            sock = socket.create_connection((host, int(port)), timeout=connect_timeout)
     except OSError as exc:
         return f"Error: the aiflow canvas is not reachable ({exc})."
+    sock.settimeout(None)
 
     try:
         payload = json.dumps({"token": token, "tool": tool, "args": args}) + "\n"

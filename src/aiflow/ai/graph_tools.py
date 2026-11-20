@@ -315,10 +315,9 @@ def openai_tool_schema() -> list[dict[str, Any]]:
 #  Confirmation                                                                #
 # --------------------------------------------------------------------------- #
 
-#: How long a destructive call waits for the user before giving up.  Long
-#: enough that stepping away from the notebook does not lose the turn, short
-#: enough that a forgotten prompt cannot pin the assistant thread forever.
-CONFIRM_TIMEOUT_S = 300
+#: How the answer to a destructive call that did not run begins, whatever the
+#: reason, so the assistant loop can tell it from one that ran or failed.
+NOT_RUN = "Not run: "
 
 
 @dataclass
@@ -330,6 +329,8 @@ class PendingConfirmation:
     args: dict[str, Any]
     event: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
+    #: Released by :meth:`GraphToolContext.cancel_all`, not by the user.
+    cancelled: bool = False
 
 
 # --------------------------------------------------------------------------- #
@@ -402,6 +403,8 @@ class GraphToolContext:
         #: Whether any tool call has already changed the canvas this run.
         self.canvas_written = False
         self.pending: dict[str, PendingConfirmation] = {}
+        #: Set by :meth:`cancel_all`; a stopped run asks the user nothing more.
+        self.stopped = False
         self._n_calls = 0
         self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
 
@@ -509,11 +512,9 @@ class GraphToolContext:
             )
 
         if self._needs_confirmation(spec, args) and not self.auto_approve:
-            if not self._ask(spec.name, args):
-                return (
-                    f"The user declined {spec.name}. Do not retry it; ask what "
-                    "they would like instead."
-                )
+            refusal = self._ask(spec.name, args)
+            if refusal is not None:
+                return refusal
 
         self._n_calls += 1
         handler = getattr(self, f"_tool_{name}")
@@ -552,23 +553,45 @@ class GraphToolContext:
             return bool(getattr(self.graph, "nodes", None))
         return spec.destructive
 
-    def _ask(self, tool: str, args: dict[str, Any]) -> bool:
-        """Block until the user approves *tool*, or the wait times out."""
+    def _ask(self, tool: str, args: dict[str, Any]) -> str | None:
+        """Ask the user about *tool*: ``None`` once approved, else why it did not run.
+
+        There is no time limit.  The call waits until the user answers or the
+        run is stopped (:meth:`cancel_all`): a call given up on for want of an
+        answer would reach the model, and the user through its summary, as a
+        decision nobody made.
+        """
         if self._confirm is None:
-            # No one to ask.  Refusing is the safe answer for a destructive call.
-            return False
+            # Refusing is the safe answer for a destructive call.
+            return (
+                f"{NOT_RUN}{tool} needs the user's approval and there is no one "
+                "to ask. Do without it."
+            )
         pending = PendingConfirmation(
             id=f"cf{self._n_calls}-{tool}", tool=tool, args=args
         )
         self.pending[pending.id] = pending
         try:
-            self._confirm(pending)
-            if not pending.event.wait(CONFIRM_TIMEOUT_S):
-                self._log("warning", f"[ai] {tool} timed out waiting for approval")
-                return False
-            return pending.approved
+            # Registered before the check, so a concurrent cancel_all either
+            # sees this call or has already set the flag.
+            if self.stopped:
+                pending.cancelled = True
+            else:
+                self._confirm(pending)
+                pending.event.wait()
         finally:
             self.pending.pop(pending.id, None)
+        if pending.approved:
+            return None
+        if pending.cancelled:
+            return (
+                f"{NOT_RUN}the run was stopped before the user answered whether "
+                f"to run {tool}."
+            )
+        return (
+            f"{NOT_RUN}the user declined {tool}. Do not retry it; ask what they "
+            "would like instead."
+        )
 
     def resolve(self, pending_id: str, approve: bool) -> bool:
         """Answer a parked confirmation; ``False`` when the id is unknown."""
@@ -580,9 +603,14 @@ class GraphToolContext:
         return True
 
     def cancel_all(self) -> None:
-        """Release every parked confirmation as declined (used by Stop)."""
+        """Release every parked confirmation unapproved and ask nothing more.
+
+        Used by Stop, and when a run ends with a call still waiting.
+        """
+        self.stopped = True
         for pending in list(self.pending.values()):
             pending.approved = False
+            pending.cancelled = True
             pending.event.set()
 
     # -- reading tools ----------------------------------------------------- #

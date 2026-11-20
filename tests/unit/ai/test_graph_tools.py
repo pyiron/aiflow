@@ -469,11 +469,63 @@ def test_a_declined_call_leaves_the_graph_alone(widget):
     assert "al" in ctx.graph.nodes
 
 
-def test_without_anyone_to_ask_a_destructive_call_is_refused(widget):
-    ctx = GraphToolContext(widget)  # no confirm callback, no auto_approve
+def _decline(ctx, pending):
+    ctx.resolve(pending.id, False)
+
+
+def _stop(ctx, pending):
+    # From another thread, once the call has parked, as the Stop button does.
+    def stop():
+        while not ctx.pending:
+            pass
+        ctx.cancel_all()
+
+    threading.Thread(target=stop, daemon=True).start()
+
+
+@pytest.mark.parametrize(
+    "answer, reason",
+    [
+        (_decline, "the user declined clear_workflow"),
+        (_stop, "the run was stopped"),
+        (None, "no one to ask"),
+    ],
+    ids=["declined", "stopped", "no-one-to-ask"],
+)
+def test_a_call_that_was_not_approved_says_why_and_changes_nothing(
+    widget, answer, reason
+):
+    confirm = None if answer is None else (lambda pending: answer(ctx, pending))
+    ctx = GraphToolContext(widget, confirm=confirm)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
-    assert "declined" in ctx.call("clear_workflow", {})
+    result: list[str] = []
+    worker = threading.Thread(
+        target=lambda: result.append(ctx.call("clear_workflow", {})), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+
+    assert len(result) == 1
+    assert result[0].startswith(gt.NOT_RUN)
+    assert reason in result[0]
+    assert "al" in ctx.graph.nodes
+
+
+def test_a_stopped_run_asks_nothing_more(widget):
+    asked = []
+    ctx = GraphToolContext(widget, confirm=asked.append)
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    ctx.cancel_all()
+
+    result: list[str] = []
+    worker = threading.Thread(
+        target=lambda: result.append(ctx.call("clear_workflow", {})), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=5)
+
+    assert result and "the run was stopped" in result[0]
     assert "al" in ctx.graph.nodes
 
 
@@ -540,27 +592,6 @@ def test_replacing_a_canvas_the_user_brought_does_ask(widget):
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
     assert asked == ["apply_workflow_code"]
-
-
-def test_cancel_all_releases_a_waiting_call(widget):
-    ctx = GraphToolContext(widget, confirm=lambda p: None)  # never answered
-    ctx.call("add_node", {"node_path": BULK, "label": "al"})
-
-    result: list[str] = []
-    worker = threading.Thread(
-        target=lambda: result.append(ctx.call("clear_workflow", {})), daemon=True
-    )
-    worker.start()
-    while not ctx.pending:
-        pass
-    ctx.cancel_all()
-    worker.join(timeout=5)
-
-    assert result == [
-        "The user declined clear_workflow. Do not retry it; ask "
-        "what they would like instead."
-    ]
-    assert "al" in ctx.graph.nodes
 
 
 def test_resolve_ignores_an_unknown_id(widget):

@@ -130,6 +130,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **The workflow assistant waits for an answer to its confirmation prompts.**
+  A destructive tool call (writing to the node library, replacing the canvas,
+  deleting nodes, …) used to give up after five minutes and report the call to
+  the model as declined by the user.  It now waits until the user answers or
+  presses Stop, and the model is told which happened: declined, stopped, or no
+  one to ask.  A call still waiting when a run ends is released with it, and
+  its question in the chat is marked "Stopped before it was answered." instead
+  of keeping live Apply/Discard buttons.
 - The `ai` extra declares `anyio`, and `aiflow-evals` declares `numpy` and
   `pandas`, which they import; before, other packages happened to install them.
 - The GUI looks for the default node library as `aiflow_nodes`; it still

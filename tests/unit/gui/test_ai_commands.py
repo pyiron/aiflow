@@ -436,7 +436,7 @@ def test_stop_with_nothing_running_just_clears_the_state(widget):
 
 
 def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
-    """The tool's five-minute confirmation timeout must not outlive a Stop."""
+    """A confirmation waits for an answer, so Stop has to be one."""
     from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
@@ -456,8 +456,55 @@ def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     widget.dispatch_command("ai_stop", "")
 
     assert wait_for(lambda: "result" in outcome)
-    assert "declined" in outcome["result"]
+    assert "the run was stopped" in outcome["result"]
     assert "al" in widget.graph.nodes
+    # The question is closed in the chat too, so its buttons stop being live.
+    assert wait_for(
+        lambda: (
+            [m["status"] for m in messages(widget) if m["role"] == "confirm"]
+            == ["stopped"]
+        )
+    )
+
+
+def test_a_run_that_ends_releases_a_call_still_waiting_for_confirmation(
+    widget, monkeypatch
+):
+    """The Claude Code agent's calls wait on threads of their own.
+
+    When the agent dies (its time limit, a crash) the run ends, and a call it
+    left waiting for the user must end with it rather than run on a late click.
+    """
+    from aiflow.ai.graph_tools import GraphToolContext
+
+    outcome = {}
+
+    def fake(widget_, prompt, config, cancel):
+        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
+        widget_._ai_ctx = ctx
+        ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk", "label": "al"})
+
+        def agent_call():
+            outcome["result"] = ctx.call("clear_workflow", {})
+
+        threading.Thread(target=agent_call, daemon=True).start()
+        while not ctx.pending:
+            time.sleep(0.01)
+        return AssistantResult()  # the run is over; the call is still parked
+
+    monkeypatch.setattr(wa, "handle_ai_request", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+
+    assert wait_for(lambda: "result" in outcome)
+    assert "the run was stopped" in outcome["result"]
+    assert "al" in widget.graph.nodes
+    assert wait_for(
+        lambda: (
+            [m["status"] for m in messages(widget) if m["role"] == "confirm"]
+            == ["stopped"]
+        )
+    )
 
 
 # --------------------------------------------------------------------------- #

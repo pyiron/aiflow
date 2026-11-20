@@ -371,17 +371,29 @@ def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
 
 
 @pytest.mark.slow
-def test_a_declined_apply_is_not_reported_as_applied():
-    class Canvas:
-        def call(self, name, args=None):
-            return "The user declined apply_workflow_code. Do not retry it."
+@pytest.mark.parametrize("answer", ["decline", "stop"])
+def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
+    from types import SimpleNamespace
+
+    from aiflow.ai.graph_tools import GraphToolContext
+
+    def confirm(pending):
+        if answer == "decline":
+            canvas.resolve(pending.id, False)
+        else:
+            canvas.cancel_all()
+
+    # A canvas the user brought, so putting a workflow on it needs approval.
+    widget = SimpleNamespace(graph=SimpleNamespace(nodes={"mine": object()}))
+    canvas = GraphToolContext(widget, confirm=confirm)
 
     result = run_assistant(
-        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=Canvas()
+        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas
     )
 
     assert result.stage == "complete"
     assert not result.applied
+    assert widget.graph.nodes == {"mine": widget.graph.nodes["mine"]}
 
 
 class ToolCanvas:
