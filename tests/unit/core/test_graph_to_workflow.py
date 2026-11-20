@@ -413,6 +413,78 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
         # And no `from <module> import _Doubler` for the faked __main__
         self.assertNotIn("import _Doubler", code)
 
+    def test_only_free_names_of_a_local_node_become_imports(self):
+        """Names a node binds itself are never imported, even when the
+        defining namespace has a same-named global (a notebook's ``_``, ``i``
+        …); globals the node really reads still are."""
+        import importlib.util
+        import pathlib
+        import sys
+        import tempfile
+        import textwrap
+
+        # Every global below collides with a name the node binds locally,
+        # except ``sqrt``, which the node genuinely reads from module scope.
+        source = textwrap.dedent(
+            """
+            from collections import OrderedDict as _
+            from collections import OrderedDict as i
+            from collections import OrderedDict as x
+            from collections import OrderedDict as k
+            from collections import OrderedDict as fh
+            from collections import OrderedDict as err
+            from collections import OrderedDict as helper
+            from collections import OrderedDict as json
+            from math import sqrt
+
+            from aiflow.core import as_function_node
+
+
+            @as_function_node("out")
+            def Local(x: float = 4.0) -> float:
+                import json
+
+                def helper(v):
+                    return v
+
+                _, rest = x, 0.0
+                total = 0.0
+                for i in range(2):
+                    total += i
+                squares = {k: k * k for k in range(2)}
+                try:
+                    raise ValueError
+                except ValueError as err:
+                    del err
+                with open(__file__) as fh:
+                    fh.read(0)
+                out = sqrt(helper(_)) + rest + total + len(squares) + len(json.dumps(1))
+                return out
+            """
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "local_free_names_mod.py"
+            path.write_text(source)
+            spec = importlib.util.spec_from_file_location(path.stem, path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[path.stem] = mod
+            try:
+                spec.loader.exec_module(mod)
+                wf = Workflow("free_names")
+                wf.local = mod.Local(x=4.0)
+                wf.local._module_path = "__main__.Local"
+                code = graph_to_workflow_code(
+                    wf._graph, workflow_name="free_names", group_style="decorator"
+                )
+            finally:
+                del sys.modules[path.stem]
+
+        self.assertNotIn("OrderedDict", code)
+        self.assertIn("from math import sqrt", code)
+        ns: dict = {"__file__": __file__}
+        exec(compile(code, "<generated>", "exec"), ns)
+        self.assertEqual(ns["wf"].local.pull(), 2.0 + 1.0 + 2 + 1)
+
 
 # =========================================================================== #
 #  7. Workflow.save / Workflow.load / Graph.save_as_code / Graph.load_from_code #

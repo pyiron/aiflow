@@ -82,6 +82,8 @@ __all__ = [
     "clear_submission",
     "NodeSubmitted",
     "QueueJobFailed",
+    "QueueJobDied",
+    "watch_queue",
     "mark_non_modal",
     "is_non_modal",
     "publish_non_modal",
@@ -1260,6 +1262,169 @@ class QueueJobFailed(RuntimeError):
     def details(self) -> str:
         """The full post-mortem, as :func:`format_job_report` renders it."""
         return format_job_report(self.report)
+
+    def __reduce__(self):
+        # The default rebuilds an exception from ``self.args`` — the message —
+        # which is not this constructor's signature.  Needed because the queue
+        # watchdog hands the exception to executorlib through a pickle file.
+        return (type(self), (self.label, self.report, self.non_modal))
+
+
+class QueueJobDied(QueueJobFailed):
+    """The job a run was waiting for ended without writing a result.
+
+    Raised from the waiting future by the queue watchdog (:func:`watch_queue`)
+    rather than when submitting; everything else — the report, ``details()``,
+    and the refusal to submit over the dead job on the next run — is
+    :class:`QueueJobFailed`'s.
+    """
+
+    def describe(self) -> str:
+        job = f"job {self.queue_id}" if self.queue_id else "its job"
+        if self.state:
+            what = f"ended as {self.state}"
+        else:
+            what = "left the queue and the scheduler no longer remembers it"
+        message = f"'{self.label}': {job} {what} without writing a result."
+        stderr = (self.report.get("stderr") or {}).get("text", "").strip()
+        if stderr:
+            message += "\n" + "\n".join(stderr.splitlines()[-5:])
+        if self.working_directory:
+            message += f"\nWorking directory: {self.working_directory}"
+        return message
+
+
+#: Seconds between two looks at the queue by the watchdog of :func:`watch_queue`.
+#: A dead job is noticed within this, plus :data:`DEAD_JOB_RECHECK_S`.
+WATCH_INTERVAL_S = 30.0
+
+#: Executor -> its watchdog thread.  Weak, so a watched executor is not kept
+#: alive by being watched; the thread ends once the executor is gone.
+_watchdogs: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_watchdogs_lock = threading.Lock()
+
+
+def watch_queue(executor) -> None:
+    """Fail the futures of *executor* whose job dies, instead of waiting forever.
+
+    executorlib completes a future only from ``<key>_o.h5``, which the compute
+    job writes as it ends.  A job killed by the scheduler — time limit, memory,
+    a failed node — never writes it, so whatever waits on the future waits
+    forever.  Registered from the executor node, like
+    :func:`aiflow.core.cancellation.attach_stopper`, so every path that submits
+    to the executor is covered.
+
+    A background thread looks at the cache directory every
+    :data:`WATCH_INTERVAL_S` seconds.  A task submitted since the watch began,
+    or seen alive in the queue since, whose job is confirmed dead by
+    :func:`dead_submission` gets an ``_o.h5`` holding :class:`QueueJobDied`,
+    which executorlib raises from the future; the death is logged as a
+    warning.  On the next look the file is removed again, so the cache records
+    a dead job exactly as before and the next run refuses to submit over it
+    unless retried.  Jobs that were dead before the watch began are someone
+    else's and left alone.
+
+    Does nothing for an executor without a cache directory.
+    """
+    if not is_recoverable_executor(executor):
+        return
+    cache_directory = executor_cache_directory(executor)
+    if not cache_directory:
+        return
+    import time
+
+    # Taken here, not in the thread: the first submission may beat the thread
+    # to its first line.  The slack absorbs file systems (NFS) whose
+    # modification times are only accurate to the second.
+    started = time.time() - 2.0
+    with _watchdogs_lock:
+        if executor in _watchdogs:
+            return
+        thread = threading.Thread(
+            target=_watch,
+            args=(weakref.ref(executor), cache_directory, started),
+            name=f"aiflow-queue-watch-{cache_directory}",
+            daemon=True,
+        )
+        _watchdogs[executor] = thread
+    thread.start()
+
+
+def _watch(executor_ref, cache_directory: str, started: float) -> None:
+    import os
+    import time
+
+    seen_alive: set = set()
+    delivered: set = set()  # keys whose QueueJobDied sits in ``_o.h5``
+    while True:
+        # Read at each look, not bound once, so a test can shorten it.
+        time.sleep(WATCH_INTERVAL_S)
+        executor = executor_ref()
+        if executor is None:
+            return
+        non_modal = is_non_modal(executor)
+        del executor  # never keep the executor alive across the sleep
+
+        for key in list(delivered):
+            # Delivered one look ago: executorlib has long since read it.
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(cache_directory, f"{key}_o.h5"))
+            delivered.discard(key)
+        if non_modal:
+            continue  # nothing waits on these futures
+
+        try:
+            names = os.listdir(cache_directory)
+        except OSError:
+            continue
+        for name in names:
+            if not name.endswith("_i.h5"):
+                continue
+            key = name[: -len("_i.h5")]
+            if os.path.exists(os.path.join(cache_directory, f"{key}_o.h5")):
+                continue
+            try:
+                _check_task(cache_directory, key, started, seen_alive, delivered)
+            except Exception:  # noqa: BLE001 - a watchdog must outlive one bad file
+                logger.debug("Queue watchdog could not check %s", key, exc_info=True)
+
+
+def _check_task(cache_directory, key, started, seen_alive, delivered) -> None:
+    import os
+
+    status = queue_status_for(cache_directory, key)
+    if status["queue_id"] is None or status["queue_status"] in ("", "unknown"):
+        return
+    if status["queue_status"] != "gone":
+        seen_alive.add(key)
+        return
+    submitted = os.path.getmtime(os.path.join(cache_directory, f"{key}_i.h5"))
+    if key not in seen_alive and submitted < started:
+        return  # dead before the watch began: not a job anyone here waits on
+
+    report = dead_submission(cache_directory, key, label=key[:16])
+    if report is None:
+        return
+    seen_alive.discard(key)
+    error = QueueJobDied(label=key[:16], report=report)
+    logger.warning("%s", error)
+    _deliver_error(cache_directory, key, error)
+    delivered.add(key)
+
+
+def _deliver_error(cache_directory: str, key: str, error: Exception) -> None:
+    """Write *error* as the task's result, the way a compute job writes one.
+
+    Written under another name and renamed, like executorlib's own backend
+    does, so its scheduler never reads a half-written file.
+    """
+    import os
+
+    from executorlib.standalone.hdf import dump
+
+    partial = os.path.join(cache_directory, f"{key}_r.h5")
+    dump(file_name=partial, data_dict={"error": error})
+    os.rename(partial, os.path.join(cache_directory, f"{key}_o.h5"))
 
 
 #: Executor object -> True, for executors built with ``non_modal=True``.  Weak
