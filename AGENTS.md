@@ -198,6 +198,32 @@ python -m pytest tests/unit/core/test_execution.py -v
   executors, all storage backends, `Optional[X]` and `X | None`) or extend a
   corpus.
 
+### What earns a new test
+
+A test that fails before the fix and passes after it is necessary, not
+sufficient.  Most tests that add count but no protection mirror the patch.
+Before adding one:
+
+- **Extend first.**  Name the existing test that should have caught the bug
+  and say why it didn't; extend it, or add a corpus entry, rather than a new
+  test function.  "No new test; extended `test_x`" is a valid outcome.
+- **Protect the rule, not the patch.**  The test exercises what a user does
+  and sees, and covers every entry point the rule applies to.  Example: a fix
+  that expands `~` in one path argument gets a test parametrized over all
+  user-supplied paths (cache directory, storage path, queue config) that runs
+  a node and checks where files land, not an assertion that one helper
+  returns `$HOME/x`.  Writing that test is how you find the same bug elsewhere.
+- **Catch variants.**  The test must also fail for a plausible other way of
+  getting it wrong (a mutation of the fix), not only for the pre-fix code.
+- **Anti-patterns:** tests that restate the implementation or a stdlib call;
+  tests of one internal helper whose result the user never sees; tests that
+  mock away the part that broke.
+
+Spend effort where large bugs live: invariant, property-based and corpus
+tests (round trips, hashing, migration, storage backends) and a few real
+end-to-end runs (executors, queues, the filesystem).  When a bug escapes,
+ask which layer should have caught it and fix that layer.
+
 ## Formatting and linting
 
 - `ruff format .` formats Python files and notebooks; `ruff check .` lints
