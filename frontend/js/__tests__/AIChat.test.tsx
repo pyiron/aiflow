@@ -415,6 +415,25 @@ describe("message rendering", () => {
     expect(screen.getByText("Applied.")).toBeInTheDocument();
   });
 
+  it("shows a question the run ended without as stopped, not as answered", () => {
+    render(
+      <AIChat
+        aiData={[
+          message({
+            role: "confirm",
+            content: "The assistant wants to run delete_node.",
+            tool: "delete_node",
+            pendingId: "p-3",
+            status: "stopped",
+          }),
+        ]}
+      />,
+    );
+    expect(screen.queryByText("Apply")).toBeNull();
+    expect(screen.queryByText("Discarded.")).toBeNull();
+    expect(screen.getByText(/Stopped before it was answered/)).toBeInTheDocument();
+  });
+
   it("passes a Discard on as a refusal", () => {
     const onConfirm = jest.fn();
     render(

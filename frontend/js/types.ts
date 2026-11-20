@@ -388,7 +388,8 @@ export interface ChatMessage {
   ephemeral?: boolean;
   /**
    * Progress marker on a system message, or the fate of a confirmation.
-   * A "pending" confirm message is the only one whose buttons are live.
+   * A "pending" confirm message is the only one whose buttons are live;
+   * "stopped" is one the run ended without an answer to.
    */
   status?:
     | "running"
@@ -397,7 +398,8 @@ export interface ChatMessage {
     | "error"
     | "pending"
     | "approved"
-    | "declined";
+    | "declined"
+    | "stopped";
 }
 
 /**

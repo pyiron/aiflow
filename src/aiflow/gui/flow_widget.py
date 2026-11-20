@@ -6771,6 +6771,9 @@ class PyironFlowWidget:
                 # A run that ended with a workflow on the canvas makes the next
                 # request an edit of it, so the Task setting follows it over.
                 after = self._ai_canvas_mode(load_config(), created=built)
+                # A call the agent left waiting for the user (it was killed, or
+                # crashed) must not run on a click after the run is over.
+                self._ai_release_confirmations()
                 self._ai_ctx = None
                 # Every run leaves the chat on disk, so the History tab has it
                 # even if the kernel never gets a clean shutdown.
@@ -6795,10 +6798,8 @@ class PyironFlowWidget:
             self._push_ai_state(running=False)
             return
         self._ai_cancel.set()
-        # Any tool waiting on a confirmation would otherwise hold the run open
-        # for the full five-minute timeout.
-        if self._ai_ctx is not None:
-            self._ai_ctx.cancel_all()
+        # A tool waiting on a confirmation waits for an answer, and this is one.
+        self._ai_release_confirmations()
         self._add_log_entry("info", "[AI] stop requested")
         self._ai_emit("system", "Stopping after the current step …", status="warn")
 
@@ -6852,6 +6853,26 @@ class PyironFlowWidget:
             f"{len(self.graph.edges)} connections.",
             status="ok",
         )
+
+    def _ai_release_confirmations(self):
+        """Close every question the assistant is waiting on, here and in the chat.
+
+        The tool calls are released unapproved, and their chat messages are
+        marked ``stopped`` so the buttons stop being live, including in the
+        chat the History tab saves.
+        """
+        if self._ai_ctx is not None:
+            self._ai_ctx.cancel_all()
+        messages = self._ai_messages()
+        waiting = [
+            m
+            for m in messages
+            if m.get("role") == "confirm" and m.get("status") == "pending"
+        ]
+        if waiting:
+            for message in waiting:
+                message["status"] = "stopped"
+            self._push_tab_trait("ai_data", json.dumps(messages))
 
     def _mark_ai_message(self, pending_id: str, **changes):
         """Update the chat message carrying *pending_id* — it is no longer live."""

@@ -586,7 +586,8 @@ export default function AIChat({
                   </div>
                 ) : message.role === "confirm" ? (
                   // A destructive tool call: the assistant is blocked until
-                  // one of these buttons is pressed (or the run is stopped).
+                  // one of these buttons is pressed (or the run is stopped,
+                  // which marks it "stopped").
                   <div
                     className="confirm-message"
                     style={{
@@ -664,7 +665,11 @@ export default function AIChat({
                       </div>
                     ) : (
                       <div style={{ fontStyle: "italic" }}>
-                        {message.status === "approved" ? "Applied." : "Discarded."}
+                        {message.status === "approved"
+                          ? "Applied."
+                          : message.status === "stopped"
+                            ? "Stopped before it was answered."
+                            : "Discarded."}
                       </div>
                     )}
                   </div>

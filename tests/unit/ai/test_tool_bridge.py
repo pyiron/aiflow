@@ -137,10 +137,34 @@ def test_calling_a_stopped_bridge_reports_it_rather_than_hanging(bridge):
     bridge.stop()
 
     result = call_over_bridge(
-        "list_nodes", {}, address=bridge.address, token=bridge.token, timeout=5
+        "list_nodes", {}, address=bridge.address, token=bridge.token, connect_timeout=5
     )
 
     assert "not reachable" in result
+
+
+@pytest.mark.slow
+def test_a_call_waits_as_long_as_the_user_takes_to_approve_it(bridge, tmp_path):
+    def approve_later(pending):
+        timer = threading.Timer(1.0, ctx.resolve, (pending.id, True))
+        timer.daemon = True
+        timer.start()
+
+    ctx = GraphToolContext(bridge.ctx.widget, confirm=approve_later)
+    ctx.call("add_node", {"node_path": BULK, "label": "al"})
+    asking = start_tool_bridge(ctx, tmp_path / "asking")
+    try:
+        result = call_over_bridge(
+            "delete_node",
+            {"label": "al"},
+            address=asking.address,
+            token=asking.token,
+            connect_timeout=0.2,  # far shorter than the user takes to answer
+        )
+    finally:
+        asking.stop()
+
+    assert "Deleted 'al'" in result
 
 
 def test_stopping_twice_is_harmless(bridge):

@@ -45,7 +45,7 @@ from aiflow.ai.claude_cli import (
     describe_stream_event,  # noqa: F401
     progress_listener,
 )
-from aiflow.ai.graph_tools import GraphToolContext, openai_tool_schema
+from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext, openai_tool_schema
 from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
 from aiflow.ai.validation import (
     STAGE_HINTS,
@@ -1025,10 +1025,12 @@ def run_assistant(
         on_canvas = False
         if stage == "complete" and ctx is not None and not result.cancelled:
             applied = ctx.call("apply_workflow_code", {"code": code})
-            on_canvas = not applied.startswith("Error") and "declined" not in applied
+            not_run = applied.startswith(NOT_RUN)
+            on_canvas = not applied.startswith("Error") and not not_run
             result.applied = on_canvas
-            if on_canvas or "declined" in applied:
-                # A decline is the user's answer, not something to repair.
+            if on_canvas or not_run:
+                # A decline, or a Stop, is the user's answer, not something to
+                # repair.
                 #
                 # The listing rides along with the message that announces it.
                 # This is the only place the code is handed to the canvas on
