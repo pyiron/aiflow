@@ -947,7 +947,12 @@ def _group_node_decorator_fn_only(
         boundary_inputs[key] = param
         if not already_emitted:
             emitted_params.add(gport)
-            if gport_obj is not None and gport_obj._has_explicit_default:
+            factory_defaults = getattr(group_node, "_factory_defaults", {})
+            if gport in factory_defaults:
+                # The signature's own default.  The port's hash flag cannot say:
+                # it is cleared on ports still at their default.
+                params.append(f"{param}={_format_literal(factory_defaults[gport])}")
+            elif gport_obj is not None and gport_obj._has_explicit_default:
                 default = gport_obj.default
                 if isinstance(default, (str, int, float, bool, type(None))):
                     params.append(f"{param}={_format_literal(default)}")
@@ -1365,6 +1370,11 @@ def _group_node_instantiation_line(
         if gport_obj is None:
             return
         val = gport_obj._value
+        if val is None and gport not in getattr(group_node, "_factory_defaults", {}):
+            # A deliberate None for a parameter the signature gives no default:
+            # leaving it out would reload as an unset (required) port.
+            call_args.append(f"{gport}=None")
+            return
         if (
             val is not None
             and val is not NotData

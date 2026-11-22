@@ -434,6 +434,17 @@ class WorkflowGroupFactory:
             if alias not in RESERVED_PORTS
         }
 
+        # What the signature declares as defaults, for the code generator: the
+        # hash flag cleared below no longer says which parameters had one, and a
+        # default of None looks the same as no default at all.
+        wg._factory_defaults = {
+            pname: param.default
+            for pname, param in inspect.signature(self._fn).parameters.items()
+            if pname in self.input_aliases
+            and pname not in self._portlist_aliases
+            and isinstance(param.default, (str, int, float, bool, type(None)))
+        }
+
         # Add reserved ports that were passed as kwargs but not declared in
         # the factory function signature.
         for pname, pval in reserved_overrides.items():
