@@ -2396,31 +2396,25 @@ class Graph:
                     log("error", _tb.format_exc())
 
             # Try file-based storage
-            if store_path is not None:
-                log("info", "Trying file-based restoration")
-                try:
-                    node_hash = database.get_hash(node)
-                    output_path = store_path / f"{node_hash}.hdf5"
-                    log("info", f"Output path: {output_path}")
-                    log("info", f"File exists: {output_path.exists()}")
+            log("info", "Trying file-based restoration")
+            try:
+                node_hash = database.get_hash(node)
+                output_dir = self._stored_output_dir(node_hash, db)
+                if output_dir is None:
+                    log("info", "File not found, will execute node")
+                elif database.restore_node_outputs(node, output_dir, verbose=True):
+                    log("info", f"✓ ✓ Restored from FILE: {node.label} ({output_dir})")
+                    return True
+                else:
+                    log("info", "Stored file could not be restored, will execute node")
+            except Exception as e:
+                import traceback as _tb
 
-                    if output_path.exists():
-                        log("info", "Restoring from file...")
-                        database.restore_node_outputs(node, store_path, verbose=True)
-                        log("info", f"✓ ✓ Restored from FILE: {node.label}")
-                        return True
-                    else:
-                        log("info", "File not found, will execute node")
-                except Exception as e:
-                    import traceback as _tb
-
-                    log(
-                        "error",
-                        f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}",
-                    )
-                    log("error", _tb.format_exc())
-            else:
-                log("info", "No store_path available for file-based restoration")
+                log(
+                    "error",
+                    f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}",
+                )
+                log("error", _tb.format_exc())
 
             # No successful restoration, execution needed
             log("info", f"→ → EXECUTING: {node.label} (no stored outputs found)")
@@ -2493,6 +2487,37 @@ class Graph:
 
             return True
 
+    def _storage_dirs(self, db=None) -> list[Path]:
+        """Directories that may hold a node's ``<hash>.hdf5``, in priority order.
+
+        Results are written to the first: the database's ``storage_path``, else
+        the graph's, else ``DATA_STORAGE``.  Restoring searches all of them, so
+        that a result stored under one configuration (a script without a
+        database) is found under another (the GUI with one).
+        """
+        from .config import paths
+
+        dirs = []
+        if db is not None and hasattr(db, "storage_path"):
+            dirs.append(Path(db.storage_path))
+        if self._storage_path is not None:
+            dirs.append(Path(self._storage_path))
+        dirs.append(Path(paths.DATA_STORAGE))
+        return list(dict.fromkeys(dirs))
+
+    def _stored_output_dir(self, node_hash: str, db=None) -> Path | None:
+        """The first of :meth:`_storage_dirs` holding ``<node_hash>.hdf5``.
+
+        The one lookup behind both :meth:`_can_restore_node` and the restore in
+        :meth:`_handle_node_storage`.  They must agree: the first decides which
+        ancestors of a node are pruned, the second whether the node then runs
+        without them.
+        """
+        for directory in self._storage_dirs(db):
+            if (directory / f"{node_hash}.hdf5").exists():
+                return directory
+        return None
+
     def _can_restore_node(self, node: "Node") -> bool:
         """Return True if node has store=True and its output already exists in storage.
 
@@ -2509,16 +2534,7 @@ class Graph:
 
             node_hash = database.get_hash(node)
 
-            # File-based check — mirrors priority order in _handle_node_storage
-            if self._db is not None and hasattr(self._db, "storage_path"):
-                if (self._db.storage_path / f"{node_hash}.hdf5").exists():
-                    return True
-            if self._storage_path is not None:
-                if (self._storage_path / f"{node_hash}.hdf5").exists():
-                    return True
-            from .config import paths
-
-            if (Path(paths.DATA_STORAGE) / f"{node_hash}.hdf5").exists():
+            if self._stored_output_dir(node_hash, self._db) is not None:
                 return True
 
             # DB-only check.  This must agree with the restore branch of
@@ -3405,9 +3421,18 @@ class Graph:
             node_type = nstate.get("type", "")
 
             # ── WorkflowGroup ──────────────────────────────────────────────
-            if node_type.endswith(
-                ("GroupNode", "WorkflowGroup")
-            ):  # WorkflowGroup for legacy files
+            # A group made by a ``@group_node`` factory is saved under the
+            # factory's own dotted path (``my_module.lammps``), which need not be
+            # importable on restore.  Only a group serialises a ``subgraph`` (new
+            # format) or ``group_input_ports`` (flat format), so those keys
+            # identify it whatever its type string says.
+            if (
+                node_type.endswith(
+                    ("GroupNode", "WorkflowGroup")
+                )  # WorkflowGroup for legacy files
+                or "subgraph" in nstate
+                or "group_input_ports" in nstate
+            ):
                 node = object.__new__(GroupNode)
                 node.__setstate__(nstate)
                 parent_labels[label] = nstate.get("parent")
