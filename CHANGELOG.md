@@ -5,7 +5,31 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Saving a workflow as code keeps a `@group_node` signature's defaults.**  The
+  regenerated factory used to list every parameter without its default, because
+  the hash flag the exporter read is cleared on ports still at their default.  The
+  group now records the signature's defaults (`factory_defaults` in its state) and
+  the code generator writes them back, so a GUI save no longer turns defaulted
+  parameters into required ones or lets the inner node's default replace the
+  factory's.  Groups stored before this change keep the old output.
+
 ### Changed (breaking)
+- **The benchmark's task nodes return one JSON record.** `WorkflowAgent` and
+  `RunSingleBenchmark` (`aiflow-evals`) return a string instead of a
+  `BenchOutcome`: `{"schema", "outcome", "artifacts"}`, with every outcome field
+  and the text of the task directory's files (attempt snapshots, errors,
+  primary/variant/optimized sources, chat logs, `reasoning.md`), so
+  `store=True` keeps the whole task in the database (set the reserved port on
+  the sweep template to store every cell; a sweep needs a database for that).
+  `workflow_bench.outcome_from_record` reads a record,
+  `restore_artifacts` writes its files back, and `expand_records` (also the new
+  `ExpandOutcomes` node, and applied by `StackResults`) turns a sweep's `result`
+  column into the usual one column per field.  The canvas
+  `workflows/workflow_agent_benchmark_stored.py` in the aiflow_nodes checkout runs and checks all this,
+  free of charge by default, with `BenchCell` (its `synthetic` port switches to the real agent; `RepeatTasks` runs every task `repeats` times), `SyntheticTask` and `CheckRecords`.  Code that read
+  `node.outputs.result.value` as a `BenchOutcome` must parse it, and the changed
+  nodes hash differently, so earlier cached results are recomputed.
 - **One distribution, `aiflow`.** The four packages are now subpackages:
   `core` → `aiflow.core`, `pyiron_database` → `aiflow.database`,
   `pyiron_ai` → `aiflow.ai`, `pyironflow` → `aiflow.gui`.  Install with
@@ -151,6 +175,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A workflow file that ends in `if __name__ == "__main__": wf.run()` loads in
+  the GUI.**  Loading a file from code neutralises its bare `wf.run()` calls,
+  and it did so by commenting them out, which left the `if` with no body:
+  "expected an indented block".  The call is now replaced by `pass`.
+- **A stored result is restored from wherever the run found it.**  Before a
+  run, the ancestors of a `store=True` node whose result is already stored are
+  skipped.  That check searched the database's storage directory, the graph's
+  `storage_path` and `DATA_STORAGE`, but the restore searched only the first
+  of them that was set — so a result stored without a database (in
+  `DATA_STORAGE`) was found under the GUI's database and then not restored,
+  and the node ran with its ancestors skipped: on `None` inputs, or failing
+  with "wired to an executor, but that executor port resolved to None".  Both
+  now search the same directories, and the GUI's "will load from cache" mark
+  does too.  A stored file that cannot be read back now runs the node instead
+  of being reported as restored.
 - **A run no longer waits forever on a queued job that died.**  A job the
   scheduler kills (time limit, memory, a failed node) never writes its result,
   and executorlib waits for nothing else, so the node or sweep cell waiting
