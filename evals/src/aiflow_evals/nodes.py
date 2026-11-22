@@ -48,11 +48,13 @@ Building blocks
     everything is written.
 ``WorkflowAgent``
     Generate → validate → repair for one task in one arm; the higher-order
-    node the sweeps are built on.
+    node the sweeps are built on.  It returns the task's whole output as one
+    JSON record, which ``store=True`` keeps in the database.
 ``GenerateWorkflow``, ``ValidateWorkflow``, ``RepairWorkflow``, ``VaryWorkflow``, ``OptimizeWorkflow``
     The individual agent turns, usable on their own.
-``StackResults``
-    The two arms' frames concatenated, and ``results.csv`` written.
+``StackResults``, ``ExpandOutcomes``
+    The two arms' frames concatenated, and ``results.csv`` written; the
+    records of a sweep turned into one column per field.
 
 .. warning::
    These nodes execute LLM-generated code.  It runs in a child process with a
@@ -1083,8 +1085,16 @@ def WorkflowAgent(
     Use two instances, one per ``arm``, to get the aiflow-vs-scratch comparison;
     everything else about them should be identical, or the comparison is not one.
 
-    This node deliberately has **no** ``store`` port: it is used as a template
-    inside ``IterToDataFrame``, where per-iteration caching would be wrong.
+    The reserved ``store`` port (``WorkflowAgent(..., store=True)``, or the
+    canvas toggle) keeps the result in the database.  What is stored is the
+    whole output of the task as one JSON string (see
+    ``workflow_bench.build_record``): the measured fields *and* the contents of
+    every file the run left in its task directory, so the row stays
+    explainable after that directory is gone.  On the template of an
+    ``IterToDataFrame`` sweep it stores every cell as its own row.  A cell
+    that failed in the harness (``blamed_on == "harness"``) is stored too,
+    unlike its ``outcome.json``, which is never written; clear such a row, or
+    re-run with ``store=False``, to measure it again.
 
     Parameters
     ----------
@@ -1129,9 +1139,12 @@ def WorkflowAgent(
 
     Returns
     -------
-    result : BenchOutcome
-        A dataclass with every measured field.  ``IterToDataFrame`` expands it
-        into one DataFrame column per field.
+    result : str
+        The task's record: JSON with every ``BenchOutcome`` field under
+        ``outcome`` and the task directory's files under ``artifacts``.  Read
+        it with ``workflow_bench.outcome_from_record``; ``IterToDataFrame``
+        gives a column of them, which ``StackResults`` or ``ExpandOutcomes``
+        turns into one column per field.
     """
     import datetime
     import json
@@ -1166,7 +1179,7 @@ def WorkflowAgent(
         cached = workflow_bench.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
         if cached is not None:
             say(f"reusing finished result ({cached.final_stage}) from {scratch}")
-            return cached
+            return workflow_bench.build_record(scratch, cached)
 
     # No reusable record, so whatever is in here is the wreckage of a run that
     # did not finish.  It has to go before the agent sees it: an agent that
@@ -1210,7 +1223,7 @@ def WorkflowAgent(
         # The record a later run resumes from.  Harness failures write nothing,
         # so a run that never reached the agent is retried rather than frozen.
         workflow_bench.save_outcome(scratch, outcome)
-        return outcome
+        return workflow_bench.build_record(scratch, outcome)
 
     def _save_snapshot(path, n):
         src = Path(path)
@@ -1529,6 +1542,241 @@ def _workdir_of_runs(df) -> str:
 
 
 @as_function_node("df")
+def ExpandOutcomes(df: pd.DataFrame = None, column: str = "result"):
+    """One column per ``BenchOutcome`` field from a column of task records.
+
+    ``IterToDataFrame`` over ``WorkflowAgent`` or ``RunSingleBenchmark`` gives a
+    frame whose ``result`` column holds each task's record (JSON, artifacts
+    included).  This is the table the reports read; the artifacts stay in the
+    stored records.  ``StackResults`` does the same for its inputs, so use
+    this node for a sweep that does not go through it, such as one fed by
+    ``BenchmarkGrid``.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The sweep's frame.
+    column : str
+        The column holding the records.
+
+    Returns
+    -------
+    df : pd.DataFrame
+        *df* with *column* replaced by the outcome fields; unchanged when it
+        holds no records.
+    """
+    return workflow_bench.expand_records(df, column)
+
+
+@as_function_node("result")
+def SyntheticTask(task: str = "", workdir: str = "bench_runs/stored_demo"):
+    """Stand-in for ``WorkflowAgent`` that calls no model.
+
+    Writes the files a finished task leaves behind — an attempt snapshot, the
+    error that provoked a repair, a chat log and ``reasoning.md`` — and returns
+    the record of them, so everything downstream of the template sees what it
+    would see from the real agent.
+
+    Parameters
+    ----------
+    task : str
+        The task prompt; the swept port.
+    workdir : str
+        Where the task directory is made.
+
+    Returns
+    -------
+    result : str
+        The task's record (JSON), as ``WorkflowAgent`` returns it.
+    """
+    import datetime
+    from pathlib import Path
+
+    from aiflow_evals import workflow_bench as wb
+
+    task_dir = Path(workdir).resolve() / "aiflow" / wb.task_dirname(task)
+    task_dir.mkdir(parents=True, exist_ok=True)
+    (task_dir / "workflow_attempt_0.py").write_text("wf = None  # first attempt\n")
+    (task_dir / "workflow_attempt_1.py").write_text("wf = None  # repaired\n")
+    (task_dir / "error_attempt_0.txt").write_text("constructs: no module-level wf\n")
+    (task_dir / "error_attempt_1.txt").write_text("")
+    (task_dir / "chat_gen.jsonl").write_text('{"type": "assistant"}\n')
+    (task_dir / "reasoning.md").write_text(f"# aiflow: {task}\n")
+    outcome = wb.BenchOutcome(
+        task=task,
+        tier=wb.tier_of(task),
+        arm="aiflow",
+        model="synthetic",
+        stage_first="constructs_fail",
+        final_stage="complete",
+        repair_cycles=1,
+        task_dir=str(task_dir),
+        reasoning_path=str(task_dir / "reasoning.md"),
+        started_utc=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+    )
+    return wb.build_record(task_dir, outcome)
+
+
+@as_function_node("result")
+def BenchCell(
+    task: str = "",
+    rep: int = 1,
+    synthetic: bool = True,
+    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
+    max_repairs: int = 3,
+    run_variant: bool = False,
+    workdir: str = "bench_runs/stored",
+):
+    """One task, either by a stand-in that costs nothing or by the real agent.
+
+    The template of a sweep whose cells are to be stored, with the choice made
+    by a port instead of by two workflows: ``synthetic=True`` runs
+    ``SyntheticTask``, ``synthetic=False`` runs the real agent through
+    ``RunSingleBenchmark``, which **spends money** — one generation turn per
+    task.  Both return the task's record, so everything downstream is the same.
+
+    Parameters
+    ----------
+    task : str
+        The task prompt; one of the swept ports.
+    rep : int
+        1-based repetition of the task, the other swept port.  Each repetition
+        gets its own ``rep_NNN/`` directory and is a different cell for
+        storage, so it is measured afresh instead of reusing the first run's
+        result.
+    synthetic : bool
+        ``True`` for the free stand-in, ``False`` for the real agent.
+    model : str
+        Claude Code model alias (real agent only).
+    max_repairs : int
+        Repair budget (real agent only).
+    run_variant : bool
+        Run the follow-up edit after a pass (real agent only).
+    workdir : str
+        Where the task directory is made.
+
+    Returns
+    -------
+    result : str
+        The task's record (JSON), as ``WorkflowAgent`` returns it.
+    """
+    from pathlib import Path
+
+    if synthetic:
+        cell = SyntheticTask(
+            task=task, workdir=str(Path(workdir) / f"rep_{max(1, int(rep)):03d}")
+        )
+    else:
+        cell = RunSingleBenchmark(
+            task=task,
+            rep=rep,
+            model=model,
+            workdir=workdir,
+            config=BenchConfig(max_repairs=max_repairs, run_variant=run_variant).run(),
+        )
+    cell.run()
+    return cell.outputs.result.value
+
+
+@as_function_node("cells")
+def RepeatTasks(tasks: list = None, repeats: int = 3):
+    """Every task *repeats* times, as the cells of a sweep.
+
+    An LLM does not give the same answer twice, so one run of a task says little
+    about the framework: the spread over repetitions is the noise a difference
+    between arms or models has to beat.  Wire ``cells`` into
+    ``IterToDataFrame.values`` and type ``"task,rep"`` into its ``input_label``.
+
+    Parameters
+    ----------
+    tasks : list[str]
+        The task prompts.
+    repeats : int
+        Runs per task, numbered from 1.
+
+    Returns
+    -------
+    cells : list[dict]
+        ``{"task", "rep"}`` per run, task by task.
+    """
+    if int(repeats) < 1:
+        raise ValueError(f"repeats must be at least 1, got {repeats}")
+    return [
+        {"task": task, "rep": rep}
+        for task in (tasks or [])
+        for rep in range(1, int(repeats) + 1)
+    ]
+
+
+@as_function_node("checked")
+def CheckRecords(df=None, column: str = "result"):
+    """Test that a sweep's records are complete and can be restored.
+
+    For each record: the outcome parses, the artifacts are not empty, and
+    ``restore_artifacts`` into a fresh directory reproduces every file exactly
+    as it is in the record.  Raises ``ValueError`` listing the cells that fail,
+    so a broken record fails the workflow instead of passing unnoticed.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The sweep's frame, before ``ExpandOutcomes``.
+    column : str
+        The column holding the records.
+
+    Returns
+    -------
+    checked : pd.DataFrame
+        One row per cell: task, final stage, artifact count and size,
+        ``started_utc`` and whether the restore matched.
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    import pandas as pd
+
+    from aiflow_evals import workflow_bench as wb
+
+    if df is None or column not in df.columns:
+        raise ValueError(f"no {column!r} column of records to check")
+
+    rows, bad = [], []
+    for value in df[column]:
+        try:
+            outcome = wb.outcome_from_record(value)
+            artifacts = json.loads(value)["artifacts"]
+            with tempfile.TemporaryDirectory() as tmp:
+                wb.restore_artifacts(value, tmp)
+                restored = all(
+                    (Path(tmp) / name).read_text(encoding="utf-8") == text
+                    for name, text in artifacts.items()
+                )
+            ok = bool(artifacts) and restored
+        except ValueError as exc:
+            outcome, artifacts, ok = None, {}, False
+            bad.append(f"unreadable record: {exc}")
+        else:
+            if not ok:
+                bad.append(f"{outcome.task!r}: artifacts missing or not restorable")
+        rows.append(
+            {
+                "task": outcome.task if outcome else "",
+                "final_stage": outcome.final_stage if outcome else "",
+                "n_artifacts": len(artifacts),
+                "artifact_bytes": sum(len(t) for t in artifacts.values()),
+                "started_utc": outcome.started_utc if outcome else "",
+                "restored_ok": ok,
+            }
+        )
+    if bad:
+        raise ValueError("; ".join(bad))
+    checked = pd.DataFrame(rows)
+    print(checked.to_string(index=False))
+    return checked
+
+
+@as_function_node("df")
 def StackResults(
     df_aiflow: pd.DataFrame = None,
     df_scratch: pd.DataFrame = None,
@@ -1546,6 +1794,10 @@ def StackResults(
     The stacked frame is also written to ``<workdir>/results.csv``, as the CLI
     path already does.  A GUI run costs real money and hours of wall clock; up to
     now its numbers lived only inside the widget and died with the kernel.
+
+    Frames that still hold ``WorkflowAgent``'s records (a ``result`` column of
+    JSON strings) are expanded first, so the sweep's frame can be wired in
+    directly.
 
     Parameters
     ----------
@@ -1566,7 +1818,11 @@ def StackResults(
     """
     from pathlib import Path
 
-    frames = [f for f in (df_aiflow, df_scratch) if f is not None and len(f)]
+    frames = [
+        workflow_bench.expand_records(f)
+        for f in (df_aiflow, df_scratch)
+        if f is not None and len(f)
+    ]
     if not frames:
         return pd.DataFrame()
     df = pd.concat(frames, ignore_index=True)
@@ -1630,8 +1886,8 @@ def SingleBenchmarkReport(result=None, max_repairs: int = 3):
 
     Parameters
     ----------
-    result : BenchOutcome
-        The outcome returned by ``RunSingleBenchmark``.
+    result : str | BenchOutcome
+        The record returned by ``RunSingleBenchmark`` (or a ``BenchOutcome``).
     max_repairs : int
         Repair budget used for the success-vs-repair-budget curve.  Should
         match the value given to ``RunSingleBenchmark``.
@@ -1653,6 +1909,8 @@ def SingleBenchmarkReport(result=None, max_repairs: int = 3):
         print(msg)
         return msg, empty, empty
 
+    if isinstance(result, str):
+        result = workflow_bench.outcome_from_record(result)
     row = (
         asdict(result)
         if hasattr(result, "__dataclass_fields__")
@@ -3061,7 +3319,7 @@ def _BenchmarkSuiteCore(
             store=False,
         )
         sweep.run()
-        part = sweep.outputs.df.value
+        part = workflow_bench.expand_records(sweep.outputs.df.value)
         if part is None or not len(part):
             return rep, None
         # The directory name, which is what aggregate_repeats puts in this
@@ -3200,8 +3458,8 @@ def RunSingleBenchmark(
 
     Returns
     -------
-    result : BenchOutcome
-        All measured fields for this cell.
+    result : str
+        The cell's record, as ``WorkflowAgent`` returns it.
     """
     from pathlib import Path
 
@@ -3604,5 +3862,10 @@ __all__ = [
     "OptimizeWorkflow",
     # Result assembly
     "StackResults",
+    "ExpandOutcomes",
+    "SyntheticTask",
+    "BenchCell",
+    "RepeatTasks",
+    "CheckRecords",
     "warn_if_the_harness_never_ran",
 ]

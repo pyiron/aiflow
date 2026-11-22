@@ -11,6 +11,7 @@ import json
 import pathlib
 import re
 import runpy
+import shutil
 import subprocess
 import types
 
@@ -1091,6 +1092,11 @@ def bench_nodes():
     return pytest.importorskip("aiflow_evals.nodes")
 
 
+def _outcome(node) -> wb.BenchOutcome:
+    """The ``BenchOutcome`` inside the record a ``WorkflowAgent`` returned."""
+    return wb.outcome_from_record(node.outputs.result.value)
+
+
 def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow"):
     """Make ``claude`` a scripted writer: attempt *n* writes ``scripted_sources[n]``."""
     attempts = {"n": 0}
@@ -1125,7 +1131,7 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tm
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "complete"
     assert out.stage_first == "complete"
@@ -1177,7 +1183,7 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.task_dir == str(tmp_path / "aiflow" / wb.task_dirname("anything"))
     assert out.session_id == "sess-xyz"
@@ -1224,7 +1230,7 @@ def test_a_task_that_produced_no_file_still_has_a_transcript(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "no_file"
     assert out.total_seconds >= 0.0
@@ -1252,7 +1258,7 @@ def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.reasoning_path == ""
     assert out.task_dir, "the scratch directory is recorded either way"
@@ -1274,7 +1280,7 @@ def test_workflow_agent_counts_the_repair_that_fixed_it(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.stage_first == "executes_fail"  # first attempt was broken …
     assert not out.executes_ok_first
@@ -1300,7 +1306,7 @@ def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_pa
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "executes_fail"
     assert out.repair_cycles == 2
@@ -1389,7 +1395,7 @@ def test_workflow_agent_records_a_missing_file(bench_nodes, monkeypatch, tmp_pat
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "no_file"
     assert out.repair_cycles == 0
@@ -1416,7 +1422,7 @@ def test_a_cli_that_never_started_is_blamed_on_the_harness(
         task="anything", workdir=str(tmp_path), verbose=False
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "no_file"
     assert not out.timed_out  # it did not run out of time …
@@ -1482,7 +1488,7 @@ def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert calls["n"] == 2, "a timed-out generation is retried once"
     assert out.final_stage == "complete"
@@ -1578,7 +1584,7 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "complete", "it runs — that is exactly the problem"
     assert out.n_nodes == 1 and not out.composed
@@ -1646,7 +1652,7 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "complete"
     assert out.variant_attempted and out.variant_ok
@@ -1670,7 +1676,7 @@ def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "complete"
     assert not out.variant_attempted and out.variant_diff_loc == 0
@@ -1692,7 +1698,7 @@ def test_a_task_that_never_passed_gets_no_follow_up(bench_nodes, monkeypatch, tm
     )
     node.run()
 
-    assert not node.outputs.result.value.variant_attempted
+    assert not _outcome(node).variant_attempted
 
 
 def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
@@ -1743,7 +1749,7 @@ def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path)
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.arm == "scratch"
     assert out.final_stage == "complete"
@@ -1769,7 +1775,7 @@ def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.stage_first == "constructs_fail"
     assert "Forbidden import" in out.first_error
@@ -1818,7 +1824,7 @@ def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
     )
     node.run()
 
-    assert not node.outputs.result.value.scored
+    assert not _outcome(node).scored
 
 
 @needs_library
@@ -1938,9 +1944,128 @@ def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
     assert wf.tasks_aiflow.inputs.arm.value == "aiflow"
     assert wf.tasks_scratch.inputs.arm.value == "scratch"
 
-    # WorkflowAgent is an IterToDataFrame template, so it must not expose `store`.
+    # WorkflowAgent is an IterToDataFrame template, so it must not declare
+    # `store`; the reserved port is set on it when its cells are to be stored.
     assert "store" not in wf.agent_aiflow.inputs.keys()
     assert "store" not in wf.agent_scratch.inputs.keys()
+
+
+def _load_stored_canvas():
+    """The canvas lives with the other workflows in the aiflow_nodes checkout."""
+    path = wb.REFERENCE_WORKFLOWS / "workflow_agent_benchmark_stored.py"
+    if not path.is_file():
+        pytest.skip(f"{path} not found (needs an aiflow_nodes source checkout)")
+    return types.SimpleNamespace(**runpy.run_path(str(path)))
+
+
+def test_the_stored_canvas_checks_its_records_and_restores_them_on_rerun(
+    monkeypatch, tmp_path
+):
+    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+
+    class MemDB(InstanceDatabase):
+        """In-memory stand-in for the PostgreSQL database the GUI connects."""
+
+        def __init__(self, storage_path):
+            self.storage_path = pathlib.Path(storage_path)
+            self.rows = {}
+
+        def init(self):
+            pass
+
+        def drop(self):
+            self.rows.clear()
+
+        def create(self, node):
+            self.rows[node.hash] = node
+            return node.hash
+
+        def read(self, hash):
+            return self.rows.get(hash)
+
+        def update(self, hash, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self.rows[hash], k, v)
+
+        def delete(self, hash):
+            self.rows.pop(hash, None)
+
+    db = MemDB(tmp_path / "db")
+    monkeypatch.chdir(tmp_path)
+
+    first = _load_stored_canvas().wf
+    first.db = db
+    first.run()
+    checked = first.checked.outputs.checked.value
+    assert len(checked) == 6 and checked["restored_ok"].all(), "2 tasks x 3 repeats"
+    assert (checked["n_artifacts"] > 0).all()
+    table = first.results.outputs.df.value
+    assert table["final_stage"].tolist() == ["complete"] * 6
+    assert sorted(table["rep"]) == [1, 1, 2, 2, 3, 3]
+    assert table["task_dir"].nunique() == 6, (
+        "every repetition has a directory of its own"
+    )
+
+    shutil.rmtree(tmp_path / "bench_runs")
+    second = _load_stored_canvas().wf
+    second.db = db
+    second.run()
+
+    # Restored from the database: no template ran, so no task directory came
+    # back, and the stored records — timestamps included — are unchanged.
+    assert not (tmp_path / "bench_runs").exists()
+    assert second.checked.outputs.checked.value.equals(checked)
+
+
+@needs_library
+def test_the_stored_canvas_runs_the_real_agent_when_synthetic_is_switched_off(
+    bench_nodes, monkeypatch, tmp_path
+):
+    attempts = _recording_agent(
+        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()]
+    )
+    monkeypatch.chdir(tmp_path)
+
+    wf = _load_stored_canvas().wf
+    assert wf.cell.inputs.synthetic.value is True, "the default must cost nothing"
+    wf.cell.inputs.synthetic.value = False
+    wf.cell.inputs.max_repairs.value = 0
+    wf.cells.inputs.repeats.value = 2
+    wf.run()
+
+    assert attempts["n"] == 4, "one agent turn per task and repetition, none reused"
+    checked = wf.checked.outputs.checked.value
+    assert checked["restored_ok"].all()
+    assert set(checked["final_stage"]) == {"complete"}
+    assert set(wf.results.outputs.df.value["model"]) == {"sonnet"}
+    assert sorted(wf.results.outputs.df.value["rep"]) == [1, 1, 2, 2]
+
+
+def test_repeat_tasks_makes_every_task_run_the_requested_number_of_times(bench_nodes):
+    node = bench_nodes.RepeatTasks(tasks=["a", "b"], repeats=2)
+    node.run()
+
+    assert node.outputs.cells.value == [
+        {"task": "a", "rep": 1},
+        {"task": "a", "rep": 2},
+        {"task": "b", "rep": 1},
+        {"task": "b", "rep": 2},
+    ]
+
+
+def test_repeat_tasks_needs_at_least_one_run(bench_nodes):
+    with pytest.raises(ValueError, match="at least 1"):
+        bench_nodes.RepeatTasks(tasks=["a"], repeats=0).run()
+
+
+def test_check_records_fails_the_run_for_a_record_that_cannot_be_restored(
+    bench_nodes, tmp_path
+):
+    good = wb.build_record(tmp_path, wb.BenchOutcome(task="a"))
+    frame = pd.DataFrame({"result": [good, "not a record"]})
+
+    with pytest.raises(ValueError, match="unreadable record"):
+        bench_nodes.CheckRecords(df=frame).run()
 
 
 def test_the_compact_canvas_wf_is_the_repeating_node(bench_nodes):
@@ -2741,7 +2866,7 @@ def test_a_finished_task_is_reused_instead_of_paid_for_again(
     second.run()
 
     assert attempts["n"] == 1, "the second run must not call the agent at all"
-    assert second.outputs.result.value == first.outputs.result.value
+    assert _outcome(second) == _outcome(first)
 
 
 def test_resume_off_measures_the_configuration_again(
@@ -2773,7 +2898,239 @@ def test_a_result_from_another_model_is_not_resumed_in_the_same_directory(
     other.run()
 
     assert attempts["n"] == 2, "a different model has to be measured, not reused"
-    assert other.outputs.result.value.model == "opus"
+    assert _outcome(other).model == "opus"
+
+
+# --------------------------------------------------------------------------- #
+#  The record: a task's whole output, storable with the node's result          #
+# --------------------------------------------------------------------------- #
+
+
+def _recording_agent(monkeypatch, module, sources):
+    """A scripted ``claude`` that also writes the chat log it is asked for."""
+    attempts = _scripted_agent(monkeypatch, module, sources, None)
+    scripted = module.run_claude_code
+
+    def with_chat(prompt, workdir, **kwargs):
+        run = scripted(prompt, workdir, **kwargs)
+        chat = kwargs.get("chat_log_path")
+        if chat:
+            pathlib.Path(chat).write_text(f'{{"type": "x", "n": {attempts["n"]}}}\n')
+        return run
+
+    monkeypatch.setattr(module, "run_claude_code", with_chat)
+    return attempts
+
+
+def test_the_record_inlines_every_file_the_task_left_behind(
+    bench_nodes, monkeypatch, tmp_path
+):
+    bad = (FIXTURES / "bad_syntax.py").read_text()
+    good = (FIXTURES / "good.py").read_text()
+    _recording_agent(monkeypatch, bench_nodes, [bad, good])
+
+    node = bench_nodes.WorkflowAgent(
+        task="anything",
+        max_repairs=2,
+        workdir=str(tmp_path),
+        exec_timeout_s=120,
+        run_variant=False,
+        verbose=False,
+    )
+    node.run()
+    record = json.loads(node.outputs.result.value)
+    task_dir = pathlib.Path(wb.outcome_from_record(node.outputs.result.value).task_dir)
+
+    artifacts = record["artifacts"]
+    assert {
+        "workflow.py",
+        "workflow_attempt_0.py",
+        "workflow_attempt_1.py",
+        "error_attempt_0.txt",
+        "error_attempt_1.txt",
+        "chat_gen.jsonl",
+        "chat_repair_1.jsonl",
+        "reasoning.md",
+    } <= set(artifacts)
+    assert "outcome.json" not in artifacts, "the outcome key already holds it"
+    for name, text in artifacts.items():
+        assert (task_dir / name).read_text() == text
+    assert artifacts["workflow_attempt_0.py"] == bad
+
+
+def test_the_record_inlines_the_primary_variant_and_optimized_sources(tmp_path):
+    for name in ("workflow_primary.py", "workflow_variant.py", "workflow_optimized.py"):
+        (tmp_path / name).write_text(f"# {name}\n")
+    (tmp_path / "notes.txt").write_text("not part of the audit trail")
+
+    record = json.loads(wb.build_record(tmp_path, wb.BenchOutcome(task="t")))
+
+    assert set(record["artifacts"]) == {
+        "workflow_primary.py",
+        "workflow_variant.py",
+        "workflow_optimized.py",
+    }
+
+
+def test_a_record_reads_back_as_the_outcome_it_was_built_from(tmp_path):
+    outcome = wb.BenchOutcome(task="t", final_stage="complete", cost_usd=0.25)
+
+    assert wb.outcome_from_record(wb.build_record(tmp_path, outcome)) == outcome
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda blob: blob.update(schema=blob["schema"] + 1),
+        lambda blob: blob["outcome"].pop("cost_usd"),
+        lambda blob: blob.pop("artifacts"),
+    ],
+    ids=["other-schema", "missing-field", "no-artifacts"],
+)
+def test_a_record_with_another_layout_is_rejected(tmp_path, mangle):
+    blob = json.loads(wb.build_record(tmp_path, wb.BenchOutcome(task="t")))
+    mangle(blob)
+
+    with pytest.raises(ValueError):
+        wb.outcome_from_record(json.dumps(blob))
+
+
+def test_the_artifacts_of_a_record_can_be_written_back(tmp_path):
+    src, dest = tmp_path / "src", tmp_path / "dest"
+    src.mkdir()
+    (src / "workflow_attempt_0.py").write_text("wf = 1\n")
+    (src / "reasoning.md").write_text("# why\n")
+    record = wb.build_record(src, wb.BenchOutcome(task="t"))
+
+    written = wb.restore_artifacts(record, dest)
+
+    assert sorted(p.name for p in written) == ["reasoning.md", "workflow_attempt_0.py"]
+    assert (dest / "workflow_attempt_0.py").read_text() == "wf = 1\n"
+    assert (dest / "reasoning.md").read_text() == "# why\n"
+
+
+def test_a_record_cannot_write_outside_the_directory_it_is_restored_to(tmp_path):
+    blob = json.loads(wb.build_record(tmp_path, wb.BenchOutcome(task="t")))
+    blob["artifacts"] = {"../escaped.py": "x"}
+
+    with pytest.raises(ValueError):
+        wb.restore_artifacts(json.dumps(blob), tmp_path / "dest")
+    assert not (tmp_path / "escaped.py").exists()
+
+
+def test_a_resumed_task_returns_the_same_record(bench_nodes, monkeypatch, tmp_path):
+    _recording_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()])
+    first = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), exec_timeout_s=120, verbose=False
+    )
+    first.run()
+    second = bench_nodes.WorkflowAgent(
+        task="anything", workdir=str(tmp_path), exec_timeout_s=120, verbose=False
+    )
+    second.run()
+
+    assert second.outputs.result.value == first.outputs.result.value
+
+
+def test_a_sweep_of_records_expands_to_the_columns_of_the_outcome(
+    bench_nodes, monkeypatch, tmp_path
+):
+    from aiflow_evals.sweeps import IterToDataFrame
+
+    _recording_agent(monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()])
+    sweep = IterToDataFrame(
+        node=_agent(bench_nodes, tmp_path),
+        input_label="task",
+        values=["first task", "second task"],
+    )
+    sweep.run()
+    raw = sweep.outputs.df.value
+
+    assert list(raw.columns) == ["task", "result"]
+    df = wb.expand_records(raw)
+    assert set(df.columns) == {f.name for f in wb.fields(wb.BenchOutcome)}
+    assert list(df["task"]) == ["first task", "second task"]
+    assert set(df["final_stage"]) == {"complete"}
+    assert wb.expand_records(df) is df, "expanding twice must change nothing"
+
+
+def test_a_failed_cell_keeps_its_input_and_error_when_records_are_expanded(tmp_path):
+    ok = wb.build_record(tmp_path, wb.BenchOutcome(task="a", final_stage="complete"))
+    raw = pd.DataFrame(
+        {"task": ["a", "b"], "result": [ok, float("nan")], "error": ["", "boom"]}
+    )
+
+    df = wb.expand_records(raw)
+
+    assert list(df["task"]) == ["a", "b"]
+    assert list(df["error"]) == ["", "boom"]
+    assert df["final_stage"].iloc[0] == "complete"
+    assert pd.isna(df["final_stage"].iloc[1])
+
+
+def test_stack_results_takes_the_records_of_a_sweep_and_keeps_artifacts_out_of_the_csv(
+    bench_nodes, tmp_path
+):
+    (tmp_path / "workflow_attempt_0.py").write_text("SECRET_SOURCE = 1\n")
+    record = wb.build_record(
+        tmp_path, wb.BenchOutcome(task="a", arm="aiflow", final_stage="complete")
+    )
+    sweep_frame = pd.DataFrame({"task": ["a"], "result": [record]})
+
+    node = bench_nodes.StackResults(df_aiflow=sweep_frame, workdir=str(tmp_path / "o"))
+    node.run()
+
+    df = node.outputs.df.value
+    assert df["final_stage"].tolist() == ["complete"]
+    assert "result" not in df.columns
+    assert "SECRET_SOURCE" not in (tmp_path / "o" / "results.csv").read_text()
+
+
+def test_the_single_benchmark_report_reads_a_record(bench_nodes, tmp_path):
+    record = wb.build_record(
+        tmp_path, wb.BenchOutcome(task="a", arm="aiflow", final_stage="complete")
+    )
+
+    node = bench_nodes.SingleBenchmarkReport(result=record)
+    node.run()
+
+    assert len(node.outputs.tasks.value) == 1
+
+
+def test_a_stored_record_is_restored_without_running_the_agent_again(
+    bench_nodes, monkeypatch, tmp_path
+):
+    from aiflow.core import Workflow
+    from aiflow.core.config import paths
+
+    monkeypatch.setattr(paths, "DATA_STORAGE", tmp_path / "db")
+    attempts = _recording_agent(
+        monkeypatch, bench_nodes, [(FIXTURES / "good.py").read_text()]
+    )
+
+    def run(label):
+        wf = Workflow(label)
+        wf.agent = bench_nodes.WorkflowAgent(
+            task="anything",
+            workdir=str(tmp_path / "runs"),
+            exec_timeout_s=120,
+            verbose=False,
+            store=True,
+        )
+        wf.run()
+        return wf.agent.outputs.result.value
+
+    first = run("first")
+    task_dir = pathlib.Path(wb.outcome_from_record(first).task_dir)
+    shutil.rmtree(task_dir)
+
+    second = run("second")
+
+    assert attempts["n"] == 1
+    assert second == first
+    assert not task_dir.exists(), "restored from the database, not from the task dir"
+    wb.restore_artifacts(second, task_dir)
+    assert (task_dir / "reasoning.md").is_file()
 
 
 def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
@@ -2797,7 +3154,7 @@ def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     node.run()
 
     assert attempts["n"] == 1, "the agent must be asked to do the work"
-    assert node.outputs.result.value.final_stage == "complete"
+    assert _outcome(node).final_stage == "complete"
     assert "wreckage" not in (stale_dir / "workflow.py").read_text()
 
 
@@ -3212,7 +3569,7 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.variant_attempted
     assert out.workflow_path and out.variant_path
@@ -3245,7 +3602,7 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.optimize_attempted and out.variant_attempted
     assert pathlib.Path(out.workflow_path).read_text() == good
@@ -3271,7 +3628,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
         verbose=False,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.workflow_path.endswith(wb.ARM_ARTIFACT["aiflow"])
     assert out.variant_path == "" and out.optimized_path == ""
@@ -3808,7 +4165,7 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
         config=config,
     )
     node.run()
-    out = node.outputs.result.value
+    out = _outcome(node)
 
     assert out.final_stage == "complete"
     tag = wb.run_config_tag(
@@ -3842,7 +4199,7 @@ def test_run_single_benchmark_without_config_uses_the_defaults(
     )
     assert "store" not in node.inputs.keys()
     node.run()
-    assert node.outputs.result.value is not None
+    assert wb.outcome_from_record(node.outputs.result.value).final_stage == "complete"
 
 
 def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tmp_path):
@@ -3933,7 +4290,7 @@ def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
         sweep.run()
     finally:
         pool.shutdown()
-    df = sweep.outputs.df.value
+    df = wb.expand_records(sweep.outputs.df.value)
 
     assert len(df) == 4
     assert {"tier", "task_index", "model_other", "arm", "rep"} <= set(df.columns)

@@ -2181,6 +2181,145 @@ def load_outcome(
         return None
 
 
+# --------------------------------------------------------------------------- #
+#  The record: one task's whole output as a string the database can keep       #
+# --------------------------------------------------------------------------- #
+
+#: Files of a task directory that make up its audit trail, as globs.  The
+#: ``outcome`` key of a record already holds ``outcome.json``, so that file is
+#: not repeated.
+RECORD_ARTIFACT_GLOBS = (
+    *ARM_ARTIFACT.values(),
+    "*_attempt_*.py",
+    "error_attempt_*.txt",
+    "*_primary.py",
+    "*_variant.py",
+    "*_optimized.py",
+    "chat_*.jsonl",
+    "reasoning.md",
+)
+
+
+def build_record(task_dir, outcome: BenchOutcome) -> str:
+    """One task's complete output as a JSON string.
+
+    ``{"schema", "outcome", "artifacts"}``: the :class:`BenchOutcome` fields
+    plus the text of every file in *task_dir* that explains them — attempt
+    snapshots, the error behind each repair, the primary / variant / optimized
+    sources, the chat logs and ``reasoning.md``.  The outcome only holds the
+    *paths* of those files, which stop meaning anything on another machine or
+    after a clean-up; the record is what a node can return to have them stored
+    with the result (``store=True``).  :func:`restore_artifacts` writes them
+    back.
+
+    Call it after ``reasoning.md`` has been written: a file that does not
+    exist yet cannot be inlined.  Files that cannot be read are skipped.
+    """
+    task_dir = Path(task_dir)
+    artifacts: dict[str, str] = {}
+    for pattern in RECORD_ARTIFACT_GLOBS:
+        for path in sorted(task_dir.glob(pattern)):
+            if path.name not in artifacts and path.is_file():
+                try:
+                    artifacts[path.name] = path.read_text(
+                        encoding="utf-8", errors="replace"
+                    )
+                except OSError:
+                    continue
+    return json.dumps(
+        {
+            "schema": OUTCOME_SCHEMA,
+            "outcome": asdict(outcome),
+            "artifacts": artifacts,
+        },
+        sort_keys=True,
+        default=str,
+    )
+
+
+def _load_record(text) -> dict:
+    """The parsed record, or ``ValueError`` if *text* is not one."""
+    try:
+        blob = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("not a benchmark record: not JSON") from exc
+    if (
+        not isinstance(blob, dict)
+        or blob.get("schema") != OUTCOME_SCHEMA
+        or not isinstance(blob.get("outcome"), dict)
+        or not isinstance(blob.get("artifacts"), dict)
+    ):
+        raise ValueError("not a benchmark record: unknown layout or schema")
+    return blob
+
+
+def outcome_from_record(text: str) -> BenchOutcome:
+    """The :class:`BenchOutcome` inside a record from :func:`build_record`.
+
+    Raises ``ValueError`` unless the record has exactly today's fields, for
+    the reason :func:`load_outcome` gives: a silently defaulted field is
+    indistinguishable from a measured zero.
+    """
+    stored = _load_record(text)["outcome"]
+    if set(stored) != {f.name for f in fields(BenchOutcome)}:
+        raise ValueError("benchmark record was written with different outcome fields")
+    return BenchOutcome(**stored)
+
+
+def restore_artifacts(text: str, dest) -> list[Path]:
+    """Write the files inlined in a record into *dest*; return what was written.
+
+    Rebuilds the audit trail of a task from its stored record, so the snapshot,
+    transcript and chat-log paths of the outcome can be opened again.
+    """
+    artifacts = _load_record(text)["artifacts"]
+    dest = Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    written = []
+    for name, content in artifacts.items():
+        if Path(name).name != name or name in ("", ".", ".."):
+            raise ValueError(f"unsafe artifact name in record: {name!r}")
+        target = dest / name
+        target.write_text(content, encoding="utf-8")
+        written.append(target)
+    return written
+
+
+def expand_records(df, column: str = "result"):
+    """Turn a column of records into one column per :class:`BenchOutcome` field.
+
+    This is the table :class:`IterToDataFrame` used to produce when the agent
+    node returned the dataclass itself.  The artifacts stay in the stored
+    record and out of the table, so a ``results.csv`` does not carry every chat
+    log.  A cell that failed (``NaN``) keeps its sweep inputs and its ``error``
+    and gets ``NaN`` for every outcome field, as before.
+
+    A frame without such a column, or whose column holds no records, is
+    returned unchanged — so this is safe to apply twice.
+    """
+    import pandas as pd
+
+    if df is None or column not in getattr(df, "columns", ()):
+        return df
+    parsed = []
+    for value in df[column]:
+        try:
+            parsed.append(outcome_from_record(value))
+        except ValueError:
+            parsed.append(None)
+    if not any(o is not None for o in parsed):
+        return df
+    frame = pd.DataFrame(
+        [asdict(o) if o is not None else {} for o in parsed], index=df.index
+    )
+    rest = df.drop(columns=[column])
+    clash = [c for c in rest.columns if c in frame.columns]
+    failed = pd.Series([o is None for o in parsed], index=df.index)
+    for c in clash:  # the sweep input names the task a failed cell never reported
+        frame.loc[failed, c] = rest.loc[failed, c]
+    return pd.concat([rest.drop(columns=clash), frame], axis=1)
+
+
 def slugify(text: str, max_len: int = 40) -> str:
     """Filesystem-safe stub of a task prompt, for naming scratch directories."""
     slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
@@ -3241,7 +3380,7 @@ def _main(argv: list[str]) -> int:
                         resume=not args.no_resume,
                     )
                     agent.run()
-                    result = agent.outputs.result.value
+                    result = outcome_from_record(agent.outputs.result.value)
                     # Back-fill model_id_actual into the freeze manifest on first occurrence.
                     model_id = getattr(result, "model_id_actual", "")
                     if model_id:
