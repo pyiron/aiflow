@@ -140,6 +140,21 @@ def _load_workflow(path: pathlib.Path, force_module_reload: bool | None) -> Grap
     return Graph.load(str(path), force_module_reload=force_module_reload)
 
 
+def _workflow_name_mismatch(path: pathlib.Path, graph: Graph) -> str | None:
+    """Warning text when a ``.py`` workflow's name differs from its file name.
+
+    A workflow saved as ``<name>.py`` is expected to be ``Workflow("<name>")``;
+    otherwise it is saved and restored under a different name than the file the
+    user sees.  ``None`` when they match, or for JSON files or unnamed graphs.
+    """
+    if path.suffix != ".py" or not graph.label or graph.label == path.stem:
+        return None
+    return (
+        f"Workflow name '{graph.label}' does not match its file name "
+        f"'{path.name}'; use Workflow(\"{path.stem}\") so both agree."
+    )
+
+
 def _looks_like_workflow_source(source: str) -> bool:
     """
     Return True if *source* binds a module-level ``wf``/``graph``/``workflow``/``g``.
@@ -3006,6 +3021,8 @@ class PyironFlowWidget:
             graph = _load_workflow(path, force_module_reload=self._force_reload())
             graph.store = self._tab_store(None)
             self._seed_recording(graph)
+            if (mismatch := _workflow_name_mismatch(path, graph)) is not None:
+                self._add_log_entry("warning", mismatch)
             if not graph.label:
                 graph.label = path.parent.name
             self._open_graph_in_new_tab(graph)
@@ -6276,6 +6293,8 @@ class PyironFlowWidget:
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
+                if (mismatch := _workflow_name_mismatch(p, self.graph)) is not None:
+                    self._add_log_entry("warning", mismatch)
                 self._show_workflow_description()
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
@@ -6310,6 +6329,8 @@ class PyironFlowWidget:
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
+                if (mismatch := _workflow_name_mismatch(p, self.graph)) is not None:
+                    self._add_log_entry("warning", mismatch)
                 self._show_workflow_description()
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()
