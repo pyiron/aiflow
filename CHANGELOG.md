@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A node restored from the database runs with its stored literal inputs.**
+  `restore_node_from_database` wrote the stored value into an input port that
+  stayed not ready, so the GUI showed `temperature = 300.0` while the node ran
+  with the port's default (`None` for a parameter without one).  The restored
+  port is now ready; the hash is unchanged.
 - **Saving a workflow as code keeps a `@group_node` signature's defaults.**  The
   regenerated factory used to list every parameter without its default, because
   the hash flag the exporter read is cleared on ports still at their default.  The

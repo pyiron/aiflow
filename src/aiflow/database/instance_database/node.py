@@ -1038,6 +1038,10 @@ def restore_node_from_database(
                 # the row it was read out of.  What was stored is what the hash
                 # was taken over, so it has to be restored byte-for-byte.
                 port._value = v
+                # A port that is not ready hands out its default when the node
+                # runs (Port.value reads through ``ready``), so a restored value
+                # would show in the GUI and then be ignored.
+                port.ready = True
             # Any input that was stored was included in the original hash (either
             # because is_different=True or _has_explicit_default=True).  Marking it
             # explicit here ensures the restored node's hash is computed identically.
