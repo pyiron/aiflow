@@ -1039,6 +1039,10 @@ class GroupNode(Node):
         self._factory_source: str | None = None
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
+        # Defaults the factory signature declared, by parameter.  Kept apart from
+        # ``Port._has_explicit_default``, which is cleared on ports still at
+        # their default so the node hash ignores the signature.
+        self._factory_defaults: dict = {}
 
         # exec()'d classes have __module__=None; treat them as __main__ so that
         # the stored module path is consistent with notebook-defined classes
@@ -1874,6 +1878,7 @@ class GroupNode(Node):
             "factory_source": self._factory_source,
             "factory_version": self._factory_version,
             "factory_inputs": self._factory_inputs,
+            "factory_defaults": self._factory_defaults,
             # Nested subgraph
             "subgraph": self.subgraph.__getstate__(),
         }
@@ -1964,6 +1969,7 @@ class GroupNode(Node):
         self._factory_source = state.get("factory_source")
         self._factory_version = state.get("factory_version")
         self._factory_inputs = state.get("factory_inputs", {})
+        self._factory_defaults = state.get("factory_defaults", {})
 
         _repair_unsubscripted_port_types(self)
 
