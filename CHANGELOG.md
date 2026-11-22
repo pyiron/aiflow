@@ -548,6 +548,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A node restored from the database runs with its stored literal inputs.**
+  `restore_node_from_database` put the stored value back into an input port
+  that stayed not ready, so the GUI showed `temperature = 300.0` while the node
+  ran with the port's default (`None` for a parameter without one).  The
+  restored port is now ready; the hash is unchanged.
+- **Saving a workflow as code keeps a `@group_node` signature's defaults.**  The
+  regenerated factory used to list every parameter without its default, because
+  the hash flag the exporter read is cleared on ports still at their default.  The
+  group now records the signature's defaults (`factory_defaults` in its saved and
+  transported state) and the code generator writes them back, so a GUI save no
+  longer turns defaulted parameters into required ones or lets the inner node's
+  default replace the factory's.  Groups saved before this change keep the old
+  output.
 - **`ForkExecutor` no longer imports torch on every fork.**  It capped torch's
   threads before forking by importing torch, which cost seconds per fork
   wherever torch is installed; the cap now applies only when torch is already
