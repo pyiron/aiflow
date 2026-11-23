@@ -16,7 +16,6 @@ from aiflow.core import Graph, GroupNode, Workflow  # noqa: E402
 from aiflow.database import (  # noqa: E402
     STATUS_SUBMITTED,
     PostgreSQLInstanceDatabase,
-    get_hash,
 )
 from aiflow.database.nodes import (  # noqa: E402
     DeleteDB,
@@ -74,8 +73,12 @@ def test_table_nodes_list_and_locate_every_stored_node(db):
 
     muls = FilterTable(db=db, qualname="Mul").run()
     assert sorted(table["qualname"].iloc[muls["id"]]) == ["Mul", "Mul"]
+    assert len(FilterTable(db=db, qualname="Mul", module=Mul.__module__).run()) == 2
     assert len(FilterTable(db=db, qualname="Mul", module="elsewhere").run()) == 0
-    assert len(FilterTable(db=db, has_output=True).run()) == 4
+
+    db.update(table["hash"].iloc[muls["id"][0]], output_path=None)
+    with_output = FilterTable(db=db, has_output=True).run()
+    assert sorted(with_output["id"]) == sorted(set(range(4)) - {muls["id"][0]})
 
     for node_id, node_hash in enumerate(table["hash"]):
         assert GetIdFromHash(db=db, node_hash=node_hash[:12]).run() == node_id
@@ -159,24 +162,36 @@ def test_varied_inputs_keep_only_the_columns_that_differ(db):
     assert ShowVariedInputs(db=db, qualname="Nothing").run().empty
 
 
-def test_outstanding_submissions_are_the_rows_still_marked_submitted(db, tmp_path):
+@pytest.mark.parametrize("recorded", [False, True], ids=["given", "recorded"])
+def test_outstanding_submissions_are_the_rows_still_marked_submitted(
+    db, tmp_path, recorded
+):
     assert ShowOutstandingSubmissions(db=db).run().empty
 
     mul4 = _id(db, "Mul", y=4.0)
     node_hash = _hash(db, mul4)
     db.update(node_hash, status=STATUS_SUBMITTED)
     (tmp_path / f"{node_hash}_o.h5").touch()
+    if recorded:
+        # The cache directory is read from the row of the node's executor.
+        executor_hash = _hash(db, _id(db, "Add"))
+        db.update(node_hash, executor=executor_hash)
+        db.update(executor_hash, inputs={"cache_directory": str(tmp_path)})
 
-    outstanding = ShowOutstandingSubmissions(db=db, cache_directory=str(tmp_path)).run()
+    outstanding = ShowOutstandingSubmissions(
+        db=db, cache_directory="" if recorded else str(tmp_path)
+    ).run()
     assert list(outstanding["node_id"]) == [mul4]
     assert list(outstanding["hash"]) == [node_hash]
     assert list(outstanding["qualname"]) == ["Mul"]
+    assert list(outstanding["cache_directory"]) == [str(tmp_path)]
     assert list(outstanding["result_ready"]) == [True]
 
 
-def test_hash_node_returns_the_hash_the_database_stores_under():
-    node = Add(x=1.0, y=2.0)
-    assert GetHash(node=node).run() == get_hash(node)
+def test_hash_node_returns_the_hash_the_database_stores_under(db):
+    stored = _hash(db, _id(db, "Add"))
+    assert GetHash(node=Add(x=1.0, y=2.0)).run() == stored
+    assert GetHash(node=Add(x=1.0, y=5.0)).run() != stored
 
 
 def test_delete_node_removes_its_row_and_output_file(db):
@@ -191,10 +206,18 @@ def test_delete_node_removes_its_row_and_output_file(db):
     assert len(ShowTable(db=db).run()) == 3
 
 
+@pytest.mark.parametrize("delete_hash_files", [False, True])
 @pytest.mark.parametrize("reinitialize", [False, True])
-def test_delete_db_drops_the_table_and_optionally_the_files(db, reinitialize):
-    DeleteDB(db=db, reinitialize=reinitialize, delete_hash_files=True).run()
-    assert list(db.storage_path.glob("*.hdf5")) == []
+def test_delete_db_drops_the_table_and_optionally_the_files(
+    db, reinitialize, delete_hash_files
+):
+    files = sorted(db.storage_path.glob("*.hdf5"))
+    assert len(files) == 4
+    DeleteDB(
+        db=db, reinitialize=reinitialize, delete_hash_files=delete_hash_files
+    ).run()
+    remaining = sorted(db.storage_path.glob("*.hdf5"))
+    assert remaining == ([] if delete_hash_files else files)
     if reinitialize:
         assert ShowTable(db=db).run().empty
     else:

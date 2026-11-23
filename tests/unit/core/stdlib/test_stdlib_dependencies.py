@@ -52,10 +52,14 @@ def _python(*args, cwd=None):
 @pytest.mark.parametrize(
     "imported, forbidden",
     [
-        (CORE_AND_STDLIB, HEAVY),
-        (("aiflow.database.nodes",), ("aiflow.gui", "pyiron_nodes", "aiflow_nodes")),
+        pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
+        pytest.param(  # loads sqlalchemy and h5py: ~1 s
+            ("aiflow.database.nodes",),
+            ("aiflow.gui", "pyiron_nodes", "aiflow_nodes"),
+            id="database-nodes",
+            marks=pytest.mark.slow,
+        ),
     ],
-    ids=["core-and-stdlib", "database-nodes"],
 )
 def test_importing_a_package_loads_none_of_its_forbidden_modules(imported, forbidden):
     code = (
