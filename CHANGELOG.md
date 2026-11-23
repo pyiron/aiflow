@@ -91,14 +91,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   functional-approach notebook and the `aiflow-workflows` skill describe the
   new stdlib.  The guide is hashed into the benchmark's freeze manifest, so
   benchmark runs made before this hash differently and are not resumed.
+- **Deep module paths are private.**  aiflow's public API is the `__all__` of
+  `aiflow.core`, `aiflow.core.stdlib`, `aiflow.database` and `aiflow.ai`;
+  every other module (`aiflow.core.node`, `aiflow.core.sweep`,
+  `aiflow.core.remote_cache`, `aiflow.database.instance_database`,
+  `aiflow.gui`, …) may change without notice, whatever its names look like.
+  Nothing was removed: import from the public packages instead, e.g.
+  `from aiflow.core import run_sweep` rather than `from aiflow.core.sweep
+  import run_sweep`.
 
 ### Added
+- **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and
+  `aiflow.ai` now list their public names in `__all__`, as `aiflow.database`
+  already did, and `tests/unit/test_public_api.py` pins those lists: removing
+  a public name needs a deliberate edit there and an entry under "Changed
+  (breaking)".  New exports: `DataArray`, `EmptyArrayField`, `run_sweep` and
+  `sweep_records` from `aiflow.core`, and the node-library plugin interface
+  `NodeLibrary`, `ENTRY_POINT_GROUP` and `registered_libraries` from
+  `aiflow.ai`.
 - `Map`, `Sweep`, `Reduce` and `WhileLoop` in `aiflow.core.stdlib.controls`.
   `Sweep` is `Map` that goes on past a failing cell and returns one flat
   record per cell (swept inputs, outputs, `error`), so a library can make a
   table of it without the stdlib needing pandas.  The engine under them is
-  `aiflow.core.sweep`: `run_sweep`, `run_fold`, `run_until` and
-  `sweep_records`, for node libraries that build their own sweeps.  A failed
+  `aiflow.core.sweep`; node libraries that build their own sweeps use
+  `run_sweep` and `sweep_records` from `aiflow.core`.  A failed
   cell's output is `None`, not `NaN`.
 - Stdlib helpers: `Zip` and `Product` (the values of a multi-label sweep),
   `Len`, `DictOf`, `Value` (a Python literal, parsed with `ast.literal_eval`),
