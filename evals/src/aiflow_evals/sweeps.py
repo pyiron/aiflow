@@ -12,8 +12,7 @@ from typing import Any
 
 import pandas as pd
 
-from aiflow.core import Node, as_function_node
-from aiflow.core.sweep import run_sweep
+from aiflow.core import Node, as_function_node, run_sweep
 
 #: What the table records for a cell that failed (pandas reads it as missing);
 #: ``run_sweep`` itself gives ``None``.
