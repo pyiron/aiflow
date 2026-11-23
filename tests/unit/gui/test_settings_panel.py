@@ -220,16 +220,24 @@ class TestValidation(unittest.TestCase):
 
 
 @pytest.fixture
-def restart(monkeypatch, register_node_libraries):
+def db_passwords() -> list:
+    """The password of every database connection attempted, in order."""
+    return []
+
+
+@pytest.fixture
+def restart(monkeypatch, register_node_libraries, db_passwords):
     """``restart()`` is a fresh ``PyironFlow()`` reading what was saved.
 
     No database server is reachable (a configured database is recorded but not
-    attached), and what ``PyironFlow`` changes in ``os.environ`` and
-    ``sys.path`` is undone afterwards.
+    attached; the password tried is appended to ``db_passwords``), and what
+    ``PyironFlow`` changes in ``os.environ`` and ``sys.path`` is undone
+    afterwards.
     """
     from aiflow.gui import database_connect
 
     def no_server(cfg, password):
+        db_passwords.append(password)
         raise database_connect.DatabaseConnectError("no database server in tests")
 
     register_node_libraries()
@@ -286,7 +294,21 @@ def _save_endpoint(gui, url: str) -> None:
 
 
 def _read_endpoint(gui) -> str:
-    return llm_settings.get_api_base()
+    """The configured endpoint, ``""`` when the default is used."""
+    url = llm_settings.get_api_base()
+    return "" if url == llm_settings.DEFAULT_API_BASE else url
+
+
+def _save_secret(gui, value: str | None) -> None:
+    """Store a key in the panel (no keyring here), or clear it for ``None``."""
+    if value is None:
+        _send(gui, "clear_credential", json.dumps({"slot": "openai_api_key"}))
+    else:
+        _SECRETS[0].store(gui, value)
+
+
+def _read_secret(gui) -> str | None:
+    return credentials.get_slot("openai_api_key")[0]
 
 
 #: How each setting is saved (from the panel) and read back (by its consumer).
@@ -295,6 +317,7 @@ _SETTINGS = {
     "database": (_save_database, _read_database),
     "assistant": (_save_assistant, _read_assistant),
     "endpoint": (_save_endpoint, _read_endpoint),
+    "secret": (_save_secret, _read_secret),
 }
 
 
@@ -354,6 +377,7 @@ _VALUES = {
                 type="postgresql", host="localhost", database="bob", user="bob"
             ),
         ),
+        ("none", lambda t: None),
     ],
     "assistant": [
         (
@@ -376,6 +400,12 @@ _VALUES = {
     "endpoint": [
         ("remote", lambda t: "https://llm.example.org/v1"),
         ("local", lambda t: "http://localhost:11434/v1"),
+        ("reset", lambda t: ""),
+    ],
+    "secret": [
+        ("one", lambda t: "sk-one"),
+        ("other", lambda t: "sk-other"),
+        ("cleared", lambda t: None),
     ],
 }
 
@@ -398,21 +428,24 @@ def test_a_saved_setting_reads_back_after_a_restart(setting, make, restart, tmp_
 
 
 def test_saving_one_setting_keeps_the_others(restart, tmp_path):
-    """Every setting shares one file; a save must replace only its own part."""
-    first = {setting: values[0][1](tmp_path) for setting, values in _VALUES.items()}
-    second = {setting: values[1][1](tmp_path) for setting, values in _VALUES.items()}
+    """Every setting shares one file; a save must replace only its own part.
+
+    Every setting is saved, then each of its other values in turn, including
+    clearing it, and everything is read back after each save.
+    """
+    expected = {setting: values[0][1](tmp_path) for setting, values in _VALUES.items()}
     gui = restart()
     for setting, (save, _) in _SETTINGS.items():
-        save(gui, first[setting])
+        save(gui, expected[setting])
 
-    expected = dict(first)
     for setting, (save, _) in _SETTINGS.items():
-        save(gui, second[setting])
-        expected[setting] = second[setting]
+        for name, make in _VALUES[setting][1:]:
+            expected[setting] = make(tmp_path)
+            save(gui, expected[setting])
 
-        after = restart()
-        read_back = {name: read(after) for name, (_, read) in _SETTINGS.items()}
-        assert read_back == expected, f"after saving {setting}"
+            after = restart()
+            read_back = {s: read(after) for s, (_, read) in _SETTINGS.items()}
+            assert read_back == expected, f"after saving {setting}-{name}"
 
 
 # ---------------------------------------------------------------------------
@@ -816,7 +849,7 @@ def _make_the_config_file_unwritable(request) -> None:
 @pytest.mark.parametrize("tier", [*_TIERS, "none"])
 @pytest.mark.parametrize("secret", _SECRETS, ids=lambda s: s.slot)
 def test_the_panel_reports_the_first_tier_that_holds_a_secret(
-    secret, tier, restart, monkeypatch, request
+    secret, tier, restart, monkeypatch, request, db_passwords
 ):
     """Keyring, then config file, then this session, then the environment.
 
@@ -847,6 +880,10 @@ def test_the_panel_reports_the_first_tier_that_holds_a_secret(
 
     expected = f"env:{secret.env_var}" if tier == "env" else tier
     assert (status["source"], status["present"]) == (expected, tier != "none")
+    if secret.slot == "db_password":
+        # And it is the password the GUI connects with.
+        _save_database(gui, _DB)
+        assert db_passwords[-1] == (None if tier == "none" else f"from-{tier}")
 
 
 # ---------------------------------------------------------------------------
