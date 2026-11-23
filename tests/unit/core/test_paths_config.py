@@ -4,13 +4,16 @@ import pathlib
 import sys
 
 
-def reload_config_module():
+def reload_config_module(monkeypatch):
     """
     Remove the module from ``sys.modules`` and import it again.
     This forces the module‑level code (including the configuration loading) to run.
+
+    Removed through *monkeypatch* so the original module comes back after the
+    test: other modules still hold its ``paths``, and the isolation fixture in
+    ``tests/unit/conftest.py`` patches what ``sys.modules`` holds.
     """
-    if "aiflow.core.config" in sys.modules:
-        del sys.modules["aiflow.core.config"]
+    monkeypatch.delitem(sys.modules, "aiflow.core.config", raising=False)
     return importlib.import_module("aiflow.core.config")
 
 
@@ -28,7 +31,7 @@ def test_default_config_creation(monkeypatch, tmp_path):
     if config_file.is_file():
         config_file.unlink()
 
-    config = reload_config_module()
+    config = reload_config_module(monkeypatch)
 
     # The configuration file must have been created.
     assert config_file.is_file(), "Configuration file was not created"
@@ -74,7 +77,7 @@ def test_load_custom_config(monkeypatch, tmp_path):
     config_file.write_text(json.dumps(custom_config, indent=2))
 
     # Reload the module – it should now read the custom values.
-    config = reload_config_module()
+    config = reload_config_module(monkeypatch)
 
     # Verify that the ``paths`` dataclass reflects the custom configuration.
     assert config.paths.PYIRON_CORE_ROOT == custom_root
