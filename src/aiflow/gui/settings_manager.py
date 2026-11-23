@@ -218,11 +218,23 @@ def _secure(config_path: pathlib.Path) -> None:
         logging.warning(f"Could not restrict permissions on {config_path}: {e}")
 
 
+def default_nodes_path() -> str:
+    """The source root of the first registered node library, or ``""``.
+
+    Node libraries register under the ``aiflow.node_libraries`` entry point;
+    aiflow never names one.
+    """
+    from aiflow.ai.node_library import registered_libraries
+
+    libraries = registered_libraries()
+    return str(libraries[0].root) if libraries else ""
+
+
 def get_default_settings() -> ControlSettings:
     """Return default settings with sensible values.
 
-    Default paths are determined from the core config if available,
-    otherwise empty strings are used.
+    Default paths are determined from the core config and the registered node
+    libraries if available, otherwise empty strings are used.
     """
     try:
         from aiflow.core.config import paths
@@ -231,19 +243,12 @@ def get_default_settings() -> ControlSettings:
     except ImportError:
         workflow_path = ""
 
-    try:
-        import aiflow_nodes
-
-        nodes_path = aiflow_nodes.__path__[0]
-    except ImportError:
-        nodes_path = ""
-
     return ControlSettings(
         debug=False,
         force_module_reload=None,
         hash_nodes=False,
         workflow_path=workflow_path,
-        nodes_path=nodes_path,
+        nodes_path=default_nodes_path(),
         database=None,
     )
 

@@ -130,6 +130,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **The GUI finds its default node library through the
+  `aiflow.node_libraries` entry point.**  Without a `nodes_path` argument or
+  a saved `nodes_path` setting, the GUI opens the source root of the first
+  registered node library, as the workflow assistant already did, instead of
+  importing one particular library by name.  With no library registered it
+  falls back to the workflow storage, as before.
 - **The workflow assistant waits for an answer to its confirmation prompts.**
   A destructive tool call (writing to the node library, replacing the canvas,
   deleting nodes, …) used to give up after five minutes and report the call to

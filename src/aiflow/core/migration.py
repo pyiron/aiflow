@@ -575,10 +575,10 @@ def rename_node_type(
     ----------
     old_path:
         Fully-qualified class path before the rename,
-        e.g. ``"pyiron_nodes.foo.StaticEnergy"``.
+        e.g. ``"my_nodes.foo.StaticEnergy"``.
     new_path:
         New fully-qualified class path,
-        e.g. ``"pyiron_nodes.bar.AseStatic"``.
+        e.g. ``"my_nodes.bar.AseStatic"``.
     targets:
         List of ``.py`` files or directories to scan.
         Defaults to the current working directory (recursive).
@@ -636,7 +636,7 @@ def rename_port(
     ----------
     node_path:
         Fully-qualified class path of the node whose port is being renamed,
-        e.g. ``"pyiron_nodes.foo.StaticEnergy"``.
+        e.g. ``"my_nodes.foo.StaticEnergy"``.
     old_port:
         Current port name.
     new_port:

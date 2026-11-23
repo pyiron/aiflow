@@ -29,10 +29,14 @@ import json
 import os
 import pathlib
 import stat
+import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from aiflow.core.config import paths
 from aiflow.gui import credentials, settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
 from aiflow.gui.gui import PyironFlow
@@ -1341,3 +1345,110 @@ class TestRecordingIsPerGraph(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ---------------------------------------------------------------------------
+# The default node library
+# ---------------------------------------------------------------------------
+
+
+class _EntryPoint:
+    def __init__(self, obj):
+        self._obj = obj
+
+    def load(self):
+        return self._obj
+
+
+def _register(monkeypatch, *libraries):
+    """Pretend exactly *libraries* are registered as node-library plugins."""
+    import importlib.metadata
+
+    from aiflow.ai.node_library import ENTRY_POINT_GROUP
+
+    def entry_points(group=None):
+        if group == ENTRY_POINT_GROUP:
+            return [_EntryPoint(lib) for lib in libraries]
+        return []
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+
+@pytest.fixture
+def config_path(tmp_path, monkeypatch):
+    """An isolated config file, and ``sys.path`` restored afterwards:
+    ``PyironFlow`` puts the parent of its ``nodes_path`` on it."""
+    path = tmp_path / "config.json"
+    monkeypatch.setattr(settings_manager, "_get_config_path", lambda: path)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    return path
+
+
+def _unchosen_nodes_path(source, config_path, tmp_path):
+    """The ``nodes_path`` *source* settles on when the user chose none.
+
+    The GUI meets an unchosen path in two ways: no config file at all, or a
+    saved one whose ``nodes_path`` is empty.
+    """
+    if source == "get_default_settings":
+        return settings_manager.get_default_settings().nodes_path
+    if source == "PyironFlow, nodes_path saved empty":
+        config_path.write_text(json.dumps({"CONTROL_SETTINGS": {"nodes_path": ""}}))
+    return PyironFlow(workflow_path=str(tmp_path / "wf")).nodes_path
+
+
+SOURCES = [
+    "get_default_settings",
+    "PyironFlow, no config file",
+    "PyironFlow, nodes_path saved empty",
+]
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_the_default_nodes_path_is_the_first_registered_library(
+    source, config_path, tmp_path, monkeypatch
+):
+    from aiflow.ai.node_library import NodeLibrary
+
+    first, second = tmp_path / "first_nodes", tmp_path / "second_nodes"
+    first.mkdir()
+    second.mkdir()
+    _register(
+        monkeypatch,
+        NodeLibrary(name="first_nodes", root=first),
+        NodeLibrary(name="second_nodes", root=second),
+    )
+
+    assert pathlib.Path(_unchosen_nodes_path(source, config_path, tmp_path)) == first
+
+
+@pytest.mark.parametrize("source", SOURCES)
+def test_without_a_registered_library_the_default_nodes_path_falls_back(
+    source, config_path, tmp_path, monkeypatch
+):
+    _register(monkeypatch)
+
+    # The settings leave the path empty; the GUI then falls back to the
+    # workflow storage.
+    expected = "" if source == "get_default_settings" else str(paths.WORKFLOW_STORAGE)
+    assert str(_unchosen_nodes_path(source, config_path, tmp_path)) == expected
+
+
+def test_a_chosen_nodes_path_wins_over_the_registered_library(
+    config_path, tmp_path, monkeypatch
+):
+    from aiflow.ai.node_library import NodeLibrary
+
+    library, chosen = tmp_path / "lib_nodes", tmp_path / "chosen"
+    library.mkdir()
+    chosen.mkdir()
+    _register(monkeypatch, NodeLibrary(name="lib_nodes", root=library))
+    wf = str(tmp_path / "wf")
+
+    assert PyironFlow(workflow_path=wf, nodes_path=str(chosen)).nodes_path == str(
+        chosen
+    )
+    config_path.write_text(
+        json.dumps({"CONTROL_SETTINGS": {"nodes_path": str(chosen)}})
+    )
+    assert PyironFlow(workflow_path=wf).nodes_path == str(chosen)
