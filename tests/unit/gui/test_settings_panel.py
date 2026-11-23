@@ -846,6 +846,8 @@ def _make_the_config_file_unwritable(request) -> None:
             path.chmod(mode & ~0o222)
 
 
+# Filling the session tier makes the config file unwritable on purpose.
+@pytest.mark.filterwarnings("ignore:Failed to save")
 @pytest.mark.parametrize("tier", [*_TIERS, "none"])
 @pytest.mark.parametrize("secret", _SECRETS, ids=lambda s: s.slot)
 def test_the_panel_reports_the_first_tier_that_holds_a_secret(
