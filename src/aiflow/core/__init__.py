@@ -35,4 +35,57 @@ from .remote_cache import (
     mark_non_modal,
     watch_queue,
 )
+from .sweep import run_sweep, sweep_records
 from .workflow import Workflow
+
+
+def __getattr__(name):
+    # data_fields imports numpy, which `import aiflow.core` must not load
+    # (tests/unit/core/stdlib/test_stdlib_dependencies.py); load it on first use.
+    if name in ("DataArray", "EmptyArrayField"):
+        from . import data_fields
+
+        return getattr(data_fields, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__all__ = [
+    "ForkExecutor",
+    "attach_stopper",
+    "current_cancel",
+    "is_cancelled",
+    "run_external",
+    "DataArray",
+    "EmptyArrayField",
+    "Edge",
+    "Graph",
+    "GraphCancelled",
+    "group_node",
+    "ChangeRecord",
+    "MigrationReport",
+    "rename_node_type",
+    "rename_port",
+    "FunctionNode",
+    "GroupNode",
+    "Node",
+    "NodeStatus",
+    "NotData",
+    "Port",
+    "as_function_node",
+    "as_inp_dataclass_node",
+    "as_macro_node",
+    "as_out_dataclass_node",
+    "get_node_from_path",
+    "set_reserved_port",
+    "PortList",
+    "NodeSubmitted",
+    "QueueJobDied",
+    "QueueJobFailed",
+    "format_job_report",
+    "job_report",
+    "mark_non_modal",
+    "watch_queue",
+    "run_sweep",
+    "sweep_records",
+    "Workflow",
+]
