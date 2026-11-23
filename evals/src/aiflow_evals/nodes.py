@@ -66,7 +66,7 @@ import pandas as pd
 
 from aiflow.ai.workflow_assistant import WORKFLOW_OPT_GUIDE
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
-from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow.core.stdlib import ThreadPoolExecutor
 from aiflow_evals import workflow_bench
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.workflow_bench import (
