@@ -24,7 +24,12 @@ from aiflow.gui.reactflow import ReactFlowWidget
 from .flow_widget import PyironFlowWidget
 from .gui_utilities import _run_on_main_thread
 from .node_catalog_client import ENV_VAR as _CATALOG_ENV_VAR
-from .settings_manager import ControlSettings, load_settings, save_settings
+from .settings_manager import (
+    ControlSettings,
+    default_nodes_path,
+    load_settings,
+    save_settings,
+)
 
 
 class PyironFlow:
@@ -58,14 +63,11 @@ class PyironFlow:
         if workflow_path is None:
             workflow_path = self._settings.workflow_path or paths.WORKFLOW_STORAGE
         if nodes_path is None:
-            nodes_path = self._settings.nodes_path
-            if not nodes_path:
-                try:
-                    import aiflow_nodes
-
-                    nodes_path = aiflow_nodes.__path__[0]
-                except ImportError:
-                    nodes_path = paths.WORKFLOW_STORAGE
+            nodes_path = (
+                self._settings.nodes_path
+                or default_nodes_path()
+                or paths.WORKFLOW_STORAGE
+            )
 
         gui_layout = GUILayout() if gui_layout is None else gui_layout
 
