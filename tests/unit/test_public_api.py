@@ -144,7 +144,9 @@ NOT_YET_PUBLIC = {
     [
         pytest.param(
             name,
-            marks=pytest.mark.xfail(strict=True, reason=NOT_YET_PUBLIC[name]),
+            marks=pytest.mark.xfail(
+                strict=True, raises=ModuleNotFoundError, reason=NOT_YET_PUBLIC[name]
+            ),
         )
         if name in NOT_YET_PUBLIC
         else name
@@ -154,5 +156,9 @@ NOT_YET_PUBLIC = {
 def test_public_package_lists_exactly_the_pinned_names_and_each_resolves(package):
     module = importlib.import_module(package)
     assert sorted(module.__all__) == sorted(PUBLIC_API[package])
-    unresolved = [name for name in module.__all__ if not hasattr(module, name)]
+    unresolved = [
+        name
+        for name in module.__all__
+        if not hasattr(module, name) or name not in dir(module)
+    ]
     assert unresolved == []
