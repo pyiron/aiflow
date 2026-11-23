@@ -211,28 +211,6 @@ class TestValidation(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class _EntryPoint:
-    def __init__(self, obj):
-        self._obj = obj
-
-    def load(self):
-        return self._obj
-
-
-def _register(monkeypatch, *libraries):
-    """Pretend exactly *libraries* are registered as node-library plugins."""
-    import importlib.metadata
-
-    from aiflow.ai.node_library import ENTRY_POINT_GROUP
-
-    def entry_points(group=None):
-        if group == ENTRY_POINT_GROUP:
-            return [_EntryPoint(lib) for lib in libraries]
-        return []
-
-    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
-
-
 @pytest.fixture
 def config_path(tmp_path, monkeypatch):
     """An isolated config file, and ``sys.path`` restored afterwards:
@@ -265,15 +243,14 @@ SOURCES = [
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_the_default_nodes_path_is_the_first_registered_library(
-    source, config_path, tmp_path, monkeypatch
+    source, config_path, tmp_path, register_node_libraries
 ):
     from aiflow.ai.node_library import NodeLibrary
 
     first, second = tmp_path / "first_nodes", tmp_path / "second_nodes"
     first.mkdir()
     second.mkdir()
-    _register(
-        monkeypatch,
+    register_node_libraries(
         NodeLibrary(name="first_nodes", root=first),
         NodeLibrary(name="second_nodes", root=second),
     )
@@ -283,9 +260,9 @@ def test_the_default_nodes_path_is_the_first_registered_library(
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_without_a_registered_library_the_default_nodes_path_falls_back(
-    source, config_path, tmp_path, monkeypatch
+    source, config_path, tmp_path, register_node_libraries
 ):
-    _register(monkeypatch)
+    register_node_libraries()
 
     # The settings leave the path empty; the GUI then falls back to the
     # workflow storage.
@@ -294,14 +271,14 @@ def test_without_a_registered_library_the_default_nodes_path_falls_back(
 
 
 def test_a_chosen_nodes_path_wins_over_the_registered_library(
-    config_path, tmp_path, monkeypatch
+    config_path, tmp_path, register_node_libraries
 ):
     from aiflow.ai.node_library import NodeLibrary
 
     library, chosen = tmp_path / "lib_nodes", tmp_path / "chosen"
     library.mkdir()
     chosen.mkdir()
-    _register(monkeypatch, NodeLibrary(name="lib_nodes", root=library))
+    register_node_libraries(NodeLibrary(name="lib_nodes", root=library))
     wf = str(tmp_path / "wf")
 
     assert PyironFlow(workflow_path=wf, nodes_path=str(chosen)).nodes_path == str(

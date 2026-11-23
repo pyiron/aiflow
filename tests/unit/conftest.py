@@ -89,3 +89,37 @@ def _no_gui_update_delay(monkeypatch):
         return update_gui(self, *args, sleep_time=0, **kwargs)
 
     monkeypatch.setattr(PyironFlowWidget, "update_gui", without_delay)
+
+
+class _EntryPoint:
+    def __init__(self, obj):
+        self._obj = obj
+
+    def load(self):
+        if isinstance(self._obj, Exception):
+            raise self._obj
+        return self._obj
+
+
+@pytest.fixture
+def register_node_libraries(monkeypatch):
+    """Pretend exactly the given objects are registered as node-library plugins.
+
+    ``register_node_libraries(*objects, legacy=())`` registers *objects* under
+    the ``aiflow.node_libraries`` entry point and *legacy* under the group's
+    pre-aiflow name.  An object is what the entry point loads: a
+    ``NodeLibrary``, a callable returning one, or an exception to raise.
+    """
+    import importlib.metadata
+
+    from aiflow.ai.node_library import ENTRY_POINT_GROUP, LEGACY_ENTRY_POINT_GROUP
+
+    def register(*objects, legacy=()):
+        groups = {ENTRY_POINT_GROUP: objects, LEGACY_ENTRY_POINT_GROUP: legacy}
+
+        def entry_points(group=None):
+            return [_EntryPoint(o) for o in groups.get(group, ())]
+
+        monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+    return register

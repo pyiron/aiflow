@@ -135,46 +135,24 @@ def test_node_index_sees_a_node_added_after_it_was_built(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-class _EntryPoint:
-    def __init__(self, obj):
-        self._obj = obj
-
-    def load(self):
-        if isinstance(self._obj, Exception):
-            raise self._obj
-        return self._obj
-
-
-def _plugins(monkeypatch, *objects, legacy=()):
-    """Pretend these objects are registered under the entry-point group
-    (and *legacy* under the group's pre-aiflow name)."""
-    import importlib.metadata
-
-    def entry_points(group=None):
-        if group == nl.LEGACY_ENTRY_POINT_GROUP:
-            return [_EntryPoint(o) for o in legacy]
-        assert group == nl.ENTRY_POINT_GROUP
-        return [_EntryPoint(o) for o in objects]
-
-    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
-
-
-def test_a_plugin_under_the_legacy_group_is_still_found(monkeypatch, tmp_path):
+def test_a_plugin_under_the_legacy_group_is_still_found(
+    register_node_libraries, tmp_path
+):
     lib = _toy_library(tmp_path)
-    _plugins(monkeypatch, legacy=[nl.NodeLibrary(name="old_nodes", root=lib)])
+    register_node_libraries(legacy=[nl.NodeLibrary(name="old_nodes", root=lib)])
 
     assert [lib.name for lib in nl.registered_libraries()] == ["old_nodes"]
 
 
-def test_without_a_path_or_a_plugin_there_is_no_library(monkeypatch):
-    _plugins(monkeypatch)
+def test_without_a_path_or_a_plugin_there_is_no_library(register_node_libraries):
+    register_node_libraries()
 
     assert nl.resolve_library() is None
     assert nl.resolve_library("/no/such/directory") is None
 
 
-def test_a_directory_is_a_library_named_after_it(monkeypatch, tmp_path):
-    _plugins(monkeypatch)
+def test_a_directory_is_a_library_named_after_it(register_node_libraries, tmp_path):
+    register_node_libraries()
     lib = _toy_library(tmp_path)
 
     library = nl.resolve_library(lib)
@@ -183,10 +161,10 @@ def test_a_directory_is_a_library_named_after_it(monkeypatch, tmp_path):
     assert "Emt" in library.index()
 
 
-def test_a_plugin_is_used_when_no_path_is_given(monkeypatch, tmp_path):
+def test_a_plugin_is_used_when_no_path_is_given(register_node_libraries, tmp_path):
     lib = _toy_library(tmp_path)
     plugin = nl.NodeLibrary(name="my_nodes", root=lib, description="toys")
-    _plugins(monkeypatch, lambda: None, RuntimeError("broken plugin"), lambda: plugin)
+    register_node_libraries(lambda: None, RuntimeError("broken plugin"), lambda: plugin)
 
     # A plugin whose library is not installed, and one that fails to load, are
     # skipped rather than taking the assistant down.
@@ -194,11 +172,11 @@ def test_a_plugin_is_used_when_no_path_is_given(monkeypatch, tmp_path):
 
 
 def test_a_plugin_describing_the_given_directory_wins_over_a_bare_one(
-    monkeypatch, tmp_path
+    register_node_libraries, tmp_path
 ):
     lib = _toy_library(tmp_path)
     plugin = nl.NodeLibrary(name="my_nodes", root=lib, guide=tmp_path / "guide.md")
-    _plugins(monkeypatch, plugin)
+    register_node_libraries(plugin)
 
     assert nl.resolve_library(lib) is plugin
     other = tmp_path / "other_nodes"

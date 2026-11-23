@@ -37,7 +37,9 @@ def test_no_aiflow_module_imports_a_node_library():
     """Checked in a fresh interpreter, so nothing this test session loaded leaks in.
 
     The interpreter imports the ``aiflow`` the modules were collected from,
-    not whichever checkout the environment's install points at.  A module whose import fails because an optional third-party package is
+    not whichever checkout the environment's install points at.
+
+    A module whose import fails because an optional third-party package is
     missing (an extra that is not installed) is skipped; a missing node
     library or a missing ``aiflow`` module is never a reason to skip.
     """
@@ -65,7 +67,7 @@ def test_no_aiflow_module_imports_a_node_library():
         env={**os.environ, "PYTHONPATH": pythonpath},
     )
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip().splitlines()[-1] == "[]", out.stdout
+    assert out.stdout.strip().endswith("[]"), out.stdout
 
 
 def test_aiflow_does_not_name_a_node_library():
