@@ -218,8 +218,6 @@ def test_delete_db_drops_the_table_and_optionally_the_files(
     ).run()
     remaining = sorted(db.storage_path.glob("*.hdf5"))
     assert remaining == ([] if delete_hash_files else files)
+    assert sqlalchemy.inspect(db.engine).has_table(db.table.name) == reinitialize
     if reinitialize:
         assert ShowTable(db=db).run().empty
-    else:
-        with pytest.raises(sqlalchemy.exc.OperationalError):
-            ShowTable(db=db).run()
