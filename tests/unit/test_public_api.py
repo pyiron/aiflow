@@ -134,25 +134,8 @@ PUBLIC_API = {
     ),
 }
 
-NOT_YET_PUBLIC = {
-    "aiflow.database.nodes": "added by Stage 2 (#129)",
-}
 
-
-@pytest.mark.parametrize(
-    "package",
-    [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(
-                strict=True, raises=ModuleNotFoundError, reason=NOT_YET_PUBLIC[name]
-            ),
-        )
-        if name in NOT_YET_PUBLIC
-        else name
-        for name in PUBLIC_API
-    ],
-)
+@pytest.mark.parametrize("package", PUBLIC_API)
 def test_public_package_lists_exactly_the_pinned_names_and_each_resolves(package):
     module = importlib.import_module(package)
     assert sorted(module.__all__) == sorted(PUBLIC_API[package])
