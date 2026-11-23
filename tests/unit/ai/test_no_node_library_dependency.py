@@ -6,6 +6,7 @@ only through the ``aiflow.node_libraries`` entry point.  These tests keep it
 that way for every module under ``src/aiflow``, not only ``aiflow.ai``.
 """
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -35,7 +36,8 @@ MODULES = sorted(_module_name(path) for path in SOURCE.rglob("*.py"))
 def test_no_aiflow_module_imports_a_node_library():
     """Checked in a fresh interpreter, so nothing this test session loaded leaks in.
 
-    A module whose import fails because an optional third-party package is
+    The interpreter imports the ``aiflow`` the modules were collected from,
+    not whichever checkout the environment's install points at.  A module whose import fails because an optional third-party package is
     missing (an extra that is not installed) is skipped; a missing node
     library or a missing ``aiflow`` module is never a reason to skip.
     """
@@ -52,8 +54,15 @@ def test_no_aiflow_module_imports_a_node_library():
         "loaded = sorted(m for m in sys.modules if m.split('.')[0] in forbidden)\n"
         "print(loaded)\n"
     )
+    pythonpath = os.pathsep.join(
+        filter(None, [str(SOURCE.parent), os.environ.get("PYTHONPATH")])
+    )
     out = subprocess.run(
-        [sys.executable, "-c", code], capture_output=True, text=True, check=False
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "PYTHONPATH": pythonpath},
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == "[]", out.stdout
