@@ -2,17 +2,20 @@ import pathlib
 import sys
 
 
-def reload_modules():
+def reload_modules(monkeypatch):
     """
     Remove the relevant modules from ``sys.modules`` and import them again.
     This forces the configuration loading logic to run.
+
+    Removed through *monkeypatch* so the original modules come back after the
+    test: every other module still holds objects from them, and the isolation
+    fixture in ``tests/unit/conftest.py`` patches what ``sys.modules`` holds.
     """
     for mod in [
         "aiflow.core.config",
         "aiflow.database.instance_database.node",
     ]:
-        if mod in sys.modules:
-            del sys.modules[mod]
+        monkeypatch.delitem(sys.modules, mod, raising=False)
 
 
 def test_storage_directories_created(monkeypatch, tmp_path):
@@ -29,7 +32,7 @@ def test_storage_directories_created(monkeypatch, tmp_path):
         config_file.unlink()
 
     # Reload the modules to trigger configuration loading.
-    reload_modules()
+    reload_modules(monkeypatch)
     import aiflow.core.config  # noqa: F401  (triggers creation of the config file)
     import aiflow.database.instance_database.node as node_mod  # noqa: F401
 

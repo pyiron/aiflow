@@ -261,19 +261,22 @@ class TestGraphExecutor:
 class TestHashBasedStorage:
     """Test hash-based storage and restoration."""
 
-    def test_store_flag_respected(self, simple_graph):
-        """Test that store flag is respected during execution."""
-        # Enable storage for node1
-        simple_graph.nodes["node1"].inputs.store.value = True
+    @pytest.mark.parametrize("stored", ["node1", "node3"])
+    def test_store_flag_respected(self, simple_graph, stored, _isolated_settings):
+        """Only the node with ``store=True`` is written, into the test's own HOME."""
+        from aiflow.database import get_hash
 
-        executor = GraphExecutor(simple_graph)
-        results = executor.run()
+        node = simple_graph.nodes[stored]
+        node.inputs.store.value = True
 
-        # Execution should complete successfully
-        assert results is not None
-        assert "node1" in results
-        assert "node2" in results
-        assert "node3" in results
+        results = GraphExecutor(simple_graph).run()
+
+        assert {"node1", "node2", "node3"} <= set(results)
+        # Found from the HOME the isolation fixture created, not from the
+        # storage setting the executor itself reads: a test that looked where
+        # the executor writes could not tell whether isolation held.
+        stored_files = list(_isolated_settings.rglob("*.hdf5"))
+        assert [f.name for f in stored_files] == [f"{get_hash(node)}.hdf5"]
 
     def test_global_store_override(self, simple_graph):
         """Test that global_store parameter works."""
