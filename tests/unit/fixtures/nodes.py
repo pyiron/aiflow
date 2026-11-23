@@ -37,6 +37,15 @@ def Mean(values: list = None) -> float:
     return mean
 
 
+@as_function_node
+def EnergyTable(scale: float = 1.0, store=False):
+    """A node whose output is a DataFrame."""
+    import pandas as pd
+
+    table = pd.DataFrame({"energy": [scale, 2 * scale]})
+    return table
+
+
 # ── String / bool / int nodes (used for pickle type-preservation tests) ───────
 
 

@@ -1,8 +1,9 @@
 """``aiflow.core`` and its standard library import without third-party extras.
 
 ``aiflow.core`` depends on numpy, aiflow.database and executorlib only, and loads
-none of them just to be imported; pandas, the GUI and any node library are not
-needed at all.
+none of them just to be imported; pandas, the GUI, any node library and the
+database nodes are not needed at all.  The database nodes, in turn, never load
+the GUI.
 """
 
 import os
@@ -14,7 +15,24 @@ import pytest
 
 from aiflow.core._html import html_table
 
-HEAVY = ("pandas", "numpy", "executorlib", "h5py", "aiflow.gui", "pyiron_nodes")
+HEAVY = (
+    "pandas",
+    "numpy",
+    "executorlib",
+    "h5py",
+    "aiflow.gui",
+    "pyiron_nodes",
+    "aiflow_nodes",
+    "aiflow.database.nodes",
+)
+CORE_AND_STDLIB = (
+    "aiflow.core",
+    "aiflow.core.stdlib",
+    "aiflow.core.stdlib.controls",
+    "aiflow.core.stdlib.executors",
+    "aiflow.core.stdlib.utilities",
+    "aiflow.core.stdlib.files",
+)
 
 
 def _python(*args, cwd=None):
@@ -31,12 +49,22 @@ def _python(*args, cwd=None):
     )
 
 
-def test_importing_core_and_the_stdlib_loads_nothing_heavy():
+@pytest.mark.parametrize(
+    "imported, forbidden",
+    [
+        pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
+        pytest.param(  # loads sqlalchemy and h5py: ~1 s
+            ("aiflow.database.nodes",),
+            ("aiflow.gui", "pyiron_nodes", "aiflow_nodes"),
+            id="database-nodes",
+            marks=pytest.mark.slow,
+        ),
+    ],
+)
+def test_importing_a_package_loads_none_of_its_forbidden_modules(imported, forbidden):
     code = (
-        "import sys, aiflow.core, aiflow.core.stdlib, aiflow.core.stdlib.controls,"
-        " aiflow.core.stdlib.executors, aiflow.core.stdlib.utilities,"
-        " aiflow.core.stdlib.files; "
-        f"print([m for m in {HEAVY!r} if m in sys.modules])"
+        f"import sys, {', '.join(imported)}; "
+        f"print([m for m in {forbidden!r} if m in sys.modules])"
     )
     out = _python("-c", code)
     assert out.returncode == 0, out.stderr

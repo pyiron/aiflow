@@ -109,6 +109,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `sweep_records` from `aiflow.core`, and the node-library plugin interface
   `NodeLibrary`, `ENTRY_POINT_GROUP` and `registered_libraries` from
   `aiflow.ai`.
+- **`aiflow.database.nodes`**, moved from `aiflow_nodes.databases.node_hash_db`:
+  the nodes that query and edit the instance database (`CreateDB`,
+  `DeleteDB`, `DeleteNode`, `ShowTable`, `FilterTable`, `GetDownstreamNodes`,
+  `GetNode`, `GetHash`, `GetIdFromHash`, `GetHashesByUpstreamQualname`,
+  `GetStoredOutput`, `GetUpstreamGraph`, `ShowVariedInputs`,
+  `ShowOutstandingSubmissions`).  They need the `database` extra.  `GetNode`
+  returns the `aiflow.core.Graph` instead of a GUI `GuiGraph`; the GUI opens it
+  in a new tab, like `GetUpstreamGraph`'s.  A node's hash includes its module
+  path, so results these nodes stored under their old path are recomputed
+  once.
 - `Map`, `Sweep`, `Reduce` and `WhileLoop` in `aiflow.core.stdlib.controls`.
   `Sweep` is `Map` that goes on past a failing cell and returns one flat
   record per cell (swept inputs, outputs, `error`), so a library can make a
