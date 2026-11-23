@@ -94,6 +94,8 @@ def test_a_stored_result_lands_in_the_data_directory_and_is_restored(
     # Imported here: it must be the module the isolation fixture patched.
     from aiflow.core.config import paths
 
+    # The isolation fixture gives ``store_node_outputs`` this as its default,
+    # standing in for the directory configured when aiflow was imported.
     import_time = paths.DATA_STORAGE
     if moved:
         monkeypatch.setattr(paths, "DATA_STORAGE", import_time.parent / "moved")
