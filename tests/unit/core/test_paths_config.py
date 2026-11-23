@@ -95,8 +95,11 @@ def test_a_config_file_sets_every_path(monkeypatch):
     assert save_conversation().parent == custom / "custom_ai" / "conversations"
 
 
-def test_a_configured_root_does_not_move_the_paths_under_it(monkeypatch):
+def test_a_configured_root_does_not_move_the_paths_under_it(monkeypatch, tmp_path):
     home = pathlib.Path.home()
+    # An unexpanded ``~/data`` is relative: keep anything written there out of
+    # the checkout.
+    monkeypatch.chdir(tmp_path)
 
     paths = load_paths(monkeypatch, {"PYIRON_CORE_ROOT": "~/data"})
 
