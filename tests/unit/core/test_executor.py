@@ -262,18 +262,18 @@ class TestHashBasedStorage:
     """Test hash-based storage and restoration."""
 
     def test_store_flag_respected(self, simple_graph):
-        """Test that store flag is respected during execution."""
-        # Enable storage for node1
+        """Only the node with ``store=True`` is written to the data storage."""
+        from aiflow.core.config import paths
+
         simple_graph.nodes["node1"].inputs.store.value = True
 
         executor = GraphExecutor(simple_graph)
         results = executor.run()
 
-        # Execution should complete successfully
-        assert results is not None
-        assert "node1" in results
-        assert "node2" in results
-        assert "node3" in results
+        assert {"node1", "node2", "node3"} <= set(results)
+        # The data storage is the per-test directory the isolation fixture
+        # set up, so whatever is in it was written by this run.
+        assert len(list(paths.DATA_STORAGE.glob("*.hdf5"))) == 1
 
     def test_global_store_override(self, simple_graph):
         """Test that global_store parameter works."""

@@ -1,6 +1,6 @@
 """
-tests/conftest.py
-─────────────────
+tests/unit/conftest.py
+──────────────────────
 Pytest configuration and shared fixtures.
 
 Adds the tests/ directory to sys.path so that test modules can import
@@ -22,10 +22,90 @@ if str(TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(TEST_ROOT))
 
 
+import importlib
 import os
 import shutil
 
 import pytest
+
+#: Variables through which a test could pick up the developer's credentials,
+#: endpoints or tool configuration instead of what the test set up.
+_USER_SETTINGS_ENV_VARS = (
+    "OPENAI_API_KEY",
+    "OPENAI_API_BASE",
+    "ANTHROPIC_API_KEY",
+    "PGPASSWORD",
+    "SIM_ATLAS_API_URL",
+    "CLAUDE_CONFIG_DIR",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_settings(tmp_path_factory, monkeypatch):
+    """Keep every test away from the developer's settings, secrets and data.
+
+    ``HOME`` points at an empty directory, so the config file and anything else
+    found through ``~`` are the test's own; the keyring is one that stores
+    nothing; credential variables are unset; and the storage paths point into
+    the same ``HOME``.  Defined first so that it runs before the other autouse
+    fixtures, one of which imports ``aiflow.gui``.
+    """
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    for name in _USER_SETTINGS_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.fail.Keyring")
+    try:
+        import keyring.backends.fail
+        import keyring.core
+    except ImportError:
+        pass
+    else:
+        # The module attribute set_keyring() assigns; patching it restores
+        # exactly the previous state, including "not initialised yet".
+        monkeypatch.setattr(
+            keyring.core, "_keyring_backend", keyring.backends.fail.Keyring()
+        )
+
+    # Storage paths and the copies made of them at import time.  These lines
+    # go away when `aiflow.core.config` does (#147, #142).
+    config = importlib.import_module("aiflow.core.config")
+    root = home / "pyiron_core_data"
+    locations = {
+        "PYIRON_CORE_ROOT": root,
+        "WORKFLOW_STORAGE": root / "workflows",
+        "DATA_STORAGE": root / ".storage",
+        "AI_STORAGE": root / "ai_storage",
+    }
+    for name, path in locations.items():
+        path.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config.paths, name, path)
+
+    node = sys.modules.get("aiflow.database.instance_database.node")
+    if node is not None:
+        for function in (node.store_node_outputs, node.restore_node_outputs):
+            defaults = tuple(
+                locations["DATA_STORAGE"] if value is node.DATA_STORAGE else value
+                for value in function.__defaults__
+            )
+            monkeypatch.setattr(function, "__defaults__", defaults)
+        monkeypatch.setattr(node, "PYIRON_CORE_ROOT", root)
+        monkeypatch.setattr(node, "DATA_STORAGE", locations["DATA_STORAGE"])
+
+    llm_settings = sys.modules.get("aiflow.ai.llm_settings")
+    if llm_settings is not None:
+        monkeypatch.setattr(
+            llm_settings, "_CONFIG_PATH", home / ".pyiron_aiflow_config.json"
+        )
+
+    credentials = sys.modules.get("aiflow.gui.credentials")
+    if credentials is not None:
+        credentials.clear_session_secrets()
+    yield home
+    credentials = sys.modules.get("aiflow.gui.credentials")
+    if credentials is not None:
+        credentials.clear_session_secrets()
 
 
 @pytest.fixture
