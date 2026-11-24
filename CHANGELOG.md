@@ -100,6 +100,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `from aiflow.core import run_sweep` rather than `from aiflow.core.sweep
   import run_sweep`.
 
+- **Secrets kept in the config file must be entered again.**  On a machine
+  without a usable keyring, the settings panel stores API keys and the
+  database password in `~/.pyiron_aiflow_config.json`.  They now live under
+  the section `secrets` instead of `SECRETS`, and the old section is ignored:
+  enter those secrets again in the settings panel, then delete the `SECRETS`
+  section.  Secrets in the keyring are not affected.
+
 ### Added
 - **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and
   `aiflow.ai` now list their public names in `__all__`, as `aiflow.database`
@@ -191,6 +198,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Saving a setting no longer loses another, and the config file is never
+  readable by others** (#48).  Every write of `~/.pyiron_aiflow_config.json`
+  now goes through `aiflow.core.settings.save_section`, which locks the file
+  against other processes for the read-modify-write and writes a temporary
+  file created at mode `0600` that replaces the old one.  Before, two
+  processes saving at once could drop one's section, a crash could leave a
+  truncated file, and a newly created file holding a secret was briefly
+  readable by group and others.  A config file that is not valid JSON is no
+  longer overwritten, so a typo made by hand does not wipe every setting.
 - **A run no longer waits forever on a queued job that died.**  A job the
   scheduler kills (time limit, memory, a failed node) never writes its result,
   and executorlib waits for nothing else, so the node or sweep cell waiting

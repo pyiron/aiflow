@@ -12,7 +12,7 @@ The two things these tests exist to keep true:
   has no password field at all and ``settings_data`` carries only presence and
   origin, so a saved notebook cannot end up holding one.  On a machine with no
   usable keyring the config file *does* hold the password — in its own
-  ``SECRETS`` section, at mode ``0600`` — and the tests below pin both the
+  ``secrets`` section, at mode ``0600`` — and the tests below pin both the
   separation and the mode.
 * **``updateSettings`` reaches the widget.**  It used to be intercepted in
   ``PyironFlow._on_commands_change`` and answered there, which skipped the
@@ -31,7 +31,6 @@ import os
 import pathlib
 import stat
 import sys
-import tempfile
 import time
 import unittest
 from unittest.mock import MagicMock, patch
@@ -40,6 +39,8 @@ import pytest
 
 from aiflow.ai import llm_settings, workflow_assistant
 from aiflow.ai.workflow_assistant import AssistantConfig
+from aiflow.core import secrets as core_secrets
+from aiflow.core import settings as core_settings
 from aiflow.core.config import paths
 from aiflow.gui import credentials, settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
@@ -83,18 +84,11 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
     def test_the_default_settings_can_be_saved(self):
         """``paths.WORKFLOW_STORAGE`` is a ``Path``; stored as-is it made
         ``json.dump`` fail halfway, leaving a truncated config file behind."""
-        with tempfile.TemporaryDirectory() as d:
-            config_path = pathlib.Path(d) / "config.json"
-            with patch.object(
-                settings_manager, "_get_config_path", lambda: config_path
-            ):
-                settings_manager.save_section("AI", {"model": "m"})
-                self.assertTrue(
-                    settings_manager.save_settings(
-                        settings_manager.get_default_settings()
-                    )
-                )
-                data = json.loads(config_path.read_text())
+        settings_manager.save_section("AI", {"model": "m"})
+        self.assertTrue(
+            settings_manager.save_settings(settings_manager.get_default_settings())
+        )
+        data = json.loads(core_settings.config_path().read_text())
         self.assertEqual(data["AI"], {"model": "m"})
         self.assertIsInstance(data["CONTROL_SETTINGS"]["workflow_path"], str)
 
@@ -457,10 +451,8 @@ def test_saving_one_setting_keeps_the_others(restart, tmp_path):
 def config_path(tmp_path, monkeypatch):
     """An isolated config file, and ``sys.path`` restored afterwards:
     ``PyironFlow`` puts the parent of its ``nodes_path`` on it."""
-    path = tmp_path / "config.json"
-    monkeypatch.setattr(settings_manager, "_get_config_path", lambda: path)
     monkeypatch.setattr(sys, "path", list(sys.path))
-    return path
+    return core_settings.config_path()
 
 
 def _unchosen_nodes_path(source, config_path, tmp_path):
@@ -565,24 +557,14 @@ class _FakeKeyring:
 
 class TestCredentialResolution(unittest.TestCase):
     def setUp(self):
-        # The config file is a real credential tier now, so every test in this
-        # class could otherwise read — or write — the developer's own
-        # ~/.pyiron_aiflow_config.json.
-        self._config_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(self._config_dir.cleanup)
-        self.config_path = pathlib.Path(self._config_dir.name) / "config.json"
-        patcher = patch.object(
-            settings_manager, "_get_config_path", lambda: self.config_path
-        )
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.config_path = core_settings.config_path()
         credentials.clear_session_secrets()
         self.addCleanup(credentials.clear_session_secrets)
 
     def _with(self, keyring_obj, env):
         return (
-            patch.object(credentials, "_keyring", return_value=keyring_obj),
-            patch.dict("os.environ", env, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=keyring_obj),
+            patch.dict("os.environ", env),
         )
 
     def test_keyring_wins_over_the_environment(self):
@@ -629,7 +611,7 @@ class TestCredentialResolution(unittest.TestCase):
     def test_status_reports_presence_and_origin_but_no_value(self):
         kr = _FakeKeyring({("openai", "api_key"): "sk-secret"})
         p1, p2 = self._with(kr, {})
-        with p1, p2, patch.object(credentials, "keyring_available", return_value=True):
+        with p1, p2, patch.object(core_secrets, "keyring_available", return_value=True):
             status = credentials.slot_status("openai_api_key")
         self.assertEqual(
             status, {"present": True, "source": "keyring", "writable": True}
@@ -642,7 +624,7 @@ class TestCredentialResolution(unittest.TestCase):
 
     def test_deleting_an_absent_entry_still_reports_success(self):
         """The caller asked for the slot to end up empty, and it is."""
-        with patch.object(credentials, "_keyring", return_value=_FakeKeyring()):
+        with patch.object(core_secrets, "_keyring", return_value=_FakeKeyring()):
             self.assertTrue(credentials.clear_slot("openai_api_key"))
 
     def test_the_db_password_is_keyed_by_the_connection(self):
@@ -651,9 +633,9 @@ class TestCredentialResolution(unittest.TestCase):
             type="postgresql", host="h", port=5432, database="d", user="u"
         )
         with (
-            patch.object(credentials, "_keyring", return_value=kr),
-            patch.object(credentials, "keyring_available", return_value=True),
-            patch.dict("os.environ", {}, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=kr),
+            patch.object(core_secrets, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}),
         ):
             credentials.set_db_password(cfg.secret_key(), "pw")
             self.assertEqual(credentials.get_db_password(cfg.secret_key())[0], "pw")
@@ -664,9 +646,9 @@ class TestCredentialResolution(unittest.TestCase):
     def _no_keyring(self):
         """Context managers for a machine with only keyring's ``fail`` backend."""
         return (
-            patch.object(credentials, "_keyring", return_value=_FakeKeyring()),
-            patch.object(credentials, "keyring_available", return_value=False),
-            patch.dict("os.environ", {}, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=_FakeKeyring()),
+            patch.object(core_secrets, "keyring_available", return_value=False),
+            patch.dict("os.environ", {}),
         )
 
     def test_without_a_keyring_a_secret_goes_into_the_config_file(self):
@@ -714,7 +696,7 @@ class TestCredentialResolution(unittest.TestCase):
             credentials.set_db_password("u@h:5432/d", "hunter2")
         data = json.loads(self.config_path.read_text())
         self.assertNotIn("hunter2", json.dumps(data.get("CONTROL_SETTINGS", {})))
-        self.assertIn("hunter2", json.dumps(data["SECRETS"]))
+        self.assertIn("hunter2", json.dumps(data["secrets"]))
 
     def test_a_config_secret_can_be_cleared(self):
         """Otherwise a cleared password keeps working forever."""
@@ -731,7 +713,9 @@ class TestCredentialResolution(unittest.TestCase):
             p1,
             p2,
             p3,
-            patch.object(credentials, "_write_config_secret", return_value=False),
+            patch.object(
+                core_settings, "save_section", side_effect=OSError("read-only")
+            ),
         ):
             self.assertEqual(credentials.set_db_password("u@h:5432/d", "pw"), "session")
             self.assertEqual(
@@ -746,9 +730,9 @@ class TestCredentialResolution(unittest.TestCase):
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "from-config")
         with (
-            patch.object(credentials, "_keyring", return_value=kr),
-            patch.object(credentials, "keyring_available", return_value=True),
-            patch.dict("os.environ", {}, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=kr),
+            patch.object(core_secrets, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}),
         ):
             self.assertEqual(
                 credentials.get_db_password("u@h:5432/d"), ("from-keyring", "keyring")
@@ -761,29 +745,29 @@ class TestCredentialResolution(unittest.TestCase):
             credentials.set_db_password("u@h:5432/d", "old")
         kr = _FakeKeyring()
         with (
-            patch.object(credentials, "_keyring", return_value=kr),
-            patch.object(credentials, "keyring_available", return_value=True),
-            patch.dict("os.environ", {}, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=kr),
+            patch.object(core_secrets, "keyring_available", return_value=True),
+            patch.dict("os.environ", {}),
         ):
             self.assertEqual(
                 credentials.set_db_password("u@h:5432/d", "new"), "keyring"
             )
-        self.assertEqual(json.loads(self.config_path.read_text())["SECRETS"], {})
+        self.assertEqual(json.loads(self.config_path.read_text())["secrets"], {})
 
     def test_the_config_file_wins_over_the_environment(self):
         """A password typed into the panel is more specific than PGPASSWORD."""
         p1, p2, _ = self._no_keyring()
-        with p1, p2, patch.dict("os.environ", {}, clear=True):
+        with p1, p2, patch.dict("os.environ", {}):
             credentials.set_db_password("u@h:5432/d", "typed")
-        with p1, p2, patch.dict("os.environ", {"PGPASSWORD": "env-pw"}, clear=True):
+        with p1, p2, patch.dict("os.environ", {"PGPASSWORD": "env-pw"}):
             self.assertEqual(
                 credentials.get_db_password("u@h:5432/d"), ("typed", "config")
             )
 
     def test_pgpassword_is_the_db_fallback(self):
         with (
-            patch.object(credentials, "_keyring", return_value=_FakeKeyring()),
-            patch.dict("os.environ", {"PGPASSWORD": "env-pw"}, clear=True),
+            patch.object(core_secrets, "_keyring", return_value=_FakeKeyring()),
+            patch.dict("os.environ", {"PGPASSWORD": "env-pw"}),
         ):
             value, source = credentials.get_db_password("u@h:5432/d")
         self.assertEqual(value, "env-pw")

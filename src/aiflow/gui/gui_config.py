@@ -12,6 +12,8 @@ import pathlib
 import warnings
 from dataclasses import dataclass
 
+from aiflow.core import settings
+
 
 @dataclass
 class GUILayout:
@@ -47,23 +49,14 @@ def _save_gui_layout_defaults() -> None:
     not fail.
     """
     try:
-        config_path = _get_config_path()
-        if config_path.is_file():
-            # Read existing config and update GUI_LAYOUT section
-            with open(config_path, "r") as f:
-                data = json.load(f)
-        else:
-            # Create new config with just GUI layout
-            data = {}
-
-        data["GUI_LAYOUT"] = {
-            "flow_widget_width": GUILayout.flow_widget_width,
-            "flow_widget_height": GUILayout.flow_widget_height,
-            "output_widget_width": GUILayout.output_widget_width,
-        }
-
-        with open(config_path, "w") as f:
-            json.dump(data, f, indent=2)
+        settings.save_section(
+            "GUI_LAYOUT",
+            {
+                "flow_widget_width": GUILayout.flow_widget_width,
+                "flow_widget_height": GUILayout.flow_widget_height,
+                "output_widget_width": GUILayout.output_widget_width,
+            },
+        )
     except Exception as e:  # pragma: no cover – defensive
         warnings.warn(f"Failed to write GUI layout config: {e}")
 

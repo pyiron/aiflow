@@ -120,7 +120,7 @@ The instance database the GUI records stored node results in: its type
 (`"none"` or `"postgresql"`), host, port, database name, user, table name and
 storage path.  Set it in the **Database** section of the Settings panel; the
 password goes to the system keyring; on a machine without a usable keyring
-it is written to the config file's `SECRETS` section instead (the file is kept
+it is written to the config file's `secrets` section instead (the file is kept
 readable by its owner only).  `PyironFlow()`
 connects to the configured database on start; a `db=` argument takes its
 place.
