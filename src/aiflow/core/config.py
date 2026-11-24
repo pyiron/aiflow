@@ -58,7 +58,9 @@ def _save_default_paths() -> None:
     }
     try:
         # Only called when there is no config file, so this writes exactly
-        # these keys, through the one writer of the file.
+        # these keys, through the one writer of the file.  The old layout keeps
+        # a string, not a dict, under each key; this goes away with the module
+        # (#147).
         for key, value in defaults.items():
             settings.save_section(key, value)
     except Exception as e:  # pragma: no cover – defensive
