@@ -1,89 +1,113 @@
-import importlib
+"""How ``~/.pyiron_aiflow_config.json`` sets the storage paths, observed where
+stored results and the assistant's files land.
+
+Characterization for #137, including behaviour known to be wrong (#45),
+marked ``KNOWN WRONG`` with the stage that fixes it.
+
+The config file is read by calling ``aiflow.core.config._load_paths()`` with
+``HOME`` pointing at the test's own directory (``tests/unit/conftest.py``),
+not by re-importing the module: a re-import leaves the rest of aiflow holding
+the old ``paths`` (#88 §3).  The private call is acceptable because the module
+is deleted in #147, together with these tests' need for it.
+"""
+
 import json
 import pathlib
-import sys
+
+from aiflow.core import Workflow
+from fixtures.nodes import Add
+
+_PATH_NAMES = ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE")
 
 
-def reload_config_module(monkeypatch):
-    """
-    Remove the module from ``sys.modules`` and import it again.
-    This forces the module‑level code (including the configuration loading) to run.
+def load_paths(monkeypatch, config=None):
+    """Write *config* (unless ``None``) to the config file and read it into
+    ``paths``, which *monkeypatch* restores after the test."""
+    from aiflow.core.config import _load_paths, paths
 
-    Removed through *monkeypatch* so the original module comes back after the
-    test: other modules still hold its ``paths``, and the isolation fixture in
-    ``tests/unit/conftest.py`` patches what ``sys.modules`` holds.
-    """
-    monkeypatch.delitem(sys.modules, "aiflow.core.config", raising=False)
-    return importlib.import_module("aiflow.core.config")
-
-
-def test_default_config_creation(monkeypatch, tmp_path):
-    """
-    When no configuration file exists, importing ``aiflow.core.config`` should create a
-    ``.pyiron_aiflow_config.json`` file in the user's home directory (patched to ``tmp_path``)
-    and leave the default path values untouched.
-    """
-    # Patch ``Path.home()`` to point to the temporary directory.
-    monkeypatch.setattr(pathlib.Path, "home", lambda: tmp_path)
-
-    config_file = tmp_path / ".pyiron_aiflow_config.json"
-    # Ensure the file does not exist before import.
-    if config_file.is_file():
-        config_file.unlink()
-
-    config = reload_config_module(monkeypatch)
-
-    # The configuration file must have been created.
-    assert config_file.is_file(), "Configuration file was not created"
-
-    # Its contents should match the defaults.
-    data = json.loads(config_file.read_text())
-    expected_root = str(tmp_path / "pyiron_core_data")
-    expected_workflow = str(tmp_path / "pyiron_core_data" / "workflows")
-    expected_storage = str(tmp_path / "pyiron_core_data" / ".storage")
-
-    assert data["PYIRON_CORE_ROOT"] == expected_root
-    assert data["WORKFLOW_STORAGE"] == expected_workflow
-    assert data["DATA_STORAGE"] == expected_storage
-
-    # The ``paths`` dataclass should reflect the same default values.
-    assert config.paths.PYIRON_CORE_ROOT == pathlib.Path(expected_root)
-    assert config.paths.WORKFLOW_STORAGE == pathlib.Path(expected_workflow)
-    assert config.paths.DATA_STORAGE == pathlib.Path(expected_storage)
+    if config is not None:
+        config_file().write_text(json.dumps(config))
+    for name in _PATH_NAMES:
+        monkeypatch.setattr(paths, name, getattr(paths, name))
+    _load_paths()
+    return paths
 
 
-def test_load_custom_config(monkeypatch, tmp_path):
-    """
-    If a configuration file already exists, importing ``aiflow.core.config`` must read the
-    stored values and overwrite the defaults.
-    """
-    # Patch ``Path.home()`` to the temporary directory.
-    monkeypatch.setattr(pathlib.Path, "home", lambda: tmp_path)
+def config_file():
+    return pathlib.Path.home() / ".pyiron_aiflow_config.json"
 
-    config_file = tmp_path / ".pyiron_aiflow_config.json"
 
-    # Prepare a custom configuration.
-    custom_root = tmp_path / "custom_root"
-    custom_workflow = custom_root / "custom_workflows"
-    custom_storage = custom_root / ".custom_storage"
+def stored_results():
+    """Every stored result anywhere in the test's ``HOME``."""
+    return sorted(pathlib.Path.home().rglob("*.hdf5"))
 
-    custom_config = {
-        "PYIRON_CORE_ROOT": str(custom_root),
-        "WORKFLOW_STORAGE": str(custom_workflow),
-        "DATA_STORAGE": str(custom_storage),
+
+def run_stored_node():
+    wf = Workflow("configured")
+    wf.a = Add(x=1, y=2, store=True)
+    wf.run()
+
+
+def save_conversation():
+    from aiflow.ai import workflow_assistant
+
+    return workflow_assistant.save_conversation("chat", [{"content": "hi"}])
+
+
+def test_without_a_config_file_the_defaults_are_written_and_used(monkeypatch):
+    home = pathlib.Path.home()
+    root = home / "pyiron_core_data"
+    # The first import of ``aiflow.core.config`` writes the file into the
+    # ``HOME`` of whichever test triggers it (#147 removes that).
+    config_file().unlink(missing_ok=True)
+
+    paths = load_paths(monkeypatch)
+
+    assert json.loads(config_file().read_text()) == {
+        name: str(getattr(paths, name)) for name in _PATH_NAMES
+    }
+    assert paths.PYIRON_CORE_ROOT == root
+    assert paths.WORKFLOW_STORAGE == root / "workflows"
+    run_stored_node()
+    assert [p.parent for p in stored_results()] == [root / ".storage"]
+
+    # KNOWN WRONG (#45, #136): fixed by #143.  Should be ``root / "ai_storage"``.
+    doubled = root / "pyiron_core_data" / "ai_storage"
+    assert paths.AI_STORAGE == doubled
+    assert save_conversation().parent == doubled / "conversations"
+
+
+def test_a_config_file_sets_every_path(monkeypatch):
+    custom = pathlib.Path.home() / "custom_root"
+    config = {
+        "PYIRON_CORE_ROOT": str(custom),
+        "WORKFLOW_STORAGE": str(custom / "custom_workflows"),
+        "DATA_STORAGE": str(custom / ".custom_storage"),
+        "AI_STORAGE": str(custom / "custom_ai"),
     }
 
-    # Write the custom configuration to disk.
-    config_file.write_text(json.dumps(custom_config, indent=2))
+    paths = load_paths(monkeypatch, config)
 
-    # Reload the module – it should now read the custom values.
-    config = reload_config_module(monkeypatch)
+    assert {name: str(getattr(paths, name)) for name in _PATH_NAMES} == config
+    assert json.loads(config_file().read_text()) == config, "the file was rewritten"
+    run_stored_node()
+    assert [p.parent for p in stored_results()] == [custom / ".custom_storage"]
+    assert save_conversation().parent == custom / "custom_ai" / "conversations"
 
-    # Verify that the ``paths`` dataclass reflects the custom configuration.
-    assert config.paths.PYIRON_CORE_ROOT == custom_root
-    assert config.paths.WORKFLOW_STORAGE == custom_workflow
-    assert config.paths.DATA_STORAGE == custom_storage
 
-    # Also ensure the file on disk was not altered by the import (i.e., values stay the same).
-    data = json.loads(config_file.read_text())
-    assert data == custom_config
+def test_a_configured_root_does_not_move_the_paths_under_it(monkeypatch, tmp_path):
+    home = pathlib.Path.home()
+    # An unexpanded ``~/data`` is relative: keep anything written there out of
+    # the checkout.
+    monkeypatch.chdir(tmp_path)
+
+    paths = load_paths(monkeypatch, {"PYIRON_CORE_ROOT": "~/data"})
+
+    # KNOWN WRONG (#45, #136): fixed by #141.  ``~`` is not expanded, and
+    # ``DATA_STORAGE`` stays at the default instead of following the root, so
+    # results should land in ``home / "data" / ".storage"``.
+    assert paths.PYIRON_CORE_ROOT == pathlib.Path("~/data")
+    run_stored_node()
+    assert [p.parent for p in stored_results()] == [
+        home / "pyiron_core_data" / ".storage"
+    ]
