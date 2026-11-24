@@ -186,6 +186,33 @@ def restart(monkeypatch, register_node_libraries, db_passwords):
         yield PyironFlow
 
 
+@pytest.mark.parametrize("connects", [True, False], ids=["connected", "unreachable"])
+def test_a_new_gui_attaches_the_configured_database_or_opens_without_one(
+    connects, restart, monkeypatch, caplog
+):
+    """A database that cannot be reached must not stop the GUI from opening."""
+    database = object()
+
+    def connect(settings, password):
+        if not connects:
+            raise DatabaseConnectError("no database server in tests")
+        return database
+
+    from aiflow.database import settings as database_settings
+
+    database_settings.save(_DB)
+    monkeypatch.setattr(database_settings, "connect", connect)
+
+    gui = restart()
+
+    expected = database if connects else None
+    assert gui.db is expected
+    assert all(tab.db is expected for tab in gui.wf_widgets)
+    assert gui.database_config == _DB
+    warned = "Configured database unavailable" in caplog.text
+    assert warned == (not connects)
+
+
 def _send(gui: PyironFlow, command: str, payload: str = "") -> None:
     """Send *command* the way the frontend does, through the shared widget."""
     gui._shared_flow_widget.commands = f"{command}: {payload} - {time.time_ns()}"
@@ -1048,15 +1075,23 @@ class TestSetApiKey(unittest.TestCase):
         self.assertEqual(widget.flow_widget.commands, "")
 
     def test_an_unknown_slot_is_refused(self):
-        widget = self._widget()
-        with patch("aiflow.core.secrets.store") as store:
-            widget._cmd_set_credential(
-                json.dumps({"slot": "../../etc/passwd", "value": "x"})
-            )
-        store.assert_not_called()
-        self.assertEqual(
-            json.loads(widget.flow_widget.settings_status)["status"], "error"
-        )
+        """Storing or clearing: the name is never used as a keyring service."""
+        for command in ("_cmd_set_credential", "_cmd_clear_credential"):
+            with self.subTest(command=command):
+                widget = self._widget()
+                with (
+                    patch("aiflow.core.secrets.store") as store,
+                    patch("aiflow.core.secrets.clear") as clear,
+                ):
+                    getattr(widget, command)(
+                        json.dumps({"slot": "../../etc/passwd", "value": "x"})
+                    )
+                store.assert_not_called()
+                clear.assert_not_called()
+                self.assertEqual(
+                    json.loads(widget.flow_widget.settings_status)["status"],
+                    "error",
+                )
 
     def test_clearing_warns_when_the_environment_still_supplies_the_key(self):
         """Removing it from the keyring does not unset an env var."""

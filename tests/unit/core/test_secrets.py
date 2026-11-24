@@ -254,14 +254,11 @@ def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
     )
 
 
-@pytest.mark.parametrize("tier", ["keyring", "config"])
+@pytest.mark.parametrize("tier", ["keyring", "config", "session"])
 @pytest.mark.parametrize("value", ["", "   "], ids=["empty", "blank"])
 def test_an_empty_secret_counts_as_absent(value, tier, monkeypatch, request):
     """A cleared field must not read back as a key made of spaces."""
-    if tier == "config":
-        settings.save_section("secrets", {"openai/api_key": value})
-    else:
-        _fill(OPENAI, tier, value, monkeypatch, request)
+    _fill(OPENAI, tier, value, monkeypatch, request)
     monkeypatch.setenv("OPENAI_API_KEY", "from-env")
 
     assert secrets.get(OPENAI) == ("from-env", "env:OPENAI_API_KEY")
