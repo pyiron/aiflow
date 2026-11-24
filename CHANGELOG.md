@@ -175,8 +175,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   in `aiflow.gui.settings_manager`.  Look secrets up with
   `aiflow.core.secrets` and the slots their owners declare:
   `aiflow.ai.settings.OPENAI_API_KEY` / `ANTHROPIC_API_KEY` and
-  `DatabaseSettings.password_slot()`.  `DatabaseSettings`, `connect`,
-  `test_connection` and `DatabaseConnectError` are in
+  `DatabaseSettings.password_slot()`.  `DatabaseSettings`, `DATABASE_TYPES`,
+  `connect`, `test_connection` and `DatabaseConnectError` are in
   `aiflow.database.settings`.  `PyironFlow.update_settings(settings,
   database=None)` takes the database as its own argument (`None` leaves it
   as it is), and `PyironFlow.database_config` is a `DatabaseSettings`, its
