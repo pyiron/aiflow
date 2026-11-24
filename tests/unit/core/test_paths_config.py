@@ -1,7 +1,6 @@
 """How ``~/.pyiron_aiflow_config.json`` sets the storage paths, observed where
-stored results and the assistant's files land.  Stored results follow the
-``core`` section (``aiflow.core.settings.storage_paths()``); the assistant
-still reads the old top-level keys through ``aiflow.core.config`` (#143).
+stored results and the assistant's files land.  Both follow the ``core``
+section (``aiflow.core.settings.storage_paths()``).
 
 Characterization for #137, including behaviour known to be wrong (#45),
 marked ``KNOWN WRONG`` with the stage that fixes it.
@@ -87,8 +86,7 @@ def test_a_config_file_sets_every_path(monkeypatch):
         "data": str(custom / ".custom_storage"),
         "ai": str(custom / "custom_ai"),
     }
-    # The assistant reads the old top-level key until #143.
-    config = {"core": core, "AI_STORAGE": core["ai"]}
+    config = {"core": core}
 
     load_paths(monkeypatch, config)
 
@@ -98,11 +96,7 @@ def test_a_config_file_sets_every_path(monkeypatch):
     assert json.loads(config_file().read_text()) == config, "the file was rewritten"
     run_stored_node()
     assert [p.parent for p in stored_results()] == [custom / ".custom_storage"]
-    # The assistant reads the ``core`` section instead (#143); the old
-    # top-level ``AI_STORAGE`` is ignored.
-    assert save_conversation().parent == (
-        pathlib.Path.home() / "pyiron_core_data" / "ai_storage" / "conversations"
-    )
+    assert save_conversation().parent == custom / "custom_ai" / "conversations"
 
 
 def test_a_configured_root_moves_the_paths_under_it(monkeypatch, tmp_path):
