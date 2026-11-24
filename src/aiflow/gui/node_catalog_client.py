@@ -32,7 +32,7 @@ from typing import Any
 
 from aiflow.core import settings
 
-from .settings_manager import SECTION, ControlSettings
+from .settings_manager import SECTION, catalog_url
 
 __all__ = [
     "CatalogError",
@@ -90,7 +90,7 @@ def _resolve_base_url(explicit: str | None) -> str | None:
     """*explicit* if given, else the saved URL, else the env variable."""
     if explicit is not None:
         return explicit.rstrip("/")
-    saved = ControlSettings.from_dict(settings.load_section(SECTION)).node_catalog_url
+    saved = catalog_url(settings.load_section(SECTION).get("node_catalog_url"))
     url = saved or os.environ.get(_ENV_VAR, "").strip()
     return url.rstrip("/") if url else None
 

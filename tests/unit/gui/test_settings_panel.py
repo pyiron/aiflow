@@ -1601,6 +1601,26 @@ def test_the_catalog_url_is_read_from_the_settings_else_the_environment(
     assert dict(os.environ) == environment
 
 
+@pytest.mark.parametrize("call", _CATALOG_CALLS)
+def test_a_hand_edited_gui_section_still_gives_the_catalog_url(call, monkeypatch):
+    """Junk in another entry of the section must not break catalog requests."""
+    core_settings.save_section(
+        "gui",
+        {"node_catalog_url": " https://saved/api/v1/ ", "database": "junk"},
+    )
+    run, transport, endpoint = _CATALOG_CALLS[call]
+    requested = []
+    monkeypatch.setattr(
+        node_catalog_client,
+        transport,
+        lambda url, *args, **kwargs: requested.append(url) or {},
+    )
+
+    run()
+
+    assert requested == ["https://saved/api/v1" + endpoint]
+
+
 class TestSettingsCommandRouting(unittest.TestCase):
     """``getSettings`` / ``updateSettings`` must reach ``dispatch_command``.
 

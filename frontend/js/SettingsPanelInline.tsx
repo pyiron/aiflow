@@ -17,7 +17,7 @@
  *     is the honest rendering.
  *   • A typed secret leaves through `set_credential`, `db_test_connection`, or
  *     alongside `updateSettings` as a field the settings object itself never
- *     carries — so it cannot reach the CONTROL_SETTINGS the config file holds.
+ *     carries — so it cannot reach the `gui` section the config file holds.
  *     (Where Python puts it instead depends on the machine; see
  *     `aiflow/gui/credentials.py`.)
  *   • Those commands are in App.tsx's SECRET_CMDS, or are logged redacted, so

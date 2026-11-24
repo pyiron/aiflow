@@ -317,7 +317,8 @@ class HttpAtlasSource(NodeSource):
     """A Simulation Atlas server reached over HTTP.
 
     *base_url* includes the version prefix (``…/api/v1``).  Without it the
-    ``SIM_ATLAS_API_URL`` environment variable is read at query time.
+    saved node catalog URL, else the ``SIM_ATLAS_API_URL`` environment
+    variable, is read at query time.
     """
 
     kind = "remote"
@@ -343,7 +344,11 @@ class HttpAtlasSource(NodeSource):
 
     @property
     def status(self) -> str | None:
-        return None if self.base_url else "no URL configured (SIM_ATLAS_API_URL)"
+        return (
+            None
+            if self.base_url
+            else ("no URL configured (Settings → Node catalog, or SIM_ATLAS_API_URL)")
+        )
 
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         if not self.base_url:

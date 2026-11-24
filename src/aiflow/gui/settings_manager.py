@@ -183,13 +183,17 @@ class ControlSettings:
             database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
-            # Trailing slashes are stripped here rather than at every use, so
-            # a URL pasted with one still forms "<base>/search" and not
-            # "<base>//search".
-            node_catalog_url=str(data.get("node_catalog_url") or "")
-            .strip()
-            .rstrip("/"),
+            node_catalog_url=catalog_url(data.get("node_catalog_url")),
         )
+
+
+def catalog_url(value) -> str:
+    """A saved ``node_catalog_url``, cleaned up; ``""`` for none.
+
+    Trailing slashes are stripped here rather than at every use, so a URL
+    pasted with one still forms "<base>/search" and not "<base>//search".
+    """
+    return str(value or "").strip().rstrip("/")
 
 
 def default_nodes_path() -> str:
