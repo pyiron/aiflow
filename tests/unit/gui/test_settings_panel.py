@@ -25,17 +25,21 @@ run without the Jupyter stack, the same pattern as
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import pathlib
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from aiflow.ai import llm_settings, workflow_assistant
+from aiflow.ai.workflow_assistant import AssistantConfig
 from aiflow.core.config import paths
 from aiflow.gui import credentials, settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
@@ -204,6 +208,244 @@ class TestValidation(unittest.TestCase):
             ControlSettings(database=DatabaseConfig(type="postgresql", host="h"))
         )
         self.assertTrue(warnings_list)
+
+
+# ---------------------------------------------------------------------------
+# Saved settings survive a restart, and saving one never loses another
+# ---------------------------------------------------------------------------
+#
+# Each setting is saved the way the panel saves it and read back the way its
+# consumer reads it, from a fresh object, so these tests hold however the config
+# file is laid out.  ``hash_nodes`` is left out: it is being removed (#105).
+
+
+@pytest.fixture
+def db_passwords() -> list:
+    """The password of every database connection attempted, in order."""
+    return []
+
+
+@pytest.fixture
+def restart(monkeypatch, register_node_libraries, db_passwords):
+    """``restart()`` is a fresh ``PyironFlow()`` reading what was saved.
+
+    No database server is reachable (a configured database is recorded but not
+    attached; the password tried is appended to ``db_passwords``), and what
+    ``PyironFlow`` changes in ``os.environ`` and ``sys.path`` is undone
+    afterwards.
+    """
+    from aiflow.gui import database_connect
+
+    def no_server(cfg, password):
+        db_passwords.append(password)
+        raise database_connect.DatabaseConnectError("no database server in tests")
+
+    register_node_libraries()
+    monkeypatch.setattr(database_connect, "connect", no_server)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    with patch.dict(os.environ):
+        yield PyironFlow
+
+
+def _send(gui: PyironFlow, command: str, payload: str = "") -> None:
+    """Send *command* the way the frontend does, through the shared widget."""
+    gui._shared_flow_widget.commands = f"{command}: {payload} - {time.time_ns()}"
+
+
+_CONTROL_FIELDS = (
+    "debug",
+    "force_module_reload",
+    "workflow_path",
+    "nodes_path",
+    "extra_workflow_paths",
+    "allow_remote_source_exec",
+    "recording_enabled",
+    "node_catalog_url",
+)
+
+
+def _save_control(gui, values: dict) -> None:
+    gui.update_settings(dataclasses.replace(gui.get_settings(), **values))
+
+
+def _read_control(gui) -> dict:
+    settings = gui.get_settings()
+    return {name: getattr(settings, name) for name in _CONTROL_FIELDS}
+
+
+def _save_database(gui, cfg: DatabaseConfig) -> None:
+    gui.update_settings(dataclasses.replace(gui.get_settings(), database=cfg))
+
+
+def _read_database(gui) -> DatabaseConfig | None:
+    return gui.get_settings().database
+
+
+def _save_assistant(gui, config: AssistantConfig) -> None:
+    _send(gui, "ai_set_config", json.dumps(config.to_dict()))
+
+
+def _read_assistant(gui) -> AssistantConfig:
+    return workflow_assistant.load_config()
+
+
+def _save_endpoint(gui, url: str) -> None:
+    _send(gui, "set_ai_endpoint", json.dumps({"openai_base_url": url}))
+
+
+def _read_endpoint(gui) -> str:
+    """The configured endpoint, ``""`` when the default is used."""
+    url = llm_settings.get_api_base()
+    return "" if url == llm_settings.DEFAULT_API_BASE else url
+
+
+def _save_secret(gui, value: str | None) -> None:
+    """Store a key in the panel (no keyring here), or clear it for ``None``."""
+    if value is None:
+        _send(gui, "clear_credential", json.dumps({"slot": "openai_api_key"}))
+    else:
+        _SECRETS[0].store(gui, value)
+
+
+def _read_secret(gui) -> str | None:
+    return credentials.get_slot("openai_api_key")[0]
+
+
+#: How each setting is saved (from the panel) and read back (by its consumer).
+_SETTINGS = {
+    "control": (_save_control, _read_control),
+    "database": (_save_database, _read_database),
+    "assistant": (_save_assistant, _read_assistant),
+    "endpoint": (_save_endpoint, _read_endpoint),
+    "secret": (_save_secret, _read_secret),
+}
+
+
+def _control(tmp: pathlib.Path, **changes) -> dict:
+    """Every control field, with explicit paths and *changes* on top."""
+    return {
+        "debug": False,
+        "force_module_reload": None,
+        "workflow_path": str(tmp / "wf"),
+        "nodes_path": str(tmp / "nodes"),
+        "extra_workflow_paths": [],
+        "allow_remote_source_exec": False,
+        "recording_enabled": True,
+        "node_catalog_url": "",
+        **changes,
+    }
+
+
+#: Non-default values for each setting, as ``(id, make(tmp_path))``.
+_VALUES = {
+    "control": [
+        ("debug", lambda t: _control(t, debug=True)),
+        ("reload-forced", lambda t: _control(t, force_module_reload=True)),
+        ("reload-off", lambda t: _control(t, force_module_reload=False)),
+        (
+            "paths",
+            lambda t: _control(
+                t,
+                workflow_path=str(t / "other_wf"),
+                nodes_path=str(t / "other_nodes"),
+                extra_workflow_paths=[str(t / "extra_a"), str(t / "extra_b")],
+            ),
+        ),
+        ("remote-exec", lambda t: _control(t, allow_remote_source_exec=True)),
+        ("recording-off", lambda t: _control(t, recording_enabled=False)),
+        (
+            "catalog",
+            lambda t: _control(t, node_catalog_url="https://catalog.example/api/v1"),
+        ),
+    ],
+    "database": [
+        (
+            "postgresql",
+            lambda t: DatabaseConfig(
+                type="postgresql",
+                host="db.example.org",
+                port=5433,
+                database="pyiron",
+                user="alice",
+                table_name="results",
+                storage_path=str(t / "db_storage"),
+            ),
+        ),
+        (
+            "postgresql-local",
+            lambda t: DatabaseConfig(
+                type="postgresql", host="localhost", database="bob", user="bob"
+            ),
+        ),
+        ("none", lambda t: None),
+    ],
+    "assistant": [
+        (
+            "openai",
+            lambda t: AssistantConfig(
+                backend="openai",
+                model="gpt-4o-mini",
+                mode="edit",
+                verify="constructs",
+                max_repairs=1,
+                use_tools=False,
+                exec_timeout_s=30,
+                agent_timeout_s=60,
+                max_budget_usd=0.5,
+                optimize=False,
+            ),
+        ),
+        ("claude-code", lambda t: AssistantConfig(model="opus", max_repairs=7)),
+    ],
+    "endpoint": [
+        ("remote", lambda t: "https://llm.example.org/v1"),
+        ("local", lambda t: "http://localhost:11434/v1"),
+        ("reset", lambda t: ""),
+    ],
+    "secret": [
+        ("one", lambda t: "sk-one"),
+        ("other", lambda t: "sk-other"),
+        ("cleared", lambda t: None),
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "setting, make",
+    [
+        pytest.param(setting, make, id=f"{setting}-{name}")
+        for setting, values in _VALUES.items()
+        for name, make in values
+    ],
+)
+def test_a_saved_setting_reads_back_after_a_restart(setting, make, restart, tmp_path):
+    save, read = _SETTINGS[setting]
+    value = make(tmp_path)
+
+    save(restart(), value)
+
+    assert read(restart()) == value
+
+
+def test_saving_one_setting_keeps_the_others(restart, tmp_path):
+    """Every setting shares one file; a save must replace only its own part.
+
+    Every setting is saved, then each of its other values in turn, including
+    clearing it, and everything is read back after each save.
+    """
+    expected = {setting: values[0][1](tmp_path) for setting, values in _VALUES.items()}
+    gui = restart()
+    for setting, (save, _) in _SETTINGS.items():
+        save(gui, expected[setting])
+
+    for setting, (save, _) in _SETTINGS.items():
+        for name, make in _VALUES[setting][1:]:
+            expected[setting] = make(tmp_path)
+            save(gui, expected[setting])
+
+            after = restart()
+            read_back = {s: read(after) for s, (_, read) in _SETTINGS.items()}
+            assert read_back == expected, f"after saving {setting}-{name}"
 
 
 # ---------------------------------------------------------------------------
@@ -546,6 +788,104 @@ class TestCredentialResolution(unittest.TestCase):
             value, source = credentials.get_db_password("u@h:5432/d")
         self.assertEqual(value, "env-pw")
         self.assertEqual(source, "env:PGPASSWORD")
+
+
+#: The database the password tests configure, and the keyring entry its
+#: password lives under — the coordinates existing keyrings already hold.
+_DB = DatabaseConfig(
+    type="postgresql", host="db.example.org", port=5433, database="pyiron", user="alice"
+)
+
+
+@dataclasses.dataclass(frozen=True)
+class _Secret:
+    """One secret the panel manages, driven through the panel's commands."""
+
+    slot: str
+    keyring_entry: tuple[str, str]
+    env_var: str
+
+    def store(self, gui: PyironFlow, value: str) -> None:
+        request = {"slot": self.slot, "value": value}
+        if self.slot == "db_password":
+            request["database"] = _DB.to_dict()
+        _send(gui, "set_credential", json.dumps(request))
+
+    def status(self, gui: PyironFlow) -> dict:
+        """What the panel is told about the secret: presence and origin."""
+        if self.slot == "db_password":
+            _send(gui, "getSettings")
+            return json.loads(gui._shared_flow_widget.settings_data)[
+                "database_password"
+            ]
+        _send(gui, "get_credentials")
+        return json.loads(gui._shared_flow_widget.settings_status)["slots"][self.slot]
+
+
+_SECRETS = [
+    _Secret("openai_api_key", ("openai", "api_key"), "OPENAI_API_KEY"),
+    _Secret("anthropic_api_key", ("anthropic", "api_key"), "ANTHROPIC_API_KEY"),
+    _Secret(
+        "db_password", ("aiflow-db", "alice@db.example.org:5433/pyiron"), "PGPASSWORD"
+    ),
+]
+
+#: Where a secret can come from, the one that wins first.
+_TIERS = ("keyring", "config", "session", "env")
+
+
+def _make_the_config_file_unwritable(request) -> None:
+    """Leave the config file readable, but make every write to it fail."""
+    if os.geteuid() == 0:
+        pytest.skip("file permissions do not stop root")
+    home = pathlib.Path.home()
+    for path in (home / ".pyiron_aiflow_config.json", home):
+        if path.exists():
+            mode = path.stat().st_mode
+            request.addfinalizer(lambda path=path, mode=mode: path.chmod(mode))
+            path.chmod(mode & ~0o222)
+
+
+# Filling the session tier makes the config file unwritable on purpose.
+@pytest.mark.filterwarnings("ignore:Failed to save")
+@pytest.mark.parametrize("tier", [*_TIERS, "none"])
+@pytest.mark.parametrize("secret", _SECRETS, ids=lambda s: s.slot)
+def test_the_panel_reports_the_first_tier_that_holds_a_secret(
+    secret, tier, restart, monkeypatch, request, db_passwords
+):
+    """Keyring, then config file, then this session, then the environment.
+
+    The tier under test is filled, and so is every tier after it, each with
+    its own value; the panel must name the tier under test.  Every tier is
+    filled the way a user fills it: the panel stores into the config file when
+    there is no keyring and into the session when the file cannot be written.
+    """
+    import keyring.core
+
+    filled = _TIERS[_TIERS.index(tier) :] if tier in _TIERS else ()
+    gui = restart()
+    if secret.slot == "db_password":
+        _save_database(gui, _DB)
+
+    if "config" in filled:
+        secret.store(gui, "from-config")
+    if "session" in filled:
+        _make_the_config_file_unwritable(request)
+        secret.store(gui, "from-session")
+    if "env" in filled:
+        monkeypatch.setenv(secret.env_var, "from-env")
+    if "keyring" in filled:
+        keyring_backend = _FakeKeyring({secret.keyring_entry: "from-keyring"})
+        monkeypatch.setattr(keyring.core, "_keyring_backend", keyring_backend)
+
+    status = secret.status(gui)
+
+    expected = f"env:{secret.env_var}" if tier == "env" else tier
+    assert (status["source"], status["present"]) == (expected, tier != "none")
+    if secret.slot == "db_password":
+        # And it is the password the GUI connects with.
+        _save_database(gui, _DB)
+        assert db_passwords[-1] == (None if tier == "none" else f"from-{tier}")
 
 
 # ---------------------------------------------------------------------------
@@ -892,6 +1232,25 @@ class TestSetApiKey(unittest.TestCase):
         status = json.loads(widget.flow_widget.settings_status)
         self.assertEqual(status["status"], "warning")
         self.assertIn("OPENAI_API_KEY", status["message"])
+
+
+@pytest.mark.filterwarnings("ignore:Could not read the .* from the keyring")
+@pytest.mark.parametrize(
+    "secret, read_key",
+    [
+        pytest.param(_SECRETS[0], llm_settings.get_api_key, id="openai"),
+        pytest.param(_SECRETS[1], llm_settings.get_anthropic_api_key, id="anthropic"),
+    ],
+)
+def test_a_key_saved_in_the_panel_without_a_keyring(secret, read_key, restart):
+    """Without a keyring the panel keeps the key in the config file, and the
+    assistant only looks in the keyring and the environment."""
+    gui = restart()
+    secret.store(gui, "sk-from-the-panel")
+    assert secret.status(gui)["source"] == "config"
+
+    # KNOWN WRONG (S1 in #136): fixed by #143; flip this assertion there.
+    assert read_key() is None
 
 
 # ---------------------------------------------------------------------------
