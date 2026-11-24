@@ -1,12 +1,13 @@
 """Hash-based storage without a database or an explicit storage path uses the
-configured ``paths.DATA_STORAGE``, through every entry point that defaults to
-it: the stored file lands there, and a later run finds it instead of
-recomputing — for ``Workflow.run`` already in the checks that run before
-anything executes.
+data directory of the current settings, ``storage_paths().data``, through every
+entry point that defaults to it: the stored file lands there, and a later run
+finds it instead of recomputing — for ``Workflow.run`` already in the checks
+that run before anything executes.  The code that writes the result creates
+the directory.
 
-Characterization for #137, including behaviour known to be wrong, marked
-``KNOWN WRONG`` with the stage that fixes it: ``storage_paths()`` replaces
-``paths`` in #141, and these tests must keep passing across that change.
+The directory is resolved when the result is stored or looked up, so changing
+the ``core`` section takes effect in the same process, without a restart or a
+reload (#137, R5).
 """
 
 import pathlib
@@ -15,6 +16,7 @@ import pytest
 
 from aiflow import database
 from aiflow.core import Workflow, as_function_node
+from aiflow.core.settings import save_section, storage_paths
 
 #: The ``x`` of every ``Counted`` that actually executed.
 CALLS = []
@@ -63,58 +65,100 @@ STORED = [2.0]
 EVERYTHING = [1.0, 2.0]
 
 
+def stored_results():
+    """Every stored result anywhere in the test's ``HOME``, which is the
+    test's own (see ``tests/unit/conftest.py``)."""
+    return set(pathlib.Path.home().rglob("*.hdf5"))
+
+
 @pytest.mark.parametrize(
-    "run, moved, lands_in, skipped",
+    "root_changed", [False, True], ids=["default-root", "root-changed"]
+)
+@pytest.mark.parametrize(
+    "run, skipped",
     [
-        (_workflow_run, False, "data", EVERYTHING),
-        (_graph_executor, False, "data", STORED),
-        (_store_node_outputs, False, "data", STORED),
-        # ``paths.DATA_STORAGE`` changed after import, as a config file read
-        # later does.
-        (_workflow_run, True, "data", EVERYTHING),
-        # KNOWN WRONG (#45, #136): fixed by #142.  ``store_node_outputs`` keeps
-        # the ``DATA_STORAGE`` of import time as its default, so GraphExecutor
-        # stores there but restores from the new one and recomputes.
-        (_graph_executor, True, "import-time", None),
-        # KNOWN WRONG (#45, #136): fixed by #142.  Should land in "data".
-        (_store_node_outputs, True, "import-time", STORED),
+        (_workflow_run, EVERYTHING),
+        (_graph_executor, STORED),
+        (_store_node_outputs, STORED),
     ],
-    ids=[
-        "Workflow.run",
-        "GraphExecutor",
-        "store_node_outputs",
-        "moved-Workflow.run",
-        "moved-GraphExecutor",
-        "moved-store_node_outputs",
-    ],
+    ids=["Workflow.run", "GraphExecutor", "store_node_outputs"],
 )
 def test_a_stored_result_lands_in_the_data_directory_and_is_restored(
-    run, moved, lands_in, skipped, monkeypatch
+    run, skipped, root_changed
 ):
-    # Imported here: it must be the module the isolation fixture patched.
-    from aiflow.core.config import paths
-
-    # The isolation fixture gives ``store_node_outputs`` this as its default,
-    # standing in for the directory configured when aiflow was imported.
-    import_time = paths.DATA_STORAGE
-    if moved:
-        monkeypatch.setattr(paths, "DATA_STORAGE", import_time.parent / "moved")
-        paths.DATA_STORAGE.mkdir()
-    data = paths.DATA_STORAGE
-    expected = {"data": data, "import-time": import_time}[lands_in]
+    home = pathlib.Path.home()
+    if root_changed:
+        # A result stored under the root configured first, then the root
+        # changed in the same process, as saving the settings does.
+        save_section("core", {"root": str(home / "first_root")})
+        assert run() == 3.0
+        save_section("core", {"root": str(home / "second_root")})
+    earlier = stored_results()
+    data = storage_paths().data
+    if root_changed:
+        assert not data.exists(), "created before anything was written into it"
     CALLS.clear()
 
     assert run() == 3.0
-    stored = sorted(expected.glob("*.hdf5"))
-    assert len(stored) == 1, f"expected one stored result in {expected}"
-    # ``HOME`` is the test's own (see ``tests/unit/conftest.py``).
-    elsewhere = [p for p in pathlib.Path.home().rglob("*.hdf5") if p not in stored]
-    assert not elsewhere, f"a result was stored outside {expected}"
+    stored = stored_results() - earlier
+    assert [p.parent for p in stored] == [data], f"expected one result in {data}"
+    if root_changed:
+        assert 2.0 in CALLS, "restored from the root configured before"
 
     CALLS.clear()
     assert run() == 3.0
-    if skipped is None:
-        assert 2.0 in CALLS, "the stored result was restored"
-    else:
-        assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
-    assert sorted(pathlib.Path.home().rglob("*.hdf5")) == stored
+    assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
+    assert stored_results() == earlier | stored
+
+
+@pytest.mark.parametrize(
+    "storage_path, subdirectory",
+    [(None, "{table}"), ("custom", "custom")],
+    ids=["table-name", "relative-storage-path"],
+)
+def test_a_database_stores_under_the_data_directory_configured_when_it_is_created(
+    storage_path, subdirectory, configured_storage_root, tmp_path
+):
+    pytest.importorskip("sqlalchemy")
+    from aiflow.database import PostgreSQLInstanceDatabase
+
+    def create(table):
+        # Creating it loads the driver without connecting: no server needed.
+        db = PostgreSQLInstanceDatabase(
+            "postgresql://me:secret@db/aiflow",
+            table_name=table,
+            storage_path=storage_path,
+        )
+        created.append(db)
+        return db.storage_path
+
+    created = []
+    try:
+        first = create("first")
+        save_section("core", {"root": str(tmp_path / "second_root")})
+        second = create("second")
+    finally:
+        for db in created:
+            db.close()
+
+    assert first == configured_storage_root.data / subdirectory.format(table="first")
+    assert second == storage_paths().data / subdirectory.format(table="second")
+    assert not first.exists() and not second.exists(), (
+        "created before anything was written into it"
+    )
+
+
+def test_a_relative_executor_cache_directory_lies_under_the_current_data_directory(
+    configured_storage_root, tmp_path
+):
+    from aiflow.core.remote_cache import resolve_cache_directory
+
+    first = resolve_cache_directory("cache")
+    save_section("core", {"root": str(tmp_path / "second_root")})
+    second = resolve_cache_directory("cache")
+
+    for resolved, data in [
+        (first, configured_storage_root.data),
+        (second, storage_paths().data),
+    ]:
+        assert resolved == str((data / "executorlib_cache" / "cache").resolve())

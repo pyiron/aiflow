@@ -7,7 +7,6 @@ object loads the driver without connecting, so no server is needed.
 
 import pytest
 
-from aiflow.core.config import paths
 from aiflow.database import PostgreSQLInstanceDatabase
 from aiflow.database.pyiron_config import load_pyiron_db
 from aiflow.gui.database_connect import connection_string
@@ -15,8 +14,7 @@ from aiflow.gui.settings_manager import DatabaseConfig
 
 
 @pytest.fixture(autouse=True)
-def _local_storage(tmp_path, monkeypatch):
-    monkeypatch.setattr(paths, "DATA_STORAGE", tmp_path / "storage")
+def _close_databases():
     yield
     for db in list(PostgreSQLInstanceDatabase._instances.values()):
         if hasattr(db, "engine"):  # a failed constructor leaves none

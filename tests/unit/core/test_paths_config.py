@@ -1,5 +1,7 @@
 """How ``~/.pyiron_aiflow_config.json`` sets the storage paths, observed where
-stored results and the assistant's files land.
+stored results and the assistant's files land.  Stored results follow the
+``core`` section (``aiflow.core.settings.storage_paths()``); the assistant
+still reads the old top-level keys through ``aiflow.core.config`` (#143).
 
 Characterization for #137, including behaviour known to be wrong (#45),
 marked ``KNOWN WRONG`` with the stage that fixes it.
@@ -15,6 +17,7 @@ import json
 import pathlib
 
 from aiflow.core import Workflow
+from aiflow.core.settings import StoragePaths, save_section, storage_paths
 from fixtures.nodes import Add
 
 _PATH_NAMES = ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE")
@@ -79,35 +82,33 @@ def test_without_a_config_file_the_defaults_are_written_and_used(monkeypatch):
 
 def test_a_config_file_sets_every_path(monkeypatch):
     custom = pathlib.Path.home() / "custom_root"
-    config = {
-        "PYIRON_CORE_ROOT": str(custom),
-        "WORKFLOW_STORAGE": str(custom / "custom_workflows"),
-        "DATA_STORAGE": str(custom / ".custom_storage"),
-        "AI_STORAGE": str(custom / "custom_ai"),
+    core = {
+        "root": str(custom),
+        "workflows": str(custom / "custom_workflows"),
+        "data": str(custom / ".custom_storage"),
+        "ai": str(custom / "custom_ai"),
     }
+    # The assistant reads the old top-level key until #143.
+    config = {"core": core, "AI_STORAGE": core["ai"]}
 
-    paths = load_paths(monkeypatch, config)
+    load_paths(monkeypatch, config)
 
-    assert {name: str(getattr(paths, name)) for name in _PATH_NAMES} == config
+    assert storage_paths() == StoragePaths(
+        **{name: pathlib.Path(path) for name, path in core.items()}
+    )
     assert json.loads(config_file().read_text()) == config, "the file was rewritten"
     run_stored_node()
     assert [p.parent for p in stored_results()] == [custom / ".custom_storage"]
     assert save_conversation().parent == custom / "custom_ai" / "conversations"
 
 
-def test_a_configured_root_does_not_move_the_paths_under_it(monkeypatch, tmp_path):
+def test_a_configured_root_moves_the_paths_under_it(monkeypatch, tmp_path):
     home = pathlib.Path.home()
-    # An unexpanded ``~/data`` is relative: keep anything written there out of
-    # the checkout.
+    # Were ``~/data`` left unexpanded, it would be relative: keep anything
+    # written there out of the checkout.
     monkeypatch.chdir(tmp_path)
 
-    paths = load_paths(monkeypatch, {"PYIRON_CORE_ROOT": "~/data"})
+    save_section("core", {"root": "~/data"})
 
-    # KNOWN WRONG (#45, #136): fixed by #141.  ``~`` is not expanded, and
-    # ``DATA_STORAGE`` stays at the default instead of following the root, so
-    # results should land in ``home / "data" / ".storage"``.
-    assert paths.PYIRON_CORE_ROOT == pathlib.Path("~/data")
     run_stored_node()
-    assert [p.parent for p in stored_results()] == [
-        home / "pyiron_core_data" / ".storage"
-    ]
+    assert [p.parent for p in stored_results()] == [home / "data" / ".storage"]
