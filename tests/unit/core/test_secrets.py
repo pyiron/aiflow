@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -97,6 +98,43 @@ def _claude_cli_child_env(slot):
     return {**os.environ, **(claude_cli.agent_env() or {})}.get("ANTHROPIC_API_KEY")
 
 
+def _database_connect_configured(slot):
+    """The password in the URL ``connect_configured()`` opens the database with."""
+    urls = []
+
+    class _RecordingDB:
+        def __init__(self, url, **kwargs):
+            urls.append(url)
+
+        def init(self):
+            pass
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("aiflow.database.PostgreSQLInstanceDatabase", _RecordingDB)
+        from aiflow.database import settings
+
+        assert isinstance(settings.connect_configured(), _RecordingDB)
+    return unquote(urlsplit(urls[0]).password or "") or None
+
+
+def _configure_the_database():
+    """Save settings whose password slot is ``DB``, before any tier is filled."""
+    from aiflow.database import settings
+
+    settings.save(
+        settings.DatabaseSettings(
+            type="postgresql",
+            host="db.example.org",
+            port=5433,
+            database="pyiron",
+            user="alice",
+        )
+    )
+
+
+_database_connect_configured.configure = _configure_the_database
+
+
 def _cases(consumer, slot, id):
     """One param per tier, plus "none", for *consumer* reading *slot*."""
     return [
@@ -123,6 +161,8 @@ CASES = [
     *_cases(_llm_settings_api_key, OPENAI, "llm_settings.API_KEY"),
 
     *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
+
+    *_cases(_database_connect_configured, DB, "database.connect_configured"),
 ]  # fmt: skip
 
 
@@ -144,6 +184,8 @@ def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
 ):
     """The tier under test is filled, and so is every tier after it, each with
     its own value; every consumer must see the value of the tier under test."""
+    # Settings a consumer needs besides the secret, saved while HOME is writable.
+    getattr(consumer, "configure", lambda: None)()
     filled = TIERS[TIERS.index(tier) :] if tier in TIERS else ()
     if "config" in filled:
         assert secrets.store(slot, "from-config") == "config"
