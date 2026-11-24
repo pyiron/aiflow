@@ -22,6 +22,7 @@ import pytest
 
 from aiflow.core import Workflow, group_node
 from aiflow.core.node import as_function_node, set_reserved_port
+from aiflow.core.settings import save_section
 
 
 @as_function_node("scaled")
@@ -50,12 +51,9 @@ def ScaleWithBudget(x, budget):
 
 
 @pytest.fixture
-def storage(tmp_path, monkeypatch):
+def storage(tmp_path):
     """Point hash-based storage at a directory this test owns."""
-    # Imported here: other tests re-import the config module, replacing ``paths``.
-    from aiflow.core.config import paths
-
-    monkeypatch.setattr(paths, "DATA_STORAGE", tmp_path)
+    save_section("core", {"data": str(tmp_path)})
     return tmp_path
 
 

@@ -106,6 +106,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the section `secrets` instead of `SECRETS`, and the old section is ignored:
   enter those secrets again in the settings panel, then delete the `SECRETS`
   section.  Secrets in the keyring are not affected.
+- **Stored results follow the `core` section of the config file.**  Without a
+  database or a workflow `storage_path`, `store=True` results go to the
+  `data` entry of the section `core` in `~/.pyiron_aiflow_config.json`
+  (default `<root>/.storage`, with `root` defaulting to `~/pyiron_core_data`),
+  and so do a PostgreSQL database's files and a relative executor
+  `cache_directory`.  The location is read each time a result is stored or
+  looked up, so a changed setting takes effect without restarting the kernel;
+  before, `GraphExecutor` and `store_node_outputs` kept the directory of
+  import time.  The old top-level keys `PYIRON_CORE_ROOT` and `DATA_STORAGE`
+  no longer move stored results: write `{"core": {"root": "…"}}` (or
+  `"data"`) instead.
+- **`PYIRON_CORE_ROOT` and `DATA_STORAGE` are gone from
+  `aiflow.database.instance_database.node`.**  The `storage_path` of
+  `store_node_outputs` and `restore_node_outputs` defaults to `None`, the
+  configured data directory at the time of the call; use
+  `aiflow.core.settings.storage_paths().data` for that directory.
+- **Storage directories are created on first write.**  Importing
+  `aiflow.database` no longer creates `~/pyiron_core_data` and its `.storage`,
+  and creating a `PostgreSQLInstanceDatabase` no longer creates its storage
+  directory; the code that writes a result creates the directory it writes
+  into.
 
 ### Added
 - **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and

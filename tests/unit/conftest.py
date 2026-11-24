@@ -68,8 +68,8 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
             keyring.core, "_keyring_backend", keyring.backends.fail.Keyring()
         )
 
-    # Storage paths and the copies made of them at import time.  These lines
-    # go away when `aiflow.core.config` does (#147, #142).
+    # The storage paths of `aiflow.core.config`, which the assistant and the
+    # GUI still read.  These lines go away when that module does (#147).
     config = importlib.import_module("aiflow.core.config")
     root = home / "pyiron_core_data"
     locations = {
@@ -81,17 +81,6 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
     for name, path in locations.items():
         path.mkdir(parents=True, exist_ok=True)
         monkeypatch.setattr(config.paths, name, path)
-
-    node = sys.modules.get("aiflow.database.instance_database.node")
-    if node is not None:
-        for function in (node.store_node_outputs, node.restore_node_outputs):
-            defaults = tuple(
-                locations["DATA_STORAGE"] if value is node.DATA_STORAGE else value
-                for value in function.__defaults__
-            )
-            monkeypatch.setattr(function, "__defaults__", defaults)
-        monkeypatch.setattr(node, "PYIRON_CORE_ROOT", root)
-        monkeypatch.setattr(node, "DATA_STORAGE", locations["DATA_STORAGE"])
 
     llm_settings = sys.modules.get("aiflow.ai.llm_settings")
     if llm_settings is not None:
