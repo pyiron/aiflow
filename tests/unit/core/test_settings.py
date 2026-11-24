@@ -139,38 +139,39 @@ def test_saving_into_a_symlinked_config_file_keeps_the_link(tmp_path):
     }
 
 
-#: The packages that own a section of the config file, each by its name.
-_OWNED_SECTIONS = {"core", "database", "ai", "gui", "secrets"}
+# ---------------------------------------------------------------------------
+# Every code path that writes the config file, used by R2 (completeness) and R3
+# ---------------------------------------------------------------------------
 
 
-def test_every_owner_saves_into_its_own_section_and_nowhere_else():
-    """A key outside the owners' sections has no owner to read, migrate or
-    remove it; that is how the old layout accumulated stray keys."""
-    from aiflow.ai import settings as ai_settings
+def _save_core_section():
+    settings.save_section("core", {"root": "~/data"})
+
+
+def _save_database():
     from aiflow.database import settings as database_settings
 
-    settings.save_section("core", {"root": "~/data"})
     database_settings.save(
         database_settings.DatabaseSettings(
             type="postgresql", host="h", database="d", user="u"
         )
     )
+
+
+def _save_assistant_config():
+    from aiflow.ai import settings as ai_settings
+
     ai_settings.save_config(ai_settings.AssistantConfig())
+
+
+def _set_api_base():
+    from aiflow.ai import settings as ai_settings
+
     ai_settings.set_api_base("https://example.invalid/v1")
+
+
+def _save_gui_settings():
     assert settings_manager.save_settings(settings_manager.ControlSettings())
-    # No keyring in tests, so the secret lands in the config file.
-    assert secrets.store(ai_settings.OPENAI_API_KEY, "sk-test") == "config"
-
-    assert set(json.loads(settings.config_path().read_text())) == _OWNED_SECTIONS
-
-
-# ---------------------------------------------------------------------------
-# R3: the config file is never readable by group or others
-# ---------------------------------------------------------------------------
-
-
-def _save_section():
-    settings.save_section("gui", {"debug": True})
 
 
 def _store_secret():
@@ -178,16 +179,32 @@ def _store_secret():
     assert secrets.store(secrets.SecretSlot("svc", "user"), "pw") == "config"
 
 
-def _save_gui_settings():
-    assert settings_manager.save_settings(settings_manager.ControlSettings())
-
-
-#: Every code path that writes the config file.
+#: Every code path that writes the config file: each owner's save.
 _WRITERS = {
-    "save_section": _save_section,
-    "secrets.store": _store_secret,
+    "core.save_section": _save_core_section,
+    "database.save": _save_database,
+    "ai.save_config": _save_assistant_config,
+    "ai.set_api_base": _set_api_base,
     "gui.save_settings": _save_gui_settings,
+    "secrets.store": _store_secret,
 }
+
+#: The packages that own a section of the config file, each by its name.
+_OWNED_SECTIONS = {"core", "database", "ai", "gui", "secrets"}
+
+
+def test_every_owner_saves_into_its_own_section_and_nowhere_else():
+    """A key outside the owners' sections has no owner to read, migrate or
+    remove it; that is how the old layout accumulated stray keys."""
+    for writer in _WRITERS.values():
+        writer()
+
+    assert set(json.loads(settings.config_path().read_text())) == _OWNED_SECTIONS
+
+
+# ---------------------------------------------------------------------------
+# R3: the config file is never readable by group or others
+# ---------------------------------------------------------------------------
 
 
 @pytest.fixture

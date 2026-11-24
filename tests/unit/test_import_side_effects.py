@@ -1,4 +1,4 @@
-"""Importing aiflow touches no file: no config file, no storage directory.
+"""Importing aiflow writes nothing: no config file, no storage directory.
 
 Settings are read and directories created when they are used, never at import,
 so a read-only home directory is no reason for an import to fail and a fresh
@@ -40,6 +40,10 @@ def empty_home(request, tmp_path):
 def test_importing_a_package_leaves_an_empty_home_untouched(
     package, empty_home, tmp_path
 ):
+    # A path left relative, such as an unexpanded ``~/...``, would land in the
+    # working directory instead.
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
     if PACKAGES[package]:
         pytest.importorskip(PACKAGES[package])
     import aiflow
@@ -53,10 +57,11 @@ def test_importing_a_package_leaves_an_empty_home_untouched(
         [sys.executable, "-c", f"import {package}"],
         capture_output=True,
         text=True,
-        cwd=tmp_path,
+        cwd=cwd,
         env=env,
     )
 
     assert out.returncode == 0, out.stderr
     assert out.stderr == ""
     assert list(empty_home.iterdir()) == []
+    assert list(cwd.iterdir()) == []
