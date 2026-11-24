@@ -7,12 +7,13 @@ persisted to the configuration file in the user's home directory.
 
 from __future__ import annotations
 
-import json
 import logging
 import pathlib
 import re
 import warnings
 from dataclasses import asdict, dataclass, field
+
+from aiflow.core import settings as settings_file
 
 
 def _as_path_list(value) -> list[str]:
@@ -53,7 +54,7 @@ class DatabaseConfig:
     The password is deliberately absent: it lives in the system keyring (see
     :mod:`aiflow.gui.credentials`), so this object never carries a secret.  On a
     machine with no usable keyring the password does land in the config file,
-    but in its own ``SECRETS`` section rather than here — the connection
+    but in its own ``secrets`` section rather than here — the connection
     parameters stay shareable, and the file is held at ``0600``.
     """
 
@@ -192,32 +193,6 @@ class ControlSettings:
         )
 
 
-def _get_config_path() -> pathlib.Path:
-    """Return the path to the configuration file in the current home directory."""
-    return pathlib.Path.home() / ".pyiron_aiflow_config.json"
-
-
-#: Permissions the config file is held at: read/write for its owner, nothing
-#: for anybody else.  On a machine with no usable keyring the file also holds
-#: the database password (see :mod:`aiflow.gui.credentials`), and a home
-#: directory on a shared cluster filesystem is not private by default.
-_CONFIG_MODE = 0o600
-
-
-def _secure(config_path: pathlib.Path) -> None:
-    """Restrict *config_path* to its owner.
-
-    Applied after every write rather than only at creation, so a file that
-    predates this — or that an umask or a backup tool left group-readable —
-    is tightened the next time anything is saved.  A filesystem that cannot
-    express the mode (a Windows share) is not worth failing a save over.
-    """
-    try:
-        config_path.chmod(_CONFIG_MODE)
-    except OSError as e:  # pragma: no cover - platform dependent
-        logging.warning(f"Could not restrict permissions on {config_path}: {e}")
-
-
 def default_nodes_path() -> str:
     """The source root of the first registered node library, or ``""``.
 
@@ -329,29 +304,20 @@ def load_settings() -> ControlSettings:
     If the configuration file does not exist or has no CONTROL_SETTINGS section,
     default settings are returned.
     """
-    config_path = _get_config_path()
-    if not config_path.is_file():
+    settings_dict = load_section("CONTROL_SETTINGS")
+    if not settings_dict:
         return get_default_settings()
-
     try:
-        with open(config_path) as f:
-            data = json.load(f)
-
-        if "CONTROL_SETTINGS" in data:
-            settings_dict = data["CONTROL_SETTINGS"]
-            settings = ControlSettings.from_dict(settings_dict)
-
-            # Validate but don't enforce
-            _, warnings_list = validate_settings(settings)
-            for warning in warnings_list:
-                logging.warning(f"Settings validation: {warning}")
-
-            return settings
-        else:
-            return get_default_settings()
+        settings = ControlSettings.from_dict(settings_dict)
     except Exception as e:
         warnings.warn(f"Failed to load settings from config: {e}")
         return get_default_settings()
+
+    # Validate but don't enforce
+    _, warnings_list = validate_settings(settings)
+    for warning in warnings_list:
+        logging.warning(f"Settings validation: {warning}")
+    return settings
 
 
 def save_settings(settings: ControlSettings) -> bool:
@@ -360,62 +326,25 @@ def save_settings(settings: ControlSettings) -> bool:
     Returns True if successful, False otherwise.
     Errors are emitted as warnings rather than raised.
     """
-    try:
-        config_path = _get_config_path()
-
-        # Read existing config or create new
-        if config_path.is_file():
-            with open(config_path, "r") as f:
-                data = json.load(f)
-        else:
-            data = {}
-
-        # Update CONTROL_SETTINGS section
-        data["CONTROL_SETTINGS"] = settings.to_dict()
-
-        # Write back to file
-        with open(config_path, "w") as f:
-            json.dump(data, f, indent=2)
-        _secure(config_path)
-
-        return True
-    except Exception as e:
-        warnings.warn(f"Failed to save settings to config: {e}")
-        return False
+    return save_section("CONTROL_SETTINGS", settings.to_dict())
 
 
 def load_section(key: str) -> dict:
-    """Read one arbitrary section of the config file, ``{}`` when absent.
+    """Read one section of the config file, ``{}`` when absent.
 
-    The control panel has :func:`load_settings`; other panels (the AI
-    assistant's engine and repair-budget choices, for instance) keep their own
-    section in the same file rather than each inventing a config of its own.
+    See :func:`aiflow.core.settings.load_section`.
     """
-    config_path = _get_config_path()
-    if not config_path.is_file():
-        return {}
-    try:
-        with open(config_path) as f:
-            data = json.load(f)
-        section = data.get(key, {})
-        return section if isinstance(section, dict) else {}
-    except Exception as e:
-        warnings.warn(f"Failed to read '{key}' from config: {e}")
-        return {}
+    return settings_file.load_section(key)
 
 
 def save_section(key: str, values: dict) -> bool:
-    """Write one section of the config file, leaving the others alone."""
+    """Write one section of the config file, leaving the others alone.
+
+    See :func:`aiflow.core.settings.save_section`; a failure is a warning here,
+    and the result says whether the section was saved.
+    """
     try:
-        config_path = _get_config_path()
-        data = {}
-        if config_path.is_file():
-            with open(config_path, "r") as f:
-                data = json.load(f)
-        data[key] = values
-        with open(config_path, "w") as f:
-            json.dump(data, f, indent=2)
-        _secure(config_path)
+        settings_file.save_section(key, values)
         return True
     except Exception as e:
         warnings.warn(f"Failed to save '{key}' to config: {e}")

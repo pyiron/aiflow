@@ -14,6 +14,8 @@ import pathlib
 import warnings
 from dataclasses import dataclass
 
+from aiflow.core import settings
+
 
 @dataclass
 class paths:
@@ -55,9 +57,12 @@ def _save_default_paths() -> None:
         "AI_STORAGE": str(paths.AI_STORAGE),
     }
     try:
-        config_path = _get_config_path()
-        with open(config_path, "w") as f:
-            json.dump(defaults, f, indent=2)
+        # Only called when there is no config file, so this writes exactly
+        # these keys, through the one writer of the file.  The old layout keeps
+        # a string, not a dict, under each key; this goes away with the module
+        # (#147).
+        for key, value in defaults.items():
+            settings.save_section(key, value)
     except Exception as e:  # pragma: no cover – defensive
         warnings.warn(f"Failed to write default paths config: {e}")
 

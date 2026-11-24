@@ -38,11 +38,9 @@ def widget(tmp_path, monkeypatch, ai_storage, toy_library):
 
     Its node library is the toy one (``tests/unit/fixtures/toy_nodes``).
     """
-    import aiflow.gui.settings_manager as sm
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
     created = PyironFlowWidget(
         workflow_path=str(tmp_path),
         nodes_path=str(toy_library),

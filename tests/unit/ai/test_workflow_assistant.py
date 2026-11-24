@@ -542,18 +542,11 @@ def test_a_negative_repair_budget_is_clamped():
     assert AssistantConfig(max_repairs=-3).max_repairs == 0
 
 
-def test_config_falls_back_to_defaults_when_there_is_no_settings_file(monkeypatch):
-    import aiflow.gui.settings_manager as sm
-
-    monkeypatch.setattr(sm, "_get_config_path", lambda: pathlib.Path("/nope/x.json"))
-
+def test_config_falls_back_to_defaults_when_there_is_no_settings_file():
     assert wa.load_config() == AssistantConfig()
 
 
-def test_config_is_saved_and_read_back_from_the_settings_file(monkeypatch, tmp_path):
-    import aiflow.gui.settings_manager as sm
-
-    monkeypatch.setattr(sm, "_get_config_path", lambda: tmp_path / "config.json")
+def test_config_is_saved_and_read_back_from_the_settings_file():
     config = AssistantConfig(backend="openai", mode="edit", max_repairs=1)
 
     wa.save_config(config)

@@ -99,13 +99,24 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
             llm_settings, "_CONFIG_PATH", home / ".pyiron_aiflow_config.json"
         )
 
-    credentials = sys.modules.get("aiflow.gui.credentials")
-    if credentials is not None:
-        credentials.clear_session_secrets()
+    from aiflow.core import secrets
+
+    secrets.clear_session()
     yield home
-    credentials = sys.modules.get("aiflow.gui.credentials")
-    if credentials is not None:
-        credentials.clear_session_secrets()
+    secrets.clear_session()
+
+
+@pytest.fixture
+def configured_storage_root(tmp_path):
+    """Storage paths configured with their root in a temporary directory.
+
+    Writes the ``core`` section the way a user configures it, with ``root``
+    only, and returns the resulting :func:`aiflow.core.settings.storage_paths`.
+    """
+    from aiflow.core import settings
+
+    settings.save_section("core", {"root": str(tmp_path / "storage_root")})
+    return settings.storage_paths()
 
 
 @pytest.fixture
