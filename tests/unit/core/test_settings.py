@@ -139,6 +139,31 @@ def test_saving_into_a_symlinked_config_file_keeps_the_link(tmp_path):
     }
 
 
+#: The packages that own a section of the config file, each by its name.
+_OWNED_SECTIONS = {"core", "database", "ai", "gui", "secrets"}
+
+
+def test_every_owner_saves_into_its_own_section_and_nowhere_else():
+    """A key outside the owners' sections has no owner to read, migrate or
+    remove it; that is how the old layout accumulated stray keys."""
+    from aiflow.ai import settings as ai_settings
+    from aiflow.database import settings as database_settings
+
+    settings.save_section("core", {"root": "~/data"})
+    database_settings.save(
+        database_settings.DatabaseSettings(
+            type="postgresql", host="h", database="d", user="u"
+        )
+    )
+    ai_settings.save_config(ai_settings.AssistantConfig())
+    ai_settings.set_api_base("https://example.invalid/v1")
+    assert settings_manager.save_settings(settings_manager.ControlSettings())
+    # No keyring in tests, so the secret lands in the config file.
+    assert secrets.store(ai_settings.OPENAI_API_KEY, "sk-test") == "config"
+
+    assert set(json.loads(settings.config_path().read_text())) == _OWNED_SECTIONS
+
+
 # ---------------------------------------------------------------------------
 # R3: the config file is never readable by group or others
 # ---------------------------------------------------------------------------
@@ -157,19 +182,11 @@ def _save_gui_settings():
     assert settings_manager.save_settings(settings_manager.ControlSettings())
 
 
-def _save_default_paths():
-    from aiflow.core import config
-
-    config._save_default_paths()
-
-
-#: Every code path that writes the config file.  The last one is an import-time
-#: writer that #147 removes.
+#: Every code path that writes the config file.
 _WRITERS = {
     "save_section": _save_section,
     "secrets.store": _store_secret,
     "gui.save_settings": _save_gui_settings,
-    "core.config defaults": _save_default_paths,
 }
 
 

@@ -1,15 +1,6 @@
 """How ``~/.pyiron_aiflow_config.json`` sets the storage paths, observed where
 stored results and the assistant's files land.  Both follow the ``core``
-section (``aiflow.core.settings.storage_paths()``).
-
-Characterization for #137, including behaviour known to be wrong (#45),
-marked ``KNOWN WRONG`` with the stage that fixes it.
-
-The config file is read by calling ``aiflow.core.config._load_paths()`` with
-``HOME`` pointing at the test's own directory (``tests/unit/conftest.py``),
-not by re-importing the module: a re-import leaves the rest of aiflow holding
-the old ``paths`` (#88 §3).  The private call is acceptable because the module
-is deleted in #147, together with these tests' need for it.
+section (``aiflow.core.settings.storage_paths()``), read when they are used.
 """
 
 import json
@@ -18,21 +9,6 @@ import pathlib
 from aiflow.core import Workflow
 from aiflow.core.settings import StoragePaths, save_section, storage_paths
 from fixtures.nodes import Add
-
-_PATH_NAMES = ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE")
-
-
-def load_paths(monkeypatch, config=None):
-    """Write *config* (unless ``None``) to the config file and read it into
-    ``paths``, which *monkeypatch* restores after the test."""
-    from aiflow.core.config import _load_paths, paths
-
-    if config is not None:
-        config_file().write_text(json.dumps(config))
-    for name in _PATH_NAMES:
-        monkeypatch.setattr(paths, name, getattr(paths, name))
-    _load_paths()
-    return paths
 
 
 def config_file():
@@ -56,29 +32,16 @@ def save_conversation():
     return workflow_assistant.save_conversation("chat", [{"content": "hi"}])
 
 
-def test_without_a_config_file_the_defaults_are_written_and_used(monkeypatch):
-    home = pathlib.Path.home()
-    root = home / "pyiron_core_data"
-    # The first import of ``aiflow.core.config`` writes the file into the
-    # ``HOME`` of whichever test triggers it (#147 removes that).
-    config_file().unlink(missing_ok=True)
+def test_without_a_config_file_the_defaults_are_used_and_nothing_is_written():
+    root = pathlib.Path.home() / "pyiron_core_data"
 
-    paths = load_paths(monkeypatch)
-
-    assert json.loads(config_file().read_text()) == {
-        name: str(getattr(paths, name)) for name in _PATH_NAMES
-    }
-    assert paths.PYIRON_CORE_ROOT == root
-    assert paths.WORKFLOW_STORAGE == root / "workflows"
     run_stored_node()
     assert [p.parent for p in stored_results()] == [root / ".storage"]
-
-    # The assistant resolves its storage through ``storage_paths()`` (#143),
-    # whose default no longer doubles ``pyiron_core_data``.
     assert save_conversation().parent == root / "ai_storage" / "conversations"
+    assert not config_file().exists()
 
 
-def test_a_config_file_sets_every_path(monkeypatch):
+def test_a_config_file_sets_every_path():
     custom = pathlib.Path.home() / "custom_root"
     core = {
         "root": str(custom),
@@ -88,7 +51,7 @@ def test_a_config_file_sets_every_path(monkeypatch):
     }
     config = {"core": core}
 
-    load_paths(monkeypatch, config)
+    config_file().write_text(json.dumps(config))
 
     assert storage_paths() == StoragePaths(
         **{name: pathlib.Path(path) for name, path in core.items()}

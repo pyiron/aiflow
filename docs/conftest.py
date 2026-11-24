@@ -18,8 +18,6 @@ import pytest
 from pytest_markdown_docs._runners import DefaultRunner, register_runner
 from pytest_markdown_docs.plugin import MarkdownTextFile
 
-from aiflow.core import config
-
 
 def pytest_collect_file(file_path, parent):
     # Collects the pages without --markdown-docs, which would also collect the
@@ -71,22 +69,14 @@ class MainModuleRunner(DefaultRunner):
             sys.modules["__main__"] = saved
 
 
-_STORAGE_PATHS = ("PYIRON_CORE_ROOT", "WORKFLOW_STORAGE", "DATA_STORAGE", "AI_STORAGE")
-
-
 @pytest.fixture(autouse=True)
 def _isolate_snippet(tmp_path, monkeypatch):
     # Snippets write files and set environment variables; keep both local.
-    # HOME holds the GUI's settings file and aiflow's storage paths, which are
-    # set up for it as on a fresh install.
+    # HOME holds the config file and aiflow's storage paths, as on a fresh
+    # install.
     monkeypatch.chdir(tmp_path)
     environ = dict(os.environ)
     os.environ["HOME"] = str(tmp_path)
-    for name in _STORAGE_PATHS:
-        monkeypatch.setattr(config.paths, name, getattr(config.paths, name))
-    config._load_paths()
-    for name in _STORAGE_PATHS:
-        getattr(config.paths, name).mkdir(parents=True, exist_ok=True)
     yield
     os.environ.clear()
     os.environ.update(environ)
