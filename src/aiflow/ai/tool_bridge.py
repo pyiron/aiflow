@@ -83,7 +83,7 @@ def _handler_for(ctx: GraphToolContext, kernel_context: list):
             # the canvas, and on ipykernel 7 a widget update from a context
             # without the cell's ``shell_parent`` raises LookupError — so put
             # the kernel's context back first.  See
-            # ``aiflow.gui.gui_utilities.capture_kernel_context``.
+            # ``capture_kernel_context`` in the GUI's ``gui_utilities``.
             for var, value in kernel_context:
                 var.set(value)
 

@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aiflow.ai import settings as ai_settings
+
 #: Default ceilings for a single agent turn, in seconds and US dollars.
 AGENT_TIMEOUT_S = 1800
 AGENT_BUDGET_USD = 4.0
@@ -128,24 +130,20 @@ def claude_bin() -> str | None:
 def agent_env() -> dict[str, str] | None:
     """Extra environment the ``claude`` subprocess needs, or ``None``.
 
-    A key stored in the keyring by the settings panel is invisible to a child
-    process unless a caller hands it over.  A key already in ``os.environ`` is
-    inherited anyway and needs no help, and when the CLI has its own
-    subscription credentials there is nothing to pass at all — hence ``None``
-    in both of those cases rather than an empty dict.
+    The child gets the Anthropic key that
+    :func:`aiflow.ai.settings.get_anthropic_api_key` resolves, so a key stored
+    in the keyring or the config file wins over an ``ANTHROPIC_API_KEY`` it
+    would otherwise inherit, just as it does for every other consumer.  A key
+    that only ``os.environ`` holds is inherited anyway and needs no help, and
+    when the CLI has its own subscription credentials there is nothing to pass
+    at all — hence ``None`` in both of those cases rather than an empty dict.
 
     Every caller that starts an agent should merge this in, so the GUI
     assistant and the benchmark authenticate by the same rule.
     """
     extra = _settings_provider_env()
-    if os.environ.get("ANTHROPIC_API_KEY") or extra.get("ANTHROPIC_API_KEY"):
-        return extra or None
-    try:
-        from aiflow.ai.llm_settings import get_anthropic_api_key
-    except Exception:  # pragma: no cover - keyring may be unusable here
-        return extra or None
-    key = get_anthropic_api_key()
-    if key:
+    key = ai_settings.get_anthropic_api_key()
+    if key and key != os.environ.get("ANTHROPIC_API_KEY"):
         extra["ANTHROPIC_API_KEY"] = key
     return extra or None
 

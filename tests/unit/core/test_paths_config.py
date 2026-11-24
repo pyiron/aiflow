@@ -1,7 +1,6 @@
 """How ``~/.pyiron_aiflow_config.json`` sets the storage paths, observed where
-stored results and the assistant's files land.  Stored results follow the
-``core`` section (``aiflow.core.settings.storage_paths()``); the assistant
-still reads the old top-level keys through ``aiflow.core.config`` (#143).
+stored results and the assistant's files land.  Both follow the ``core``
+section (``aiflow.core.settings.storage_paths()``).
 
 Characterization for #137, including behaviour known to be wrong (#45),
 marked ``KNOWN WRONG`` with the stage that fixes it.
@@ -74,10 +73,9 @@ def test_without_a_config_file_the_defaults_are_written_and_used(monkeypatch):
     run_stored_node()
     assert [p.parent for p in stored_results()] == [root / ".storage"]
 
-    # KNOWN WRONG (#45, #136): fixed by #143.  Should be ``root / "ai_storage"``.
-    doubled = root / "pyiron_core_data" / "ai_storage"
-    assert paths.AI_STORAGE == doubled
-    assert save_conversation().parent == doubled / "conversations"
+    # The assistant resolves its storage through ``storage_paths()`` (#143),
+    # whose default no longer doubles ``pyiron_core_data``.
+    assert save_conversation().parent == root / "ai_storage" / "conversations"
 
 
 def test_a_config_file_sets_every_path(monkeypatch):
@@ -88,8 +86,7 @@ def test_a_config_file_sets_every_path(monkeypatch):
         "data": str(custom / ".custom_storage"),
         "ai": str(custom / "custom_ai"),
     }
-    # The assistant reads the old top-level key until #143.
-    config = {"core": core, "AI_STORAGE": core["ai"]}
+    config = {"core": core}
 
     load_paths(monkeypatch, config)
 
