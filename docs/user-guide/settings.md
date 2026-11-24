@@ -1,21 +1,168 @@
 # Settings Configuration
 
-This guide explains how to configure PyIron AI Flow's control settings, which affect workflow execution, debugging, and system behavior.
+This guide explains where aiflow keeps its settings, how secrets such as API
+keys and the database password are looked up, and how to set each group of
+settings from the GUI, from code or by editing the config file.
 
-## Overview
+## The config file
 
-Control settings are global configuration parameters that influence how PyIron AI Flow operates. Unlike workflow-specific settings, these control parameters affect all workflows and persist across Jupyter sessions.
+All settings live in one file in your home directory:
 
-### What Are Control Settings?
+```bash
+~/.pyiron_aiflow_config.json
+```
 
-Control settings manage:
+It has one section per part of aiflow, and each section belongs to the package
+that uses it:
 
-- **Debugging behavior** - Print how nodes are imported
-- **Module reloading** - Control when Python modules are reloaded
-- **Path configurations** - Where workflows and node modules are stored
-- **Database connection** - The instance database node results are recorded in
+| Section | Holds | Owned by |
+|---|---|---|
+| `core` | Where workflows, stored results and the assistant's files go | `aiflow.core.settings` |
+| `database` | The instance database connection, without its password | `aiflow.database.settings` |
+| `ai` | The assistant's options and the OpenAI-compatible endpoint | `aiflow.ai.settings` |
+| `gui` | The GUI's own controls and its layout | `aiflow.gui.settings_manager` |
+| `secrets` | API keys and passwords, only on a machine without a keyring | `aiflow.core.secrets` |
 
-## Available Settings
+A complete file looks like this; every section and every entry is optional:
+
+```json
+{
+  "core": {"root": "~/pyiron_core_data"},
+  "database": {
+    "type": "postgresql", "host": "localhost", "port": 5432,
+    "database": "alice", "user": "alice", "table_name": "nodes"
+  },
+  "ai": {
+    "assistant": {"backend": "claude_code", "model": "sonnet"},
+    "openai_base_url": ""
+  },
+  "gui": {
+    "debug": false,
+    "force_module_reload": null,
+    "workflow_path": "",
+    "nodes_path": "",
+    "extra_workflow_paths": [],
+    "allow_remote_source_exec": false,
+    "recording_enabled": true,
+    "node_catalog_url": "",
+    "layout": {"flow_widget_width": 1200, "flow_widget_height": 800,
+               "output_widget_width": 400}
+  },
+  "secrets": {"openai/api_key": "…"}
+}
+```
+
+Saving one section never touches the others, and the file is always readable
+by its owner only (mode `0600`), because it may hold secrets.  Importing aiflow
+creates neither the file nor any directory: the file is written the first time
+something is saved, and directories when something is first written into them.
+
+### Upgrading from an older config file
+
+Older versions wrote the file with other top-level keys.  Those keys are
+ignored, not migrated, so the settings they held must be entered again:
+
+| Old key | Now | What to do |
+|---|---|---|
+| `PYIRON_CORE_ROOT`, `DATA_STORAGE`, `WORKFLOW_STORAGE`, `AI_STORAGE` | `core` | Write `{"core": {"root": "…"}}` (or the single paths, see [Storage paths](#storage-paths)) |
+| `CONTROL_SETTINGS`, `GUI_LAYOUT` | `gui` | Enter the GUI settings again in the settings panel |
+| the `database` entry of `CONTROL_SETTINGS` | `database` | Enter the connection again in the settings panel |
+| `AI_SETTINGS`, `AI_CREDENTIALS` | `ai` | Choose the assistant's options and the endpoint again |
+| `SECRETS` | `secrets` | Enter keys and passwords again that were kept in the file |
+
+Secrets in the system keyring are not affected: their keyring entries are
+unchanged, so they are found again.  Once everything is entered again, delete
+the old keys from the file.
+
+The assistant's files moved from `<root>/pyiron_core_data/ai_storage` to
+`<root>/ai_storage`; sessions and chats in the old directory are not moved.
+
+## Storage paths
+
+The `core` section says where aiflow stores files.  Each entry is optional:
+
+| Entry | Default | Holds |
+|---|---|---|
+| `root` | `~/pyiron_core_data` | The default parent of the three below |
+| `workflows` | `<root>/workflows` | Workflows the GUI saves and opens |
+| `data` | `<root>/.storage` | Stored node results (`store=True`) |
+| `ai` | `<root>/ai_storage` | The assistant's sessions and saved chats |
+
+`~` is expanded, and an entry left out lies under `root`.  The paths are read
+each time they are used, so a changed setting takes effect without restarting
+the kernel:
+
+```python
+from aiflow.core.settings import save_section, storage_paths
+
+save_section("core", {"root": "~/my_project_data"})
+print(storage_paths().data)  # <home>/my_project_data/.storage
+```
+
+## Secrets
+
+Three secrets are stored: the API keys of the two assistant backends and the
+instance database's password.  Every part of aiflow looks a secret up in the
+same order, and the first place that holds it wins:
+
+1. **The system keyring** (macOS Keychain, Windows Credential Locker, Secret
+   Service on Linux).  This is where the settings panel stores a secret when
+   there is one.
+2. **The config file's `secrets` section**, in plain text.  The panel stores a
+   secret here only when the machine has no usable keyring, such as a cluster
+   login node, and says so when it does.
+3. **This session**: when even the config file cannot be written, the panel
+   keeps the secret in the running kernel until it restarts.
+4. **An environment variable**, which aiflow only reads.
+
+| Secret | Keyring service / username | Environment variable |
+|---|---|---|
+| OpenAI-compatible API key | `openai` / `api_key` | `OPENAI_API_KEY` |
+| Anthropic API key | `anthropic` / `api_key` | `ANTHROPIC_API_KEY` |
+| Database password | `aiflow-db` / `<user>@<host>:<port>/<database>` | `PGPASSWORD` |
+
+The database password is stored per connection, so two databases never share
+one.  The settings panel shows for each secret whether it is set and where it
+was found, never its value.  A secret saved in the panel is used by the
+assistant, the `claude` CLI and the database connection alike.
+
+## Database
+
+The `database` section describes the instance database stored node results
+are recorded in: its type (`"none"` or `"postgresql"`), host, port, database
+name, user, table name and storage path.  Set it in the **Database** section of
+the settings panel, where **Test connection** tries it before you save.  The
+password is not part of the section; it is a [secret](#secrets).
+
+`PyironFlow()` connects to the configured database when it starts.  If the
+connection cannot be made, the GUI opens without a database and logs a
+warning; a `db=` argument takes the configured database's place.  A script
+opens the same database without the GUI:
+
+```python
+from aiflow.database import settings
+
+print(settings.load())  # what is configured
+db = settings.connect_configured()  # None when no database is configured
+```
+
+## Assistant
+
+The `ai` section holds the assistant's options (`assistant`: backend, model,
+mode and limits), which you choose in the AI panel, and the OpenAI-compatible
+endpoint (`openai_base_url`), which you set in the settings panel.  Both are
+read each time the assistant uses them:
+
+```python
+from aiflow.ai import settings
+
+print(settings.load_config().backend)
+print(settings.get_api_base())  # the endpoint, else OPENAI_API_BASE, else the default
+```
+
+## GUI settings
+
+The `gui` section holds the GUI's own controls.
 
 ### Debug Mode
 
@@ -58,19 +205,10 @@ flow = PyironFlow(force_module_reload=None)
 !!! note
     See [Module Reloading Guide](../MODULE_RELOADING.md) for detailed information about module reloading behavior.
 
-### Hash Nodes
-
-**Type**: `boolean`  
-**Default**: `false`
-
-Saved with the other settings and shown in the Settings panel, but no part of
-aiflow reads it at present.  Caching is switched on per node with its `store`
-input; see [Hash-Based Storage](../execution/executors.md#hash-based-storage).
-
 ### Workflow Path
 
 **Type**: `string` (path)  
-**Default**: `""` (uses `aiflow.core.config.paths.WORKFLOW_STORAGE`)
+**Default**: `""` (the `workflows` [storage path](#storage-paths))
 
 Directory where the GUI saves and opens workflows.
 
@@ -99,7 +237,7 @@ flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
 ### Nodes Path
 
 **Type**: `string` (path)  
-**Default**: `""` (the installed `aiflow_nodes` package, if any)
+**Default**: `""` (the first registered node library, else the workflow path)
 
 Directory containing node modules.
 
@@ -111,23 +249,27 @@ flow = PyironFlow(nodes_path="my_nodes")
 The parent directory of the nodes path is added to `sys.path`, so the node
 package can be imported by name.
 
-### Database
+### Recording, Remote Source and Node Catalog
 
-**Type**: `DatabaseConfig | None`  
-**Default**: `None` (no database)
+- `recording_enabled` (default `true`): whether graphs in newly opened tabs
+  start with storing results switched on.  Each tab switches it for its own
+  graph from the toolbar.
+- `allow_remote_source_exec` (default `false`): whether a node dragged in from
+  the remote node catalog may run the source code it carries.
+- `node_catalog_url` (default `""`): the base URL of the node catalog,
+  including its version prefix, e.g. `https://host/api/v1`.  Without one, the
+  `SIM_ATLAS_API_URL` environment variable is used.
 
-The instance database the GUI records stored node results in: its type
-(`"none"` or `"postgresql"`), host, port, database name, user, table name and
-storage path.  Set it in the **Database** section of the Settings panel; the
-password goes to the system keyring; on a machine without a usable keyring
-it is written to the config file's `secrets` section instead (the file is kept
-readable by its owner only).  `PyironFlow()`
-connects to the configured database on start; a `db=` argument takes its
-place.
+### Layout
+
+The `layout` entry sets the sizes of the GUI's parts in pixels
+(`flow_widget_width`, `flow_widget_height`, `output_widget_width`).  The panel
+has no control for it; edit the file, or pass `gui_layout` to `PyironFlow`.
 
 ## Settings Priority System
 
-When PyIron AI Flow starts, it determines which settings to use based on a priority system:
+When `PyironFlow` starts, it determines which GUI settings to use based on a
+priority system:
 
 ```
 Constructor Parameters (Highest Priority)
@@ -154,23 +296,8 @@ A parameter left out (or passed as `None`) takes the saved setting.
 
 ### 2. Config File (Medium Priority)
 
-Settings loaded from `~/.pyiron_aiflow_config.json`:
-
-```json
-{
-  "gui": {
-    "debug": true,
-    "force_module_reload": false,
-    "workflow_path": "/my/workflows",
-    "nodes_path": "/my/nodes",
-    "extra_workflow_paths": [],
-    "allow_remote_source_exec": false,
-    "recording_enabled": true,
-    "node_catalog_url": "",
-    "database": null
-  }
-}
-```
+The `gui` section of `~/.pyiron_aiflow_config.json`, as shown
+[above](#the-config-file).
 
 ### 3. Hardcoded Defaults (Lowest Priority)
 
@@ -186,7 +313,6 @@ ControlSettings(
     workflow_path="",
     nodes_path="",
     extra_workflow_paths=[],
-    database=None,
     allow_remote_source_exec=False,
     recording_enabled=True,
     node_catalog_url="",
@@ -236,12 +362,12 @@ flow = PyironFlow(force_module_reload=True)
 
 The panel is one form, always editable, in sections:
 
-- **General**: debug mode, force module reload, hash nodes, recording results to
-  the database, allowing remote source execution
+- **General**: debug mode, force module reload, recording results to the
+  database, allowing remote source execution
 - **Paths**: workflow path, nodes path, additional workflow paths
 - **Node catalog**: the URL of the remote node catalog
-- **Database**: the instance database connection
-- **AI credentials**: API keys, stored in the system keyring
+- **Database**: the instance database connection and its password
+- **AI credentials**: the API keys and the OpenAI-compatible endpoint
 
 ### Saving Settings
 
@@ -249,48 +375,37 @@ The panel is one form, always editable, in sections:
 2. Click **Save** (or **Revert** to discard them)
 3. Settings are:
    - Applied immediately to all workflow tabs
-   - Saved to `~/.pyiron_aiflow_config.json`
+   - Saved to `~/.pyiron_aiflow_config.json`, the GUI's controls to `gui` and
+     the database to `database`
    - Persisted for future Jupyter sessions
 
-## Config File Management
+A key or password is saved as soon as you store it, to the first
+[place](#secrets) that takes it; the panel says which.
 
-### Config File Location
+## Editing the Config File
 
-Settings are persisted in your home directory:
-
-```bash
-~/.pyiron_aiflow_config.json
-```
-
-### Manual Editing
-
-You can manually edit the config file:
+You can edit the config file by hand:
 
 ```bash
-# Edit config file
 nano ~/.pyiron_aiflow_config.json
 ```
-
-The control settings are its `gui` section, in the format shown
-[above](#2-config-file-medium-priority).
 
 **Important notes**:
 - JSON format must be valid
 - Boolean values: `true` or `false` (not `"true"` or `"false"`)
 - Null values: `null` (not `"null"`)
 - Paths as strings
-- Changes apply after restarting Jupyter kernel
+- The `core` and `ai` sections and the node catalog URL apply at once; the
+  rest of the `gui` section and the `database` section when the next
+  `PyironFlow` is created
 
-### Resetting to Defaults
-
-To reset all settings to defaults:
+To reset all settings to their defaults, remove the file:
 
 ```bash
-# Remove config file
 rm ~/.pyiron_aiflow_config.json
-
-# Settings will use hardcoded defaults next startup
 ```
+
+This also removes the secrets kept in it, but not those in the keyring.
 
 ## Programmatic Configuration
 
@@ -320,6 +435,9 @@ settings = flow.get_settings()
 print(f"Debug mode: {settings.debug}")
 print(f"Force reload: {settings.force_module_reload}")
 print(f"Workflow path: {settings.workflow_path}")
+
+# The database the GUI uses, as a DatabaseSettings
+print(flow.database_config)
 ```
 
 ### Updating Settings Dynamically
@@ -330,8 +448,7 @@ Update settings after initialization:
 from dataclasses import replace
 
 # Start from the current settings: update_settings applies and saves every
-# field, so a fresh ControlSettings would reset the others (and disconnect
-# the database)
+# field, so a fresh ControlSettings would reset the others
 new_settings = replace(
     flow.get_settings(),
     debug=True,
@@ -344,6 +461,9 @@ ok, message = flow.update_settings(new_settings)
 
 # Changes propagate to all workflow tabs
 ```
+
+`update_settings` also takes the database to use as a second argument, a
+`DatabaseSettings`; without one, the database stays as it is.
 
 ## Common Use Cases
 
@@ -415,9 +535,10 @@ flow = PyironFlow(
 
 **Solutions**:
 1. Check settings priority - constructor params override config
-2. Restart Jupyter kernel after manual config file edits
+2. Create a new `PyironFlow` after editing the `gui` or `database` section by hand
 3. Verify JSON format in config file
-4. Check for typos in parameter names
+4. Check that the setting is in its section, not at the top level: older
+   top-level keys are [ignored](#upgrading-from-an-older-config-file)
 
 ```{.python continuation}
 # Verify settings loaded
@@ -438,6 +559,19 @@ ls -la ~/.pyiron_aiflow_config.json
 # Check permissions
 cat ~/.pyiron_aiflow_config.json
 ```
+
+### A Key or Password Is Not Found
+
+**Problem**: The panel says a secret is not set, or the database does not
+connect.
+
+**Solutions**:
+1. Look at where the panel says the secret comes from: a value in an earlier
+   [place](#secrets) wins over the one you expect
+2. On a machine without a keyring, store it again from the panel; secrets kept
+   in the file by an older version are [ignored](#upgrading-from-an-older-config-file)
+3. For the database, the password belongs to one connection: changing the
+   host, port, database or user needs the password stored again
 
 ### Path Configuration Issues
 
