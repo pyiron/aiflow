@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 import warnings
-from typing import List
+from typing import TYPE_CHECKING, List
 
 import ipywidgets as ipyw
 from IPython.display import display
@@ -24,11 +24,26 @@ from .flow_widget import PyironFlowWidget
 from .gui_utilities import _run_on_main_thread
 from .settings_manager import ControlSettings, load_settings, save_settings
 
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from aiflow.database.settings import DatabaseSettings
+
 
 def _given_or_saved(given, saved):
     """An argument of :class:`PyironFlow` given as anything but ``None`` wins
     over the saved setting, including ``False``."""
     return saved if given is None else given
+
+
+def _connect(settings: DatabaseSettings):
+    """Open the database *settings* describe, with the password stored for it.
+
+    Raises :class:`aiflow.database.settings.DatabaseConnectError`.
+    """
+    from aiflow.core import secrets
+    from aiflow.database import settings as database_settings
+
+    password, _ = secrets.get(settings.password_slot())
+    return database_settings.connect(settings, password)
 
 
 class PyironFlow:
@@ -72,7 +87,9 @@ class PyironFlow:
         # A db passed in code wins.  Otherwise the saved database settings are
         # honoured, so a user who configured a connection in the settings panel
         # gets it back on the next PyironFlow() without a setup cell.
-        self.database_config = self._settings.database
+        from aiflow.database import settings as database_settings
+
+        self.database_config = database_settings.load()
         self.db = db if db is not None else self._connect_configured_db()
         db = self.db
         self.gui_layout = gui_layout
@@ -387,7 +404,6 @@ class PyironFlow:
             workflow_path=str(self.workflow_path),
             nodes_path=str(self.nodes_path),
             extra_workflow_paths=[str(p) for p in self.extra_workflow_paths],
-            database=self.database_config,
             allow_remote_source_exec=self.allow_remote_source_exec,
             recording_enabled=self.recording_enabled,
             node_catalog_url=self.node_catalog_url,
@@ -403,20 +419,15 @@ class PyironFlow:
         not stop the GUI from opening, so it degrades to "no database" with a
         warning.
         """
-        cfg = self.database_config
-        if cfg is None or not cfg.enabled:
+        if not self.database_config.enabled:
             return None
         try:
-            from .credentials import get_db_password
-            from .database_connect import connect
-
-            password, _ = get_db_password(cfg.secret_key())
-            return connect(cfg, password)
+            return _connect(self.database_config)
         except Exception as e:
             logging.warning(f"Configured database unavailable: {e}")
             return None
 
-    def _apply_database_config(self, cfg) -> tuple[bool, str]:
+    def _apply_database_config(self, cfg: DatabaseSettings) -> tuple[bool, str]:
         """Attach the database *cfg* describes to every tab.
 
         Returns ``(ok, message)``.  On failure the previous *connection* is
@@ -427,25 +438,20 @@ class PyironFlow:
         connection that could not be opened is no reason to throw away the
         form, which would otherwise come back empty after a restart.
         """
-        from .credentials import get_db_password
-        from .database_connect import DatabaseConnectError, connect, describe
+        from aiflow.database.settings import DatabaseConnectError, describe
 
-        if cfg is None or not cfg.enabled:
-            self.database_config = cfg
+        self.database_config = cfg
+        if not cfg.enabled:
             self._attach_db(None)
             return True, "Database disconnected."
 
         try:
-            password, _ = get_db_password(cfg.secret_key())
-            db = connect(cfg, password)
+            db = _connect(cfg)
         except DatabaseConnectError as e:
-            self.database_config = cfg
             return False, str(e)
         except Exception as e:  # pragma: no cover - driver-specific
-            self.database_config = cfg
             return False, f"Could not connect: {e}"
 
-        self.database_config = cfg
         self._attach_db(db)
         return True, f"Connected to {describe(cfg)}."
 
@@ -456,11 +462,17 @@ class PyironFlow:
             widget.db = db
             widget.graph._db = db
 
-    def update_settings(self, settings: ControlSettings) -> tuple[bool, str]:
+    def update_settings(
+        self,
+        settings: ControlSettings,
+        database: DatabaseSettings | None = None,
+    ) -> tuple[bool, str]:
         """Update control parameters from a ControlSettings object.
 
         This updates all instance variables and propagates changes to all
-        workflow tabs. Settings are also saved to the configuration file.
+        workflow tabs. Settings are also saved to the configuration file, and
+        so is *database*, the instance database to use; ``None`` leaves the
+        database as it is.
 
         Returns ``(ok, message)`` describing the database part of the update —
         everything else either applies or is reported as a validation warning.
@@ -525,14 +537,21 @@ class PyironFlow:
         # a config that is configured but not attached — a previous attempt
         # failed, or the password only arrived afterwards — where pressing Save
         # again has to mean "try that once more" rather than "nothing to do".
-        db = settings.database
-        needs_retry = db is not None and db.enabled and self.db is None
         db_ok, db_message = True, ""
-        if db != self.database_config or needs_retry:
-            db_ok, db_message = self._apply_database_config(db)
+        if database is not None:
+            needs_retry = database.enabled and self.db is None
+            if database != self.database_config or needs_retry:
+                db_ok, db_message = self._apply_database_config(database)
 
         # Save to config file
         save_settings(self.get_settings())
+        if database is not None:
+            from aiflow.database import settings as database_settings
+
+            try:
+                database_settings.save(self.database_config)
+            except OSError as e:
+                warnings.warn(f"Failed to save the database settings: {e}")
 
         # The workflow roots and the database may both have changed, and the
         # toolbar's storage indicator and the Save-directory dropdown read both

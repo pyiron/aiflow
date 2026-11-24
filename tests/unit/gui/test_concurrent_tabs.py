@@ -22,6 +22,7 @@ import threading
 import pytest
 
 from aiflow.core import Workflow
+from aiflow.database.settings import DatabaseSettings
 from aiflow.gui.gui import PyironFlow
 from fixtures.nodes import Add, Mul
 
@@ -47,7 +48,7 @@ class FakeGUI:
     _stop_run_for_close = PyironFlow._stop_run_for_close
     _broadcast_app_state = PyironFlow._broadcast_app_state
 
-    database_config = None
+    database_config = DatabaseSettings()
     recording_enabled = True
     force_module_reload = False
 

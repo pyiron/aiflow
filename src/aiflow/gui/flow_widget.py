@@ -22,6 +22,7 @@ import pygments
 import pygments.formatters
 import pygments.lexers
 
+from aiflow.ai import settings as ai_settings
 from aiflow.core import (
     Edge,
     FunctionNode,
@@ -32,6 +33,7 @@ from aiflow.core import (
     QueueJobFailed,
     Workflow,
     get_node_from_path,
+    secrets,
 )
 from aiflow.core.settings import storage_paths
 from aiflow.gui.gui_config import GUILayout
@@ -65,9 +67,17 @@ _SLOT_LABELS = {
     "db_password": "Database password",
 }
 
+#: The secrets the frontend may name, mapped to the slots their owners declare.
+#: A command handler looks the name up here instead of trusting it as a keyring
+#: service.
+_SECRET_SLOTS = {
+    "openai_api_key": ai_settings.OPENAI_API_KEY,
+    "anthropic_api_key": ai_settings.ANTHROPIC_API_KEY,
+}
+
 #: The database password is addressed like a credential slot by the panel, but
-#: it is not one of ``credentials.SLOTS``: its keyring username is the
-#: connection identity, so the request has to carry the config it belongs to.
+#: it is not one of :data:`_SECRET_SLOTS`: its slot is keyed by the connection
+#: identity, so the request has to carry the settings it belongs to.
 _DB_PASSWORD_SLOT = "db_password"
 
 
@@ -76,7 +86,7 @@ def _slot_label(slot: str) -> str:
 
 
 def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
-    """Turn ``credentials.set_secret``'s answer into ``(status, message)``.
+    """Turn :func:`aiflow.core.secrets.store`'s answer into ``(status, message)``.
 
     *what* names the secret ("the database password"), *env_hint* the variable
     that avoids the fallback entirely.  Where a secret ended up decides what
@@ -1394,7 +1404,7 @@ class PyironFlowWidget:
         """
         cfg = getattr(self.main_widget, "database_config", None)
         label = ""
-        if cfg is not None:
+        if cfg is not None and cfg.enabled:
             host = f"{cfg.user}@{cfg.host}:{cfg.port}" if cfg.host else ""
             where = "/".join(p for p in (host, cfg.database) if p)
             label = f"{cfg.type} {where}".strip()
@@ -3999,11 +4009,14 @@ class PyironFlowWidget:
         if self.main_widget is None:
             return
         try:
-            settings = self.main_widget.get_settings()
-            payload = settings.to_dict()
+            payload = self.main_widget.get_settings().to_dict()
+            # The panel edits the database together with the GUI's own
+            # settings, and starts an empty form from ``db_defaults``.
+            database = self.main_widget.database_config
+            payload["database"] = database.to_dict() if database.enabled else None
             # The panel needs to know whether a password is stored for the
             # configured connection, but never the password itself.
-            payload["database_password"] = self._db_password_status(settings.database)
+            payload["database_password"] = self._db_password_status(database)
             payload["db_defaults"] = self._db_defaults()
             self.flow_widget.settings_data = json.dumps(payload)
         except Exception as e:
@@ -4035,14 +4048,12 @@ class PyironFlowWidget:
         }
 
     @staticmethod
-    def _db_password_status(db_cfg) -> dict:
-        """Presence/origin of the stored password for *db_cfg* (never its value)."""
-        if db_cfg is None or not db_cfg.enabled:
+    def _db_password_status(database) -> dict:
+        """Presence/origin of the stored password for *database* (never its value)."""
+        if not database.enabled:
             return {"present": False, "source": "none"}
         try:
-            from .credentials import db_password_status
-
-            return db_password_status(db_cfg.secret_key())
+            return secrets.status(database.password_slot())
         except Exception:
             return {"present": False, "source": "none"}
 
@@ -4082,6 +4093,8 @@ class PyironFlowWidget:
         if self.main_widget is None:
             return
         try:
+            from aiflow.database.settings import DatabaseSettings
+
             from .settings_manager import ControlSettings, validate_settings
 
             raw = json.loads(payload)
@@ -4095,16 +4108,14 @@ class PyironFlowWidget:
                 self._clear_command_channel()
 
             settings = ControlSettings.from_dict(raw)
+            database = DatabaseSettings.from_dict(raw.get("database"))
 
             # Before update_settings, so the connect below uses the new
             # password rather than whatever was stored previously.
             cred_status, cred_message = "", ""
-            db_cfg = settings.database
-            if db_password and db_cfg is not None and db_cfg.enabled:
-                from .credentials import set_db_password
-
+            if db_password and database.enabled:
                 cred_status, cred_message = _stored_verdict(
-                    set_db_password(db_cfg.secret_key(), db_password),
+                    secrets.store(database.password_slot(), db_password),
                     "the database password",
                     "PGPASSWORD",
                 )
@@ -4112,13 +4123,13 @@ class PyironFlowWidget:
                     "info" if cred_status == "ok" else cred_status, cred_message
                 )
 
-            db_ok, db_message = self.main_widget.update_settings(settings)
+            db_ok, db_message = self.main_widget.update_settings(settings, database)
             self._cmd_get_settings()
             self._refresh_tree_data()
             self.update_gui()
             self.main_widget._broadcast_app_state()
 
-            _, warnings_list = validate_settings(settings)
+            _, warnings_list = validate_settings(settings, database)
             for warning in warnings_list:
                 self._add_log_entry("warning", f"Settings: {warning}")
 
@@ -4223,12 +4234,14 @@ class PyironFlowWidget:
         typed value does not linger in the widget's synced state.
         """
         try:
-            from .credentials import get_db_password
-            from .database_connect import DatabaseConnectError, test_connection
-            from .settings_manager import DatabaseConfig
+            from aiflow.database.settings import (
+                DatabaseConnectError,
+                DatabaseSettings,
+                test_connection,
+            )
 
             request = json.loads(payload)
-            cfg = DatabaseConfig.from_dict(request.get("database"))
+            cfg = DatabaseSettings.from_dict(request.get("database"))
             password = request.get("password") or None
         except Exception as e:
             self._clear_command_channel()
@@ -4237,14 +4250,14 @@ class PyironFlowWidget:
 
         self._clear_command_channel()
 
-        if cfg is None or not cfg.enabled:
+        if not cfg.enabled:
             self._push_settings_status(
                 "db_test", "error", "Select a database type first."
             )
             return
         try:
             if password is None:
-                password, _ = get_db_password(cfg.secret_key())
+                password, _ = secrets.get(cfg.password_slot())
             message = test_connection(cfg, password)
             self._push_settings_status("db_test", "ok", message)
         except DatabaseConnectError as e:
@@ -4272,12 +4285,9 @@ class PyironFlowWidget:
         """Push presence/origin of every credential — never a value."""
         try:
             from aiflow.ai.claude_cli import claude_bin
-            from aiflow.ai.settings import SECTION as AI_SECTION
             from aiflow.core.settings import load_section
 
-            from . import credentials
-
-            endpoint = load_section(AI_SECTION)
+            endpoint = load_section(ai_settings.SECTION)
             self.flow_widget.settings_status = json.dumps(
                 {
                     "kind": "credentials",
@@ -4285,15 +4295,15 @@ class PyironFlowWidget:
                     "message": "",
                     "nonce": time.time(),
                     "slots": {
-                        name: credentials.slot_status(name)
-                        for name in credentials.SLOTS
+                        name: secrets.status(slot)
+                        for name, slot in _SECRET_SLOTS.items()
                     },
                     "openai_base_url": endpoint.get("openai_base_url", "")
                     or _default_openai_base_url(),
                     # Not shutil.which: a kernel's PATH is not the user's, and
                     # claude_bin() is what actually starts the agent.
                     "claude_cli": claude_bin() or "",
-                    "keyring_writable": credentials.keyring_available(),
+                    "keyring_writable": secrets.keyring_available(),
                 }
             )
         except Exception as e:
@@ -4301,8 +4311,6 @@ class PyironFlowWidget:
 
     def _cmd_set_credential(self, payload: str):
         try:
-            from . import credentials
-
             request = json.loads(payload)
             slot = str(request.get("slot", ""))
             value = str(request.get("value", "") or "").strip()
@@ -4319,14 +4327,14 @@ class PyironFlowWidget:
             self._set_db_password(request.get("database"), value)
             return
 
-        if slot not in credentials.SLOTS:
+        if slot not in _SECRET_SLOTS:
             self._push_settings_status("credential", "error", f"Unknown slot {slot!r}")
             return
         if not value:
             self._push_settings_status("credential", "error", "No value given.")
             return
-        stored = credentials.set_slot(slot, value)
-        env_vars = credentials.SLOTS[slot][2]
+        stored = secrets.store(_SECRET_SLOTS[slot], value)
+        env_vars = _SECRET_SLOTS[slot].env_vars
         status, message = _stored_verdict(
             stored,
             _slot_label(slot),
@@ -4341,13 +4349,12 @@ class PyironFlowWidget:
 
         Keyed by the connection identity rather than by a fixed slot name, so
         two databases do not overwrite each other's password — which is why
-        this cannot go through ``credentials.SLOTS`` like the API keys do.
+        this cannot go through :data:`_SECRET_SLOTS` like the API keys do.
         """
-        from .credentials import clear_db_password, set_db_password
-        from .settings_manager import DatabaseConfig
+        from aiflow.database.settings import DatabaseSettings
 
-        cfg = DatabaseConfig.from_dict(db_data)
-        if cfg is None or not cfg.enabled:
+        cfg = DatabaseSettings.from_dict(db_data)
+        if not cfg.enabled:
             self._push_settings_status(
                 "credential",
                 "error",
@@ -4357,7 +4364,7 @@ class PyironFlowWidget:
             return
 
         if not value:
-            clear_db_password(cfg.secret_key())
+            secrets.clear(cfg.password_slot())
             self._push_settings_status(
                 "credential",
                 "ok",
@@ -4368,7 +4375,7 @@ class PyironFlowWidget:
             self._cmd_get_settings()
             return
 
-        stored = set_db_password(cfg.secret_key(), value)
+        stored = secrets.store(cfg.password_slot(), value)
         status, message = _stored_verdict(stored, "the database password", "PGPASSWORD")
         self._add_log_entry("info" if status == "ok" else status, message)
         self._push_settings_status(
@@ -4405,8 +4412,6 @@ class PyironFlowWidget:
 
     def _cmd_clear_credential(self, payload: str):
         try:
-            from . import credentials
-
             request = json.loads(payload)
             slot = str(request.get("slot", ""))
         except Exception as e:
@@ -4419,11 +4424,11 @@ class PyironFlowWidget:
             self._set_db_password(request.get("database"), "")
             return
 
-        if slot not in credentials.SLOTS:
+        if slot not in _SECRET_SLOTS:
             self._push_settings_status("credential", "error", f"Unknown slot {slot!r}")
             return
-        credentials.clear_slot(slot)
-        status = credentials.slot_status(slot)
+        secrets.clear(_SECRET_SLOTS[slot])
+        status = secrets.status(_SECRET_SLOTS[slot])
         if status["present"]:
             # Still resolvable, which can only mean the environment supplies it.
             self._push_settings_status(
