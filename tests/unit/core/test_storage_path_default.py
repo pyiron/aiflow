@@ -151,6 +151,8 @@ def test_a_database_stores_under_the_data_directory_configured_when_it_is_create
 def test_a_relative_executor_cache_directory_lies_under_the_current_data_directory(
     configured_storage_root, tmp_path
 ):
+    # Called directly: the cluster executor nodes and the queue recovery both
+    # anchor through it, and running those nodes needs Flux or Slurm.
     from aiflow.core.remote_cache import resolve_cache_directory
 
     first = resolve_cache_directory("cache")
