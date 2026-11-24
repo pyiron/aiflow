@@ -91,8 +91,8 @@ def test_concurrent_saves_from_two_processes_lose_no_section():
 
 @pytest.mark.parametrize(
     "content",
-    ["{not json", "[1, 2]", ""],
-    ids=["malformed", "not-an-object", "empty"],
+    ["{not json", "[1, 2]", '{"gui": {'],
+    ids=["malformed", "not-an-object", "truncated"],
 )
 def test_an_invalid_file_reads_as_empty_and_is_not_overwritten(content):
     """A hand-edited file with a typo must not be replaced by one section."""
@@ -104,6 +104,16 @@ def test_an_invalid_file_reads_as_empty_and_is_not_overwritten(content):
     with pytest.raises(OSError):
         settings.save_section("gui", {"debug": True})
     assert path.read_text() == content
+
+
+@pytest.mark.parametrize("content", ["", "  \n"], ids=["empty", "blank"])
+def test_an_empty_file_is_treated_as_absent(content):
+    """A zero-byte file, as a crash during an older non-atomic write left."""
+    settings.config_path().write_text(content)
+
+    assert settings.load_section("gui") == {}
+    settings.save_section("gui", {"debug": True})
+    assert settings.load_section("gui") == {"debug": True}
 
 
 def test_a_section_that_is_not_a_dict_reads_as_empty():
@@ -147,10 +157,26 @@ def _save_gui_settings():
     assert settings_manager.save_settings(settings_manager.ControlSettings())
 
 
+def _save_gui_layout():
+    from aiflow.gui import gui_config
+
+    gui_config._save_gui_layout_defaults()
+
+
+def _save_default_paths():
+    from aiflow.core import config
+
+    config._save_default_paths()
+
+
+#: Every code path that writes the config file.  The last two are import-time
+#: writers that #145 and #147 remove.
 _WRITERS = {
     "save_section": _save_section,
     "secrets.store": _store_secret,
     "gui.save_settings": _save_gui_settings,
+    "gui_config layout": _save_gui_layout,
+    "core.config defaults": _save_default_paths,
 }
 
 

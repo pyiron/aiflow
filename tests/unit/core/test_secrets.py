@@ -80,20 +80,28 @@ def _claude_cli_child_env(slot):
 
 
 #: Known wrong until the AI consumers resolve through aiflow.core.secrets.
-_S1 = ("config", "session")
-#: The child also inherits ANTHROPIC_API_KEY over a key in the keyring.
-_S1_CHILD = ("keyring", *_S1)
+_S1 = {tier: "S1, fixed by #143" for tier in ("config", "session")}
+#: The child also inherits ANTHROPIC_API_KEY ahead of a key in the keyring.
+_S1_CHILD = {
+    **_S1,
+    "keyring": "the child inherits ANTHROPIC_API_KEY ahead of the keyring; #143",
+}
 
 
-def _cases(consumer, slot, id, known_wrong=()):
-    """One param per tier, plus "none", for *consumer* reading *slot*."""
+def _cases(consumer, slot, id, known_wrong={}):
+    """One param per tier, plus "none", for *consumer* reading *slot*.
+
+    *known_wrong* maps the tiers *consumer* is known to get wrong to why.
+    """
     return [
         pytest.param(
             consumer,
             slot,
             tier,
             id=f"{id}-{tier}",
-            marks=pytest.mark.xfail(strict=True, reason="S1, fixed by #143")
+            marks=pytest.mark.xfail(
+                strict=True, raises=AssertionError, reason=known_wrong[tier]
+            )
             if tier in known_wrong
             else (),
         )

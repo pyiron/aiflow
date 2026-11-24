@@ -40,7 +40,7 @@ def config_path() -> Path:
 
 
 def _read(path: Path) -> dict:
-    """The whole file as a dict, ``{}`` when it does not exist.
+    """The whole file as a dict, ``{}`` when it does not exist or is empty.
 
     Raises ``OSError`` when it cannot be read, ``ValueError`` when it is not a
     JSON object.
@@ -48,6 +48,8 @@ def _read(path: Path) -> dict:
     try:
         text = path.read_text()
     except FileNotFoundError:
+        return {}
+    if not text.strip():
         return {}
     data = json.loads(text)
     if not isinstance(data, dict):
