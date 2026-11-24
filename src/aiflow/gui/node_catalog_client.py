@@ -6,15 +6,15 @@ Thin, stdlib-only HTTP client for the Simulation Atlas node catalog backend.
 All catalog I/O is isolated in this module.  Callers catch ``CatalogError``
 and never deal with urllib internals.
 
-Environment
+Catalog URL
 -----------
-``SIM_ATLAS_API_URL``
-    Base URL of the catalog service **including any version prefix**, e.g.
-    ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de/api/v1``.
-    All endpoints (``search``, ``artifacts/<id>``, ``filter_options``) are
-    formed relative to this base, so the prefix must be part of the value.
-    When the variable is not set the module is inert: ``search()`` returns
-    ``[]`` without raising.
+Base URL of the catalog service **including any version prefix**, e.g.
+``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de/api/v1``.  All endpoints
+(``search``, ``artifacts/<id>``, ``filter_options``) are formed relative to this
+base, so the prefix must be part of the value.  It is read on every call: the
+``node_catalog_url`` the settings panel saved, else the ``SIM_ATLAS_API_URL``
+environment variable.  With neither, the module is inert: ``search()`` returns
+``[]`` without raising.
 
 No credentials are sent; the catalog is treated as a public read-only API.
 """
@@ -30,6 +30,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
+from aiflow.core import settings
+
+from .settings_manager import SECTION, ControlSettings
+
 __all__ = [
     "CatalogError",
     "RemoteFunctionArtifact",
@@ -40,9 +44,8 @@ __all__ = [
     "get_base_url",
 ]
 
-#: The environment variable this module reads.  Public so that the settings
-#: panel can export the configured URL under the same name instead of
-#: repeating the string; see ``PyironFlow._apply_node_catalog_url``.
+#: The environment variable this module falls back to when no catalog URL is
+#: saved in the settings.
 ENV_VAR = "SIM_ATLAS_API_URL"
 
 #: The range the server's ``SearchRequest.limit`` accepts.  Outside it the
@@ -84,11 +87,12 @@ _ENV_VAR = ENV_VAR
 
 
 def _resolve_base_url(explicit: str | None) -> str | None:
-    """Return *explicit* if given, else fall back to the env variable."""
+    """*explicit* if given, else the saved URL, else the env variable."""
     if explicit is not None:
         return explicit.rstrip("/")
-    env = os.environ.get(_ENV_VAR, "").strip()
-    return env.rstrip("/") if env else None
+    saved = ControlSettings.from_dict(settings.load_section(SECTION)).node_catalog_url
+    url = saved or os.environ.get(_ENV_VAR, "").strip()
+    return url.rstrip("/") if url else None
 
 
 def get_base_url() -> str | None:
@@ -186,8 +190,9 @@ def search(
     query:
         Free-text search query.
     base_url:
-        Override the catalog URL.  Falls back to ``SIM_ATLAS_API_URL``
-        environment variable.  Returns ``[]`` when neither is set.
+        Override the catalog URL.  Falls back to the saved setting, then to
+        the ``SIM_ATLAS_API_URL`` environment variable.  Returns ``[]`` when
+        none is set.
     timeout:
         Request timeout in seconds.
     limit:

@@ -17,19 +17,18 @@ import ipywidgets as ipyw
 from IPython.display import display
 
 from aiflow.core import Graph
-from aiflow.core.config import paths
-from aiflow.gui.gui_config import GUILayout
+from aiflow.gui.gui_config import GUILayout, load_layout
 from aiflow.gui.reactflow import ReactFlowWidget
 
 from .flow_widget import PyironFlowWidget
 from .gui_utilities import _run_on_main_thread
-from .node_catalog_client import ENV_VAR as _CATALOG_ENV_VAR
-from .settings_manager import (
-    ControlSettings,
-    default_nodes_path,
-    load_settings,
-    save_settings,
-)
+from .settings_manager import ControlSettings, load_settings, save_settings
+
+
+def _given_or_saved(given, saved):
+    """An argument of :class:`PyironFlow` given as anything but ``None`` wins
+    over the saved setting, including ``False``."""
+    return saved if given is None else given
 
 
 class PyironFlow:
@@ -43,49 +42,33 @@ class PyironFlow:
     def __init__(
         self,
         wf_list=None,
-        hash_nodes=False,
         gui_layout: GUILayout | None = None,
         db=None,
         workflow_path: str | pathlib.Path | None = None,
         nodes_path: str | pathlib.Path | None = None,
         force_module_reload: bool | None = None,
-        debug: bool = False,
+        debug: bool | None = None,
         extra_workflow_paths: List[str | pathlib.Path] | None = None,
         # Accepted for backwards compatibility only.  Remote catalog search is
         # switched on by the ``node_catalog_url`` setting (Settings → Node
         # catalog), not by this argument.
         node_store_path: str | None = None,
     ):
-        # Load settings from config file
+        # Every argument with a saved counterpart: given wins, None uses the
+        # saved setting.
         self._settings = load_settings()
-
-        # Use provided parameters if given, otherwise use loaded settings
-        if workflow_path is None:
-            workflow_path = self._settings.workflow_path or paths.WORKFLOW_STORAGE
-        if nodes_path is None:
-            nodes_path = (
-                self._settings.nodes_path
-                or default_nodes_path()
-                or paths.WORKFLOW_STORAGE
-            )
-
-        gui_layout = GUILayout() if gui_layout is None else gui_layout
+        workflow_path = _given_or_saved(workflow_path, self._settings.workflow_path)
+        gui_layout = _given_or_saved(gui_layout, load_layout())
 
         if not os.path.exists(workflow_path):
             os.makedirs(workflow_path)
 
         self.workflow_path = workflow_path
-        self.nodes_path = nodes_path
-        # Explicit argument wins; otherwise the saved settings supply the extra
-        # roots (same precedence as workflow_path / nodes_path above).
-        if extra_workflow_paths is None:
-            self.extra_workflow_paths = list(self._settings.extra_workflow_paths)
-        else:
-            self.extra_workflow_paths = list(extra_workflow_paths)
-        self.node_store_path = node_store_path
-        self.hash_nodes = (
-            hash_nodes if hash_nodes is not False else self._settings.hash_nodes
+        self.nodes_path = _given_or_saved(nodes_path, self._settings.nodes_path)
+        self.extra_workflow_paths = list(
+            _given_or_saved(extra_workflow_paths, self._settings.extra_workflow_paths)
         )
+        self.node_store_path = node_store_path
         # A db passed in code wins.  Otherwise the saved database settings are
         # honoured, so a user who configured a connection in the settings panel
         # gets it back on the next PyironFlow() without a setup cell.
@@ -93,19 +76,13 @@ class PyironFlow:
         self.db = db if db is not None else self._connect_configured_db()
         db = self.db
         self.gui_layout = gui_layout
-        self.force_module_reload = (
-            force_module_reload
-            if force_module_reload is not None
-            else self._settings.force_module_reload
+        self.force_module_reload = _given_or_saved(
+            force_module_reload, self._settings.force_module_reload
         )
-        self.debug = debug if debug is not False else self._settings.debug
+        self.debug = _given_or_saved(debug, self._settings.debug)
         self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.recording_enabled: bool = self._settings.recording_enabled
         self.node_catalog_url: str = self._settings.node_catalog_url
-        #: The value we last exported, so clearing the setting only removes
-        #: our own export and never someone's pre-existing shell variable.
-        self._catalog_env_written: str = ""
-        self._apply_node_catalog_url()
         self.active_tab_index = 0
         #: Copy/Cut clipboard shared by every tab — see
         #: ``PyironFlowWidget._clipboard_owner``.
@@ -407,7 +384,6 @@ class PyironFlow:
         return ControlSettings(
             debug=self.debug,
             force_module_reload=self.force_module_reload,
-            hash_nodes=self.hash_nodes,
             workflow_path=str(self.workflow_path),
             nodes_path=str(self.nodes_path),
             extra_workflow_paths=[str(p) for p in self.extra_workflow_paths],
@@ -416,31 +392,6 @@ class PyironFlow:
             recording_enabled=self.recording_enabled,
             node_catalog_url=self.node_catalog_url,
         )
-
-    # -- node catalog -------------------------------------------------------
-
-    def _apply_node_catalog_url(self) -> None:
-        """Export the configured catalog URL as ``SIM_ATLAS_API_URL``.
-
-        :mod:`aiflow.gui.node_catalog_client` reads that variable on every
-        call, so this is all it takes for the sidebar's catalog search to
-        start working — the equivalent of the ``os.environ[...] = ...`` line
-        a notebook would otherwise need before importing.
-
-        A variable that was already set in the environment wins over an empty
-        setting: someone who exports it in their shell or their JupyterHub
-        profile should not have it erased by a settings panel they never
-        filled in.  A non-empty setting does override it, because that is the
-        user typing a URL and pressing Save.
-        """
-        url = (self.node_catalog_url or "").strip()
-        if url:
-            os.environ[_CATALOG_ENV_VAR] = url
-        else:
-            # Only clear what we ourselves put there.
-            if os.environ.get(_CATALOG_ENV_VAR) == self._catalog_env_written:
-                os.environ.pop(_CATALOG_ENV_VAR, None)
-        self._catalog_env_written = url
 
     # -- database -----------------------------------------------------------
 
@@ -518,16 +469,14 @@ class PyironFlow:
         """
         self.debug = settings.debug
         self.force_module_reload = settings.force_module_reload
-        self.hash_nodes = settings.hash_nodes
         self.workflow_path = settings.workflow_path
         self.nodes_path = settings.nodes_path
         self.extra_workflow_paths = list(settings.extra_workflow_paths)
         self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
+        # node_catalog_client reads the saved URL on every call, so the new
+        # URL is live for the next catalog search once saved below.
         self.node_catalog_url = settings.node_catalog_url
-        # node_catalog_client reads the environment on every call, so the new
-        # URL is live for the next catalog search — no kernel restart.
-        self._apply_node_catalog_url()
 
         # Ensure workflow path exists
         if self.workflow_path and not os.path.exists(self.workflow_path):
