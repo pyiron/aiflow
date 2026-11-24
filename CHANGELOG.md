@@ -163,6 +163,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `BACKENDS`, `MODES` and `VERIFY_LEVELS`.  `aiflow.ai.settings` also holds
   `get_api_key`, `get_anthropic_api_key`, `get_api_base` and the new
   `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
+- **The database settings must be entered again.**  They now live in the
+  section `database` of `~/.pyiron_aiflow_config.json`; a `database` entry in
+  the GUI's settings (`CONTROL_SETTINGS` or `gui`) is ignored.  Enter the
+  connection again in the settings panel.  A password in the keyring is
+  found again, since its keyring entry is unchanged; one that was kept in the
+  config file must be entered again too (see "Secrets kept in the config
+  file").
+- **`aiflow.gui.credentials` and `aiflow.gui.database_connect` are removed**,
+  and so are `DatabaseConfig`, `DATABASE_TYPES` and `ControlSettings.database`
+  in `aiflow.gui.settings_manager`.  Look secrets up with
+  `aiflow.core.secrets` and the slots their owners declare:
+  `aiflow.ai.settings.OPENAI_API_KEY` / `ANTHROPIC_API_KEY` and
+  `DatabaseSettings.password_slot()`.  `DatabaseSettings`, `DATABASE_TYPES`,
+  `connect`, `test_connection` and `DatabaseConnectError` are in
+  `aiflow.database.settings`.  `PyironFlow.update_settings(settings,
+  database=None)` takes the database as its own argument (`None` leaves it
+  as it is), and `PyironFlow.database_config` is a `DatabaseSettings`, its
+  disabled default rather than `None` when no database is configured.
 
 ### Added
 - **`aiflow.database.settings.connect_configured()`** opens the instance

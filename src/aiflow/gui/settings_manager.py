@@ -12,9 +12,13 @@ import logging
 import pathlib
 import re
 import warnings
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from aiflow.core import settings as settings_file
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from aiflow.database.settings import DatabaseSettings
 
 #: The section of the config file the GUI owns.
 SECTION = "gui"
@@ -45,80 +49,6 @@ def _as_path_list(value) -> list[str]:
     return out
 
 
-#: Database backends the settings panel can configure.  ``"none"`` (and the
-#: legacy empty string) mean "no database" — nodes then keep their results in
-#: memory only.
-DATABASE_TYPES = ("none", "postgresql")
-
-
-@dataclass
-class DatabaseConfig:
-    """Connection parameters for the instance database.
-
-    The password is deliberately absent: it lives in the system keyring (see
-    :mod:`aiflow.gui.credentials`), so this object never carries a secret.  On a
-    machine with no usable keyring the password does land in the config file,
-    but in its own ``secrets`` section rather than here — the connection
-    parameters stay shareable, and the file is held at ``0600``.
-    """
-
-    type: str = "none"
-    host: str | None = None
-    port: int | None = 5432
-    database: str | None = None
-    user: str | None = None
-    table_name: str = "nodes"
-    storage_path: str | None = None
-
-    @property
-    def enabled(self) -> bool:
-        """Whether this config asks for a database at all."""
-        return self.type not in ("", "none")
-
-    def to_dict(self) -> dict:
-        """Convert to dictionary, omitting None values."""
-        return {k: v for k, v in asdict(self).items() if v is not None}
-
-    @classmethod
-    def from_dict(cls, data: dict | None) -> DatabaseConfig | None:
-        """Create from dictionary, return None if empty or invalid.
-
-        Tolerant of the older ``{type, host, port}`` shape this dataclass used
-        to have, and of a config file written by a newer version: unknown keys
-        are dropped rather than raising.
-        """
-        if not data:
-            return None
-
-        def _int_or_none(value) -> int | None:
-            try:
-                return int(value)
-            except (TypeError, ValueError):
-                return None
-
-        db_type = str(data.get("type") or "none")
-        if db_type not in DATABASE_TYPES:
-            db_type = "none"
-        port = _int_or_none(data.get("port"))
-        return cls(
-            type=db_type,
-            host=data.get("host"),
-            port=5432 if port is None else port,
-            database=data.get("database"),
-            user=data.get("user"),
-            table_name=str(data.get("table_name") or "nodes"),
-            storage_path=data.get("storage_path"),
-        )
-
-    def secret_key(self) -> str:
-        """Keyring username under which this connection's password is stored.
-
-        Keyed by the whole connection identity, so switching between two
-        databases does not silently reuse the other one's password.
-        """
-        return f"{self.user or ''}@{self.host or ''}:{self.port or ''}/{self.database or ''}"
-
-
 @dataclass
 class ControlSettings:
     """Control parameter settings for PyironFlow.
@@ -135,7 +65,6 @@ class ControlSettings:
     """Additional directories shown as their own roots in the sidebar tree and
     searched when a workflow file is opened.  Equivalent to the
     ``extra_workflow_paths`` argument of :class:`~aiflow.gui.gui.PyironFlow`."""
-    database: DatabaseConfig | None = None
     allow_remote_source_exec: bool = False
     """When True, dragging a catalog node onto the canvas is allowed to exec
     the remote source code it carries.  Defaults to False to prevent
@@ -154,7 +83,7 @@ class ControlSettings:
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
-        result = {
+        return {
             "debug": self.debug,
             "force_module_reload": self.force_module_reload,
             "workflow_path": self.workflow_path,
@@ -164,23 +93,16 @@ class ControlSettings:
             "recording_enabled": self.recording_enabled,
             "node_catalog_url": self.node_catalog_url,
         }
-        if self.database:
-            result["database"] = self.database.to_dict()
-        else:
-            result["database"] = None
-        return result
 
     @classmethod
     def from_dict(cls, data: dict) -> "ControlSettings":
         """Create from dictionary."""
-        db_data = data.get("database")
         return cls(
             debug=data.get("debug", False),
             force_module_reload=data.get("force_module_reload"),
             workflow_path=data.get("workflow_path", ""),
             nodes_path=data.get("nodes_path", ""),
             extra_workflow_paths=_as_path_list(data.get("extra_workflow_paths")),
-            database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
             node_catalog_url=catalog_url(data.get("node_catalog_url")),
@@ -233,10 +155,14 @@ def get_default_settings() -> ControlSettings:
     return _with_default_paths(ControlSettings())
 
 
-def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
+def validate_settings(
+    settings: ControlSettings, database: DatabaseSettings | None = None
+) -> tuple[bool, list[str]]:
     """Validate settings and return (is_valid, warnings).
 
-    Checks that paths are either empty strings or point to existing directories.
+    Checks that paths are either empty strings or point to existing directories,
+    and, given the *database* settings the panel saves with them, that they name
+    everything a connection needs.
     Returns a tuple of (is_valid, list_of_warning_messages).
     """
     warnings_list = []
@@ -274,10 +200,11 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
 
     # Database: only shape is checked here; whether the server answers is what
     # the panel's "Test connection" button is for.
-    db = settings.database
-    if db is not None and db.enabled:
+    if database is not None and database.enabled:
         missing = [
-            name for name in ("host", "database", "user") if not getattr(db, name, None)
+            name
+            for name in ("host", "database", "user")
+            if not getattr(database, name, None)
         ]
         if missing:
             warnings_list.append(

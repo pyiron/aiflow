@@ -17,6 +17,7 @@ import pathlib
 import pytest
 
 from aiflow.core import Workflow
+from aiflow.database.settings import DatabaseSettings
 from fixtures.nodes import Add
 
 
@@ -270,7 +271,7 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.node_catalog_url = ""
-    gui.database_config = None
+    gui.database_config = DatabaseSettings()
     gui.db = None
     gui.wf_widgets = [widget]
     gui.active_tab_index = 0
@@ -307,7 +308,7 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
     gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.node_catalog_url = ""
-    gui.database_config = None
+    gui.database_config = DatabaseSettings()
     gui.db = None
     gui.wf_widgets = [widget]
     gui.active_tab_index = 0

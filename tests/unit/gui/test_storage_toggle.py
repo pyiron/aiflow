@@ -17,7 +17,7 @@ import json
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.gui.settings_manager import DatabaseConfig
+from aiflow.database.settings import DatabaseSettings
 from fixtures.nodes import Add
 
 
@@ -64,7 +64,7 @@ def test_the_label_names_the_target(widget):
     """The tooltip has to say *where* results go, or "ON" means nothing."""
 
     class _Main:
-        database_config = DatabaseConfig(
+        database_config = DatabaseSettings(
             type="postgresql",
             host="db.example.org",
             port=5433,
@@ -154,7 +154,7 @@ def test_toggle_leaves_other_tabs_alone(widget, tmp_path):
 
     class _Main:
         active_tab_index = 0
-        database_config = None
+        database_config = DatabaseSettings()
 
         def _broadcast_app_state(self):
             for w in self.wf_widgets:
@@ -201,7 +201,7 @@ class _MainOn:
     """A main widget whose *default* is storage on."""
 
     recording_enabled = True
-    database_config = None
+    database_config = DatabaseSettings()
     active_tab_index = 0
 
     def __init__(self, widgets):
@@ -319,7 +319,7 @@ def test_a_new_graph_still_starts_from_the_setting(widget, tmp_path):
 
     class _MainOff:
         recording_enabled = False
-        database_config = None
+        database_config = DatabaseSettings()
         active_tab_index = 0
         wf_widgets = []
 
