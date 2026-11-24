@@ -7,9 +7,9 @@ object loads the driver without connecting, so no server is needed.
 
 import pytest
 
-from aiflow.database import PostgreSQLInstanceDatabase
+from aiflow.database import PostgreSQLInstanceDatabase, settings
 from aiflow.database.pyiron_config import load_pyiron_db
-from aiflow.gui.database_connect import connection_string
+from aiflow.gui import database_connect
 from aiflow.gui.settings_manager import DatabaseConfig
 
 
@@ -22,9 +22,18 @@ def _close_databases():
     PostgreSQLInstanceDatabase._instances.clear()
 
 
-def test_the_gui_connection_string_loads_an_installed_driver():
-    cfg = DatabaseConfig(type="postgresql", host="db", database="aiflow", user="me")
-    PostgreSQLInstanceDatabase(connection_string(cfg, "p@ss"), table_name="nodes")
+@pytest.mark.parametrize(
+    "module, config",
+    [
+        pytest.param(settings, settings.DatabaseSettings, id="database.settings"),
+        pytest.param(database_connect, DatabaseConfig, id="gui"),
+    ],
+)
+def test_the_configured_connection_string_loads_an_installed_driver(module, config):
+    cfg = config(type="postgresql", host="db", database="aiflow", user="me")
+    PostgreSQLInstanceDatabase(
+        module.connection_string(cfg, "p@ss"), table_name="nodes"
+    )
 
 
 def test_a_pyiron_config_loads_an_installed_driver(tmp_path):

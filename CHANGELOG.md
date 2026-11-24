@@ -145,6 +145,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
 
 ### Added
+- **`aiflow.database.settings.connect_configured()`** opens the instance
+  database configured in the settings panel, with the password stored for it
+  (keyring, config file, this session or `PGPASSWORD`), so a script no longer
+  needs the GUI for it; it returns `None` when no database is configured.
+  `aiflow.database.settings` holds the `database` section of the config file
+  (`DatabaseSettings`, `load`, `save`) and `connect` / `test_connection`.
 - **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and
   `aiflow.ai` now list their public names in `__all__`, as `aiflow.database`
   already did, and `tests/unit/test_public_api.py` pins those lists: removing
