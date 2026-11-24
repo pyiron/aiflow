@@ -33,14 +33,16 @@ class PostgreSQLInstanceDatabase:
 - `table_name`: Name of the table to use (default: `"nodes"`)
   - Different instances with different names use completely separate tables
 - `storage_path`: Path for HDF5 file storage
-  - If `None`: Uses `<DATA_STORAGE>/<table_name>`
-  - A relative path is taken relative to `DATA_STORAGE`, an absolute one as it is
+  - If `None`: Uses `<data>/<table_name>`
+  - A relative path is taken relative to `<data>`, an absolute one as it is
 - `echo`: Enable SQLAlchemy echo mode (SQL logging)
 - `inactivity_timeout`: Seconds without a database call after which the
   idle connections are released; `0` disables it
 
-`DATA_STORAGE` is `~/pyiron_core_data/.storage` unless
-`~/.pyiron_aiflow_config.json` sets it.
+`<data>` is the `data` entry of the section `core` in
+`~/.pyiron_aiflow_config.json` when the database is created
+(`~/pyiron_core_data/.storage` by default).  The directory is created when the
+first result is written into it.
 
 There is one instance per `(connection_string, table_name)` pair: constructing
 it again with the same two arguments returns the existing instance, and its
