@@ -72,6 +72,24 @@ def _ai_get_anthropic_api_key(slot):
     return settings.get_anthropic_api_key()
 
 
+def _llm_settings_get_api_key(slot):
+    from aiflow.ai import llm_settings
+
+    return llm_settings.get_api_key()
+
+
+def _llm_settings_get_anthropic_api_key(slot):
+    from aiflow.ai import llm_settings
+
+    return llm_settings.get_anthropic_api_key()
+
+
+def _llm_settings_api_key(slot):
+    from aiflow.ai import llm_settings
+
+    return llm_settings.API_KEY
+
+
 def _claude_cli_child_env(slot):
     """``ANTHROPIC_API_KEY`` as the ``claude`` child process sees it."""
     from aiflow.ai import claude_cli
@@ -99,6 +117,10 @@ CASES = [
     *_cases(_ai_get_api_key, OPENAI, "ai.settings.get_api_key"),
 
     *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
+
+    *_cases(_llm_settings_get_api_key, OPENAI, "llm_settings.get_api_key"),
+    *_cases(_llm_settings_get_anthropic_api_key, ANTHROPIC, "llm_settings.get_anthropic_api_key"),
+    *_cases(_llm_settings_api_key, OPENAI, "llm_settings.API_KEY"),
 
     *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
 ]  # fmt: skip

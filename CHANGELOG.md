@@ -139,7 +139,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and saved chats in the old directory are not moved; move them by hand to
   keep them.
 - **`AssistantConfig`, `load_config` and `save_config` moved** from
-  `aiflow.ai.workflow_assistant` to `aiflow.ai.settings`, which also holds
+  `aiflow.ai.workflow_assistant` to `aiflow.ai.settings`, together with
+  `BACKENDS`, `MODES` and `VERIFY_LEVELS`.  `aiflow.ai.settings` also holds
   `get_api_key`, `get_anthropic_api_key`, `get_api_base` and the new
   `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
 
