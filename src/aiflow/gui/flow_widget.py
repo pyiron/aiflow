@@ -33,7 +33,7 @@ from aiflow.core import (
     Workflow,
     get_node_from_path,
 )
-from aiflow.core.config import paths
+from aiflow.core.settings import storage_paths
 from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.reactflow import ReactFlowWidget
 
@@ -990,7 +990,7 @@ class PyironFlowWidget:
                 elif getattr(self.graph, "_storage_path", None) is not None:
                     store_path = self.graph._storage_path
                 else:
-                    store_path = paths.DATA_STORAGE
+                    store_path = storage_paths().data
                 if store_path is not None:
                     import pathlib
 
@@ -7342,7 +7342,7 @@ class PyironFlowWidget:
         saved settings.
         """
         try:
-            mp = pathlib.Path(paths.AI_STORAGE) / "node_store.py"
+            mp = storage_paths().ai / "node_store.py"
             if mp.is_file():
                 import importlib.util
 

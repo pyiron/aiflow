@@ -250,7 +250,6 @@ flow = PyironFlow(
     wf_list=[wf],            # pass existing workflows
     workflow_path="./wf",    # directory for saving/loading
     nodes_path="./nodes",    # custom node modules
-    hash_nodes=True,         # enable result caching
 )
 flow.gui                     # renders the widget in a Jupyter cell
 ```

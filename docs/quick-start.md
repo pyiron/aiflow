@@ -249,13 +249,15 @@ from aiflow.gui import PyironFlow
 flow = PyironFlow(
     debug=True,                      # Enable detailed logging
     force_module_reload=True,        # Always reload modules
-    hash_nodes=False                 # Disable caching for development
 )
 ```
 
+An argument you pass wins over the saved setting, `False` included; an
+argument you leave out (or pass as `None`) takes the saved setting.
+
 Settings can also be:
 - **Modified via the GUI** - Click the Settings tab in the sidebar
-- **Persisted to a config file** - `~/.pyiron_aiflow_config.json`
+- **Persisted to a config file** - the `gui` section of `~/.pyiron_aiflow_config.json`
 - **Changed programmatically** - Using `flow.update_settings()`
 
 For complete details on all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.

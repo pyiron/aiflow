@@ -42,10 +42,10 @@ from aiflow.ai import settings as ai_settings
 from aiflow.ai.settings import AssistantConfig
 from aiflow.core import secrets as core_secrets
 from aiflow.core import settings as core_settings
-from aiflow.core.config import paths
-from aiflow.gui import credentials, settings_manager
+from aiflow.gui import credentials, node_catalog_client, settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
 from aiflow.gui.gui import PyironFlow
+from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.settings_manager import (
     ControlSettings,
     DatabaseConfig,
@@ -83,7 +83,7 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
         self.assertEqual(restored.extra_workflow_paths, [])
 
     def test_the_default_settings_can_be_saved(self):
-        """``paths.WORKFLOW_STORAGE`` is a ``Path``; stored as-is it made
+        """The default workflow path is a ``Path``; stored as-is it made
         ``json.dump`` fail halfway, leaving a truncated config file behind."""
         settings_manager.save_section("AI", {"model": "m"})
         self.assertTrue(
@@ -91,7 +91,7 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
         )
         data = json.loads(core_settings.config_path().read_text())
         self.assertEqual(data["AI"], {"model": "m"})
-        self.assertIsInstance(data["CONTROL_SETTINGS"]["workflow_path"], str)
+        self.assertIsInstance(data["gui"]["workflow_path"], str)
 
 
 class TestNodeCatalogUrl(unittest.TestCase):
@@ -211,7 +211,7 @@ class TestValidation(unittest.TestCase):
 #
 # Each setting is saved the way the panel saves it and read back the way its
 # consumer reads it, from a fresh object, so these tests hold however the config
-# file is laid out.  ``hash_nodes`` is left out: it is being removed (#105).
+# file is laid out.
 
 
 @pytest.fixture
@@ -276,6 +276,16 @@ def _read_database(gui) -> DatabaseConfig | None:
     return gui.get_settings().database
 
 
+def _save_layout(gui, layout: GUILayout) -> None:
+    """The panel has no control for it: the user edits ``gui.layout`` by hand."""
+    section = core_settings.load_section("gui")
+    core_settings.save_section("gui", {**section, "layout": dataclasses.asdict(layout)})
+
+
+def _read_layout(gui) -> GUILayout:
+    return gui.gui_layout
+
+
 def _save_assistant(gui, config: AssistantConfig) -> None:
     _send(gui, "ai_set_config", json.dumps(config.to_dict()))
 
@@ -310,6 +320,7 @@ def _read_secret(gui) -> str | None:
 _SETTINGS = {
     "control": (_save_control, _read_control),
     "database": (_save_database, _read_database),
+    "layout": (_save_layout, _read_layout),
     "assistant": (_save_assistant, _read_assistant),
     "endpoint": (_save_endpoint, _read_endpoint),
     "secret": (_save_secret, _read_secret),
@@ -373,6 +384,11 @@ _VALUES = {
             ),
         ),
         ("none", lambda t: None),
+    ],
+    "layout": [
+        ("custom", lambda t: GUILayout(1000, 600, 300)),
+        ("tall", lambda t: GUILayout(flow_widget_height=1100)),
+        ("default", lambda t: GUILayout()),
     ],
     "assistant": [
         (
@@ -444,7 +460,7 @@ def test_saving_one_setting_keeps_the_others(restart, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# The default node library
+# Default paths, and PyironFlow arguments over the saved settings
 # ---------------------------------------------------------------------------
 
 
@@ -456,29 +472,32 @@ def config_path(tmp_path, monkeypatch):
     return core_settings.config_path()
 
 
-def _unchosen_nodes_path(source, config_path, tmp_path):
-    """The ``nodes_path`` *source* settles on when the user chose none.
+def _unchosen_paths(source) -> tuple[str, str]:
+    """``(workflow_path, nodes_path)`` *source* settles on when the user chose
+    neither.
 
     The GUI meets an unchosen path in two ways: no config file at all, or a
-    saved one whose ``nodes_path`` is empty.
+    saved one whose paths are empty.
     """
     if source == "get_default_settings":
-        return settings_manager.get_default_settings().nodes_path
-    if source == "PyironFlow, nodes_path saved empty":
-        config_path.write_text(json.dumps({"CONTROL_SETTINGS": {"nodes_path": ""}}))
-    return PyironFlow(workflow_path=str(tmp_path / "wf")).nodes_path
+        settings = settings_manager.get_default_settings()
+        return settings.workflow_path, settings.nodes_path
+    if source == "PyironFlow, paths saved empty":
+        core_settings.save_section("gui", {"workflow_path": "", "nodes_path": ""})
+    gui = PyironFlow()
+    return gui.workflow_path, gui.nodes_path
 
 
 SOURCES = [
     "get_default_settings",
-    "PyironFlow, no config file",
-    "PyironFlow, nodes_path saved empty",
+    "PyironFlow, no gui section",
+    "PyironFlow, paths saved empty",
 ]
 
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_the_default_nodes_path_is_the_first_registered_library(
-    source, config_path, tmp_path, register_node_libraries
+    source, config_path, tmp_path, register_node_libraries, configured_storage_root
 ):
     from aiflow.ai.node_library import NodeLibrary
 
@@ -490,19 +509,20 @@ def test_the_default_nodes_path_is_the_first_registered_library(
         NodeLibrary(name="second_nodes", root=second),
     )
 
-    assert pathlib.Path(_unchosen_nodes_path(source, config_path, tmp_path)) == first
+    workflow_path, nodes_path = _unchosen_paths(source)
+    assert pathlib.Path(nodes_path) == first
+    assert workflow_path == str(configured_storage_root.workflows)
 
 
 @pytest.mark.parametrize("source", SOURCES)
-def test_without_a_registered_library_the_default_nodes_path_falls_back(
-    source, config_path, tmp_path, register_node_libraries
+def test_without_a_registered_library_both_default_paths_are_the_workflow_storage(
+    source, config_path, register_node_libraries, configured_storage_root
 ):
+    """As configured when the GUI starts, not when aiflow was imported."""
     register_node_libraries()
 
-    # The settings leave the path empty; the GUI then falls back to the
-    # workflow storage.
-    expected = "" if source == "get_default_settings" else str(paths.WORKFLOW_STORAGE)
-    assert str(_unchosen_nodes_path(source, config_path, tmp_path)) == expected
+    expected = str(configured_storage_root.workflows)
+    assert _unchosen_paths(source) == (expected, expected)
 
 
 def test_a_chosen_nodes_path_wins_over_the_registered_library(
@@ -519,10 +539,112 @@ def test_a_chosen_nodes_path_wins_over_the_registered_library(
     assert PyironFlow(workflow_path=wf, nodes_path=str(chosen)).nodes_path == str(
         chosen
     )
-    config_path.write_text(
-        json.dumps({"CONTROL_SETTINGS": {"nodes_path": str(chosen)}})
-    )
+    config_path.write_text(json.dumps({"gui": {"nodes_path": str(chosen)}}))
     assert PyironFlow(workflow_path=wf).nodes_path == str(chosen)
+
+
+#: Each ``PyironFlow`` argument that has a saved setting, with two different
+#: values for it, one of them falsy where the type has one.
+_ARGUMENTS = {
+    "debug": lambda t: (True, False),
+    "force_module_reload": lambda t: (True, False),
+    "workflow_path": lambda t: (str(t / "wf_a"), str(t / "wf_b")),
+    "nodes_path": lambda t: (str(t / "nodes_a"), str(t / "nodes_b")),
+    "extra_workflow_paths": lambda t: (
+        [str(t / "extra_a"), str(t / "extra_b")],
+        [],
+    ),
+    "gui_layout": lambda t: (GUILayout(1000, 600, 300), GUILayout(1400, 900, 500)),
+}
+
+
+def _save_argument(name: str, value) -> None:
+    """Save *value* as the setting behind the argument *name*."""
+    if name == "gui_layout":
+        core_settings.save_section("gui", {"layout": dataclasses.asdict(value)})
+    else:
+        core_settings.save_section("gui", {name: value})
+
+
+#: Where each argument takes effect: the open tab, or the shared canvas.
+#: ``debug`` has no consumer beyond the GUI itself.
+_APPLIED = {
+    "debug": lambda gui: gui.debug,
+    "force_module_reload": lambda gui: gui.wf_widgets[0].graph.force_module_reload,
+    "workflow_path": lambda gui: str(gui.wf_widgets[0].workflow_path),
+    "nodes_path": lambda gui: str(gui.wf_widgets[0].nodes_path),
+    "extra_workflow_paths": lambda gui: [
+        str(p) for p in gui.wf_widgets[0].extra_workflow_paths
+    ],
+    "gui_layout": lambda gui: gui._shared_flow_widget.layout.height,
+}
+
+
+def _used(gui, name: str) -> tuple:
+    """What *gui* uses for the argument *name*: as reported, and as applied."""
+    reported = (
+        gui.gui_layout if name == "gui_layout" else getattr(gui.get_settings(), name)
+    )
+    return reported, _APPLIED[name](gui)
+
+
+def _uses(name: str, value) -> tuple:
+    """What :func:`_used` returns for a GUI using *value*."""
+    if name == "gui_layout":
+        return value, f"{value.flow_widget_height}px"
+    return value, value
+
+
+@pytest.mark.parametrize(
+    "given", [False, True], ids=["argument-None", "argument-given"]
+)
+@pytest.mark.parametrize("saved_first", [True, False], ids=["saved-a", "saved-b"])
+@pytest.mark.parametrize("name", _ARGUMENTS)
+def test_a_given_argument_wins_over_the_saved_setting_and_none_uses_it(
+    name, saved_first, given, restart, tmp_path
+):
+    """Including ``False``: ``PyironFlow(debug=False)`` turns a saved ``debug``
+    off."""
+    first, second = _ARGUMENTS[name](tmp_path)
+    saved, other = (first, second) if saved_first else (second, first)
+    _save_argument(name, saved)
+
+    gui = restart(**{name: other if given else None})
+
+    assert _used(gui, name) == _uses(name, other if given else saved)
+
+
+#: Config files as older versions wrote them, and the control settings each
+#: loads as (``None``: the defaults).  Old sections are ignored, not migrated.
+_OLD_CONFIG_FILES = {
+    "hash_nodes": lambda t: (
+        {"gui": {**_control(t), "hash_nodes": True}},
+        _control(t),
+    ),
+    "CONTROL_SETTINGS-and-GUI_LAYOUT": lambda t: (
+        {
+            "CONTROL_SETTINGS": _control(t, debug=True),
+            "GUI_LAYOUT": {"flow_widget_height": 100},
+        },
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("version", _OLD_CONFIG_FILES)
+def test_a_config_file_written_by_an_older_version_still_loads(
+    version, restart, tmp_path
+):
+    content, expected = _OLD_CONFIG_FILES[version](tmp_path)
+    core_settings.config_path().write_text(json.dumps(content))
+
+    gui = restart()
+
+    if expected is None:
+        defaults = settings_manager.get_default_settings()
+        expected = {name: getattr(defaults, name) for name in _CONTROL_FIELDS}
+    assert _read_control(gui) == expected
+    assert gui.gui_layout == GUILayout()
 
 
 # ---------------------------------------------------------------------------
@@ -691,12 +813,12 @@ class TestCredentialResolution(unittest.TestCase):
         )
 
     def test_the_password_is_not_mixed_into_the_ordinary_settings(self):
-        """A user copying CONTROL_SETTINGS around must not carry a secret."""
+        """A user copying the gui section around must not carry a secret."""
         p1, p2, p3 = self._no_keyring()
         with p1, p2, p3:
             credentials.set_db_password("u@h:5432/d", "hunter2")
         data = json.loads(self.config_path.read_text())
-        self.assertNotIn("hunter2", json.dumps(data.get("CONTROL_SETTINGS", {})))
+        self.assertNotIn("hunter2", json.dumps(data.get("gui", {})))
         self.assertIn("hunter2", json.dumps(data["secrets"]))
 
     def test_a_config_secret_can_be_cleared(self):
@@ -1251,14 +1373,12 @@ def _fake_gui(tabs: int = 2) -> PyironFlow:
     gui = PyironFlow.__new__(PyironFlow)
     gui.debug = False
     gui.force_module_reload = None
-    gui.hash_nodes = False
     gui.workflow_path = ""
     gui.nodes_path = ""
     gui.extra_workflow_paths = []
     gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.node_catalog_url = ""
-    gui._catalog_env_written = ""
     gui.database_config = None
     gui.db = None
     gui.wf_widgets = []
@@ -1288,58 +1408,6 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
                 widget.extra_workflow_paths,
                 [pathlib.Path("/tmp/a"), pathlib.Path("/tmp/b")],
             )
-
-    def test_the_catalog_url_is_exported_for_the_client_to_read(self):
-        """node_catalog_client reads the environment on every call, so saving
-        a URL is all it takes — no kernel restart, no export in the notebook."""
-        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
-
-        gui = _fake_gui()
-        with (
-            patch("aiflow.gui.gui.save_settings"),
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            os.environ.pop(ENV_VAR, None)
-            gui.update_settings(ControlSettings(node_catalog_url="https://host/api/v1"))
-            self.assertEqual(get_base_url(), "https://host/api/v1")
-
-    def test_clearing_the_setting_removes_what_we_exported(self):
-        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
-
-        gui = _fake_gui()
-        with (
-            patch("aiflow.gui.gui.save_settings"),
-            patch.dict(os.environ, {}, clear=False),
-        ):
-            os.environ.pop(ENV_VAR, None)
-            gui.update_settings(ControlSettings(node_catalog_url="https://host/v1"))
-            gui.update_settings(ControlSettings(node_catalog_url=""))
-            self.assertIsNone(get_base_url())
-
-    def test_an_environment_variable_set_outside_survives_an_empty_setting(self):
-        """Someone who exports it in their shell or JupyterHub profile must
-        not lose it to a settings panel they never filled in."""
-        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
-
-        gui = _fake_gui()
-        with (
-            patch("aiflow.gui.gui.save_settings"),
-            patch.dict(os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}),
-        ):
-            gui.update_settings(ControlSettings(node_catalog_url=""))
-            self.assertEqual(get_base_url(), "https://from-the-shell/api/v1")
-
-    def test_a_typed_url_overrides_the_environment(self):
-        """That is the user typing a URL and pressing Save."""
-        from aiflow.gui.node_catalog_client import ENV_VAR, get_base_url
-
-        gui = _fake_gui()
-        with (
-            patch("aiflow.gui.gui.save_settings"),
-            patch.dict(os.environ, {ENV_VAR: "https://from-the-shell/api/v1"}),
-        ):
-            gui.update_settings(ControlSettings(node_catalog_url="https://typed/v1"))
-            self.assertEqual(get_base_url(), "https://typed/v1")
 
     def test_a_connected_database_is_attached_to_every_tab(self):
         gui = _fake_gui()
@@ -1486,6 +1554,78 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
+#: Each catalog request: how it is made, the transport it goes through, and the
+#: endpoint it reaches under the base URL.
+_CATALOG_CALLS = {
+    "search": (lambda: node_catalog_client.search("relax"), "_http_post", "/search"),
+    "get_filter_options": (
+        lambda: node_catalog_client.get_filter_options(),
+        "_http_get",
+        "/filter_options",
+    ),
+    "get_artifact": (
+        lambda: node_catalog_client.get_artifact("a1"),
+        "_http_get",
+        "/artifacts/a1",
+    ),
+}
+
+
+@pytest.mark.parametrize("call", _CATALOG_CALLS)
+@pytest.mark.parametrize(
+    "saved, env, expected",
+    [
+        ("https://saved/api/v1", "", "https://saved/api/v1"),
+        ("", "https://env/api/v1", "https://env/api/v1"),
+        ("https://saved/api/v1", "https://env/api/v1", "https://saved/api/v1"),
+        ("", "", None),
+    ],
+    ids=["setting", "environment", "both", "neither"],
+)
+def test_the_catalog_url_is_read_from_the_settings_else_the_environment(
+    saved, env, expected, call, restart, monkeypatch
+):
+    """Read where it is used: saving it takes effect at once, and the GUI
+    never writes the environment."""
+    if env:
+        monkeypatch.setenv(node_catalog_client.ENV_VAR, env)
+    environment = dict(os.environ)
+    run, transport, endpoint = _CATALOG_CALLS[call]
+    requested = []
+    monkeypatch.setattr(
+        node_catalog_client,
+        transport,
+        lambda url, *args, **kwargs: requested.append(url) or {},
+    )
+
+    _save_control(restart(), {"node_catalog_url": saved})
+    run()
+    restart()
+
+    assert requested == ([expected + endpoint] if expected else [])
+    assert dict(os.environ) == environment
+
+
+@pytest.mark.parametrize("call", _CATALOG_CALLS)
+def test_a_hand_edited_gui_section_still_gives_the_catalog_url(call, monkeypatch):
+    """Junk in another entry of the section must not break catalog requests."""
+    core_settings.save_section(
+        "gui",
+        {"node_catalog_url": " https://saved/api/v1/ ", "database": "junk"},
+    )
+    run, transport, endpoint = _CATALOG_CALLS[call]
+    requested = []
+    monkeypatch.setattr(
+        node_catalog_client,
+        transport,
+        lambda url, *args, **kwargs: requested.append(url) or {},
+    )
+
+    run()
+
+    assert requested == ["https://saved/api/v1" + endpoint]
+
+
 class TestSettingsCommandRouting(unittest.TestCase):
     """``getSettings`` / ``updateSettings`` must reach ``dispatch_command``.
 
@@ -1588,7 +1728,7 @@ class TestSavingWithAPassword(unittest.TestCase):
         self.assertEqual(order, ["store", "connect"])
 
     def test_the_password_never_reaches_the_settings_object(self):
-        """It must not end up in the CONTROL_SETTINGS section of the config."""
+        """It must not end up in the gui section of the config."""
         widget = self._widget()
         with patch("aiflow.gui.credentials.set_db_password", return_value="keyring"):
             widget._cmd_update_settings(self._envelope(password="hunter2"))

@@ -1,101 +1,31 @@
-"""GUI-specific configuration module for aiflow.gui.
+"""GUI layout: the ``layout`` entry of the GUI's section of the config file.
 
-This module defines the ``GUILayout`` dataclass and helper functions for
-persisting GUI layout dimensions. The general path configuration remains in
-``aiflow.core.config`` to avoid creating dependencies from non-GUI modules.
+Nothing is read or written at import; :func:`load_layout` reads the saved
+layout when a :class:`~aiflow.gui.gui.PyironFlow` builds its own.
 """
 
 from __future__ import annotations
 
-import json
-import pathlib
-import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 from aiflow.core import settings
+
+from .settings_manager import SECTION
 
 
 @dataclass
 class GUILayout:
-    """Simple container for GUI layout dimensions.
-
-    The values are populated from the configuration file on import via
-    :func:`_load_gui_layout`.  They can be overridden by the user at runtime
-    and are written back to the configuration when defaults are saved.
-    """
+    """Simple container for GUI layout dimensions."""
 
     flow_widget_width: int = 1200
     flow_widget_height: int = 800
     output_widget_width: int = 400
 
 
-# Configuration handling for GUI layout – stored in the same JSON file as paths
-# directory.
-def _get_config_path() -> pathlib.Path:
-    """Return the path to the configuration file in the current home directory.
-
-    The function is evaluated each time it is called so that tests that monkey
-    patch ``Path.home`` see the updated location.
-    """
-
-    return pathlib.Path.home() / ".pyiron_aiflow_config.json"
-
-
-def _save_gui_layout_defaults() -> None:
-    """Write the current default GUI layout to the config file.
-
-    This is used when no configuration file exists or when GUI layout needs to
-    be saved separately.  Errors are emitted as warnings so that import does
-    not fail.
-    """
-    try:
-        settings.save_section(
-            "GUI_LAYOUT",
-            {
-                "flow_widget_width": GUILayout.flow_widget_width,
-                "flow_widget_height": GUILayout.flow_widget_height,
-                "output_widget_width": GUILayout.output_widget_width,
-            },
-        )
-    except Exception as e:  # pragma: no cover – defensive
-        warnings.warn(f"Failed to write GUI layout config: {e}")
-
-
-def _load_gui_layout() -> None:
-    """Load GUI layout values from the config file.
-
-    If the configuration file does not exist or has no GUI_LAYOUT section,
-    default values are used.  The configuration file is created if it doesn't
-    exist.
-    """
-    config_path = _get_config_path()
-    if not config_path.is_file():
-        # No configuration file – use defaults and save them
-        _save_gui_layout_defaults()
-        return
-
-    try:
-        with open(config_path) as f:
-            data = json.load(f)
-
-        # Load GUI layout defaults if present
-        if "GUI_LAYOUT" in data:
-            layout_cfg = data["GUI_LAYOUT"]
-            GUILayout.flow_widget_width = layout_cfg.get(
-                "flow_widget_width", GUILayout.flow_widget_width
-            )
-            GUILayout.flow_widget_height = layout_cfg.get(
-                "flow_widget_height", GUILayout.flow_widget_height
-            )
-            GUILayout.output_widget_width = layout_cfg.get(
-                "output_widget_width", GUILayout.output_widget_width
-            )
-        else:
-            # Config exists but has no GUI layout – save defaults
-            _save_gui_layout_defaults()
-    except Exception as e:  # pragma: no cover – defensive
-        warnings.warn(f"Failed to load GUI layout config: {e}")
-
-
-# Initialise GUI layout configuration on import.
-_load_gui_layout()
+def load_layout() -> GUILayout:
+    """The saved layout, with the default for each dimension not saved."""
+    saved = settings.load_section(SECTION).get("layout")
+    if not isinstance(saved, dict):
+        return GUILayout()
+    names = {f.name for f in fields(GUILayout)}
+    return GUILayout(**{k: v for k, v in saved.items() if k in names})

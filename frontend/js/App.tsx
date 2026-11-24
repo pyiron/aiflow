@@ -945,7 +945,6 @@ function AppInner({ model, dbg }: AppProps) {
   const [currentSettings, setCurrentSettings] = useState<ControlSettings>({
     debug: false,
     force_module_reload: false,
-    hash_nodes: false,
     workflow_path: "",
     nodes_path: "",
     extra_workflow_paths: [],
@@ -1606,7 +1605,6 @@ function AppInner({ model, dbg }: AppProps) {
         setCurrentSettings({
           debug: d.debug ?? false,
           force_module_reload: d.force_module_reload ?? false,
-          hash_nodes: d.hash_nodes ?? false,
           workflow_path: d.workflow_path ?? "",
           nodes_path: d.nodes_path ?? "",
           extra_workflow_paths: d.extra_workflow_paths ?? [],

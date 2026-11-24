@@ -17,7 +17,7 @@
  *     is the honest rendering.
  *   • A typed secret leaves through `set_credential`, `db_test_connection`, or
  *     alongside `updateSettings` as a field the settings object itself never
- *     carries — so it cannot reach the CONTROL_SETTINGS the config file holds.
+ *     carries — so it cannot reach the `gui` section the config file holds.
  *     (Where Python puts it instead depends on the machine; see
  *     `aiflow/gui/credentials.py`.)
  *   • Those commands are in App.tsx's SECRET_CMDS, or are logged redacted, so
@@ -57,7 +57,6 @@ export interface DatabaseConfig {
 export interface ControlSettings {
   debug: boolean;
   force_module_reload: boolean | null;
-  hash_nodes: boolean;
   workflow_path: string;
   nodes_path: string;
   extra_workflow_paths: string[];
@@ -488,12 +487,6 @@ export default function SettingsPanelInline({
             onChange={(v) => set("force_module_reload", v)}
             title="Force module reload"
             hint="Re-import node modules on every run, so edits to a node's source take effect without a kernel restart."
-          />
-          <CheckRow
-            checked={draft.hash_nodes}
-            onChange={(v) => set("hash_nodes", v)}
-            title="Hash nodes"
-            hint="Identify nodes by a hash of their inputs so unchanged results can be reused."
           />
           <CheckRow
             checked={draft.recording_enabled}

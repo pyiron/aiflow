@@ -106,6 +106,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the section `secrets` instead of `SECRETS`, and the old section is ignored:
   enter those secrets again in the settings panel, then delete the `SECRETS`
   section.  Secrets in the keyring are not affected.
+- **The GUI's settings must be entered again.**  They now live in the section
+  `gui` of `~/.pyiron_aiflow_config.json`, together with the layout
+  (`gui.layout`); the old sections `CONTROL_SETTINGS` and `GUI_LAYOUT` are
+  ignored, so enter the settings again in the settings panel, then delete
+  those two sections.  `aiflow.gui.gui_config` no longer writes the config
+  file when it is imported, and the saved layout is read when `PyironFlow`
+  builds its own.
+- **`hash_nodes` is removed** (#105): the `PyironFlow` argument and attribute,
+  the setting and its checkbox in the settings panel.  It was saved and shown
+  but did nothing.  `PyironFlow(hash_nodes=...)` now raises `TypeError`; drop
+  the argument.
+- **`PyironFlow` arguments default to `None`, meaning "use the saved
+  setting".**  Any other value wins, `False` included:
+  `PyironFlow(debug=False)` now turns off a saved `debug`, which it used to
+  leave on.  This holds for `debug`, `force_module_reload`, `workflow_path`,
+  `nodes_path`, `extra_workflow_paths` and `gui_layout`.
+- **`PyironFlow` no longer exports `SIM_ATLAS_API_URL`.**  The node catalog
+  client reads the catalog URL from the saved settings on every request, and
+  falls back to `SIM_ATLAS_API_URL` when none is saved; code that read the
+  variable after the GUI set it gets nothing now.
 - **Stored results follow the `core` section of the config file.**  Without a
   database or a workflow `storage_path`, `store=True` results go to the
   `data` entry of the section `core` in `~/.pyiron_aiflow_config.json`

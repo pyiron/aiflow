@@ -25,7 +25,6 @@ import { COLOR, FORM } from "../theme";
 const BASE: ControlSettings = {
   debug: false,
   force_module_reload: false,
-  hash_nodes: false,
   workflow_path: "/tmp/workflows",
   nodes_path: "/tmp/nodes",
   extra_workflow_paths: [],

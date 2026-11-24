@@ -1,8 +1,9 @@
 """Settings manager for PyironFlow control parameters.
 
 This module handles loading, saving, and validating control settings such as
-debug mode, module reload behavior, and path configurations. Settings are
-persisted to the configuration file in the user's home directory.
+debug mode, module reload behavior, and path configurations.  They are the
+GUI's own section of the config file, :data:`SECTION`, which they share with
+the GUI layout (its ``layout`` entry, see :mod:`aiflow.gui.gui_config`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ import warnings
 from dataclasses import asdict, dataclass, field
 
 from aiflow.core import settings as settings_file
+
+#: The section of the config file the GUI owns.
+SECTION = "gui"
 
 
 def _as_path_list(value) -> list[str]:
@@ -125,7 +129,6 @@ class ControlSettings:
 
     debug: bool = False
     force_module_reload: bool | None = None
-    hash_nodes: bool = False
     workflow_path: str = ""
     nodes_path: str = ""
     extra_workflow_paths: list[str] = field(default_factory=list)
@@ -144,19 +147,16 @@ class ControlSettings:
     of ones already there. Defaults to True (recording on)."""
     node_catalog_url: str = ""
     """Base URL of the Simulation Atlas node catalog, *including* the version
-    prefix — e.g. ``https://host/api/v1``.  Applying the settings exports it as
-    ``SIM_ATLAS_API_URL``, which is what
-    :mod:`aiflow.gui.node_catalog_client` reads, so this replaces setting the
-    variable by hand before importing.  Empty means no catalog: searches come
-    back empty instead of failing.  A variable already in the environment is
-    left alone — see :meth:`~aiflow.gui.gui.PyironFlow.update_settings`."""
+    prefix — e.g. ``https://host/api/v1``.  :mod:`aiflow.gui.node_catalog_client`
+    reads it from the saved settings on every call; empty means it falls back
+    to the ``SIM_ATLAS_API_URL`` environment variable, and with neither,
+    searches come back empty instead of failing."""
 
     def to_dict(self) -> dict:
         """Convert to dictionary for serialization."""
         result = {
             "debug": self.debug,
             "force_module_reload": self.force_module_reload,
-            "hash_nodes": self.hash_nodes,
             "workflow_path": self.workflow_path,
             "nodes_path": self.nodes_path,
             "extra_workflow_paths": list(self.extra_workflow_paths),
@@ -177,20 +177,23 @@ class ControlSettings:
         return cls(
             debug=data.get("debug", False),
             force_module_reload=data.get("force_module_reload"),
-            hash_nodes=data.get("hash_nodes", False),
             workflow_path=data.get("workflow_path", ""),
             nodes_path=data.get("nodes_path", ""),
             extra_workflow_paths=_as_path_list(data.get("extra_workflow_paths")),
             database=DatabaseConfig.from_dict(db_data),
             allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
-            # Trailing slashes are stripped here rather than at every use, so
-            # a URL pasted with one still forms "<base>/search" and not
-            # "<base>//search".
-            node_catalog_url=str(data.get("node_catalog_url") or "")
-            .strip()
-            .rstrip("/"),
+            node_catalog_url=catalog_url(data.get("node_catalog_url")),
         )
+
+
+def catalog_url(value) -> str:
+    """A saved ``node_catalog_url``, cleaned up; ``""`` for none.
+
+    Trailing slashes are stripped here rather than at every use, so a URL
+    pasted with one still forms "<base>/search" and not "<base>//search".
+    """
+    return str(value or "").strip().rstrip("/")
 
 
 def default_nodes_path() -> str:
@@ -205,27 +208,29 @@ def default_nodes_path() -> str:
     return str(libraries[0].root) if libraries else ""
 
 
-def get_default_settings() -> ControlSettings:
-    """Return default settings with sensible values.
+def default_paths() -> tuple[str, str]:
+    """``(workflow_path, nodes_path)`` for a user who chose neither.
 
-    Default paths are determined from the core config and the registered node
-    libraries if available, otherwise empty strings are used.
+    The workflow path is the configured workflow storage
+    (:func:`aiflow.core.settings.storage_paths`), resolved now; the nodes path
+    is the first registered node library, else the workflow storage too.
     """
-    try:
-        from aiflow.core.config import paths
+    workflows = str(settings_file.storage_paths().workflows)
+    return workflows, default_nodes_path() or workflows
 
-        workflow_path = str(paths.WORKFLOW_STORAGE)
-    except ImportError:
-        workflow_path = ""
 
-    return ControlSettings(
-        debug=False,
-        force_module_reload=None,
-        hash_nodes=False,
-        workflow_path=workflow_path,
-        nodes_path=default_nodes_path(),
-        database=None,
-    )
+def _with_default_paths(settings: ControlSettings) -> ControlSettings:
+    """*settings*, with the default for each path left empty."""
+    if not (settings.workflow_path and settings.nodes_path):
+        workflow_path, nodes_path = default_paths()
+        settings.workflow_path = settings.workflow_path or workflow_path
+        settings.nodes_path = settings.nodes_path or nodes_path
+    return settings
+
+
+def get_default_settings() -> ControlSettings:
+    """The settings of a user who saved none."""
+    return _with_default_paths(ControlSettings())
 
 
 def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
@@ -299,34 +304,35 @@ def validate_settings(settings: ControlSettings) -> tuple[bool, list[str]]:
 
 
 def load_settings() -> ControlSettings:
-    """Load settings from the configuration file.
+    """The saved settings, with defaults for whatever was not saved.
 
-    If the configuration file does not exist or has no CONTROL_SETTINGS section,
-    default settings are returned.
+    Paths left empty get :func:`default_paths`, resolved now.
     """
-    settings_dict = load_section("CONTROL_SETTINGS")
-    if not settings_dict:
-        return get_default_settings()
     try:
-        settings = ControlSettings.from_dict(settings_dict)
+        settings = ControlSettings.from_dict(load_section(SECTION))
     except Exception as e:
         warnings.warn(f"Failed to load settings from config: {e}")
         return get_default_settings()
 
-    # Validate but don't enforce
+    # Validate but don't enforce; before the defaults are filled in, so only
+    # what the user saved is warned about.
     _, warnings_list = validate_settings(settings)
     for warning in warnings_list:
         logging.warning(f"Settings validation: {warning}")
-    return settings
+    return _with_default_paths(settings)
 
 
 def save_settings(settings: ControlSettings) -> bool:
-    """Save settings to the configuration file.
+    """Save settings to the configuration file, keeping the saved layout.
 
     Returns True if successful, False otherwise.
     Errors are emitted as warnings rather than raised.
     """
-    return save_section("CONTROL_SETTINGS", settings.to_dict())
+    values = settings.to_dict()
+    saved = load_section(SECTION)
+    if "layout" in saved:
+        values["layout"] = saved["layout"]
+    return save_section(SECTION, values)
 
 
 def load_section(key: str) -> dict:

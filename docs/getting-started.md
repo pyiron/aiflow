@@ -128,9 +128,11 @@ After installation, you can configure PyIron AI Flow to suit your workflow needs
 - **Database settings** - Connect the GUI to a PostgreSQL instance database
 
 Settings can be configured:
-- **Via constructor parameters** when creating the `PyironFlow` widget
+- **Via constructor parameters** when creating the `PyironFlow` widget; a
+  parameter you pass wins over the saved setting, one you leave out takes it
 - **Through the GUI Settings panel** in the sidebar
-- **Using a config file** `~/.pyiron_aiflow_config.json`
+- **Using a config file** `~/.pyiron_aiflow_config.json`, whose `gui` section
+  holds the GUI's settings
 
 For detailed information about all settings and their priority system, see the **[Settings Configuration Guide](user-guide/settings.md)**.
 
