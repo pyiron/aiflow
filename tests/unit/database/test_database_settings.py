@@ -181,7 +181,8 @@ def test_connect_configured_opens_the_configured_database(fake_db):
 
 
 @pytest.mark.parametrize(
-    "field, value", [("host", "other.example.org"), ("port", 5434), ("database", "x")]
+    "field, value",
+    [("user", "bob"), ("host", "other.example.org"), ("port", 5434), ("database", "x")],
 )
 def test_a_password_belongs_to_one_connection(field, value, fake_db):
     stored_for = settings.DatabaseSettings(**FULL)

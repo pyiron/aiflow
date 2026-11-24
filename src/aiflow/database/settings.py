@@ -9,9 +9,9 @@ gives a script the database the settings panel was set up for::
 
     db = settings.connect_configured()  # None when no database is configured
 
-Importing this module loads neither SQLAlchemy nor a driver: an environment
-without them can still read and save what is configured, it just cannot
-connect.
+This module imports SQLAlchemy and the driver only to connect, so an
+environment without them can still read and save what is configured; it just
+cannot connect.
 """
 
 from __future__ import annotations

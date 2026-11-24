@@ -30,6 +30,7 @@ def _close_databases():
     ],
 )
 def test_the_configured_connection_string_loads_an_installed_driver(module, config):
+    # The URL alone, not connect(): connect() calls init(), which needs a server.
     cfg = config(type="postgresql", host="db", database="aiflow", user="me")
     PostgreSQLInstanceDatabase(
         module.connection_string(cfg, "p@ss"), table_name="nodes"
