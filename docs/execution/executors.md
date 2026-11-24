@@ -189,8 +189,9 @@ The outputs are written as HDF5 files to the first of:
    (`Workflow(name, db=...)`), which also records each stored node; see
    [PostgreSQL tables](../database/multiple-tables.md)
 2. the workflow's `storage_path`
-3. the `DATA_STORAGE` directory of `~/.pyiron_aiflow_config.json`
-   (`~/pyiron_core_data/.storage` by default)
+3. the `data` entry of the section `core` in `~/.pyiron_aiflow_config.json`
+   (`<root>/.storage` by default, with `root` defaulting to
+   `~/pyiron_core_data`), read each time a result is stored or looked up
 
 !!! warning
     Pass `storage_path` as a `pathlib.Path`.  A `str` currently disables

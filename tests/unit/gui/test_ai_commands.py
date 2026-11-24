@@ -14,8 +14,10 @@ import time
 
 import pytest
 
+from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
-from aiflow.ai.workflow_assistant import AssistantConfig, AssistantResult
+from aiflow.ai.settings import AssistantConfig
+from aiflow.ai.workflow_assistant import AssistantResult
 
 
 @pytest.fixture
@@ -222,11 +224,11 @@ def test_the_options_are_remembered_for_the_next_request(widget, monkeypatch):
     )
     assert wait_for(lambda: ai_state(widget).get("running") is False)
 
-    assert wa.load_config().verify == "constructs"
+    assert ai_settings.load_config().verify == "constructs"
 
 
 def test_ai_get_config_publishes_the_saved_settings(widget):
-    wa.save_config(AssistantConfig(backend="openai", max_repairs=2))
+    ai_settings.save_config(AssistantConfig(backend="openai", max_repairs=2))
 
     widget.dispatch_command("ai_get_config", "")
 
@@ -239,14 +241,14 @@ def test_ai_get_config_publishes_the_saved_settings(widget):
 def test_ai_set_config_saves_without_starting_a_run(widget):
     widget.dispatch_command("ai_set_config", json.dumps({"model": "opus"}))
 
-    assert wa.load_config().model == "opus"
+    assert ai_settings.load_config().model == "opus"
     assert messages(widget) == []
 
 
 def test_an_unreadable_config_payload_is_logged_not_raised(widget):
     widget.dispatch_command("ai_set_config", "{oops")
 
-    assert wa.load_config() == AssistantConfig()
+    assert ai_settings.load_config() == AssistantConfig()
 
 
 # --------------------------------------------------------------------------- #
@@ -256,17 +258,17 @@ def test_an_unreadable_config_payload_is_logged_not_raised(widget):
 
 def test_an_empty_canvas_opens_the_panel_on_new_workflow(widget):
     """There is nothing to edit, so offering "Edit current" is just a dead end."""
-    wa.save_config(AssistantConfig(mode="edit"))
+    ai_settings.save_config(AssistantConfig(mode="edit"))
 
     widget.dispatch_command("ai_get_config", "")
 
     assert ai_state(widget)["config"]["mode"] == "create"
-    assert wa.load_config().mode == "create"  # and it stays that way
+    assert ai_settings.load_config().mode == "create"  # and it stays that way
 
 
 def test_a_canvas_with_work_on_it_leaves_the_task_setting_alone(widget):
     """ "New workflow" over an existing canvas is a real choice, not a mistake."""
-    wa.save_config(AssistantConfig(mode="create"))
+    ai_settings.save_config(AssistantConfig(mode="create"))
     widget.add_node("toy_nodes.structure.Bulk", "cu")
 
     widget.dispatch_command("ai_get_config", "")
@@ -299,7 +301,7 @@ def test_once_a_workflow_has_been_built_the_next_request_edits_it(widget, monkey
 
     assert wait_for(lambda: ai_state(widget).get("running") is False)
     assert ai_state(widget)["config"]["mode"] == "edit"
-    assert wa.load_config().mode == "edit"
+    assert ai_settings.load_config().mode == "edit"
 
 
 def test_a_run_that_built_nothing_stays_on_new_workflow(widget, monkeypatch):
@@ -812,7 +814,7 @@ def test_loading_restores_the_settings_the_conversation_was_held_under(
         "constructs",
         "openai",
     )
-    assert wa.load_config().mode == "edit"  # and it is what the next run uses
+    assert ai_settings.load_config().mode == "edit"  # and it is what the next run uses
 
 
 def test_the_panel_is_told_which_conversations_it_can_offer(widget, ai_storage):

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .graph import Graph
 from .node import Node
+from .settings import storage_paths
 
 
 def _apply_remote_outputs(node: Node, result) -> None:
@@ -111,7 +112,7 @@ class GraphExecutor:
         executor : concurrent.futures.Executor, optional
             Executor for parallel execution (ThreadPoolExecutor, ProcessPoolExecutor, etc.)
         store_path : pathlib.Path or str, optional
-            Path to stored outputs (defaults to ``aiflow.core.config.paths.DATA_STORAGE``)
+            Path to stored outputs (defaults to ``aiflow.core.settings.storage_paths().data``)
         global_store : bool, optional
             Global store flag that overrides individual node settings if provided
         verbose : bool
@@ -143,9 +144,7 @@ class GraphExecutor:
 
         # Set default store path
         if store_path is None and database is not None:
-            from .config import paths
-
-            store_path = Path(paths.DATA_STORAGE)
+            store_path = storage_paths().data
         elif isinstance(store_path, str):
             store_path = Path(store_path)
 

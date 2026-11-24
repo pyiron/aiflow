@@ -228,13 +228,9 @@ def resolve_cache_directory(cache_directory: str) -> str:
     path = pathlib.Path(cache_directory)
     if path.is_absolute():
         return str(path)
-    try:
-        from aiflow.core.config import paths
+    from aiflow.core.settings import storage_paths
 
-        base = pathlib.Path(paths.DATA_STORAGE)
-    except (ImportError, AttributeError):
-        return str(path)
-    return str((base / "executorlib_cache" / path).resolve())
+    return str((storage_paths().data / "executorlib_cache" / path).resolve())
 
 
 def cache_directory_for(db, node_data) -> str:
@@ -1543,9 +1539,9 @@ class RunNode:
         if path is None:
             path = getattr(self.graph, "_storage_path", None)
         if path is None:
-            from aiflow.core.config import paths
+            from aiflow.core.settings import storage_paths
 
-            path = paths.DATA_STORAGE
+            path = storage_paths().data
         return path
 
     @property

@@ -113,7 +113,7 @@ def _stored_verdict(where: str, what: str, env_hint: str) -> tuple[str, str]:
 def _default_openai_base_url() -> str:
     """The endpoint aiflow.ai falls back to when nothing is configured."""
     try:
-        from aiflow.ai.llm_settings import DEFAULT_API_BASE
+        from aiflow.ai.settings import DEFAULT_API_BASE
 
         return DEFAULT_API_BASE
     except Exception:
@@ -4272,11 +4272,12 @@ class PyironFlowWidget:
         """Push presence/origin of every credential — never a value."""
         try:
             from aiflow.ai.claude_cli import claude_bin
+            from aiflow.ai.settings import SECTION as AI_SECTION
+            from aiflow.core.settings import load_section
 
             from . import credentials
-            from .settings_manager import load_section
 
-            endpoint = load_section("AI_CREDENTIALS")
+            endpoint = load_section(AI_SECTION)
             self.flow_widget.settings_status = json.dumps(
                 {
                     "kind": "credentials",
@@ -4441,12 +4442,10 @@ class PyironFlowWidget:
     def _cmd_set_ai_endpoint(self, payload: str):
         """Store the OpenAI-compatible base URL (not a secret)."""
         try:
-            from .settings_manager import load_section, save_section
+            from aiflow.ai.settings import set_api_base
 
             url = str(json.loads(payload).get("openai_base_url", "") or "").strip()
-            section = load_section("AI_CREDENTIALS")
-            section["openai_base_url"] = url
-            save_section("AI_CREDENTIALS", section)
+            set_api_base(url)
             self._push_settings_status(
                 "credential",
                 "ok",
@@ -6709,12 +6708,8 @@ class PyironFlowWidget:
         kernel meanwhile: blocking here would freeze the notebook, the canvas
         and the Stop button along with it.
         """
-        from aiflow.ai.workflow_assistant import (
-            AssistantConfig,
-            handle_ai_request,
-            load_config,
-            save_config,
-        )
+        from aiflow.ai.settings import AssistantConfig, load_config, save_config
+        from aiflow.ai.workflow_assistant import handle_ai_request
 
         if self._ai_thread is not None and self._ai_thread.is_alive():
             self._ai_emit(
@@ -6894,7 +6889,7 @@ class PyironFlowWidget:
         The changed config is saved here so the panel and the next run agree
         with what is returned.
         """
-        from aiflow.ai.workflow_assistant import AssistantConfig, save_config
+        from aiflow.ai.settings import AssistantConfig, save_config
 
         if not getattr(self.graph, "nodes", None):
             wanted = "create"
@@ -6909,7 +6904,8 @@ class PyironFlowWidget:
         return config
 
     def _cmd_ai_get_config(self):
-        from aiflow.ai.workflow_assistant import check_model, load_config
+        from aiflow.ai.settings import load_config
+        from aiflow.ai.workflow_assistant import check_model
 
         config = self._ai_canvas_mode(load_config())
         running = self._ai_thread is not None and self._ai_thread.is_alive()
@@ -6930,7 +6926,8 @@ class PyironFlowWidget:
         *refresh* names the one backend worth asking over the network; the
         others answer from what they already know.
         """
-        from aiflow.ai.workflow_assistant import BACKENDS, available_models
+        from aiflow.ai.settings import BACKENDS
+        from aiflow.ai.workflow_assistant import available_models
 
         models = {}
         for backend in BACKENDS:
@@ -6960,7 +6957,8 @@ class PyironFlowWidget:
             return
 
         def work():
-            from aiflow.ai.workflow_assistant import check_model, load_config
+            from aiflow.ai.settings import load_config
+            from aiflow.ai.workflow_assistant import check_model
 
             models = self._ai_models(refresh=backend)
             if models:
@@ -7026,9 +7024,9 @@ class PyironFlowWidget:
         Anything that goes wrong is logged and swallowed: an autosave is a side
         effect of finishing a run, and must not be able to fail the run.
         """
+        from aiflow.ai.settings import load_config
         from aiflow.ai.workflow_assistant import (
             auto_conversation_name,
-            load_config,
             save_conversation,
         )
 
@@ -7190,7 +7188,8 @@ class PyironFlowWidget:
 
     def _cmd_ai_save_conversation(self, payload: str):
         """Write the chat to ``AI_STORAGE/conversations/<name>.json``."""
-        from aiflow.ai.workflow_assistant import load_config, save_conversation
+        from aiflow.ai.settings import load_config
+        from aiflow.ai.workflow_assistant import save_conversation
 
         name = self._ai_payload_name(payload)
         messages = self._ai_persistable()
@@ -7257,12 +7256,8 @@ class PyironFlowWidget:
         thread of one conversation, and splicing two of them together would
         leave the assistant answering questions it never saw asked.
         """
-        from aiflow.ai.workflow_assistant import (
-            AssistantConfig,
-            conversation_name,
-            load_conversation,
-            save_config,
-        )
+        from aiflow.ai.settings import AssistantConfig, save_config
+        from aiflow.ai.workflow_assistant import conversation_name, load_conversation
 
         name = self._ai_payload_name(payload)
         try:
@@ -7323,12 +7318,8 @@ class PyironFlowWidget:
         return text
 
     def _cmd_ai_set_config(self, payload: str):
-        from aiflow.ai.workflow_assistant import (
-            AssistantConfig,
-            check_model,
-            load_config,
-            save_config,
-        )
+        from aiflow.ai.settings import AssistantConfig, load_config, save_config
+        from aiflow.ai.workflow_assistant import check_model
 
         try:
             options = json.loads(payload)

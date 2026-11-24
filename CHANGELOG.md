@@ -126,8 +126,51 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   client reads the catalog URL from the saved settings on every request, and
   falls back to `SIM_ATLAS_API_URL` when none is saved; code that read the
   variable after the GUI set it gets nothing now.
+- **Stored results follow the `core` section of the config file.**  Without a
+  database or a workflow `storage_path`, `store=True` results go to the
+  `data` entry of the section `core` in `~/.pyiron_aiflow_config.json`
+  (default `<root>/.storage`, with `root` defaulting to `~/pyiron_core_data`),
+  and so do a PostgreSQL database's files and a relative executor
+  `cache_directory`.  The location is read each time a result is stored or
+  looked up, so a changed setting takes effect without restarting the kernel;
+  before, `GraphExecutor` and `store_node_outputs` kept the directory of
+  import time.  The old top-level keys `PYIRON_CORE_ROOT` and `DATA_STORAGE`
+  no longer move stored results: write `{"core": {"root": "…"}}` (or
+  `"data"`) instead.
+- **`PYIRON_CORE_ROOT` and `DATA_STORAGE` are gone from
+  `aiflow.database.instance_database.node`.**  The `storage_path` of
+  `store_node_outputs` and `restore_node_outputs` defaults to `None`, the
+  configured data directory at the time of the call; use
+  `aiflow.core.settings.storage_paths().data` for that directory.
+- **Storage directories are created on first write.**  Importing
+  `aiflow.database` no longer creates `~/pyiron_core_data` and its `.storage`,
+  and creating a `PostgreSQLInstanceDatabase` no longer creates its storage
+  directory; the code that writes a result creates the directory it writes
+  into.
+- **The assistant's settings and endpoint must be set again.**  They now live
+  in the section `ai` of `~/.pyiron_aiflow_config.json`
+  (`{"assistant": {…}, "openai_base_url": "…"}`); the old sections
+  `AI_SETTINGS` and `AI_CREDENTIALS` are ignored.  Choose the backend, model
+  and options in the AI panel and the OpenAI-compatible endpoint in the
+  settings panel again, then delete the old sections.
+- **The assistant keeps its files in `~/pyiron_core_data/ai_storage`** (more
+  precisely `<root>/ai_storage`, with `root` from the config file's `core`
+  section), not in `~/pyiron_core_data/pyiron_core_data/ai_storage`.  Sessions
+  and saved chats in the old directory are not moved; move them by hand to
+  keep them.
+- **`AssistantConfig`, `load_config` and `save_config` moved** from
+  `aiflow.ai.workflow_assistant` to `aiflow.ai.settings`, together with
+  `BACKENDS`, `MODES` and `VERIFY_LEVELS`.  `aiflow.ai.settings` also holds
+  `get_api_key`, `get_anthropic_api_key`, `get_api_base` and the new
+  `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
 
 ### Added
+- **`aiflow.database.settings.connect_configured()`** opens the instance
+  database configured in the settings panel, with the password stored for it
+  (keyring, config file, this session or `PGPASSWORD`), so a script no longer
+  needs the GUI for it; it returns `None` when no database is configured.
+  `aiflow.database.settings` holds the `database` section of the config file
+  (`DatabaseSettings`, `load`, `save`) and `connect` / `test_connection`.
 - **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and
   `aiflow.ai` now list their public names in `__all__`, as `aiflow.database`
   already did, and `tests/unit/test_public_api.py` pins those lists: removing
@@ -218,6 +261,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **The assistant finds an API key saved in the settings panel on a machine
+  without a keyring.**  The panel stores it in the config file there, and
+  the assistant used to look only in the keyring and the environment.  The
+  assistant and the `claude` CLI it starts now resolve keys in the same order
+  as the panel: keyring, config file, this session, environment.  A key in
+  the keyring or the config file is therefore also handed to the `claude` CLI
+  ahead of an `ANTHROPIC_API_KEY` set in the environment.
+- **The assistant saves its settings without the GUI installed.**  It used
+  `aiflow.gui` to read and write them, so with only `aiflow[ai]` its settings
+  silently reset and were never saved.
 - **Saving a setting no longer loses another, and the config file is never
   readable by others** (#48).  Every write of `~/.pyiron_aiflow_config.json`
   now goes through `aiflow.core.settings.save_section`, which locks the file

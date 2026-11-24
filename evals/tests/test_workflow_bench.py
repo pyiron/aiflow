@@ -3682,7 +3682,7 @@ def test_agent_env_hands_over_the_provider_from_the_users_settings(
         "ANTHROPIC_API_KEY",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr("aiflow.ai.llm_settings.get_anthropic_api_key", lambda: None)
+    monkeypatch.setattr("aiflow.ai.settings.get_anthropic_api_key", lambda: None)
 
     assert wb.agent_env() == {
         "CLAUDE_CODE_USE_FOUNDRY": "1",

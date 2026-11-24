@@ -8,25 +8,8 @@ from collections.abc import Iterable
 from typing import Any
 
 from aiflow.core import Edge, Graph, Port
-
-# The storage locations are defined in ``aiflow.core.config`` via the ``paths``
-# dataclass.  Importing ``aiflow.core.gui`` introduces many heavy GUI‑related
-# dependencies (IPython, ipywidgets, etc.) which may not be available in the
-# test environment.  Previously we attempted to import ``aiflow.core.gui`` and fell
-# back to a hard‑coded default when the import failed.  This caused the
-# ``PYIRON_CORE_ROOT`` constant to be set to ``~/pyiron_data`` during the
-# fallback, ignoring the configuration that the test deliberately patches via
-# ``Path.home``.  As a result the test ``test_storage_directories_created``
-# observed a mismatch between the expected temporary directory and the actual
-# value from ``node_mod.PYIRON_CORE_ROOT``.
-# To make the behaviour deterministic and respect the configuration file we
-# import ``aiflow.core.config`` directly – it is lightweight and always available.
-# ``aiflow.core.config`` already ensures that the paths are initialised on import and
-# that the corresponding directories exist.  By using the ``paths`` object we
-# guarantee that the same values are used throughout the library, regardless of
-# whether the optional GUI layer is present.
-from aiflow.core.config import paths as _cfg_paths
 from aiflow.core.node import GroupNode, Node, NotData
+from aiflow.core.settings import storage_paths
 from aiflow.database.generic_storage import HDF5Storage, JSONGroup
 from aiflow.database.obj_reconstruction.util import (
     deserialize_obj,
@@ -67,20 +50,9 @@ class StorageSkippedWarning(UserWarning, Exception):
     pass
 
 
-# ``PYIRON_CORE_ROOT`` and ``DATA_STORAGE`` are ``pathlib.Path`` objects in the
-# ``paths`` dataclass, but the code later expects them to be ``pathlib.Path``
-# instances, so we keep the type unchanged.
-PYIRON_CORE_ROOT = _cfg_paths.PYIRON_CORE_ROOT
-DATA_STORAGE = _cfg_paths.DATA_STORAGE
-
-# Ensure that the storage directories exist (both when using the config and when falling back).
-pathlib.Path(PYIRON_CORE_ROOT).mkdir(parents=True, exist_ok=True)
-pathlib.Path(DATA_STORAGE).mkdir(parents=True, exist_ok=True)
-
-
 def store_node_outputs(
     node: Node,
-    storage_path: str | pathlib.Path = DATA_STORAGE,
+    storage_path: str | pathlib.Path | None = None,
     verbose: bool = False,
     node_hash: str | None = None,
 ) -> str:
@@ -89,7 +61,9 @@ def store_node_outputs(
 
     Args:
         node (Node): The node whose outputs should be stored.
-        storage_path (str | pathlib.Path): Path to storage directory.
+        storage_path (str | pathlib.Path | None): Path to storage directory;
+            ``None`` means the configured data directory
+            (:func:`aiflow.core.settings.storage_paths`) at the time of the call.
         verbose (bool): Print debug logging.
 
     Returns:
@@ -100,7 +74,9 @@ def store_node_outputs(
     """
     if node_hash is None:
         node_hash = get_hash(node)
-    if isinstance(storage_path, str):
+    if storage_path is None:
+        storage_path = storage_paths().data
+    elif isinstance(storage_path, str):
         storage_path = pathlib.Path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
@@ -164,7 +140,7 @@ def store_node_outputs(
 
 def restore_node_outputs(
     node: Node,
-    storage_path: str | pathlib.Path = DATA_STORAGE,
+    storage_path: str | pathlib.Path | None = None,
     verbose: bool = False,
 ) -> bool:
     """
@@ -172,7 +148,9 @@ def restore_node_outputs(
 
     Args:
         node (Node): the node whose outputs should be restored.
-        storage_path (str | pathlib.Path): Path to storage directory.
+        storage_path (str | pathlib.Path | None): Path to storage directory;
+            ``None`` means the configured data directory
+            (:func:`aiflow.core.settings.storage_paths`) at the time of the call.
         verbose (bool): Print debug logging.
 
     Returns:
@@ -180,7 +158,9 @@ def restore_node_outputs(
     """
 
     node_hash = get_hash(node)
-    if isinstance(storage_path, str):
+    if storage_path is None:
+        storage_path = storage_paths().data
+    elif isinstance(storage_path, str):
         storage_path = pathlib.Path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
@@ -636,7 +616,7 @@ def store_node_in_database(
         store_input_nodes_recursively (bool): Whether to store all the nodes that are
             connected to the inputs of the node recursively.
         storage_path (str | pathlib.Path, optional): Path for storing output files.
-            If None, uses the global DATA_STORAGE.
+            If None, uses the configured data directory.
         verbose (bool): Print debug logging.
         verify_roundtrip (bool): After storing, restore the node from the DB and
             recompute its hash.  Raises ``ValueError`` with a diff if the

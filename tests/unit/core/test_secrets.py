@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -60,6 +61,18 @@ def _gui(slot):
     return value
 
 
+def _ai_get_api_key(slot):
+    from aiflow.ai import settings
+
+    return settings.get_api_key()
+
+
+def _ai_get_anthropic_api_key(slot):
+    from aiflow.ai import settings
+
+    return settings.get_anthropic_api_key()
+
+
 def _llm_settings_get_api_key(slot):
     from aiflow.ai import llm_settings
 
@@ -72,6 +85,12 @@ def _llm_settings_get_anthropic_api_key(slot):
     return llm_settings.get_anthropic_api_key()
 
 
+def _llm_settings_api_key(slot):
+    from aiflow.ai import llm_settings
+
+    return llm_settings.API_KEY
+
+
 def _claude_cli_child_env(slot):
     """``ANTHROPIC_API_KEY`` as the ``claude`` child process sees it."""
     from aiflow.ai import claude_cli
@@ -79,32 +98,47 @@ def _claude_cli_child_env(slot):
     return {**os.environ, **(claude_cli.agent_env() or {})}.get("ANTHROPIC_API_KEY")
 
 
-#: Known wrong until the AI consumers resolve through aiflow.core.secrets.
-_S1 = {tier: "S1, fixed by #143" for tier in ("config", "session")}
-#: The child also inherits ANTHROPIC_API_KEY ahead of a key in the keyring.
-_S1_CHILD = {
-    **_S1,
-    "keyring": "the child inherits ANTHROPIC_API_KEY ahead of the keyring; #143",
-}
+def _database_connect_configured(slot):
+    """The password in the URL ``connect_configured()`` opens the database with."""
+    urls = []
+
+    class _RecordingDB:
+        def __init__(self, url, **kwargs):
+            urls.append(url)
+
+        def init(self):
+            pass
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("aiflow.database.PostgreSQLInstanceDatabase", _RecordingDB)
+        from aiflow.database import settings
+
+        assert isinstance(settings.connect_configured(), _RecordingDB)
+    return unquote(urlsplit(urls[0]).password or "") or None
 
 
-def _cases(consumer, slot, id, known_wrong={}):
-    """One param per tier, plus "none", for *consumer* reading *slot*.
+def _configure_the_database():
+    """Save settings whose password slot is ``DB``, before any tier is filled."""
+    from aiflow.database import settings
 
-    *known_wrong* maps the tiers *consumer* is known to get wrong to why.
-    """
-    return [
-        pytest.param(
-            consumer,
-            slot,
-            tier,
-            id=f"{id}-{tier}",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason=known_wrong[tier]
-            )
-            if tier in known_wrong
-            else (),
+    settings.save(
+        settings.DatabaseSettings(
+            type="postgresql",
+            host="db.example.org",
+            port=5433,
+            database="pyiron",
+            user="alice",
         )
+    )
+
+
+_database_connect_configured.configure = _configure_the_database
+
+
+def _cases(consumer, slot, id):
+    """One param per tier, plus "none", for *consumer* reading *slot*."""
+    return [
+        pytest.param(consumer, slot, tier, id=f"{id}-{tier}")
         for tier in (*TIERS, "none")
     ]
 
@@ -118,11 +152,17 @@ CASES = [
     *_cases(_gui, ANTHROPIC, "gui-anthropic"),
     *_cases(_gui, DB, "gui-db"),
 
-    *_cases(_llm_settings_get_api_key, OPENAI, "llm_settings.get_api_key", _S1),
+    *_cases(_ai_get_api_key, OPENAI, "ai.settings.get_api_key"),
 
-    *_cases(_llm_settings_get_anthropic_api_key, ANTHROPIC, "llm_settings.get_anthropic_api_key", _S1),
+    *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
 
-    *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env", _S1_CHILD),
+    *_cases(_llm_settings_get_api_key, OPENAI, "llm_settings.get_api_key"),
+    *_cases(_llm_settings_get_anthropic_api_key, ANTHROPIC, "llm_settings.get_anthropic_api_key"),
+    *_cases(_llm_settings_api_key, OPENAI, "llm_settings.API_KEY"),
+
+    *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
+
+    *_cases(_database_connect_configured, DB, "database.connect_configured"),
 ]  # fmt: skip
 
 
@@ -138,13 +178,14 @@ def _make_the_config_file_unwritable(request) -> None:
             path.chmod(mode & ~0o222)
 
 
-@pytest.mark.filterwarnings("ignore:Could not read the")  # llm_settings, no keyring
 @pytest.mark.parametrize("consumer, slot, tier", CASES)
 def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
     consumer, slot, tier, monkeypatch, request
 ):
     """The tier under test is filled, and so is every tier after it, each with
     its own value; every consumer must see the value of the tier under test."""
+    # Settings a consumer needs besides the secret, saved while HOME is writable.
+    getattr(consumer, "configure", lambda: None)()
     filled = TIERS[TIERS.index(tier) :] if tier in TIERS else ()
     if "config" in filled:
         assert secrets.store(slot, "from-config") == "config"
@@ -162,3 +203,18 @@ def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
     assert secrets.get(slot)[1] == (
         f"env:{slot.env_vars[0]}" if tier == "env" else tier
     )
+
+
+def test_the_settings_panel_and_aiflow_ai_name_the_same_slots():
+    """The panel keeps its own copy of the AI slots until #146 deletes it,
+    together with this test."""
+    from aiflow.ai import settings
+    from aiflow.gui import credentials
+
+    assert credentials.SLOTS == {
+        name: (slot.service, slot.username, slot.env_vars)
+        for name, slot in (
+            ("openai_api_key", settings.OPENAI_API_KEY),
+            ("anthropic_api_key", settings.ANTHROPIC_API_KEY),
+        )
+    }
