@@ -489,14 +489,14 @@ def _unchosen_paths(source) -> tuple[str, str]:
 
 SOURCES = [
     "get_default_settings",
-    "PyironFlow, no config file",
+    "PyironFlow, no gui section",
     "PyironFlow, paths saved empty",
 ]
 
 
 @pytest.mark.parametrize("source", SOURCES)
 def test_the_default_nodes_path_is_the_first_registered_library(
-    source, config_path, tmp_path, register_node_libraries
+    source, config_path, tmp_path, register_node_libraries, configured_storage_root
 ):
     from aiflow.ai.node_library import NodeLibrary
 
@@ -508,7 +508,9 @@ def test_the_default_nodes_path_is_the_first_registered_library(
         NodeLibrary(name="second_nodes", root=second),
     )
 
-    assert pathlib.Path(_unchosen_paths(source)[1]) == first
+    workflow_path, nodes_path = _unchosen_paths(source)
+    assert pathlib.Path(nodes_path) == first
+    assert workflow_path == str(configured_storage_root.workflows)
 
 
 @pytest.mark.parametrize("source", SOURCES)
@@ -541,15 +543,15 @@ def test_a_chosen_nodes_path_wins_over_the_registered_library(
 
 
 #: Each ``PyironFlow`` argument that has a saved setting, with two different
-#: values for it.
+#: values for it, one of them falsy where the type has one.
 _ARGUMENTS = {
     "debug": lambda t: (True, False),
     "force_module_reload": lambda t: (True, False),
     "workflow_path": lambda t: (str(t / "wf_a"), str(t / "wf_b")),
     "nodes_path": lambda t: (str(t / "nodes_a"), str(t / "nodes_b")),
     "extra_workflow_paths": lambda t: (
-        [str(t / "extra_a")],
-        [str(t / "extra_b"), str(t / "extra_c")],
+        [str(t / "extra_a"), str(t / "extra_b")],
+        [],
     ),
     "gui_layout": lambda t: (GUILayout(1000, 600, 300), GUILayout(1400, 900, 500)),
 }
@@ -563,11 +565,26 @@ def _save_argument(name: str, value) -> None:
         core_settings.save_section("gui", {name: value})
 
 
+#: Where each argument takes effect: the open tab, or the shared canvas.
+#: ``debug`` has no consumer beyond the GUI itself.
+_APPLIED = {
+    "debug": lambda gui: gui.debug,
+    "force_module_reload": lambda gui: gui.wf_widgets[0].graph.force_module_reload,
+    "workflow_path": lambda gui: str(gui.wf_widgets[0].workflow_path),
+    "nodes_path": lambda gui: str(gui.wf_widgets[0].nodes_path),
+    "extra_workflow_paths": lambda gui: [
+        str(p) for p in gui.wf_widgets[0].extra_workflow_paths
+    ],
+    "gui_layout": lambda gui: gui._shared_flow_widget.layout.height,
+}
+
+
 def _used(gui, name: str) -> tuple:
     """What *gui* uses for the argument *name*: as reported, and as applied."""
-    if name == "gui_layout":
-        return gui.gui_layout, gui._shared_flow_widget.layout.height
-    return getattr(gui.get_settings(), name), getattr(gui, name)
+    reported = (
+        gui.gui_layout if name == "gui_layout" else getattr(gui.get_settings(), name)
+    )
+    return reported, _APPLIED[name](gui)
 
 
 def _uses(name: str, value) -> tuple:
