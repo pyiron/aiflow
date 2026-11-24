@@ -149,8 +149,8 @@ flow = PyironFlow(
 )
 ```
 
-`debug` and `hash_nodes` are the exception: the constructor can only switch
-them on.  `debug=False` keeps a `true` from the config file.
+This includes `False`: `debug=False` turns off a `true` from the config file.
+A parameter left out (or passed as `None`) takes the saved setting.
 
 ### 2. Config File (Medium Priority)
 
@@ -158,10 +158,9 @@ Settings loaded from `~/.pyiron_aiflow_config.json`:
 
 ```json
 {
-  "CONTROL_SETTINGS": {
+  "gui": {
     "debug": true,
     "force_module_reload": false,
-    "hash_nodes": false,
     "workflow_path": "/my/workflows",
     "nodes_path": "/my/nodes",
     "extra_workflow_paths": [],
@@ -184,7 +183,6 @@ from aiflow.gui.settings_manager import ControlSettings
 ControlSettings(
     debug=False,
     force_module_reload=None,
-    hash_nodes=False,
     workflow_path="",
     nodes_path="",
     extra_workflow_paths=[],
@@ -224,7 +222,6 @@ flow = PyironFlow(workflow_path="my_workflows")
 flow = PyironFlow(force_module_reload=True)
 # force_module_reload: True (constructor)
 # debug: True, workflow_path: "/config/path" (config file)
-# hash_nodes: False (default)
 ```
 
 ## Using the GUI Settings Panel
@@ -274,7 +271,7 @@ You can manually edit the config file:
 nano ~/.pyiron_aiflow_config.json
 ```
 
-The control settings are its `CONTROL_SETTINGS` section, in the format shown
+The control settings are its `gui` section, in the format shown
 [above](#2-config-file-medium-priority).
 
 **Important notes**:
