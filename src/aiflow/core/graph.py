@@ -12,7 +12,6 @@ import json
 import logging
 import warnings
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Union
 
 from ._html import html_table
@@ -41,6 +40,7 @@ from .remote_cache import (
     publish_retry,
     publish_run_node,
 )
+from .settings import storage_paths
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -366,7 +366,7 @@ class Graph:
         # Priority when resolving store path:
         # 1. Database's storage_path (if db has it)
         # 2. Graph's storage_path (if set)
-        # 3. Global DATA_STORAGE (fallback)
+        # 3. The configured data directory (fallback)
         self._storage_path = storage_path
 
         # Optional ``callback(label, status)`` invoked on every node state
@@ -2229,7 +2229,7 @@ class Graph:
         This method manages both restoration (before execution) and storage
         (after execution) of node outputs using two mechanisms:
         1. Database storage (when db parameter is provided)
-        2. File-based storage (HDF5 files in ``aiflow.core.config.paths.DATA_STORAGE``)
+        2. File-based storage (HDF5 files in ``aiflow.core.settings.storage_paths().data``)
 
         Parameters
         ----------
@@ -2287,7 +2287,7 @@ class Graph:
         # Get store path - priority order:
         # 1. Database's storage_path (if db has it)
         # 2. Graph's storage_path (if set)
-        # 3. Global DATA_STORAGE (fallback)
+        # 3. The configured data directory (fallback)
         if db is not None and hasattr(db, "storage_path"):
             store_path = db.storage_path
             log("info", f"  Store path (from db): {store_path}")
@@ -2295,10 +2295,7 @@ class Graph:
             store_path = self._storage_path
             log("info", f"  Store path (from graph): {store_path}")
         else:
-            # Fallback to global DATA_STORAGE
-            from .config import paths
-
-            store_path = Path(paths.DATA_STORAGE)
+            store_path = storage_paths().data
             log("info", f"  Store path (global): {store_path}")
 
         if before_execution:
@@ -2516,9 +2513,7 @@ class Graph:
             if self._storage_path is not None:
                 if (self._storage_path / f"{node_hash}.hdf5").exists():
                     return True
-            from .config import paths
-
-            if (Path(paths.DATA_STORAGE) / f"{node_hash}.hdf5").exists():
+            if (storage_paths().data / f"{node_hash}.hdf5").exists():
                 return True
 
             # DB-only check.  This must agree with the restore branch of

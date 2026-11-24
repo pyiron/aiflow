@@ -24,6 +24,7 @@ try:
 except ImportError as err:
     FAILED_IMPORT = err.name
 
+from aiflow.core.settings import storage_paths
 
 from .InstanceDatabase import InstanceDatabase
 
@@ -115,19 +116,9 @@ class PostgreSQLInstanceDatabase(InstanceDatabase):
 
         self.engine = create_engine(connection_string, echo=echo)
 
-        # Set up storage path for HDF5 files
-        try:
-            from aiflow.core.config import paths as _cfg_paths
-
-            base_storage = _cfg_paths.DATA_STORAGE
-        except ImportError:
-            base_storage = pathlib.Path.home() / "pyiron_core_data" / ".storage"
-
-        base_storage = pathlib.Path(base_storage)
-
+        # Where the HDF5 files go; created by the first write into it.
         storage_subdir = storage_path if storage_path is not None else table_name
-        self.storage_path = base_storage / storage_subdir
-        self.storage_path.mkdir(parents=True, exist_ok=True)
+        self.storage_path = storage_paths().data / storage_subdir
 
         self._initialized = True
         self._reset_timer()
