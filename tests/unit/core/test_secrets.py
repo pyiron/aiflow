@@ -60,16 +60,16 @@ def _gui(slot):
     return value
 
 
-def _llm_settings_get_api_key(slot):
-    from aiflow.ai import llm_settings
+def _ai_get_api_key(slot):
+    from aiflow.ai import settings
 
-    return llm_settings.get_api_key()
+    return settings.get_api_key()
 
 
-def _llm_settings_get_anthropic_api_key(slot):
-    from aiflow.ai import llm_settings
+def _ai_get_anthropic_api_key(slot):
+    from aiflow.ai import settings
 
-    return llm_settings.get_anthropic_api_key()
+    return settings.get_anthropic_api_key()
 
 
 def _claude_cli_child_env(slot):
@@ -79,32 +79,10 @@ def _claude_cli_child_env(slot):
     return {**os.environ, **(claude_cli.agent_env() or {})}.get("ANTHROPIC_API_KEY")
 
 
-#: Known wrong until the AI consumers resolve through aiflow.core.secrets.
-_S1 = {tier: "S1, fixed by #143" for tier in ("config", "session")}
-#: The child also inherits ANTHROPIC_API_KEY ahead of a key in the keyring.
-_S1_CHILD = {
-    **_S1,
-    "keyring": "the child inherits ANTHROPIC_API_KEY ahead of the keyring; #143",
-}
-
-
-def _cases(consumer, slot, id, known_wrong={}):
-    """One param per tier, plus "none", for *consumer* reading *slot*.
-
-    *known_wrong* maps the tiers *consumer* is known to get wrong to why.
-    """
+def _cases(consumer, slot, id):
+    """One param per tier, plus "none", for *consumer* reading *slot*."""
     return [
-        pytest.param(
-            consumer,
-            slot,
-            tier,
-            id=f"{id}-{tier}",
-            marks=pytest.mark.xfail(
-                strict=True, raises=AssertionError, reason=known_wrong[tier]
-            )
-            if tier in known_wrong
-            else (),
-        )
+        pytest.param(consumer, slot, tier, id=f"{id}-{tier}")
         for tier in (*TIERS, "none")
     ]
 
@@ -118,11 +96,11 @@ CASES = [
     *_cases(_gui, ANTHROPIC, "gui-anthropic"),
     *_cases(_gui, DB, "gui-db"),
 
-    *_cases(_llm_settings_get_api_key, OPENAI, "llm_settings.get_api_key", _S1),
+    *_cases(_ai_get_api_key, OPENAI, "ai.settings.get_api_key"),
 
-    *_cases(_llm_settings_get_anthropic_api_key, ANTHROPIC, "llm_settings.get_anthropic_api_key", _S1),
+    *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
 
-    *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env", _S1_CHILD),
+    *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
 ]  # fmt: skip
 
 
@@ -138,7 +116,6 @@ def _make_the_config_file_unwritable(request) -> None:
             path.chmod(mode & ~0o222)
 
 
-@pytest.mark.filterwarnings("ignore:Could not read the")  # llm_settings, no keyring
 @pytest.mark.parametrize("consumer, slot, tier", CASES)
 def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
     consumer, slot, tier, monkeypatch, request
@@ -162,3 +139,18 @@ def test_every_consumer_sees_the_first_tier_that_holds_a_secret(
     assert secrets.get(slot)[1] == (
         f"env:{slot.env_vars[0]}" if tier == "env" else tier
     )
+
+
+def test_the_settings_panel_and_aiflow_ai_name_the_same_slots():
+    """The panel keeps its own copy of the AI slots until #146 deletes it,
+    together with this test."""
+    from aiflow.ai import settings
+    from aiflow.gui import credentials
+
+    assert credentials.SLOTS == {
+        name: (slot.service, slot.username, slot.env_vars)
+        for name, slot in (
+            ("openai_api_key", settings.OPENAI_API_KEY),
+            ("anthropic_api_key", settings.ANTHROPIC_API_KEY),
+        )
+    }

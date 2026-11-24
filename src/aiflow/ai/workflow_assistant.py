@@ -47,11 +47,13 @@ from aiflow.ai.claude_cli import (
 )
 from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext, openai_tool_schema
 from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
+from aiflow.ai.settings import AssistantConfig, get_api_base, get_api_key, load_config
 from aiflow.ai.validation import (
     STAGE_HINTS,
     normalise_error,
     validate_workflow_source,
 )
+from aiflow.core.settings import storage_paths
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
@@ -61,96 +63,6 @@ from aiflow.ai.validation import (
 GUIDES_DIR = Path(__file__).resolve().parent / "guides"
 WORKFLOW_GUIDE = GUIDES_DIR / "llm_workflow_guide.md"
 WORKFLOW_OPT_GUIDE = GUIDES_DIR / "workflow_optimization_guide.md"
-
-# --------------------------------------------------------------------------- #
-#  Configuration                                                               #
-# --------------------------------------------------------------------------- #
-
-BACKENDS = ("claude_code", "openai")
-MODES = ("create", "edit")
-VERIFY_LEVELS = ("constructs", "executes")
-
-#: Key under which the assistant's settings live in ``~/.pyiron_aiflow_config.json``
-#: — the same file, and the same load/save helpers, as the GUI's control settings.
-AI_SETTINGS_KEY = "AI_SETTINGS"
-
-
-@dataclass
-class AssistantConfig:
-    """Everything the user can change about how the assistant works."""
-
-    backend: str = "claude_code"
-    model: str = "sonnet"
-    mode: str = "create"
-    #: ``"executes"`` proves the workflow runs; ``"constructs"`` never runs it.
-    verify: str = "executes"
-    max_repairs: int = 3
-    #: Let the model call graph tools instead of only writing code.
-    use_tools: bool = True
-    #: Seconds ``wf.run()`` gets during validation.
-    exec_timeout_s: int = 300
-    #: Seconds one LLM turn gets.
-    agent_timeout_s: int = 900
-    #: Hard spend cap per LLM turn (Claude Code only).
-    max_budget_usd: float = 2.0
-    #: After a successful workflow, ask the model to fix C1/C2 layout violations.
-    optimize: bool = True
-
-    def __post_init__(self):
-        if self.backend not in BACKENDS:
-            raise ValueError(f"backend must be one of {BACKENDS}, got {self.backend!r}")
-        if self.mode not in MODES:
-            raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
-        if self.verify not in VERIFY_LEVELS:
-            raise ValueError(
-                f"verify must be one of {VERIFY_LEVELS}, got {self.verify!r}"
-            )
-        self.max_repairs = max(0, int(self.max_repairs))
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, data: dict[str, Any] | None) -> "AssistantConfig":
-        """Build a config from stored settings, ignoring keys we no longer have.
-
-        Settings files outlive the code that wrote them, so an unknown or
-        invalid field falls back to its default instead of refusing to load.
-        """
-        known = set(cls.__dataclass_fields__)
-        clean = {k: v for k, v in (data or {}).items() if k in known}
-        for field_name, allowed in (
-            ("backend", BACKENDS),
-            ("mode", MODES),
-            ("verify", VERIFY_LEVELS),
-        ):
-            if clean.get(field_name) not in allowed:
-                clean.pop(field_name, None)
-        try:
-            return cls(**clean)
-        except (ValueError, TypeError):
-            return cls()
-
-
-def load_config() -> AssistantConfig:
-    """The user's saved assistant settings, or the defaults."""
-    try:
-        from aiflow.gui.settings_manager import load_section
-
-        return AssistantConfig.from_dict(load_section(AI_SETTINGS_KEY))
-    except Exception:
-        return AssistantConfig()
-
-
-def save_config(config: AssistantConfig) -> None:
-    """Persist *config*; a read-only home directory is not worth failing over."""
-    try:
-        from aiflow.gui.settings_manager import save_section
-
-        save_section(AI_SETTINGS_KEY, config.to_dict())
-    except Exception:
-        pass
-
 
 # --------------------------------------------------------------------------- #
 #  Prompts                                                                     #
@@ -833,8 +745,6 @@ class OpenAIBackend:
         """One chat-completions call, normalised to a plain message dict."""
         import openai
 
-        from aiflow.ai.llm_settings import get_api_base, get_api_key
-
         # Resolved per call, not per import: the settings panel can change both
         # while this kernel is running.
         client = openai.OpenAI(
@@ -1346,18 +1256,8 @@ def handle_ai_request(
 
 
 def _ai_storage() -> Path:
-    """Where the assistant keeps everything it writes.
-
-    ``aiflow.core.config.paths`` is the project's answer and is used when it imports;
-    the fallback exists so the assistant still works in a bare checkout rather
-    than failing at the first thing it tries to save.
-    """
-    try:
-        from aiflow.core.config import paths
-
-        return Path(paths.AI_STORAGE)
-    except Exception:
-        return Path.home() / "pyiron_core_data" / "ai_storage"
+    """Where the assistant keeps everything it writes, as configured now."""
+    return storage_paths().ai
 
 
 def _session_dir() -> Path:

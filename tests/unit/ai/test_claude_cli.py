@@ -142,7 +142,7 @@ def test_agent_env_hands_over_a_keyring_key(monkeypatch, tmp_path):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(
-        "aiflow.ai.llm_settings.get_anthropic_api_key", lambda: "sk-from-keyring"
+        "aiflow.ai.settings.get_anthropic_api_key", lambda: "sk-from-keyring"
     )
 
     assert cc.agent_env() == {"ANTHROPIC_API_KEY": "sk-from-keyring"}
@@ -162,7 +162,7 @@ def test_agent_env_adds_nothing_when_there_is_no_key(monkeypatch, tmp_path):
     """The CLI's own subscription credentials need no help from us."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr("aiflow.ai.llm_settings.get_anthropic_api_key", lambda: None)
+    monkeypatch.setattr("aiflow.ai.settings.get_anthropic_api_key", lambda: None)
 
     assert cc.agent_env() is None
 

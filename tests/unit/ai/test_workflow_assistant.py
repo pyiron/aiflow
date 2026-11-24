@@ -14,12 +14,11 @@ import threading
 
 import pytest
 
+from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
-from aiflow.ai.workflow_assistant import (
-    AssistantConfig,
-    Reply,
-    run_assistant,
-)
+from aiflow.ai.settings import AssistantConfig
+from aiflow.ai.workflow_assistant import Reply, run_assistant
+from aiflow.core import settings
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
@@ -543,15 +542,36 @@ def test_a_negative_repair_budget_is_clamped():
 
 
 def test_config_falls_back_to_defaults_when_there_is_no_settings_file():
-    assert wa.load_config() == AssistantConfig()
+    assert ai_settings.load_config() == AssistantConfig()
+    assert ai_settings.get_api_base() == ai_settings.DEFAULT_API_BASE
 
 
-def test_config_is_saved_and_read_back_from_the_settings_file():
+def test_config_and_endpoint_are_saved_and_read_back_without_losing_each_other():
+    """Both live in the ``ai`` section; saving one must keep the other."""
     config = AssistantConfig(backend="openai", mode="edit", max_repairs=1)
+    url = "https://llm.example.org/v1"
 
-    wa.save_config(config)
+    ai_settings.save_config(config)
+    ai_settings.set_api_base(url)
+    assert (ai_settings.load_config(), ai_settings.get_api_base()) == (config, url)
 
-    assert wa.load_config() == config
+    changed = AssistantConfig(model="opus")
+    ai_settings.save_config(changed)
+    assert (ai_settings.load_config(), ai_settings.get_api_base()) == (changed, url)
+
+    ai_settings.set_api_base("")
+    assert (ai_settings.load_config(), ai_settings.get_api_base()) == (
+        changed,
+        ai_settings.DEFAULT_API_BASE,
+    )
+
+
+def test_a_saved_endpoint_wins_over_the_environment(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_BASE", "https://from-env.example.org/v1")
+    assert ai_settings.get_api_base() == "https://from-env.example.org/v1"
+
+    ai_settings.set_api_base("https://saved.example.org/v1")
+    assert ai_settings.get_api_base() == "https://saved.example.org/v1"
 
 
 # --------------------------------------------------------------------------- #
@@ -878,14 +898,28 @@ def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_the_session_directory_is_created_under_the_configured_ai_storage():
-    """Regression: this reached for ``aiflow.core.paths``, which does not exist."""
-    from aiflow.core.config import paths
+@pytest.mark.parametrize(
+    "subdirectory, write",
+    [
+        pytest.param("sessions", lambda: wa._session_dir(), id="session"),
+        pytest.param(
+            "conversations",
+            lambda: wa.save_conversation("chat", [{"content": "hi"}]),
+            id="conversation",
+        ),
+    ],
+)
+def test_the_assistant_writes_under_the_storage_root_configured_now(
+    subdirectory, write, configured_storage_root, tmp_path
+):
+    """Read at every use: a root changed in this process is the one used."""
+    assert write().parent == configured_storage_root.ai / subdirectory
 
-    directory = wa._session_dir()
+    settings.save_section("core", {"root": str(tmp_path / "moved")})
 
-    assert directory.is_dir()
-    assert directory.parent == pathlib.Path(paths.AI_STORAGE) / "sessions"
+    written = write()
+    assert written.exists()
+    assert written.parent == tmp_path / "moved" / "ai_storage" / subdirectory
 
 
 def test_two_runs_in_the_same_second_get_their_own_directories():

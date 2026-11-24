@@ -74,10 +74,9 @@ def test_without_a_config_file_the_defaults_are_written_and_used(monkeypatch):
     run_stored_node()
     assert [p.parent for p in stored_results()] == [root / ".storage"]
 
-    # KNOWN WRONG (#45, #136): fixed by #143.  Should be ``root / "ai_storage"``.
-    doubled = root / "pyiron_core_data" / "ai_storage"
-    assert paths.AI_STORAGE == doubled
-    assert save_conversation().parent == doubled / "conversations"
+    # The assistant resolves its storage through ``storage_paths()`` (#143),
+    # whose default no longer doubles ``pyiron_core_data``.
+    assert save_conversation().parent == root / "ai_storage" / "conversations"
 
 
 def test_a_config_file_sets_every_path(monkeypatch):
@@ -99,7 +98,11 @@ def test_a_config_file_sets_every_path(monkeypatch):
     assert json.loads(config_file().read_text()) == config, "the file was rewritten"
     run_stored_node()
     assert [p.parent for p in stored_results()] == [custom / ".custom_storage"]
-    assert save_conversation().parent == custom / "custom_ai" / "conversations"
+    # The assistant reads the ``core`` section instead (#143); the old
+    # top-level ``AI_STORAGE`` is ignored.
+    assert save_conversation().parent == (
+        pathlib.Path.home() / "pyiron_core_data" / "ai_storage" / "conversations"
+    )
 
 
 def test_a_configured_root_moves_the_paths_under_it(monkeypatch, tmp_path):

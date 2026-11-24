@@ -37,8 +37,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aiflow.ai import llm_settings, workflow_assistant
-from aiflow.ai.workflow_assistant import AssistantConfig
+from aiflow.ai import settings as ai_settings
+from aiflow.ai.settings import AssistantConfig
 from aiflow.core import secrets as core_secrets
 from aiflow.core import settings as core_settings
 from aiflow.core.config import paths
@@ -280,7 +280,7 @@ def _save_assistant(gui, config: AssistantConfig) -> None:
 
 
 def _read_assistant(gui) -> AssistantConfig:
-    return workflow_assistant.load_config()
+    return ai_settings.load_config()
 
 
 def _save_endpoint(gui, url: str) -> None:
@@ -289,8 +289,8 @@ def _save_endpoint(gui, url: str) -> None:
 
 def _read_endpoint(gui) -> str:
     """The configured endpoint, ``""`` when the default is used."""
-    url = llm_settings.get_api_base()
-    return "" if url == llm_settings.DEFAULT_API_BASE else url
+    url = ai_settings.get_api_base()
+    return "" if url == ai_settings.DEFAULT_API_BASE else url
 
 
 def _save_secret(gui, value: str | None) -> None:
@@ -1218,23 +1218,21 @@ class TestSetApiKey(unittest.TestCase):
         self.assertIn("OPENAI_API_KEY", status["message"])
 
 
-@pytest.mark.filterwarnings("ignore:Could not read the .* from the keyring")
 @pytest.mark.parametrize(
     "secret, read_key",
     [
-        pytest.param(_SECRETS[0], llm_settings.get_api_key, id="openai"),
-        pytest.param(_SECRETS[1], llm_settings.get_anthropic_api_key, id="anthropic"),
+        pytest.param(_SECRETS[0], ai_settings.get_api_key, id="openai"),
+        pytest.param(_SECRETS[1], ai_settings.get_anthropic_api_key, id="anthropic"),
     ],
 )
 def test_a_key_saved_in_the_panel_without_a_keyring(secret, read_key, restart):
     """Without a keyring the panel keeps the key in the config file, and the
-    assistant only looks in the keyring and the environment."""
+    assistant finds it there."""
     gui = restart()
     secret.store(gui, "sk-from-the-panel")
     assert secret.status(gui)["source"] == "config"
 
-    # KNOWN WRONG (S1 in #136): fixed by #143; flip this assertion there.
-    assert read_key() is None
+    assert read_key() == "sk-from-the-panel"
 
 
 # ---------------------------------------------------------------------------

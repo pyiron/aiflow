@@ -127,6 +127,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and creating a `PostgreSQLInstanceDatabase` no longer creates its storage
   directory; the code that writes a result creates the directory it writes
   into.
+- **The assistant's settings and endpoint must be set again.**  They now live
+  in the section `ai` of `~/.pyiron_aiflow_config.json`
+  (`{"assistant": {…}, "openai_base_url": "…"}`); the old sections
+  `AI_SETTINGS` and `AI_CREDENTIALS` are ignored.  Choose the backend, model
+  and options in the AI panel and the OpenAI-compatible endpoint in the
+  settings panel again, then delete the old sections.
+- **The assistant keeps its files in `~/pyiron_core_data/ai_storage`** (more
+  precisely `<root>/ai_storage`, with `root` from the config file's `core`
+  section), not in `~/pyiron_core_data/pyiron_core_data/ai_storage`.  Sessions
+  and saved chats in the old directory are not moved; move them by hand to
+  keep them.
+- **`AssistantConfig`, `load_config` and `save_config` moved** from
+  `aiflow.ai.workflow_assistant` to `aiflow.ai.settings`, which also holds
+  `get_api_key`, `get_anthropic_api_key`, `get_api_base` and the new
+  `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
 
 ### Added
 - **A declared public API.**  `aiflow.core`, `aiflow.core.stdlib` and
@@ -219,6 +234,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **The assistant finds an API key saved in the settings panel on a machine
+  without a keyring.**  The panel stores it in the config file there, and
+  the assistant used to look only in the keyring and the environment.  The
+  assistant and the `claude` CLI it starts now resolve keys in the same order
+  as the panel: keyring, config file, this session, environment.  A key in
+  the keyring or the config file is therefore also handed to the `claude` CLI
+  ahead of an `ANTHROPIC_API_KEY` set in the environment.
+- **The assistant saves its settings without the GUI installed.**  It used
+  `aiflow.gui` to read and write them, so with only `aiflow[ai]` its settings
+  silently reset and were never saved.
 - **Saving a setting no longer loses another, and the config file is never
   readable by others** (#48).  Every write of `~/.pyiron_aiflow_config.json`
   now goes through `aiflow.core.settings.save_section`, which locks the file

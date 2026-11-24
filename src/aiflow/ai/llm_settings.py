@@ -1,10 +1,7 @@
-"""Which LLM the assistant talks to, and how it authenticates.
+"""Which LLM the assistant talks to, and a few direct helpers.
 
-Credentials and endpoints for both engines the assistant can drive: an
-OpenAI-compatible chat endpoint (keyring or ``OPENAI_API_KEY``, endpoint from
-``~/.pyiron_aiflow_config.json``) and the ``claude`` CLI (keyring or
-``ANTHROPIC_API_KEY``).  Everything is resolved per call, so a credential saved
-from the GUI settings panel takes effect without a kernel restart.
+The keys and the endpoint are owned by :mod:`aiflow.ai.settings`; the getters
+here are the same functions, kept importable from their old place.
 
 A few thin single-turn helpers (:func:`_openai_generate`,
 :func:`_ollama_generate`, :func:`extract_code`) are kept for notebooks that
@@ -14,86 +11,14 @@ call a model directly.
 from __future__ import annotations
 
 import json
-import pathlib
 import re
-import warnings
 from typing import Any, List
 
-import keyring
-
-_CONFIG_PATH = pathlib.Path.home() / ".pyiron_aiflow_config.json"
+from aiflow.ai.settings import DEFAULT_API_BASE as DEFAULT_API_BASE
+from aiflow.ai.settings import get_anthropic_api_key as get_anthropic_api_key
+from aiflow.ai.settings import get_api_base, get_api_key
 
 MODEL = "openai-gpt-oss-120b"  # "gpt-oss:120b" for Ollama
-
-#: Endpoint used when neither the config file nor the environment names one.
-DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
-
-
-def get_api_key() -> str | None:
-    """The OpenAI-compatible API key: keyring, then ``OPENAI_API_KEY``.
-
-    Resolved on *every* call rather than once at import, so a key stored from
-    the GUI settings panel takes effect without a kernel restart.
-    """
-    try:
-        value = keyring.get_password("openai", "api_key")
-    except Exception as exc:  # no usable credential store on this machine
-        warnings.warn(f"Could not read the API key from the keyring: {exc}")
-        value = None
-    if value and value.strip():
-        return value
-
-    import os
-
-    value = os.environ.get("OPENAI_API_KEY")
-    return value if value and value.strip() else None
-
-
-def get_api_base() -> str:
-    """The OpenAI-compatible endpoint URL.
-
-    Order: the ``AI_CREDENTIALS.openai_base_url`` entry of
-    ``~/.pyiron_aiflow_config.json`` (what the GUI settings panel writes), then
-    ``OPENAI_API_BASE``, then :data:`DEFAULT_API_BASE`.  Read fresh each call
-    for the same reason as :func:`get_api_key`.
-    """
-    try:
-        if _CONFIG_PATH.is_file():
-            with open(_CONFIG_PATH) as f:
-                section = json.load(f).get("AI_CREDENTIALS") or {}
-            url = section.get("openai_base_url")
-            if isinstance(url, str) and url.strip():
-                return url.strip()
-    except Exception as exc:
-        warnings.warn(f"Failed to read AI_CREDENTIALS from the config: {exc}")
-
-    import os
-
-    url = os.environ.get("OPENAI_API_BASE")
-    if url and url.strip():
-        return url.strip()
-    return DEFAULT_API_BASE
-
-
-def get_anthropic_api_key() -> str | None:
-    """The Anthropic key for the ``claude`` CLI: keyring, then the environment.
-
-    The CLI reads ``ANTHROPIC_API_KEY`` from its environment, so a key stored in
-    the keyring only reaches it if a caller puts it there — see the ``env`` dict
-    assembled in :mod:`aiflow.ai.workflow_assistant`.
-    """
-    try:
-        value = keyring.get_password("anthropic", "api_key")
-    except Exception as exc:
-        warnings.warn(f"Could not read the Anthropic key from the keyring: {exc}")
-        value = None
-    if value and value.strip():
-        return value
-
-    import os
-
-    value = os.environ.get("ANTHROPIC_API_KEY")
-    return value if value and value.strip() else None
 
 
 def __getattr__(name: str):
@@ -173,8 +98,7 @@ def _openai_generate(
     Parameters
     ----------
     model, prompt, max_tokens, stream, temperature – same as before.
-    api_key   – optional API key; ``None`` resolves via :func:`get_api_key`
-                (keyring, then ``OPENAI_API_KEY``).
+    api_key   – optional API key; ``None`` resolves via :func:`get_api_key`.
     api_base  – base URL of the provider; ``None`` resolves via
                 :func:`get_api_base` (config, then ``OPENAI_API_BASE``, then
                 :data:`DEFAULT_API_BASE`).
