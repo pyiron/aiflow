@@ -8,7 +8,7 @@ is a ``typing.Union`` on every version: only ``|`` between classes builds a
 ``typing`` spelling, so every test runs with both.
 """
 
-from typing import Literal, Optional, Union
+from typing import Literal, Optional, Union, get_args
 
 import pytest
 
@@ -68,11 +68,8 @@ def test_type_to_str_union(tp):
     assert _is_primitive_type(type_to_str(tp))
 
 
-@needs_gui
 @pytest.mark.parametrize("tp", OPTIONAL_INT)
 def test_port_type_survives_serialisation(tp):
-    from aiflow.gui.gui_utilities import type_to_str
-
     source = Node("source")
     source.inputs.add("x", port_type=tp)
     restored = Node("restored")
@@ -80,6 +77,7 @@ def test_port_type_survives_serialisation(tp):
         restored.inputs, "x", _serialise_port(source.inputs.ports["x"])
     )
     port_type = restored.inputs.ports["x"].type
-    assert type_to_str(port_type) == "Optional[int]"
+    assert is_union(port_type)
+    assert set(get_args(port_type)) == {int, type(None)}
     assert _type_check(None, port_type)
     assert not _type_check("x", port_type)

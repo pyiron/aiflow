@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from aiflow.core import secrets, settings
-from fixtures.extras import HAS_GUI
+from fixtures.extras import HAS_GUI, needs_gui
 
 # ---------------------------------------------------------------------------
 # R2: a saved section reads back unchanged, and saving one never loses another
@@ -171,8 +171,6 @@ def _set_api_base():
 
 
 def _save_gui_settings():
-    if not HAS_GUI:
-        pytest.skip("needs the gui extra")
     from aiflow.gui import settings_manager
 
     assert settings_manager.save_settings(settings_manager.ControlSettings())
@@ -183,27 +181,40 @@ def _store_secret():
     assert secrets.store(secrets.SecretSlot("svc", "user"), "pw") == "config"
 
 
-#: Every code path that writes the config file: each owner's save.
+#: Every code path that writes the config file: each owner's save, with the
+#: section that owner owns.
 _WRITERS = {
-    "core.save_section": _save_core_section,
-    "database.save": _save_database,
-    "ai.save_config": _save_assistant_config,
-    "ai.set_api_base": _set_api_base,
-    "gui.save_settings": _save_gui_settings,
-    "secrets.store": _store_secret,
+    "core.save_section": ("core", _save_core_section),
+    "database.save": ("database", _save_database),
+    "ai.save_config": ("ai", _save_assistant_config),
+    "ai.set_api_base": ("ai", _set_api_base),
+    "gui.save_settings": ("gui", _save_gui_settings),
+    "secrets.store": ("secrets", _store_secret),
 }
 
-#: The packages that own a section of the config file, each by its name.
-_OWNED_SECTIONS = {"core", "database", "ai", "gui", "secrets"}
+
+def _installed_writers():
+    """The writers whose package is installed: the GUI's needs its extra."""
+    return [w for w in _WRITERS.values() if HAS_GUI or w[0] != "gui"]
+
+
+def _writer_params():
+    return [
+        pytest.param(name, marks=needs_gui if section == "gui" else ())
+        for name, (section, _) in _WRITERS.items()
+    ]
 
 
 def test_every_owner_saves_into_its_own_section_and_nowhere_else():
     """A key outside the owners' sections has no owner to read, migrate or
     remove it; that is how the old layout accumulated stray keys."""
-    for writer in _WRITERS.values():
+    writers = _installed_writers()
+    for _, writer in writers:
         writer()
 
-    assert set(json.loads(settings.config_path().read_text())) == _OWNED_SECTIONS
+    assert set(json.loads(settings.config_path().read_text())) == {
+        section for section, _ in writers
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -233,14 +244,14 @@ def created_modes(monkeypatch):
 
 
 @pytest.mark.parametrize("existing", [False, True], ids=["create", "rewrite-0644"])
-@pytest.mark.parametrize("writer", _WRITERS)
+@pytest.mark.parametrize("writer", _writer_params())
 def test_the_config_file_is_never_readable_by_others(writer, existing, created_modes):
     path = settings.config_path()
     if existing:
         path.write_text(json.dumps({"other": {"kept": True}}))
         path.chmod(0o644)
 
-    _WRITERS[writer]()
+    _WRITERS[writer][1]()
 
     info = path.stat()
     assert stat.S_IMODE(info.st_mode) == 0o600
