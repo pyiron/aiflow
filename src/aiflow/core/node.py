@@ -28,6 +28,9 @@ import weakref
 from dataclasses import MISSING, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
+# Module references, not ``from .identity import get_hash``: both import this
+# module, so either may be imported first.
+from . import identity
 from .ports import (
     NotData,
     Port,
@@ -37,6 +40,7 @@ from .ports import (
     get_port_list,
     is_port_list_port,
 )
+from .storage import outputs as output_files
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -540,17 +544,12 @@ class Node:
         import getpass
         from datetime import datetime
 
-        try:
-            from aiflow import database
-        except ImportError:
-            database = None
-
         wants_storage = _node_wants_storage(self)
 
         # ── Attempt restore (only if store=True AND outputs were stored) ──
-        if wants_storage and database is not None and db is not None:
+        if wants_storage and db is not None:
             try:
-                restored = database.restore_node_outputs(self, db)
+                restored = output_files.restore_node_outputs(self, db)
                 if restored:
                     self.last_run_status = NodeStatus.CACHED
                     return self._collect_outputs()
@@ -736,11 +735,7 @@ class Node:
 
         if isinstance(val, Node):
             try:
-                try:
-                    import aiflow.database as _pdb
-                except ImportError:
-                    _pdb = None
-                val._hash_parent = _pdb.get_hash(val) if _pdb else None
+                val._hash_parent = identity.get_hash(val)
             except Exception as exc:
                 logging.warning(
                     "Error hashing node %s: %s", getattr(val, "label", None), exc

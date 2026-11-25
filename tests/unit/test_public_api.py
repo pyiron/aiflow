@@ -43,6 +43,7 @@ PUBLIC_API = {
         "attach_stopper",
         "current_cancel",
         "format_job_report",
+        "get_hash",
         "get_node_from_path",
         "group_node",
         "is_cancelled",
@@ -145,3 +146,17 @@ def test_public_package_lists_exactly_the_pinned_names_and_each_resolves(package
         if not hasattr(module, name) or name not in dir(module)
     ]
     assert unresolved == []
+
+
+@pytest.mark.parametrize(
+    "name", ["get_hash", "restore_node_outputs", "store_node_outputs"]
+)
+def test_database_reexports_cores_hash_and_output_files_not_a_copy(name):
+    """A node has one hash: ``aiflow.database`` hands out core's functions
+    until Stage 8 (#170) removes the names, so its cache keys cannot drift."""
+    import aiflow.database
+    from aiflow.core import identity
+    from aiflow.core.storage import outputs
+
+    core = identity if name == "get_hash" else outputs
+    assert getattr(aiflow.database, name) is getattr(core, name)

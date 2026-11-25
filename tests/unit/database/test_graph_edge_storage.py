@@ -21,11 +21,13 @@ The three code paths that were fixed:
 """
 
 from aiflow.core import Workflow
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-from aiflow.database.instance_database.node import (
+from aiflow.core.identity import (
     get_hash,
     node_inputs_to_jsongroup,
     node_to_jsongroup,
+)
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.database.instance_database.node import (
     restore_node_from_database,
     store_node_in_database,
 )
@@ -432,7 +434,7 @@ def test_exec_group_node_module_normalized_to_main():
 def test_node_to_jsongroup_normalizes_none_module():
     """node_to_jsongroup must store module='__main__' (not None) for a node
     whose class was defined in an exec()'d namespace."""
-    from aiflow.database.instance_database.node import node_to_jsongroup
+    from aiflow.core.identity import node_to_jsongroup
     from fixtures.nodes import Add
 
     # Monkey-patch a plain node so its _module_path has 'None' as the module
@@ -450,7 +452,7 @@ def test_node_to_jsongroup_normalizes_none_module():
 def test_hash_identical_for_none_and_main_module():
     """A node with _module_path='None.X' and one with _module_path='__main__.X'
     must produce the same hash after normalization in node_to_jsongroup."""
-    from aiflow.database.instance_database.node import get_hash, node_to_jsongroup
+    from aiflow.core.identity import get_hash, node_to_jsongroup
     from fixtures.nodes import Add
 
     node_main = Add(x=1.0, y=2.0)
@@ -546,7 +548,7 @@ def test_group_boundary_source_stored_recursively(tmp_path):
 def test_resolve_connections_uses_source_hash_over_unserializable():
     """When a port's _source_hash is set, resolve_connections returns it instead
     of falling back to <unserializable:…>, even for _do_not_serialize values."""
-    from aiflow.database.instance_database.node import node_inputs_to_jsongroup
+    from aiflow.core.identity import node_inputs_to_jsongroup
     from fixtures.nodes import Add
 
     class _FakeEngine:

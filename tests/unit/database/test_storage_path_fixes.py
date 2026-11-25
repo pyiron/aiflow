@@ -361,7 +361,7 @@ def test_deserialize_obj_getstate_only_object():
     """
     import types
 
-    from aiflow.database.obj_reconstruction.util import deserialize_obj, serialize_obj
+    from aiflow.core.storage.reconstruction.util import deserialize_obj, serialize_obj
 
     # Build a class with __getstate__ but NO __setstate__ — like ASE Atoms.
     GetStateOnly = type(

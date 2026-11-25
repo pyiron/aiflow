@@ -14,8 +14,10 @@ from concurrent.futures import as_completed
 from pathlib import Path
 
 from .graph import Graph
+from .identity import get_hash
 from .node import Node
 from .settings import storage_paths
+from .storage.outputs import restore_node_outputs, store_node_outputs
 
 
 def _apply_remote_outputs(node: Node, result) -> None:
@@ -229,7 +231,7 @@ class GraphExecutor:
 
                 if should_store and database is not None:
                     # Check if outputs already exist
-                    node_hash = database.get_hash(node)
+                    node_hash = get_hash(node)
                     output_path = store_path / f"{node_hash}.hdf5"
 
                     if output_path.exists():
@@ -238,7 +240,7 @@ class GraphExecutor:
                             print(
                                 f"✓ Restoring: {node.label} (hash: {node_hash[:8]}...)"
                             )
-                        database.restore_node_outputs(node, store_path)
+                        restore_node_outputs(node, store_path)
                         should_execute = False
                         self.stats.nodes_restored += 1
                     elif verbose:
@@ -318,9 +320,7 @@ class GraphExecutor:
 
             # Store outputs if needed
             if plan["store"] and self.graph._recording_enabled is not False:
-                database = self._get_pyiron_database()
-                if database is not None:
-                    database.store_node_outputs(node, verbose=verbose)
+                store_node_outputs(node, verbose=verbose)
 
             # Store node metadata in database if provided
             if db is not None and self.graph._recording_enabled is not False:
@@ -390,9 +390,7 @@ class GraphExecutor:
                 try:
                     _apply_remote_outputs(node, future.result())
                     if plan["store"] and self.graph._recording_enabled is not False:
-                        database = self._get_pyiron_database()
-                        if database is not None:
-                            database.store_node_outputs(node, verbose=verbose)
+                        store_node_outputs(node, verbose=verbose)
                 except Exception as e:
                     self.logger.error(f"Node {node.label} failed: {e}")
                     raise RuntimeError(f"Node {node.label} failed: {e}") from e

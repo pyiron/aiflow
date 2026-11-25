@@ -6,7 +6,7 @@ remembered the source separately went stale.
 
 from aiflow import database
 from aiflow.core import Workflow
-from aiflow.database.instance_database.node import node_inputs_to_jsongroup
+from aiflow.core.identity import node_inputs_to_jsongroup
 from fixtures.nodes import Add
 
 

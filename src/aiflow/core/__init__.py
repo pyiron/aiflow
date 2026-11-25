@@ -8,6 +8,7 @@ from .cancellation import (
 from .edge import Edge
 from .graph import Graph, GraphCancelled
 from .groups import group_node
+from .identity import get_hash
 
 # from .gui import ShowGUI, PyironFlow
 from .migration import ChangeRecord, MigrationReport, rename_node_type, rename_port
@@ -65,6 +66,7 @@ __all__ = [
     "Graph",
     "GraphCancelled",
     "group_node",
+    "get_hash",
     "ChangeRecord",
     "MigrationReport",
     "rename_node_type",

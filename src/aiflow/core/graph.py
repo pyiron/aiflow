@@ -22,6 +22,7 @@ from ._html import html_table
 from .cancellation import GraphCancelled, publish_cancel
 from .edge import Edge
 from .graph_utils import collapse_node, expand_node
+from .identity import get_hash
 from .node import (
     GroupNode,
     Node,
@@ -41,6 +42,7 @@ from .remote_cache import (
     publish_run_node,
 )
 from .settings import storage_paths
+from .storage.outputs import restore_node_outputs, store_node_outputs
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -967,9 +969,7 @@ class Graph:
             source = group_port.source()
             if source is not None:
                 try:
-                    import aiflow.database as _pyd
-
-                    _src_hash = _pyd.get_hash(source[0]) + "@" + source[1]
+                    _src_hash = get_hash(source[0]) + "@" + source[1]
                     _src_node = source[0]
                 except Exception:
                     pass
@@ -2306,9 +2306,7 @@ class Graph:
             if db is not None:
                 log("info", f"Trying database restoration (db={db is not None})")
                 try:
-                    node_hash = database.get_hash(
-                        node, debug=verbose, ext_logger=logger
-                    )
+                    node_hash = get_hash(node, debug=verbose, ext_logger=logger)
                     log("info", f"Node hash({node.label}): {node_hash[:16]}...")
 
                     # Check if node exists in database
@@ -2340,7 +2338,7 @@ class Graph:
                             import pathlib as _pl
 
                             _output_dir = _pl.Path(db_result.output_path).parent
-                            restored = database.restore_node_outputs(
+                            restored = restore_node_outputs(
                                 node, _output_dir, verbose=verbose
                             )
                             if restored:
@@ -2396,14 +2394,14 @@ class Graph:
             if store_path is not None:
                 log("info", "Trying file-based restoration")
                 try:
-                    node_hash = database.get_hash(node)
+                    node_hash = get_hash(node)
                     output_path = store_path / f"{node_hash}.hdf5"
                     log("info", f"Output path: {output_path}")
                     log("info", f"File exists: {output_path.exists()}")
 
                     if output_path.exists():
                         log("info", "Restoring from file...")
-                        database.restore_node_outputs(node, store_path, verbose=True)
+                        restore_node_outputs(node, store_path, verbose=True)
                         log("info", f"✓ ✓ Restored from FILE: {node.label}")
                         return True
                     else:
@@ -2468,11 +2466,11 @@ class Graph:
                 if store_path is not None:
                     log("info", "Trying file-based storage")
                     try:
-                        node_hash = database.get_hash(node)
+                        node_hash = get_hash(node)
                         output_path = store_path / f"{node_hash}.hdf5"
                         log("info", f"Output path: {output_path}")
                         log("info", "Storing to file...")
-                        database.store_node_outputs(node, store_path, verbose=True)
+                        store_node_outputs(node, store_path, verbose=True)
                         log(
                             "info",
                             f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
@@ -2502,9 +2500,7 @@ class Graph:
         if not getattr(node.inputs.ports.get("store"), "value", False):
             return False
         try:
-            from aiflow import database
-
-            node_hash = database.get_hash(node)
+            node_hash = get_hash(node)
 
             # File-based check — mirrors priority order in _handle_node_storage
             if self._db is not None and hasattr(self._db, "storage_path"):
@@ -2727,9 +2723,7 @@ class Graph:
                 and getattr(node.inputs.ports.get("store"), "value", False)
             ) or getattr(node.inputs.ports.get("executor"), "connected", False):
                 try:
-                    import aiflow.database as _pyd
-
-                    _pre_exec_hash = _pyd.get_hash(node)
+                    _pre_exec_hash = get_hash(node)
                 except Exception:
                     pass
             # Published on the node so the submit site can reuse it instead of
