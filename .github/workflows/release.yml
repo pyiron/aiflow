@@ -12,13 +12,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
+    - uses: actions/checkout@v7
+    - uses: actions/setup-python@v7
       with:
         python-version: "3.12"
     # The only place Node.js is needed: building the sdist compiles the widget,
     # and the wheel is then built from the sdist without npm.
-    - uses: actions/setup-node@v4
+    - uses: actions/setup-node@v7
       with:
         node-version: "20"
     - name: Build sdist and wheel
@@ -32,7 +32,7 @@ jobs:
           tar tzf dist/*.tar.gz | grep -q "src/aiflow/gui/static/$f"
           python -m zipfile -l dist/*.whl | grep -q "aiflow/gui/static/$f"
         done
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: dist
         path: dist/
@@ -49,7 +49,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@v8
       with:
         name: dist
         path: dist/
