@@ -1,0 +1,195 @@
+"""A storage failure is never silent, and never costs the run its result.
+
+Brief #161, Decision 4: a lookup that fails is a cache miss, so the node runs,
+and a ``WARNING`` naming the node is logged with the exception attached; a save
+that fails keeps the computed result, so ``run()`` succeeds with the right port
+values, and a ``WARNING`` naming the node is logged.
+
+Each failure is real, not mocked: a storage directory nobody may write to, an
+output that cannot be pickled, and a database whose ``read`` or ``create``
+raises.  Each runs through every entry point that consults storage: a plain
+``Workflow.run()``, ``Workflow.run(executor=…)``, and a sweep inside a graph
+run, whose cells are stored one by one.
+"""
+
+import concurrent.futures
+import logging
+import os
+import pathlib
+import stat
+import threading
+
+import pytest
+
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.node import set_reserved_port
+from aiflow.core.stdlib.controls import Map
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+
+#: The node every case stores, and the label the warning has to name.
+LABEL = "stored_node"
+
+
+@as_function_node("value")
+def Twice(x: int = 0):
+    value = 2 * x
+    return value
+
+
+@as_function_node("lock")
+def MakeLock(x: int = 0):
+    import threading
+
+    lock = threading.Lock()
+    return lock
+
+
+class FailingDB(InstanceDatabase):
+    """An in-memory database whose ``read`` or ``create`` raises."""
+
+    def __init__(self, storage_path, fails: str):
+        self.storage_path = pathlib.Path(storage_path)
+        self.fails = fails
+        self.rows = {}
+
+    def _maybe_fail(self, method):
+        if method == self.fails:
+            raise OSError(f"database {method} failed")
+
+    def init(self):
+        pass
+
+    def drop(self):
+        self.rows.clear()
+
+    def create(self, node):
+        self._maybe_fail("create")
+        self.rows[node.hash] = node
+        return node.hash
+
+    def read(self, hash):
+        self._maybe_fail("read")
+        return self.rows.get(hash)
+
+    def update(self, hash, **kwargs):
+        for key, value in kwargs.items():
+            setattr(self.rows[hash], key, value)
+
+    def delete(self, hash):
+        self.rows.pop(hash, None)
+
+
+# ── Failures: (workflow, node factory, check on a node's output, kind) ───────
+
+
+def _unwritable_directory(tmp_path):
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root can write to any directory")
+    directory = tmp_path / "read_only"
+    directory.mkdir()
+    directory.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    wf = Workflow("w", storage_path=directory)
+    return wf, Twice, lambda value: value == 6, "save"
+
+
+def _unpicklable_output(tmp_path):
+    wf = Workflow("w", storage_path=tmp_path)
+    lock_type = type(threading.Lock())
+    return wf, MakeLock, lambda value: isinstance(value, lock_type), "save"
+
+
+def _database_read_raises(tmp_path):
+    wf = Workflow("w", db=FailingDB(tmp_path, fails="read"))
+    return wf, Twice, lambda value: value == 6, "lookup"
+
+
+def _database_create_raises(tmp_path):
+    wf = Workflow("w", db=FailingDB(tmp_path, fails="create"))
+    return wf, Twice, lambda value: value == 6, "save"
+
+
+FAILURES = [
+    _unwritable_directory,
+    _unpicklable_output,
+    _database_read_raises,
+    _database_create_raises,
+]
+
+
+# ── Entry points: build the stored node into the workflow, run, check ────────
+
+
+def _workflow_run(wf, factory, check):
+    setattr(wf, LABEL, factory(x=3, store=True))
+    wf.run()
+    assert check(getattr(wf, LABEL).outputs.ports[_port(factory)].value)
+
+
+def _workflow_run_with_executor(wf, factory, check):
+    setattr(wf, LABEL, factory(x=3, store=True))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        wf.run(executor=executor)
+    assert check(getattr(wf, LABEL).outputs.ports[_port(factory)].value)
+
+
+def _sweep_in_graph_run(wf, factory, check):
+    template = factory()
+    set_reserved_port(template, "store", True)
+    setattr(wf, LABEL, template)
+    wf.sweep = Map(node=getattr(wf, LABEL), input_label="x", values=[3, 3])
+    wf.run()
+    results = wf.sweep.outputs.results.value
+    assert len(results) == 2
+    assert all(check(value) for value in results)
+
+
+def _port(factory):
+    return next(iter(factory().outputs.ports))
+
+
+ENTRY_POINTS = {
+    _workflow_run: "Stage 5 (#167)",
+    _workflow_run_with_executor: "Stage 6 (#168)",
+    _sweep_in_graph_run: "Stage 7 (#169)",
+}
+
+#: Cases that hold today; every other case is a strict xfail naming its stage.
+PASSING_TODAY = {(_sweep_in_graph_run, _database_create_raises)}
+
+
+def _cases():
+    for entry, stage in ENTRY_POINTS.items():
+        for failure in FAILURES:
+            marks = []
+            if (entry, failure) not in PASSING_TODAY:
+                marks = pytest.mark.xfail(
+                    strict=True,
+                    reason=f"#50 / brief #161 Decision 4, {stage}",
+                )
+            yield pytest.param(
+                failure,
+                entry,
+                id=f"{entry.__name__.lstrip('_')}-{failure.__name__.lstrip('_')}",
+                marks=marks,
+            )
+
+
+@pytest.mark.parametrize("failure, entry", list(_cases()))
+def test_storage_failure_is_logged_and_the_run_keeps_its_result(
+    failure, entry, tmp_path, caplog
+):
+    wf, factory, check, kind = failure(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        entry(wf, factory, check)  # the run succeeds with the right values
+
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING and LABEL in record.getMessage()
+    ]
+    assert warnings, f"no WARNING naming {LABEL!r} for a failed {kind}"
+    if kind == "lookup":
+        assert any(record.exc_info for record in warnings), (
+            "a failed lookup must carry the exception"
+        )
