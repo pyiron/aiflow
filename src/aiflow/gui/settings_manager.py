@@ -236,7 +236,7 @@ def load_settings() -> ControlSettings:
     Paths left empty get :func:`default_paths`, resolved now.
     """
     try:
-        settings = ControlSettings.from_dict(load_section(SECTION))
+        settings = ControlSettings.from_dict(settings_file.load_section(SECTION))
     except Exception as e:
         warnings.warn(f"Failed to load settings from config: {e}")
         return get_default_settings()
@@ -256,29 +256,12 @@ def save_settings(settings: ControlSettings) -> bool:
     Errors are emitted as warnings rather than raised.
     """
     values = settings.to_dict()
-    saved = load_section(SECTION)
-    if "layout" in saved:
-        values["layout"] = saved["layout"]
-    return save_section(SECTION, values)
-
-
-def load_section(key: str) -> dict:
-    """Read one section of the config file, ``{}`` when absent.
-
-    See :func:`aiflow.core.settings.load_section`.
-    """
-    return settings_file.load_section(key)
-
-
-def save_section(key: str, values: dict) -> bool:
-    """Write one section of the config file, leaving the others alone.
-
-    See :func:`aiflow.core.settings.save_section`; a failure is a warning here,
-    and the result says whether the section was saved.
-    """
     try:
-        settings_file.save_section(key, values)
+        saved = settings_file.load_section(SECTION)
+        if "layout" in saved:
+            values["layout"] = saved["layout"]
+        settings_file.save_section(SECTION, values)
         return True
     except Exception as e:
-        warnings.warn(f"Failed to save '{key}' to config: {e}")
+        warnings.warn(f"Failed to save '{SECTION}' to config: {e}")
         return False

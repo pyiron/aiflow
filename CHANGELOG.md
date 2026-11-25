@@ -181,6 +181,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   database=None)` takes the database as its own argument (`None` leaves it
   as it is), and `PyironFlow.database_config` is a `DatabaseSettings`, its
   disabled default rather than `None` when no database is configured.
+- **`aiflow.core.config` is removed**, and with it `paths`.  Use
+  `aiflow.core.settings.storage_paths()`, whose `root`, `workflows`, `data`
+  and `ai` are read from the `core` section of the config file each time it
+  is called.  `load_section` and `save_section` are gone from
+  `aiflow.gui.settings_manager` too; use those of `aiflow.core.settings`,
+  whose `save_section` raises `OSError` rather than warning.
+- **Importing aiflow writes nothing.**  It no longer creates
+  `~/.pyiron_aiflow_config.json` (which the first import used to fill with
+  the old top-level path keys) or the storage directories under
+  `~/pyiron_core_data`; the config file is written when a setting is saved,
+  and a directory when something is stored in it.
 
 ### Added
 - **`aiflow.database.settings.connect_configured()`** opens the instance

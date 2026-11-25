@@ -82,12 +82,12 @@ class TestControlSettingsRoundTrip(unittest.TestCase):
     def test_the_default_settings_can_be_saved(self):
         """The default workflow path is a ``Path``; stored as-is it made
         ``json.dump`` fail halfway, leaving a truncated config file behind."""
-        settings_manager.save_section("AI", {"model": "m"})
+        core_settings.save_section("ai", {"model": "m"})
         self.assertTrue(
             settings_manager.save_settings(settings_manager.get_default_settings())
         )
         data = json.loads(core_settings.config_path().read_text())
-        self.assertEqual(data["AI"], {"model": "m"})
+        self.assertEqual(data["ai"], {"model": "m"})
         self.assertIsInstance(data["gui"]["workflow_path"], str)
 
 

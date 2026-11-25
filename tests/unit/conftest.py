@@ -22,7 +22,6 @@ if str(TEST_ROOT) not in sys.path:
     sys.path.insert(0, str(TEST_ROOT))
 
 
-import importlib
 import os
 import shutil
 
@@ -45,10 +44,10 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
     """Keep every test away from the developer's settings, secrets and data.
 
     ``HOME`` points at an empty directory, so the config file and anything else
-    found through ``~`` are the test's own; the keyring is one that stores
-    nothing; credential variables are unset; and the storage paths point into
-    the same ``HOME``.  Defined first so that it runs before the other autouse
-    fixtures, one of which imports ``aiflow.gui``.
+    found through ``~`` are the test's own, and so are the storage paths, which
+    default to a directory under it; the keyring is one that stores nothing; and
+    credential variables are unset.  Defined first so that it runs before the
+    other autouse fixtures, one of which imports ``aiflow.gui``.
     """
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
@@ -67,20 +66,6 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
         monkeypatch.setattr(
             keyring.core, "_keyring_backend", keyring.backends.fail.Keyring()
         )
-
-    # The storage paths of `aiflow.core.config`, which the GUI still reads.
-    # These lines go away when that module does (#147).
-    config = importlib.import_module("aiflow.core.config")
-    root = home / "pyiron_core_data"
-    locations = {
-        "PYIRON_CORE_ROOT": root,
-        "WORKFLOW_STORAGE": root / "workflows",
-        "DATA_STORAGE": root / ".storage",
-        "AI_STORAGE": root / "ai_storage",
-    }
-    for name, path in locations.items():
-        path.mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(config.paths, name, path)
 
     from aiflow.core import secrets
 
