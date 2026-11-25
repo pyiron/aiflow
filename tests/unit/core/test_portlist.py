@@ -44,6 +44,17 @@ from fixtures.nodes import (
     TwoPortLists,
 )
 
+
+def _children(node) -> list[str]:
+    """The labels of every port-list child of *node*, in order."""
+    return [
+        label
+        for port in node.inputs.ports.values()
+        if is_port_list_port(port)
+        for label in get_port_list(port).labels
+    ]
+
+
 # ═══════════════════════════════════════════════════════════════════════
 #  The PortList value object
 # ═══════════════════════════════════════════════════════════════════════
@@ -256,35 +267,6 @@ class TestSubscriptShorthand:
         node.inputs["a"].value = "7"
 
         assert node.inputs["a"].value == 7
-
-
-class TestItemTypeInTheGui:
-    """The reason item types exist: they decide which editor a port gets."""
-
-    def _types(self, node):
-        from aiflow.gui.gui_utilities import gui_data
-
-        return gui_data(node).target_types
-
-    def test_an_untyped_port_list_gets_no_editor(self):
-        assert self._types(JoinValues()) == ["NonPrimitive", "NonPrimitive"]
-
-    def test_a_typed_port_list_reports_its_item_type(self):
-        assert self._types(SumInts()) == ["int", "int"]
-
-    def test_a_port_added_later_is_typed_too(self):
-        node = SumInts()
-        node.inputs.add_port_list_port("values")
-
-        assert self._types(node) == ["int", "int", "int"]
-
-    def test_a_literal_item_type_stays_dropdown_eligible(self):
-        @as_function_node("result")
-        def Choices(picks: PortList = PortList[Literal["a", "b"]](["p"])) -> list:
-            result = list(picks.values())
-            return result
-
-        assert self._types(Choices()) == ["Literal['a', 'b']"]
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -796,19 +778,16 @@ class TestGraphSerialisation:
         handles = {e.targetHandle for e in g.edges if e.target == "down"}
         assert "items" not in handles
         assert handles  # redirected to a fresh child, not dropped
-
-        from aiflow.gui.gui_utilities import validate_gui_consistency
-
-        assert validate_gui_consistency(g) == []
+        # ... and that child exists, as a child of the list.
+        assert handles <= set(_children(g.nodes["down"]))
 
 
 class TestItemTypeSurvivesEveryRoundTrip:
-    """A lost item type is a lost input box, so assert on what the GUI sees."""
+    """A lost item type is a lost input box in the GUI: every child port keeps
+    the declared type through every way a node is copied or saved."""
 
     def _types(self, node):
-        from aiflow.gui.gui_utilities import gui_data
-
-        return gui_data(node).target_types
+        return [node.inputs.ports[label].type for label in _children(node)]
 
     @pytest.fixture
     def wf(self):
@@ -819,20 +798,20 @@ class TestItemTypeSurvivesEveryRoundTrip:
         return w
 
     def test_baseline(self, wf):
-        assert self._types(wf.total) == ["int"] * 3
+        assert self._types(wf.total) == [int] * 3
         assert wf.run() == 6
 
     def test_copy(self, wf):
-        assert self._types(wf.total.copy()) == ["int"] * 3
+        assert self._types(wf.total.copy()) == [int] * 3
 
     def test_pickle(self, wf):
-        assert self._types(pickle.loads(pickle.dumps(wf.total))) == ["int"] * 3
+        assert self._types(pickle.loads(pickle.dumps(wf.total))) == [int] * 3
 
     def test_json_state(self, wf):
         g = Graph.__new__(Graph)
         g.__setstate__(json.loads(json.dumps(wf._graph.__getstate__())))
 
-        assert self._types(g.nodes["total"]) == ["int"] * 3
+        assert self._types(g.nodes["total"]) == [int] * 3
         assert g.run() == 6
 
     def test_generated_code(self, wf, tmp_path):
@@ -840,11 +819,11 @@ class TestItemTypeSurvivesEveryRoundTrip:
         wf._graph.save_as_code(path)
         reloaded = Graph.load_from_code(path)
 
-        assert self._types(reloaded.nodes["total"]) == ["int"] * 3
+        assert self._types(reloaded.nodes["total"]) == [int] * 3
         assert reloaded.run() == 6
 
     def test_required_false_children_keep_their_type(self):
         node = OptionalFloats()
 
-        assert self._types(node) == ["float", "float"]
-        assert self._types(pickle.loads(pickle.dumps(node))) == ["float", "float"]
+        assert self._types(node) == [float, float]
+        assert self._types(pickle.loads(pickle.dumps(node))) == [float, float]

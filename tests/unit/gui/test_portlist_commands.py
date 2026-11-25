@@ -1,6 +1,6 @@
 """
-tests/unit/core/test_portlist_commands.py
-─────────────────────────────────────────
+tests/unit/gui/test_portlist_commands.py
+────────────────────────────────────────
 Tests for the GUI commands that mutate variable-arity (``PortList``) ports.
 
 Drives ``PyironFlowWidget.dispatch_command`` end to end for:

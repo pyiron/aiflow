@@ -9,7 +9,10 @@ import threading
 
 import pytest
 
-from aiflow.database.instance_database.PostgreSQLInstanceDatabase import (
+# The SQLite stand-in goes through SQLAlchemy, which the database extra installs.
+pytest.importorskip("sqlalchemy")
+
+from aiflow.database.instance_database.PostgreSQLInstanceDatabase import (  # noqa: E402
     PostgreSQLInstanceDatabase,
 )
 

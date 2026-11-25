@@ -1,6 +1,6 @@
 """
-tests/unit/core/test_settings_allow_remote_source.py
-=====================================================
+tests/unit/gui/test_settings_allow_remote_source.py
+===================================================
 Tests for the ``allow_remote_source_exec`` opt-in setting and its enforcement
 in ``PyironFlowWidget._cmd_drop_node``.
 

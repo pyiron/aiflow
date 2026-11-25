@@ -1,65 +1,17 @@
 """
-tests/unit/core/test_node_catalog_client.py
-===========================================
+tests/unit/gui/test_node_catalog_client.py
+==========================================
 Unit tests for aiflow.gui.node_catalog_client.
 
 All HTTP calls are mocked; no live network access is made.
 """
 
-import importlib
 import json
 import os
-import sys
 import unittest
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-# ---------------------------------------------------------------------------
-# Load aiflow.gui submodules straight from the source tree.
-# We import node_catalog_client directly (not via the package __init__, which
-# eagerly pulls in flow_widget → core → many heavy dependencies).
-# ---------------------------------------------------------------------------
-_REPO_ROOT = Path(__file__).parent.parent.parent.parent
-_GUI_DIR = _REPO_ROOT / "src" / "aiflow" / "gui"
-
-# Stub out the aiflow.gui package __init__ before importing the submodule
-if "aiflow.gui" not in sys.modules:
-    import types
-
-    _stub = types.ModuleType("aiflow.gui")
-    _stub.__path__ = [str(_GUI_DIR)]
-    _stub.__package__ = "aiflow.gui"
-    sys.modules["aiflow.gui"] = _stub
-
-
-def _load_submodule(name: str, filename: str):
-    """Import ``aiflow.gui.<name>`` without executing ``aiflow/gui/__init__.py``.
-
-    When the real package is already imported — which happens as soon as any
-    other test in the run touches it — reuse that module instead of executing
-    the file a second time.  Two module objects for one file cannot both be
-    the ``aiflow.gui.<name>`` attribute of the package, so the loser keeps a
-    private copy of every function: ``mock.patch("aiflow.gui.<name>.f")``
-    would then replace ``f`` on one copy while the code under test calls the
-    other, and the patch silently does nothing.
-    """
-    dotted = f"aiflow.gui.{name}"
-    # Reuse it wherever it was loaded from: an installed aiflow.gui lives in
-    # site-packages, not in the source tree this file points at.
-    existing = getattr(sys.modules["aiflow.gui"], name, None)
-    if existing is not None:
-        sys.modules[dotted] = existing
-        return existing
-    spec = importlib.util.spec_from_file_location(dotted, _GUI_DIR / filename)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[dotted] = mod
-    spec.loader.exec_module(mod)
-    setattr(sys.modules["aiflow.gui"], name, mod)
-    return mod
-
-
-# Now import the module under test directly
-_ncc_mod = _load_submodule("node_catalog_client", "node_catalog_client.py")
+from aiflow.gui import node_catalog_client as _ncc_mod
 
 CatalogError = _ncc_mod.CatalogError
 RemoteFunctionArtifact = _ncc_mod.RemoteFunctionArtifact

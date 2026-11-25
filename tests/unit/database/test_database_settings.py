@@ -253,6 +253,7 @@ def test_a_refused_migration_names_the_owner_not_the_driver(monkeypatch):
     """``init()`` migrates only a table that misses a column; when the server
     refuses because someone else owns the table, the message names the owner
     and the SQL they have to run instead of the driver's dump."""
+    pytest.importorskip("sqlalchemy")  # the owner is looked up with a SQLAlchemy query
     db = _FakeDB(
         init_error=Exception(
             "(psycopg2.errors.InsufficientPrivilege) must be owner of "

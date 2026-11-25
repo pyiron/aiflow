@@ -23,6 +23,7 @@ import unittest
 
 from aiflow.core import PortList, Workflow
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
+from aiflow.core.ports import get_port_list
 from fixtures.nodes import (
     Add,
     AddGroup,
@@ -1121,8 +1122,6 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
         self.assertIn("values=PortList(['a', 'b'], item_type=int)", stub)
 
     def test_group_decorator_style_keeps_the_item_type(self):
-        from aiflow.gui.gui_utilities import gui_data
-
         wf = Workflow("pl_typed_group")
         wf.g = _local(SumIntsGroup(a=1, b=2))
         wf._graph.add_port_list_port("g", "values")
@@ -1137,7 +1136,10 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
         exec(compile(code, "<generated>", "exec"), ns)
         rebuilt = ns["wf"]
 
-        self.assertEqual(gui_data(rebuilt.g).target_types, ["int", "int", "int"])
+        children = get_port_list(rebuilt.g.inputs.ports["values"]).labels
+        self.assertEqual(
+            [rebuilt.g.inputs.ports[label].type for label in children], [int] * 3
+        )
         self.assertEqual(rebuilt.run(), 6)
 
 

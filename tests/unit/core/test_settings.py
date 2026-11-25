@@ -1,5 +1,7 @@
-"""The config file: sections round-trip, none is lost, nobody else can read it,
-and storage paths follow the settings at the moment they are used.
+"""The config file: sections round-trip, none is lost, and storage paths follow
+the settings at the moment they are used.  That every package writes only its
+own section, and that nobody else can read the file, is tested over all the
+writers in ``tests/unit/test_config_file_writers.py``.
 
 Every test runs with ``HOME`` pointing at an empty directory (see
 ``tests/unit/conftest.py``), so the config file is the test's own.
@@ -10,14 +12,12 @@ from __future__ import annotations
 import json
 import os
 import pathlib
-import stat
 import subprocess
 import sys
 
 import pytest
 
-from aiflow.core import secrets, settings
-from aiflow.gui import settings_manager
+from aiflow.core import settings
 
 # ---------------------------------------------------------------------------
 # R2: a saved section reads back unchanged, and saving one never loses another
@@ -137,114 +137,6 @@ def test_saving_into_a_symlinked_config_file_keeps_the_link(tmp_path):
         "other": {"kept": True},
         "gui": {"debug": True},
     }
-
-
-# ---------------------------------------------------------------------------
-# Every code path that writes the config file, used by R2 (completeness) and R3
-# ---------------------------------------------------------------------------
-
-
-def _save_core_section():
-    settings.save_section("core", {"root": "~/data"})
-
-
-def _save_database():
-    from aiflow.database import settings as database_settings
-
-    database_settings.save(
-        database_settings.DatabaseSettings(
-            type="postgresql", host="h", database="d", user="u"
-        )
-    )
-
-
-def _save_assistant_config():
-    from aiflow.ai import settings as ai_settings
-
-    ai_settings.save_config(ai_settings.AssistantConfig())
-
-
-def _set_api_base():
-    from aiflow.ai import settings as ai_settings
-
-    ai_settings.set_api_base("https://example.invalid/v1")
-
-
-def _save_gui_settings():
-    assert settings_manager.save_settings(settings_manager.ControlSettings())
-
-
-def _store_secret():
-    # No keyring in tests, so this lands in the config file.
-    assert secrets.store(secrets.SecretSlot("svc", "user"), "pw") == "config"
-
-
-#: Every code path that writes the config file: each owner's save.
-_WRITERS = {
-    "core.save_section": _save_core_section,
-    "database.save": _save_database,
-    "ai.save_config": _save_assistant_config,
-    "ai.set_api_base": _set_api_base,
-    "gui.save_settings": _save_gui_settings,
-    "secrets.store": _store_secret,
-}
-
-#: The packages that own a section of the config file, each by its name.
-_OWNED_SECTIONS = {"core", "database", "ai", "gui", "secrets"}
-
-
-def test_every_owner_saves_into_its_own_section_and_nowhere_else():
-    """A key outside the owners' sections has no owner to read, migrate or
-    remove it; that is how the old layout accumulated stray keys."""
-    for writer in _WRITERS.values():
-        writer()
-
-    assert set(json.loads(settings.config_path().read_text())) == _OWNED_SECTIONS
-
-
-# ---------------------------------------------------------------------------
-# R3: the config file is never readable by group or others
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def created_modes(monkeypatch):
-    """``{inode: mode}`` of every file created through ``os.open``.
-
-    The only way to see the mode a file had *while* it was written: afterwards
-    only its final mode is left, and a file created group-readable and then
-    tightened looks the same as one that never was.
-    """
-    created = {}
-    real_open = os.open
-
-    def recording_open(path, flags, mode=0o777, *args, **kwargs):
-        fd = real_open(path, flags, mode, *args, **kwargs)
-        if flags & os.O_CREAT:
-            created[os.fstat(fd).st_ino] = mode
-        return fd
-
-    monkeypatch.setattr(os, "open", recording_open)
-    return created
-
-
-@pytest.mark.parametrize("existing", [False, True], ids=["create", "rewrite-0644"])
-@pytest.mark.parametrize("writer", _WRITERS)
-def test_the_config_file_is_never_readable_by_others(writer, existing, created_modes):
-    path = settings.config_path()
-    if existing:
-        path.write_text(json.dumps({"other": {"kept": True}}))
-        path.chmod(0o644)
-
-    _WRITERS[writer]()
-
-    info = path.stat()
-    assert stat.S_IMODE(info.st_mode) == 0o600
-    # The file now in place was created at a mode closed to group and others.
-    assert info.st_ino in created_modes, "the config file was not created by os.open"
-    assert created_modes[info.st_ino] & 0o077 == 0
-    if existing:
-        assert settings.load_section("other") == {"kept": True}
 
 
 # ---------------------------------------------------------------------------
