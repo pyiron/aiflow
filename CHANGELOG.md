@@ -194,6 +194,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and a directory when something is stored in it.
 
 ### Added
+- **`aiflow.core.get_hash`.**  A node's hash, which keys cached results,
+  provenance and queue recovery, now lives in core; `aiflow.database.get_hash`
+  remains for now.
 - **`aiflow.database.settings.connect_configured()`** opens the instance
   database configured in the settings panel, with the password stored for it
   (keyring, config file, this session or `PGPASSWORD`), so a script no longer
