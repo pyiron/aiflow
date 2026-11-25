@@ -68,7 +68,7 @@ class MockInstanceDatabase(InstanceDatabase):
 
 
 # =========================================================================== #
-# Test #1: store_node_in_database without outputs
+# store_node_in_database without outputs
 # =========================================================================== #
 
 
@@ -308,7 +308,7 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
 
 
 # =========================================================================== #
-# Test #6: Run status on a cache hit
+# Run status on a cache hit
 # =========================================================================== #
 
 
@@ -344,7 +344,7 @@ def test_a_restored_node_reports_loaded_from_cache(tmp_path):
 
 
 # =========================================================================== #
-# Test #7: deserialize_obj handles objects that have __getstate__ but not
+# deserialize_obj handles objects that have __getstate__ but not
 #           __setstate__ (e.g. ASE Atoms) without raising AttributeError
 # =========================================================================== #
 
@@ -414,7 +414,7 @@ def test_deserialize_obj_getstate_only_object():
 
 
 # =========================================================================== #
-# Test #8: Same workflow object run twice uses cache on second run
+# Same workflow object run twice uses cache on second run
 # =========================================================================== #
 
 
