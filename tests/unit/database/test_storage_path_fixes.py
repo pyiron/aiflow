@@ -1,13 +1,16 @@
 """
 tests/unit/database/test_storage_path_fixes.py
 ──────────────────────────────────────────────
-Unit tests for storage path functionality.
+Unit tests for storage through the instance database.
 
-This test suite verifies:
-1. restore_node_outputs() correctly returns False when file is missing
-2. restore_node_outputs() correctly returns True when file exists
-3. store_node_in_database() properly handles storage_path parameter
-4. Multiple database instances can use separate storage directories
+That a result is stored where it is later restored from, through every entry
+point and storage configuration, is tested in
+``tests/unit/core/test_storage_path_default.py``.  This suite verifies:
+1. store_node_in_database() stores no outputs for a node with store=False
+2. GroupNode definitions round-trip through the database
+3. A row's output_path restores the node
+4. The run status of a restored node, and of a second run of the same workflow
+5. deserialize_obj() reads objects with __getstate__ but no __setstate__
 """
 
 import pathlib
@@ -15,7 +18,7 @@ import pathlib
 from aiflow import database
 from aiflow.core import Graph
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-from fixtures.nodes import Add, Mul
+from fixtures.nodes import Add
 
 # =========================================================================== #
 # Mock Database Implementation for Isolated Testing
@@ -65,113 +68,8 @@ class MockInstanceDatabase(InstanceDatabase):
 
 
 # =========================================================================== #
-# Test #1: restore_node_outputs Behavior
+# Test #2: store_node_in_database without outputs
 # =========================================================================== #
-
-
-def test_restore_node_outputs_returns_false_for_missing_file(tmp_path):
-    """
-    Verify restore_node_outputs() returns False when file doesn't exist.
-    """
-    # Create a node
-    node = Add(x=3.0, y=4.0)
-
-    # Point to an empty storage directory
-    empty_storage = tmp_path / "empty_storage"
-    empty_storage.mkdir(exist_ok=True)
-
-    # Try to restore from empty storage
-    result = database.restore_node_outputs(
-        node, storage_path=empty_storage, verbose=False
-    )
-
-    # Should return False
-    assert result is False, (
-        "restore_node_outputs should return False when file is missing"
-    )
-
-    # Verify no file exists
-    node_hash = database.get_hash(node)
-    expected_file = empty_storage / f"{node_hash}.hdf5"
-    assert not expected_file.exists(), "File should not exist in empty storage"
-
-
-def test_restore_node_outputs_returns_true_when_file_exists(tmp_path):
-    """
-    Verify restore_node_outputs() returns True and restores data when file exists.
-    """
-    # Create and execute a node
-    storage_path = tmp_path / "storage"
-    storage_path.mkdir(exist_ok=True)
-
-    node = Add(x=5.0, y=7.0)
-    node.run()
-
-    # Store outputs
-    stored_path = database.store_node_outputs(
-        node, storage_path=storage_path, verbose=False
-    )
-
-    # Verify file was created
-    assert pathlib.Path(stored_path).exists(), "Storage should have created a file"
-
-    # Create a new node with same hash (same inputs)
-    # Use the exact same inputs to ensure hash matches
-    new_node = Add(x=5.0, y=7.0)  # Same inputs = same hash
-
-    # Restore from storage
-    result = database.restore_node_outputs(
-        new_node, storage_path=storage_path, verbose=False
-    )
-
-    # Should return True
-    assert result is True, "restore_node_outputs should return True when file exists"
-
-    # Verify the output was restored (should be 12.0 from 5+7)
-    assert new_node.outputs.result.value == 12.0, (
-        "Restored value should match stored value"
-    )
-
-
-# =========================================================================== #
-# Test #2: store_node_in_database with storage_path
-# =========================================================================== #
-
-
-def test_store_node_in_database_with_custom_storage_path(tmp_path):
-    """
-    Verify store_node_in_database() stores outputs in custom storage_path.
-    """
-    # Create mock database
-    custom_storage = tmp_path / "custom_storage"
-    custom_storage.mkdir(exist_ok=True)
-    db = MockInstanceDatabase(storage_path=custom_storage)
-
-    # Create and add node to graph
-    graph = Graph(db=db)
-    node = Add(x=3.0, y=4.0, store=True)
-    graph.add_node(node)
-    node.run()
-
-    # Store in database with custom storage_path
-    node_hash = database.store_node_in_database(
-        db, node, store_outputs=True, storage_path=custom_storage, verbose=False
-    )
-
-    # Get the stored data
-    db_data = db.read(node_hash)
-    assert db_data is not None, "Node should be in database"
-
-    # Verify output_path points to custom storage
-    assert db_data.output_path is not None, "output_path should be set"
-    assert custom_storage in pathlib.Path(db_data.output_path).parents, (
-        "output_path should be in custom_storage"
-    )
-
-    # Verify the file exists
-    assert pathlib.Path(db_data.output_path).exists(), (
-        f"HDF5 file should exist at {db_data.output_path}"
-    )
 
 
 def test_store_node_in_database_without_outputs(tmp_path):
@@ -202,202 +100,6 @@ def test_store_node_in_database_without_outputs(tmp_path):
 
     # output_path should be None because store=False
     assert db_data.output_path is None, "output_path should be None when store=False"
-
-
-# =========================================================================== #
-# Test #3: Separate Storage Directories Don't Interfere
-# =========================================================================== #
-
-
-def test_separate_storage_directories_dont_interfere(tmp_path):
-    """
-    Verify multiple databases with different storage paths don't interfere.
-
-    This tests the core use case: test database vs production database
-    are completely isolated.
-    """
-    # Create two separate storage directories
-    test_storage = tmp_path / "test_storage"
-    prod_storage = tmp_path / "prod_storage"
-    test_storage.mkdir(exist_ok=True)
-    prod_storage.mkdir(exist_ok=True)
-
-    # Create two separate databases
-    test_db = MockInstanceDatabase(storage_path=test_storage)
-    prod_db = MockInstanceDatabase(storage_path=prod_storage)
-
-    # Create same node with same inputs
-    test_graph = Graph(db=test_db)
-    test_node = Add(x=5.0, y=3.0, store=True)
-    test_graph.add_node(test_node)
-    test_node.run()
-
-    prod_graph = Graph(db=prod_db)
-    prod_node = Add(x=5.0, y=3.0, store=True)
-    prod_graph.add_node(prod_node)
-    prod_node.run()
-
-    # Store in both databases
-    test_hash = database.store_node_in_database(
-        test_db, test_node, store_outputs=True, storage_path=test_storage, verbose=False
-    )
-
-    prod_hash = database.store_node_in_database(
-        prod_db, prod_node, store_outputs=True, storage_path=prod_storage, verbose=False
-    )
-
-    # Hashes should be identical (same inputs)
-    assert test_hash == prod_hash, "Same inputs should produce same hash"
-
-    # Get database records
-    test_data = test_db.read(test_hash)
-    prod_data = prod_db.read(prod_hash)
-
-    # Output paths should be DIFFERENT
-    assert test_data.output_path != prod_data.output_path, (
-        "Different databases should use different file paths"
-    )
-
-    # Both files should exist in their respective locations
-    assert pathlib.Path(test_data.output_path).exists()
-    assert pathlib.Path(prod_data.output_path).exists()
-
-    # Files should be in different directories
-    test_path = pathlib.Path(test_data.output_path)
-    prod_path = pathlib.Path(prod_data.output_path)
-    assert test_storage in test_path.parents
-    assert prod_storage in prod_path.parents
-    assert test_path.parent != prod_path.parent, (
-        "Files should be in completely different directories"
-    )
-
-
-def test_multiple_nodes_with_custom_path(tmp_path):
-    """
-    Verify multiple nodes can be stored in the same custom path.
-    """
-    # Create mock database
-    custom_storage = tmp_path / "multi_node_storage"
-    custom_storage.mkdir(exist_ok=True)
-    db = MockInstanceDatabase(storage_path=custom_storage)
-
-    # Create and execute two independent nodes
-    graph = Graph(db=db)
-    node1 = Add(x=2.0, y=3.0, store=True)
-    node2 = Mul(x=5.0, y=6.0, store=True)
-
-    graph.add_node(node1)
-    graph.add_node(node2)
-
-    node1.run()
-    node2.run()
-
-    # Store both nodes
-    hash1 = database.store_node_in_database(
-        db, node1, store_outputs=True, storage_path=custom_storage, verbose=False
-    )
-    hash2 = database.store_node_in_database(
-        db, node2, store_outputs=True, storage_path=custom_storage, verbose=False
-    )
-
-    # Both should be in database
-    assert db.read(hash1) is not None
-    assert db.read(hash2) is not None
-
-    # Both should have output_path in custom_storage
-    data1 = db.read(hash1)
-    data2 = db.read(hash2)
-
-    assert data1.output_path is not None
-    assert data2.output_path is not None
-
-    # Both files should exist in custom_storage
-    assert custom_storage in pathlib.Path(data1.output_path).parents
-    assert custom_storage in pathlib.Path(data2.output_path).parents
-
-    assert pathlib.Path(data1.output_path).exists()
-    assert pathlib.Path(data2.output_path).exists()
-
-
-# =========================================================================== #
-# Test #4: Workflow Integration
-# =========================================================================== #
-
-
-def test_workflow_uses_database_storage_path(tmp_path):
-    """
-    Verify workflow uses db.storage_path when storing nodes.
-    """
-    from aiflow.core import Workflow
-
-    # Create custom storage path
-    workflow_storage = tmp_path / "workflow_test"
-    workflow_storage.mkdir(exist_ok=True)
-
-    # Create mock database with storage path
-    db = MockInstanceDatabase(storage_path=workflow_storage)
-
-    # Create workflow with database
-    wf = Workflow("storage_test", db=db)
-
-    # Add node with store=True
-    wf.add = Add(x=7.0, y=8.0, store=True)
-
-    # Execute workflow
-    wf.run()
-
-    # Get the node hash
-    node_hash = database.get_hash(wf.add)
-
-    # Verify node is in database
-    db_data = db.read(node_hash)
-    assert db_data is not None, "Node should be stored in database"
-
-    # Verify output_path points to workflow_storage
-    assert db_data.output_path is not None
-    assert workflow_storage in pathlib.Path(db_data.output_path).parents
-
-    # Verify file exists
-    assert pathlib.Path(db_data.output_path).exists()
-
-
-def test_database_attribute_accessible(tmp_path):
-    """
-    Verify database storage_path attribute is accessible and used correctly.
-    """
-    # Create mock database with storage path
-    custom_storage = tmp_path / "db_attribute_test"
-    custom_storage.mkdir(exist_ok=True)
-    db = MockInstanceDatabase(storage_path=custom_storage)
-
-    # Verify storage_path is set
-    assert db.storage_path == custom_storage, (
-        "Database storage_path should be set correctly"
-    )
-
-    # Create graph with database
-    graph = Graph(db=db)
-    node = Add(x=10.0, y=20.0, store=True)
-    graph.add_node(node)
-    node.run()
-
-    # Store with database's storage path
-    node_hash = database.store_node_in_database(
-        db,
-        node,
-        store_outputs=True,
-        storage_path=db.storage_path,  # Explicitly use db.storage_path
-        verbose=False,
-    )
-
-    # Verify node is stored
-    db_data = db.read(node_hash)
-    assert db_data is not None
-    assert db_data.output_path is not None
-
-    # Verify file is in db.storage_path
-    assert custom_storage in pathlib.Path(db_data.output_path).parents
-    assert pathlib.Path(db_data.output_path).exists()
 
 
 # ===========================================================================
@@ -575,7 +277,6 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     )
 
     # output_path is a full file path, not a directory.
-    import pathlib
 
     full_path = pathlib.Path(db_result.output_path)
     assert full_path.suffix == ".hdf5", f"Expected .hdf5 suffix, got {full_path}"

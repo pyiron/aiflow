@@ -1,21 +1,51 @@
-"""Hash-based storage without a database or an explicit storage path uses the
-data directory of the current settings, ``storage_paths().data``, through every
-entry point that defaults to it: the stored file lands there, and a later run
-finds it instead of recomputing — for ``Workflow.run`` already in the checks
-that run before anything executes.  The code that writes the result creates
-the directory.
+"""A result is stored where it is later restored from, and a second run
+executes only the nodes whose results were not stored.
 
-The directory is resolved when the result is stored or looked up, so changing
+One parametrized test checks this rule over every entry point that runs a
+node with ``store=True`` and every way of telling it where to store:
+
+* the stored files land in the location the configuration names, and in no
+  other storage location (the test's ``HOME`` holds all of them: the
+  configured data directory, every ``storage_path`` and the database's
+  directory); with a database, each file also has the row that points to it;
+* a second run of a fresh, equal workflow executes no stored node, which the
+  counting node ``Counted`` shows, and gives the same output values.
+
+The location is resolved when the result is stored or looked up, so changing
 the ``core`` section takes effect in the same process, without a restart or a
-reload (#137, R5).
+reload (#137, R5): the ``default, root changed`` configuration.  The code that
+writes the result creates the directory.
+
+Excluded combinations:
+
+* a location given at ``run()`` (``store_path=``) with ``Graph.run``,
+  ``Graph.copy().run()``, a direct ``run_sweep`` and ``store_node_outputs``:
+  none of them takes one;
+* the database with ``store_node_outputs``, which takes a directory, not a
+  database;
+* a location at ``run()`` over a database: ``store_path`` names a directory and
+  ``db`` names a store, and which of them wins is not defined before Stage 8's
+  ``store=`` (#170) replaces both.
+
+Cases that break the rule today are ``xfail(strict=True)`` and name the issue
+and the stage of the storage redesign (#162) that fixes them.
 """
 
+import concurrent.futures
+import dataclasses
 import pathlib
+import tempfile
 
 import pytest
+from test_non_modal import (  # noqa: F401 - sibling test module, not a package
+    FakeClusterExecutor,
+    _write_result,
+    fake_queue,  # autouse: answers for the scheduler, so no case asks a real one
+)
 
 from aiflow import database
-from aiflow.core import Workflow, as_function_node
+from aiflow.core import Graph, Workflow, as_function_node, group_node
+from aiflow.core.edge import Edge
 from aiflow.core.settings import save_section, storage_paths
 
 #: The ``x`` of every ``Counted`` that actually executed.
@@ -31,38 +61,277 @@ def Counted(x: float = 0.0, store=False) -> float:
     return y
 
 
-def _workflow():
+@group_node("y")
+def CountedGroup(x: float = 0.0):
+    inner = Workflow("inner")
+    inner.stored = Counted(x=x, store=True)
+    return inner.stored
+
+
+# ---------------------------------------------------------------------------
+# Storage configurations
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class Storage:
+    """Where a run is told to store, and where its results must land."""
+
+    #: Keyword arguments of ``Workflow`` / ``Graph``.
+    construct: dict
+    #: Keyword arguments of ``Workflow.run``.
+    run: dict
+    #: The directory; ``None`` for the database's or, without one, the
+    #: configured data directory, resolved when the test looks.
+    directory: pathlib.Path | None = None
+    db: object = None
+    name: str = ""
+
+    @property
+    def location(self) -> pathlib.Path:
+        if self.directory is not None:
+            return self.directory
+        if self.db is not None:
+            return pathlib.Path(self.db.storage_path)
+        return storage_paths().data
+
+
+def _path(home):
+    directory = home / "by_path"
+    return Storage({"storage_path": directory}, {}, directory)
+
+
+def _str(home):
+    directory = home / "by_str"
+    return Storage({"storage_path": str(directory)}, {}, directory)
+
+
+def _default(home):
+    return Storage({}, {})
+
+
+def _db(home):
+    pytest.importorskip("sqlalchemy")
+    from aiflow.database import PostgreSQLInstanceDatabase
+
+    db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'x.sqlite'}")
+    db.init()
+    return Storage({"db": db}, {}, db=db)
+
+
+def _at_run(home):
+    directory = home / "at_run"
+    return Storage(
+        {"storage_path": home / "at_construction"}, {"store_path": directory}, directory
+    )
+
+
+STORAGES = {
+    "storage_path=Path": _path,
+    "storage_path=str": _str,
+    "default": _default,
+    "default, root changed": _default,
+    "db=PostgreSQL on SQLite": _db,
+    "store_path= at run": _at_run,
+}
+
+
+# ---------------------------------------------------------------------------
+# Entry points: each builds a fresh workflow, runs it and returns its result
+# ---------------------------------------------------------------------------
+
+
+def _workflow(storage):
     """``source`` (x=1) feeds ``stored`` (x=2), the only node that stores."""
-    wf = Workflow("stored_result")
+    wf = Workflow("stored_result", **storage.construct)
     wf.source = Counted(x=1.0)
     wf.stored = Counted(x=wf.source, store=True)
     return wf
 
 
-def _workflow_run():
-    wf = _workflow()
-    wf.run()
+def _graph(storage):
+    g = Graph(label="stored_result", **storage.construct)
+    g.add_node(Counted(label="source", x=1.0))
+    g.add_node(Counted(label="stored", store=True))
+    g.add_edge(Edge("source", "y", "stored", "x"))
+    return g
+
+
+def workflow_run(storage):
+    wf = _workflow(storage)
+    wf.run(**storage.run)
     return wf.stored.outputs.y.value
 
 
-def _graph_executor():
-    wf = _workflow()
-    wf.run(verbose=True)  # any of executor/store_path/verbose runs GraphExecutor
+def graph_run(storage):
+    g = _graph(storage)
+    g.run()
+    return g.nodes["stored"].outputs.y.value
+
+
+def graph_copy_run(storage):
+    g = _graph(storage).copy()
+    g.run()
+    return g.nodes["stored"].outputs.y.value
+
+
+def run_with_executor(storage):
+    wf = _workflow(storage)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        wf.run(executor=executor, **storage.run)
     return wf.stored.outputs.y.value
 
 
-def _store_node_outputs():
+def run_global_store(storage):
+    wf = _workflow(storage)
+    wf.run(global_store=True, **storage.run)
+    return wf.stored.outputs.y.value
+
+
+def run_verbose(storage):
+    wf = _workflow(storage)
+    wf.run(verbose=True, **storage.run)
+    return wf.stored.outputs.y.value
+
+
+def group_subgraph(storage):
+    wf = Workflow("stored_in_group", **storage.construct)
+    wf.source = Counted(x=1.0)
+    wf.group = CountedGroup(x=wf.source)
+    wf.run(**storage.run)
+    return wf.group.outputs.y.value
+
+
+SWEPT = [5.0, 6.0]
+
+
+def sweep_in_graph(storage):
+    from aiflow.core.stdlib.controls import Map
+
+    wf = Workflow("stored_cells", **storage.construct)
+    wf.template = Counted(store=True)
+    wf.sweep = Map(node=wf.template, input_label="x", values=SWEPT)
+    wf.run(**storage.run)
+    return wf.sweep.outputs.results.value
+
+
+def sweep_outside_graph(storage):
+    from aiflow.core.sweep import run_sweep
+
+    wf = Workflow("stored_cells", **storage.construct)
+    wf.template = Counted(store=True)
+    outputs, _, _ = run_sweep(wf.template, "x", SWEPT)
+    return outputs
+
+
+def queue_collected(storage):
+    """Submitted without waiting, then collected by the next run.
+
+    Each run has an executor cache of its own, so a later run can only get the
+    result from the storage under test.  A submission counts as an execution.
+    """
+    from aiflow.core.remote_cache import mark_non_modal
+
+    cache = pathlib.Path(tempfile.mkdtemp(dir=pathlib.Path.home()))
+    executor = FakeClusterExecutor(cache)
+    mark_non_modal(executor)
+
+    wf = Workflow("queued", **storage.construct)
+    wf.stored = Counted(x=2.0, store=True, executor=executor)
+    wf.run(wait=False, **storage.run)
+    for submission in wf.last_submissions:
+        _write_result(cache, submission.node_hash, 3.0)
+    wf.run(**storage.run)
+    CALLS.extend([2.0] * len(executor.submissions))
+    return wf.stored.outputs.y.value
+
+
+def store_node_outputs(storage):
+    path = storage.construct.get("storage_path")
     node = Counted(x=2.0, store=True)
-    if not database.restore_node_outputs(node):
+    if not database.restore_node_outputs(node, storage_path=path):
         node.run()
-        database.store_node_outputs(node)
+        database.store_node_outputs(node, storage_path=path)
     return node.outputs.y.value
 
 
-#: What the second run must not compute again: ``stored`` restores, and
-#: ``Workflow.run`` also prunes its upstream ``source``.
+#: What a second run must not compute again: the stored node, and the nodes
+#: the graph engine prunes upstream of a restored one.
 STORED = [2.0]
 EVERYTHING = [1.0, 2.0]
+
+#: entry point -> (how to run it, its result, what a second run must not compute)
+ENTRIES = {
+    "Workflow.run": (workflow_run, 3.0, EVERYTHING),
+    "Graph.run": (graph_run, 3.0, EVERYTHING),
+    "Graph.copy().run": (graph_copy_run, 3.0, EVERYTHING),
+    "run(executor=)": (run_with_executor, 3.0, STORED),
+    "run(global_store=True)": (run_global_store, 3.0, STORED),
+    "run(verbose=True)": (run_verbose, 3.0, STORED),
+    "GroupNode subgraph": (group_subgraph, 3.0, STORED),
+    "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT),
+    "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT),
+    "run(wait=False), collected": (queue_collected, 3.0, STORED),
+    "store_node_outputs": (store_node_outputs, 3.0, STORED),
+}
+
+NO_RUN_LOCATION = {
+    "Graph.run",
+    "Graph.copy().run",
+    "run_sweep outside a graph run",
+    "store_node_outputs",
+}
+
+
+GRAPH_EXECUTOR = {"run(executor=)", "run(global_store=True)", "run(verbose=True)"}
+#: Configurations that name no location: the configured data directory.
+DEFAULT = {"default", "default, root changed"}
+
+
+def _known_failures(entry, storage):
+    """Why *entry* breaks the rule under *storage* today, one reason per cause."""
+    explicit = storage not in DEFAULT and not storage.startswith("db=")
+    if storage == "store_path= at run" or (
+        entry in GRAPH_EXECUTOR and storage not in DEFAULT
+    ):
+        yield (
+            "#148: run(executor=, store_path=, global_store=, verbose=) runs "
+            "GraphExecutor, which stores into the data directory whatever the "
+            "configuration names; fixed by Stage 6 (#168)"
+        )
+    if storage == "storage_path=str" and entry in {
+        "Workflow.run",
+        "Graph.run",
+        "run(wait=False), collected",
+    }:
+        yield "#104: a str storage_path turns storage off; fixed by Stage 5 (#167)"
+    if entry in {"Graph.copy().run", "GroupNode subgraph"} and explicit:
+        yield (
+            "found by Stage 1: Graph.copy() and GroupNode subgraphs drop "
+            "storage_path; fixed by Stage 5 (#167)"
+        )
+    if entry.startswith("run_sweep") and not storage.startswith("db="):
+        yield (
+            "#155: sweep cells are stored only with a database"
+            if entry == "run_sweep outside a graph run"
+            else "found by Stage 1: sweep cells are stored only with a database"
+        ) + "; fixed by Stage 7 (#169)"
+
+
+def _cases():
+    for entry in ENTRIES:
+        for storage in STORAGES:
+            if storage == "store_path= at run" and entry in NO_RUN_LOCATION:
+                continue
+            if storage.startswith("db=") and entry == "store_node_outputs":
+                continue
+            reasons = list(_known_failures(entry, storage))
+            marks = (
+                [pytest.mark.xfail(strict=True, reason="; ".join(reasons))]
+                if reasons
+                else []
+            )
+            yield pytest.param(entry, storage, id=f"{entry} | {storage}", marks=marks)
 
 
 def stored_results():
@@ -71,42 +340,48 @@ def stored_results():
     return set(pathlib.Path.home().rglob("*.hdf5"))
 
 
-@pytest.mark.parametrize(
-    "root_changed", [False, True], ids=["default-root", "root-changed"]
-)
-@pytest.mark.parametrize(
-    "run, skipped",
-    [
-        (_workflow_run, EVERYTHING),
-        (_graph_executor, STORED),
-        (_store_node_outputs, STORED),
-    ],
-    ids=["Workflow.run", "GraphExecutor", "store_node_outputs"],
-)
-def test_a_stored_result_lands_in_the_data_directory_and_is_restored(
-    run, skipped, root_changed
-):
+@pytest.fixture
+def storage(request):
+    storage = STORAGES[request.param](pathlib.Path.home())
+    storage.name = request.param
+    yield storage
+    if storage.db is not None:
+        storage.db.close()
+
+
+@pytest.mark.parametrize("entry, storage", list(_cases()), indirect=["storage"])
+def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
+    run, result, skipped = ENTRIES[entry]
     home = pathlib.Path.home()
+    root_changed = storage.name == "default, root changed"
     if root_changed:
         # A result stored under the root configured first, then the root
         # changed in the same process, as saving the settings does.
         save_section("core", {"root": str(home / "first_root")})
-        assert run() == 3.0
+        assert run(storage) == result
         save_section("core", {"root": str(home / "second_root")})
     earlier = stored_results()
-    data = storage_paths().data
-    if root_changed:
-        assert not data.exists(), "created before anything was written into it"
+    location = storage.location
+    assert not location.exists(), "created before anything was written into it"
     CALLS.clear()
 
-    assert run() == 3.0
+    assert run(storage) == result
+    assert set(skipped) <= set(CALLS), (
+        "the first run restored a result stored elsewhere"
+    )
     stored = stored_results() - earlier
-    assert [p.parent for p in stored] == [data], f"expected one result in {data}"
-    if root_changed:
-        assert 2.0 in CALLS, "restored from the root configured before"
+    assert stored and {p.parent for p in stored} == {location}, (
+        f"expected the results in {location}, not {stored}"
+    )
+    if storage.db is not None:
+        for path in stored:
+            row = storage.db.read(path.stem)
+            assert row is not None and pathlib.Path(row.output_path) == path, (
+                f"no row points to {path}"
+            )
 
     CALLS.clear()
-    assert run() == 3.0
+    assert run(storage) == result
     assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
     assert stored_results() == earlier | stored
 
