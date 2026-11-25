@@ -15,7 +15,9 @@ from contextlib import contextmanager
 from copy import copy
 from typing import Any
 
+from aiflow.core.identity import get_hash
 from aiflow.core.node import _node_wants_storage, inject_executor_resource_kwargs
+from aiflow.core.storage.outputs import restore_node_outputs
 
 
 def _is_sequence(value) -> bool:
@@ -96,19 +98,17 @@ def _database(node):
 
 def _restore_instance(node, db, storage_path) -> bool:
     """Restore an instance's outputs from store if present. Mirrors Graph path."""
-    import aiflow.database as _pdb
-
-    node_hash = _pdb.get_hash(node)
+    node_hash = get_hash(node)
     record = db.read(node_hash) if db is not None else None
     if record is not None and getattr(record, "output_path", None) is not None:
         output_dir = pathlib.Path(record.output_path).parent
-        if _pdb.restore_node_outputs(node, output_dir):
+        if restore_node_outputs(node, output_dir):
             return True
     if (
         storage_path is not None
         and (pathlib.Path(storage_path) / f"{node_hash}.hdf5").exists()
     ):
-        return _pdb.restore_node_outputs(node, storage_path)
+        return restore_node_outputs(node, storage_path)
     return False
 
 
@@ -358,9 +358,7 @@ def _parent_hash(node):
     if run is not None and run.node is not node and run.node_hash:
         return run.node_hash
     try:
-        import aiflow.database as _pdb
-
-        return _pdb.get_hash(node)
+        return get_hash(node)
     except Exception:  # noqa: BLE001 — provenance link is best-effort
         return None
 
@@ -421,7 +419,6 @@ def _submit_cells(
     """
     from concurrent.futures import Future
 
-    import aiflow.database as _pdb
     from aiflow.core.cancellation import _submit
     from aiflow.core.remote_cache import (
         NodeSubmitted,
@@ -460,7 +457,7 @@ def _submit_cells(
         _set_sweep_inputs(node, input_label, value)
         label = f"{getattr(node, 'label', 'cell')}[{idx}]"
         try:
-            cell_hash = _pdb.get_hash(node)
+            cell_hash = get_hash(node)
         except Exception:  # noqa: BLE001 — unhashable: run it unrecoverably
             cell_hash = None
         if cell_hash is None:

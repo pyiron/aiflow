@@ -10,7 +10,7 @@ This module supplies both halves of the way back, keyed on one string:
 
 ``executorlib_submit_kwargs``
     Hands executorlib an explicit ``cache_key`` instead of letting it hash the
-    cloudpickled function.  The key is ``aiflow.database.get_hash(node)``, which
+    cloudpickled function.  The key is ``aiflow.core.get_hash(node)``, which
     is stable across sessions and — because the hash deliberately ignores the
     ``store``/``executor``/``debug`` ports — identical whether or not an executor
     is wired.  Re-running the node therefore lands on the same cache entry, and
@@ -54,6 +54,8 @@ import contextlib
 import logging
 import threading
 import weakref
+
+from aiflow.core.identity import get_hash
 
 logger = logging.getLogger(__name__)
 
@@ -175,9 +177,7 @@ def recovery_hash(node, node_hash: str | None = None) -> str | None:
     if pinned is not None:
         return pinned
     try:
-        from aiflow import database
-
-        return database.get_hash(node)
+        return get_hash(node)
     except Exception:
         logger.debug(
             "No recovery hash for '%s'; falling back to executorlib's own "

@@ -17,14 +17,14 @@ import pytest
 from aiflow.core import Graph, Workflow
 from aiflow.core.edge import Edge
 from aiflow.core.groups import group_node
-from aiflow.core.node import GroupNode
 
 # Import hashing functions
-from aiflow.database.instance_database.node import (
+from aiflow.core.identity import (
     get_hash,
     node_inputs_to_jsongroup,
     node_to_jsongroup,
 )
+from aiflow.core.node import GroupNode
 
 # Import picklable fixtures
 from fixtures.nodes import Add, AddGroup, Greet, Mean, Mul, MulAddGroup, Toggle

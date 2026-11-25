@@ -129,12 +129,12 @@ def test_a_pinned_pre_execution_hash_wins():
 
 def test_an_unhashable_node_still_runs_without_a_cache_key(monkeypatch):
     """Recovery is a bonus, never a precondition for running."""
-    from aiflow import database
+    from aiflow.core import remote_cache
 
     def boom(*args, **kwargs):
         raise TypeError("cannot hash this")
 
-    monkeypatch.setattr(database, "get_hash", boom)
+    monkeypatch.setattr(remote_cache, "get_hash", boom)
     node = Add()
     assert recovery_hash(node) is None
     assert executorlib_submit_kwargs(node, FakeExecutorlibExecutor()) == {}

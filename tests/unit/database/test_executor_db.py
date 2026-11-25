@@ -20,9 +20,9 @@ Scenarios covered
 """
 
 from aiflow.core.graph import Edge, Graph
+from aiflow.core.identity import get_hash
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from aiflow.database.instance_database.node import (
-    get_hash,
     restore_node_from_database,
     store_node_in_database,
 )

@@ -11,7 +11,7 @@ This module deliberately imports nothing, so ``import aiflow.core`` does not
 pull in the GUI or the assistant.
 
 It also defines no ``__version__``: the node hash records the top-level
-package's ``__version__`` (``aiflow.database.obj_reconstruction.util.get_type``),
+package's ``__version__`` (``aiflow.core.storage.reconstruction.util.get_type``),
 so a real version here would invalidate every cached result on each release.
 Use ``importlib.metadata.version("aiflow")`` for the installed version.
 """

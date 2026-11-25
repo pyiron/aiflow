@@ -258,7 +258,7 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
     def test_default_valued_port_excluded_from_hash(self):
         """A port at its default must not appear in the hash JSON at all."""
         try:
-            from aiflow.database.instance_database.node import node_inputs_to_jsongroup
+            from aiflow.core.identity import node_inputs_to_jsongroup
         except ImportError:
             self.skipTest("aiflow.database not available")
 
@@ -281,7 +281,7 @@ class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
         the extra defaulted port 'z' contributes nothing.
         """
         try:
-            from aiflow.database.instance_database.node import node_inputs_to_jsongroup
+            from aiflow.core.identity import node_inputs_to_jsongroup
         except ImportError:
             self.skipTest("aiflow.database not available")
 

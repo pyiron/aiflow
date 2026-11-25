@@ -43,6 +43,7 @@ PUBLIC_API = {
         "attach_stopper",
         "current_cancel",
         "format_job_report",
+        "get_hash",
         "get_node_from_path",
         "group_node",
         "is_cancelled",

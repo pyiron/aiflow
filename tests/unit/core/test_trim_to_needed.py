@@ -56,11 +56,11 @@ class TestCanRestoreNode(unittest.TestCase):
         self.assertFalse(self.g._can_restore_node(n))
 
     def test_exception_in_hash_computation_returns_false(self):
-        # If aiflow.database.get_hash raises, the method must return False
+        # If get_hash raises, the method must return False
         # conservatively rather than propagating the exception.
         n = Add(store=True)
         self.g.add_node(n)
-        with patch("aiflow.database.get_hash", side_effect=RuntimeError("boom")):
+        with patch("aiflow.core.graph.get_hash", side_effect=RuntimeError("boom")):
             self.assertFalse(self.g._can_restore_node(n))
 
 
@@ -309,10 +309,8 @@ class TestTerminalNodeStorage(unittest.TestCase):
     def test_store_node_in_database_creates_db_entry_when_output_unpicklable(self):
         """When store_node_outputs raises StorageSkippedWarning, db.create()
         must still be called with output_path=None."""
-        from aiflow.database.instance_database.node import (
-            StorageSkippedWarning,
-            store_node_in_database,
-        )
+        from aiflow.core.storage.outputs import StorageSkippedWarning
+        from aiflow.database.instance_database.node import store_node_in_database
 
         node = Add(store=True)
         node.inputs.ports["x"].set_value(1.0)
@@ -361,7 +359,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.core.graph.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(n)
 
         self.assertTrue(
@@ -393,7 +391,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.core.graph.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(a)
 
         self.assertFalse(result)
@@ -416,7 +414,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db.read.return_value = mock_db_result
         g._db = mock_db
 
-        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.core.graph.get_hash", return_value="deadbeef" * 8):
             result = g._can_restore_node(n)
 
         self.assertFalse(result)
@@ -440,7 +438,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         del mock_db.storage_path
         mock_db.read.return_value = mock_db_result
 
-        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.core.graph.get_hash", return_value="deadbeef" * 8):
             restored = g._handle_node_storage(
                 n, db=mock_db, before_execution=True, is_terminal=True
             )
@@ -468,7 +466,7 @@ class TestTerminalNodeStorage(unittest.TestCase):
         mock_db = MagicMock()
         mock_db.read.return_value = mock_db_result
 
-        with patch("aiflow.database.get_hash", return_value="deadbeef" * 8):
+        with patch("aiflow.core.graph.get_hash", return_value="deadbeef" * 8):
             restored = g._handle_node_storage(
                 n, db=mock_db, before_execution=True, is_terminal=False
             )

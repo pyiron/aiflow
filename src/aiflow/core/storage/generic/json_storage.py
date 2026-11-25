@@ -6,7 +6,7 @@ from pathlib import Path
 from types import NoneType, TracebackType
 from typing import Any
 
-from aiflow.database.generic_storage.interface import StorageGroup
+from aiflow.core.storage.generic.interface import StorageGroup
 
 
 class JSONGroup(StorageGroup):
