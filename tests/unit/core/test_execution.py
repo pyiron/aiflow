@@ -321,6 +321,8 @@ def _return_cases():
                 id=f"{run.__name__}-{build.__name__}",
                 marks=[] if (run, build) in _PASSING_TODAY else _RETURN_XFAIL,
             )
+    # Only Workflow.run() picks ``wf.executor`` as the run's executor; Graph.run()
+    # and run(executor=…) treat that node as an ordinary one.
     yield pytest.param(
         _workflow_executor_node,
         _workflow_run,
