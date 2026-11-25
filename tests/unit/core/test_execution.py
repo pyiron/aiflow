@@ -8,10 +8,10 @@ import unittest
 import pytest
 
 from aiflow.core import Edge, Graph, Node, NotData, Workflow
-from aiflow.core.node import NodeStatus
+from aiflow.core.node import NodeStatus, set_reserved_port
 from aiflow.core.remote_cache import mark_non_modal
 from aiflow.core.stdlib.executors import ThreadPoolExecutor as ThreadPoolExecutorNode
-from tests.unit.fixtures.nodes import Add, AddGroup, Mul
+from tests.unit.fixtures.nodes import Add, Mul, MulAddGroup, SplitRange
 
 
 class SourceNode(Node):
@@ -212,24 +212,29 @@ def _sink_executed(tmp_path):
 
 
 def _sink_restored_upstream_trimmed(tmp_path):
-    first = Workflow("w", storage_path=tmp_path)
-    _chain(first, store=True)
-    first.run()
-    # A fresh workflow restores ``m``; ``a`` is trimmed and has no value.
-    wf = Workflow("w", storage_path=tmp_path)
-    _chain(wf, store=True)
-    return wf, {"a": {"result": NotData}, "m": {"result": 9.0}}, {"m"}
+    def build():
+        wf = Workflow("w", storage_path=tmp_path)
+        wf.span = SplitRange(x=1.0, width=0.5)
+        wf.m = Mul(x=wf.span.outputs.high, y=3.0, store=True)
+        return wf
+
+    build().run()
+    # A fresh workflow restores ``m``; ``span`` is trimmed, so none of its
+    # ports has a value.
+    expected = {"span": {"low": NotData, "high": NotData}, "m": {"result": 4.5}}
+    return build(), expected, {"m"}
 
 
 def _sink_restored_independent_executed(tmp_path):
     def build():
         wf = Workflow("w", storage_path=tmp_path)
         wf.other = Add(x=1.0, y=1.0)
-        wf.stored = Add(x=40.0, y=2.0, store=True)
+        wf.stored = SplitRange(x=40.0, width=2.0)
+        set_reserved_port(wf.stored, "store", True)
         return wf
 
     build().run()
-    expected = {"other": {"result": 2.0}, "stored": {"result": 42.0}}
+    expected = {"other": {"result": 2.0}, "stored": {"low": 38.0, "high": 42.0}}
     return build(), expected, {"stored"}
 
 
@@ -269,9 +274,10 @@ def _workflow_executor_node(tmp_path):
 
 def _group_node(tmp_path):
     wf = Workflow("w", storage_path=tmp_path)
-    wf.g = AddGroup(x=1.0, y=2.0)
-    wf.m = Mul(x=wf.g.outputs.sum, y=3.0)
-    return wf, {"g": {"sum": 3.0}, "m": {"result": 9.0}}, set()
+    wf.g = MulAddGroup(x=2.0, y=3.0, z=1.0)
+    wf.m = Mul(x=wf.g.outputs.total, y=3.0)
+    expected = {"g": {"product": 6.0, "total": 7.0}, "m": {"result": 21.0}}
+    return wf, expected, set()
 
 
 def _workflow_run(wf):
@@ -297,26 +303,29 @@ _GRAPH_CASES = [
 ]
 
 
+#: Cases that hold today: GraphExecutor, behind ``run(executor=…)``, already
+#: returns this shape.  Every other case is a strict xfail.
+_PASSING_TODAY = {
+    (_workflow_run_with_executor, _sink_executed),
+    (_workflow_run_with_executor, _two_sinks),
+    (_workflow_run_with_executor, _group_node),
+}
+
+
 def _return_cases():
-    for run in (_workflow_run, _graph_run):
+    for run in (_workflow_run, _graph_run, _workflow_run_with_executor):
         for build in _GRAPH_CASES:
             yield pytest.param(
                 build,
                 run,
                 id=f"{run.__name__}-{build.__name__}",
-                marks=_RETURN_XFAIL,
+                marks=[] if (run, build) in _PASSING_TODAY else _RETURN_XFAIL,
             )
     yield pytest.param(
         _workflow_executor_node,
         _workflow_run,
         id="_workflow_run-_workflow_executor_node",
         marks=_RETURN_XFAIL,
-    )
-    # GraphExecutor's shape already; this case keeps it once the engines merge.
-    yield pytest.param(
-        _sink_executed,
-        _workflow_run_with_executor,
-        id="_workflow_run_with_executor-_sink_executed",
     )
 
 
