@@ -17,7 +17,6 @@ import logging
 import os
 import pathlib
 import stat
-import threading
 
 import pytest
 
@@ -36,12 +35,26 @@ def Twice(x: int = 0):
     return value
 
 
-@as_function_node("lock")
-def MakeLock(x: int = 0):
-    import threading
+class Unpicklable:
+    """A value that copies but cannot be pickled, so only a save can fail on it.
 
-    lock = threading.Lock()
-    return lock
+    A sweep copies each cell's result; a lock would fail there, before storage.
+    """
+
+    def __reduce_ex__(self, protocol):
+        raise TypeError("Unpicklable cannot be pickled")
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+
+@as_function_node("unpicklable")
+def MakeUnpicklable(x: int = 0):
+    unpicklable = Unpicklable()
+    return unpicklable
 
 
 class FailingDB(InstanceDatabase):
@@ -88,14 +101,17 @@ def _unwritable_directory(tmp_path):
     directory = tmp_path / "read_only"
     directory.mkdir()
     directory.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    # Today only the graph engine writes here: run(executor=...) saves to the
+    # default directory (#148), and a sweep stores cells only with a database
+    # (#155), so neither has a failure to report until Stage 6 / Stage 7 send
+    # them through the run's store.
     wf = Workflow("w", storage_path=directory)
     return wf, Twice, lambda value: value == 6, "save"
 
 
 def _unpicklable_output(tmp_path):
     wf = Workflow("w", storage_path=tmp_path)
-    lock_type = type(threading.Lock())
-    return wf, MakeLock, lambda value: isinstance(value, lock_type), "save"
+    return wf, MakeUnpicklable, lambda value: isinstance(value, Unpicklable), "save"
 
 
 def _database_read_raises(tmp_path):
