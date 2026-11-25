@@ -1,6 +1,6 @@
 """
-tests/unit/core/test_flow_widget_save_path.py
-──────────────────────────────────────────────
+tests/unit/gui/test_flow_widget_save_path.py
+────────────────────────────────────────────
 Unit tests for save-path tracking in PyironFlowWidget.
 
 When a workflow is loaded from an extra workflow directory the subsequent Save

@@ -7,8 +7,11 @@ object loads the driver without connecting, so no server is needed.
 
 import pytest
 
-from aiflow.database import PostgreSQLInstanceDatabase, settings
-from aiflow.database.pyiron_config import load_pyiron_db
+# Without the database extra there is no driver to load.
+pytest.importorskip("sqlalchemy")
+
+from aiflow.database import PostgreSQLInstanceDatabase, settings  # noqa: E402
+from aiflow.database.pyiron_config import load_pyiron_db  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

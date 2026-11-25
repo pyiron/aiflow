@@ -35,6 +35,7 @@ from aiflow.core.ports import (
     get_port_list,
     is_port_list_port,
 )
+from fixtures.extras import needs_gui
 from fixtures.nodes import (
     Combine,
     JoinTexts,
@@ -258,6 +259,7 @@ class TestSubscriptShorthand:
         assert node.inputs["a"].value == 7
 
 
+@needs_gui
 class TestItemTypeInTheGui:
     """The reason item types exist: they decide which editor a port gets."""
 
@@ -773,6 +775,7 @@ class TestGraphSerialisation:
 
         assert any(e.target == "down" and e.targetHandle == "a" for e in g.edges)
 
+    @needs_gui
     def test_legacy_edge_targeting_the_declaration_is_migrated(self):
         wf = Workflow("wf")
         wf.up = JoinValues(items={"x": 1})
@@ -802,6 +805,7 @@ class TestGraphSerialisation:
         assert validate_gui_consistency(g) == []
 
 
+@needs_gui
 class TestItemTypeSurvivesEveryRoundTrip:
     """A lost item type is a lost input box, so assert on what the GUI sees."""
 

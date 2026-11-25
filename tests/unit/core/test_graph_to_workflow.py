@@ -23,6 +23,7 @@ import unittest
 
 from aiflow.core import PortList, Workflow
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
+from fixtures.extras import needs_gui
 from fixtures.nodes import (
     Add,
     AddGroup,
@@ -1120,6 +1121,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
 
         self.assertIn("values=PortList(['a', 'b'], item_type=int)", stub)
 
+    @needs_gui
     def test_group_decorator_style_keeps_the_item_type(self):
         from aiflow.gui.gui_utilities import gui_data
 

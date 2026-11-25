@@ -60,6 +60,27 @@ jobs:
         deptry src
         cd evals && deptry src
 
+  # aiflow.core and aiflow.database on the base install, without any extra:
+  # what `pip install aiflow` gives a user.  The ai and gui tests need their
+  # extras throughout; a case elsewhere that needs one skips without it.
+  base-install:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - name: Install
+      timeout-minutes: 10
+      run: |
+        python -m pip install --upgrade "pip>=25.1"
+        pip install -e . --group test
+      env:
+        SKIP_JUPYTER_BUILDER: "1"
+    - name: Test
+      run: |
+        python -m pytest -q tests/unit --ignore=tests/unit/ai --ignore=tests/unit/gui
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

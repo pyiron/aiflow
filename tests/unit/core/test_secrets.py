@@ -18,8 +18,13 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 from aiflow.core import secrets, settings
+from fixtures.extras import needs_gui
 
-keyring_core = pytest.importorskip("keyring.core")
+
+def _keyring_core():
+    """keyring's backend registry; a case that fills the keyring skips
+    without keyring, which the ai extra installs."""
+    return pytest.importorskip("keyring.core")
 
 
 class _FakeKeyring:
@@ -173,10 +178,10 @@ def _configure_the_gui():
 _gui.configure = _configure_the_gui
 
 
-def _cases(consumer, slot, id):
+def _cases(consumer, slot, id, marks=()):
     """One param per tier, plus "none", for *consumer* reading *slot*."""
     return [
-        pytest.param(consumer, slot, tier, id=f"{id}-{tier}")
+        pytest.param(consumer, slot, tier, id=f"{id}-{tier}", marks=marks)
         for tier in (*TIERS, "none")
     ]
 
@@ -186,9 +191,9 @@ CASES = [
     *_cases(_core, ANTHROPIC, "core-anthropic"),
     *_cases(_core, DB, "core-db"),
 
-    *_cases(_gui, OPENAI, "gui-openai"),
-    *_cases(_gui, ANTHROPIC, "gui-anthropic"),
-    *_cases(_gui, DB, "gui-db"),
+    *_cases(_gui, OPENAI, "gui-openai", needs_gui),
+    *_cases(_gui, ANTHROPIC, "gui-anthropic", needs_gui),
+    *_cases(_gui, DB, "gui-db", needs_gui),
 
     *_cases(_ai_get_api_key, OPENAI, "ai.settings.get_api_key"),
 
@@ -228,7 +233,7 @@ def _fill(slot, tier, value, monkeypatch, request) -> None:
         monkeypatch.setenv(slot.env_vars[0], value)
     else:
         fake = _FakeKeyring({(slot.service, slot.username): value})
-        monkeypatch.setattr(keyring_core, "_keyring_backend", fake)
+        monkeypatch.setattr(_keyring_core(), "_keyring_backend", fake)
 
 
 @pytest.mark.parametrize("consumer, slot, tier", CASES)
@@ -276,7 +281,7 @@ class _BrokenKeyring:
 
 def test_a_broken_keyring_is_passed_over(monkeypatch):
     """The panel and the assistant must still work without a credential store."""
-    monkeypatch.setattr(keyring_core, "_keyring_backend", _BrokenKeyring())
+    monkeypatch.setattr(_keyring_core(), "_keyring_backend", _BrokenKeyring())
     monkeypatch.setenv("OPENAI_API_KEY", "from-env")
     assert secrets.get(OPENAI) == ("from-env", "env:OPENAI_API_KEY")
 
@@ -323,7 +328,7 @@ def test_storing_in_a_keyring_removes_the_copy_kept_without_one(
             if path.exists():
                 path.chmod(path.stat().st_mode | 0o200)
     keyring = _FakeKeyring()
-    monkeypatch.setattr(keyring_core, "_keyring_backend", keyring)
+    monkeypatch.setattr(_keyring_core(), "_keyring_backend", keyring)
 
     assert secrets.store(DB, "new") == "keyring"
 

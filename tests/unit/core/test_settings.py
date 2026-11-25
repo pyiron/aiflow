@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from aiflow.core import secrets, settings
-from aiflow.gui import settings_manager
+from fixtures.extras import HAS_GUI
 
 # ---------------------------------------------------------------------------
 # R2: a saved section reads back unchanged, and saving one never loses another
@@ -171,6 +171,10 @@ def _set_api_base():
 
 
 def _save_gui_settings():
+    if not HAS_GUI:
+        pytest.skip("needs the gui extra")
+    from aiflow.gui import settings_manager
+
     assert settings_manager.save_settings(settings_manager.ControlSettings())
 
 

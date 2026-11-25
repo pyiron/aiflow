@@ -25,6 +25,7 @@ import pytest
 from aiflow.core import Workflow
 from aiflow.core.graph import Graph
 from aiflow.core.ports import get_port_list, is_port_list_port
+from fixtures.extras import needs_gui
 from fixtures.nodes import CombineGroup, JoinValues
 
 
@@ -255,6 +256,7 @@ class TestGroupPortListPersistence:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+@needs_gui
 class TestGroupPortListGui:
     def test_gui_data_hides_the_declaration(self, wf):
         from aiflow.gui.gui_utilities import gui_data
