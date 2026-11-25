@@ -260,19 +260,21 @@ def store_node_outputs(storage):
 STORED = [2.0]
 EVERYTHING = [1.0, 2.0]
 
-#: entry point -> (how to run it, its result, what a second run must not compute)
+#: entry point -> (how to run it, its result, what a second run must not
+#: compute, how many results it stores: ``global_store`` stores every node, a
+#: sweep every cell)
 ENTRIES = {
-    "Workflow.run": (workflow_run, 3.0, EVERYTHING),
-    "Graph.run": (graph_run, 3.0, EVERYTHING),
-    "Graph.copy().run": (graph_copy_run, 3.0, EVERYTHING),
-    "run(executor=)": (run_with_executor, 3.0, STORED),
-    "run(global_store=True)": (run_global_store, 3.0, STORED),
-    "run(verbose=True)": (run_verbose, 3.0, STORED),
-    "GroupNode subgraph": (group_subgraph, 3.0, STORED),
-    "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT),
-    "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT),
-    "run(wait=False), collected": (queue_collected, 3.0, STORED),
-    "store_node_outputs": (store_node_outputs, 3.0, STORED),
+    "Workflow.run": (workflow_run, 3.0, EVERYTHING, 1),
+    "Graph.run": (graph_run, 3.0, EVERYTHING, 1),
+    "Graph.copy().run": (graph_copy_run, 3.0, EVERYTHING, 1),
+    "run(executor=)": (run_with_executor, 3.0, STORED, 1),
+    "run(global_store=True)": (run_global_store, 3.0, STORED, 2),
+    "run(verbose=True)": (run_verbose, 3.0, STORED, 1),
+    "GroupNode subgraph": (group_subgraph, 3.0, STORED, 1),
+    "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT, 2),
+    "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT, 2),
+    "run(wait=False), collected": (queue_collected, 3.0, STORED, 1),
+    "store_node_outputs": (store_node_outputs, 3.0, STORED, 1),
 }
 
 NO_RUN_LOCATION = {
@@ -351,7 +353,7 @@ def storage(request):
 
 @pytest.mark.parametrize("entry, storage", list(_cases()), indirect=["storage"])
 def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
-    run, result, skipped = ENTRIES[entry]
+    run, result, skipped, count = ENTRIES[entry]
     home = pathlib.Path.home()
     root_changed = storage.name == "default, root changed"
     if root_changed:
@@ -370,8 +372,8 @@ def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
         "the first run restored a result stored elsewhere"
     )
     stored = stored_results() - earlier
-    assert stored and {p.parent for p in stored} == {location}, (
-        f"expected the results in {location}, not {stored}"
+    assert len(stored) == count and {p.parent for p in stored} == {location}, (
+        f"expected {count} results in {location}, not {stored}"
     )
     if storage.db is not None:
         for path in stored:

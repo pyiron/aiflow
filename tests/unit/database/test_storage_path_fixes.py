@@ -68,7 +68,7 @@ class MockInstanceDatabase(InstanceDatabase):
 
 
 # =========================================================================== #
-# Test #2: store_node_in_database without outputs
+# Test #1: store_node_in_database without outputs
 # =========================================================================== #
 
 
@@ -277,7 +277,6 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     )
 
     # output_path is a full file path, not a directory.
-
     full_path = pathlib.Path(db_result.output_path)
     assert full_path.suffix == ".hdf5", f"Expected .hdf5 suffix, got {full_path}"
     assert full_path.exists(), "HDF5 file must exist after storing"
