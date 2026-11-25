@@ -25,7 +25,6 @@ import pytest
 from aiflow.core import Workflow
 from aiflow.core.graph import Graph
 from aiflow.core.ports import get_port_list, is_port_list_port
-from fixtures.extras import needs_gui
 from fixtures.nodes import CombineGroup, JoinValues
 
 
@@ -252,32 +251,11 @@ class TestGroupPortListPersistence:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-#  GUI surface
+#  Expanding and collapsing
 # ═══════════════════════════════════════════════════════════════════════
 
 
-@needs_gui
-class TestGroupPortListGui:
-    def test_gui_data_hides_the_declaration(self, wf):
-        from aiflow.gui.gui_utilities import gui_data
-
-        wf._graph.add_port_list_port("g", "inputs_list")
-        data = gui_data(wf.g)
-        assert data.target_labels == ["a", "b", "inputs_list_1"]
-        assert data.portlist_names == ["inputs_list"]
-        assert data.target_portlist == ["inputs_list"] * 3
-
-    def test_expanding_proxies_the_children_but_not_the_declaration(self, wf):
-        from aiflow.gui.gui_utilities import _nodes_to_gui
-
-        g = wf._graph
-        g.add_port_list_port("g", "inputs_list")
-        g.expand("g")
-        ids = [n["id"] for n in _nodes_to_gui(g)]
-        assert "g::input::inputs_list" not in ids
-        for child in ("a", "b", "inputs_list_1"):
-            assert f"g::input::{child}" in ids
-
+class TestExpandAndCollapse:
     def test_collapsing_keeps_the_dynamic_ports(self, wf):
         g = wf._graph
         g.add_port_list_port("g", "inputs_list")
@@ -286,12 +264,3 @@ class TestGroupPortListGui:
         g.collapse("g")
         assert _surface(g.nodes["g"]) == ["inputs_list", "a", "b", "inputs_list_1"]
         assert g.run() == ["a=1", "b=2", "inputs_list_1=9"]
-
-    def test_a_mutated_group_stays_gui_consistent(self, wf):
-        from aiflow.gui.gui_utilities import validate_gui_consistency
-
-        g = wf._graph
-        g.add_port_list_port("g", "inputs_list")
-        g.rename_port("g", "a", "alpha")
-        g.remove_port_list_port("g", "inputs_list_1")
-        assert validate_gui_consistency(g) == []

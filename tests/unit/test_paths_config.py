@@ -8,7 +8,8 @@ import pathlib
 
 from aiflow.core import Workflow
 from aiflow.core.settings import StoragePaths, save_section, storage_paths
-from fixtures.nodes import Add
+
+from .fixtures.nodes import Add
 
 
 def config_file():

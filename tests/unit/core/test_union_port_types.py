@@ -14,7 +14,6 @@ import pytest
 
 from aiflow.core.node import Node, _restore_port_from_dict, _serialise_port
 from aiflow.core.ports import _type_check, is_union
-from fixtures.extras import needs_gui
 
 OPTIONAL_INT = [
     pytest.param(Optional[int], id="typing"),  # noqa: UP045 - tests the typing spelling
@@ -48,24 +47,6 @@ def test_type_check_union(tp):
     assert _type_check(1, tp)
     assert _type_check("x", tp)
     assert not _type_check(1.5, tp)
-
-
-@needs_gui
-@pytest.mark.parametrize("tp", OPTIONAL_INT)
-def test_type_to_str_optional(tp):
-    from aiflow.gui.gui_utilities import _is_primitive_type, type_to_str
-
-    assert type_to_str(tp) == "Optional[int]"
-    assert _is_primitive_type(type_to_str(tp))
-
-
-@needs_gui
-@pytest.mark.parametrize("tp", INT_OR_STR)
-def test_type_to_str_union(tp):
-    from aiflow.gui.gui_utilities import _is_primitive_type, type_to_str
-
-    assert type_to_str(tp) == "int | str"
-    assert _is_primitive_type(type_to_str(tp))
 
 
 @pytest.mark.parametrize("tp", OPTIONAL_INT)

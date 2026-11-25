@@ -1,9 +1,10 @@
-"""Skip marks for tests that need one of aiflow's extras.
+"""Skip marks for tests of rules that span packages.
 
-The tests under ``tests/unit/core`` and ``tests/unit/database`` run on the base
-install, without extras (CI's ``base-install`` job).  A case there that needs
-the GUI carries :data:`needs_gui` and is skipped where the extra is missing;
-with every extra installed, it runs as any other test.
+The tests of ``aiflow.core`` and ``aiflow.database`` never need an extra (see
+``tests/unit/test_layout.py``).  A rule that spans the packages, such as "every
+consumer resolves a secret the same way", is tested directly in ``tests/unit``
+over every package; the cases of a package whose extra is not installed carry
+:data:`needs_gui` and are skipped (CI's ``base-install`` job).
 """
 
 import importlib.util

@@ -18,7 +18,8 @@ from urllib.parse import unquote, urlsplit
 import pytest
 
 from aiflow.core import secrets, settings
-from fixtures.extras import needs_gui
+
+from .fixtures.extras import needs_gui
 
 
 def _keyring_core():

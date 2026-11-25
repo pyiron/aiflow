@@ -188,15 +188,20 @@ python -m pytest tests/unit/core/test_execution.py -v
   `. .venv/bin/activate && git push` or the workspace's `pixi run git push`.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `aiflow_nodes`.
-- `tests/unit/core`, `tests/unit/database` and the files directly in
-  `tests/unit` must pass on the base install (`pip install -e . --group
-  test`; CI's `base-install` job).  A test of the GUI goes into
-  `tests/unit/gui`, of the assistant into `tests/unit/ai`.  A case elsewhere
-  that needs an extra skips without it: `@needs_gui` from
-  `tests/unit/fixtures/extras.py`, `pytest.importorskip("sqlalchemy")` for the
-  `database` extra.  Never install a stand-in module into `sys.modules` to get
-  past a missing dependency: which tests then see the stand-in depends on
-  their order.
+- A package's tests import only that package and the ones below it:
+  `tests/unit/core` and `tests/unit/database` never import `aiflow.ai` or
+  `aiflow.gui` (`tests/unit/test_layout.py` enforces it).  Check a core rule
+  through core's own API, not through what the GUI shows; a test of the GUI
+  goes into `tests/unit/gui`, of the assistant into `tests/unit/ai`.  A rule
+  that spans packages (every consumer of a secret, every writer of the config
+  file) is tested directly in `tests/unit`, where the cases of a package whose
+  extra is missing skip (`@needs_gui` from `tests/unit/fixtures/extras.py`).
+- Everything but `tests/unit/ai` and `tests/unit/gui` passes on the base
+  install (`pip install -e . --group test`; CI's `base-install` job).  A
+  database case that needs the PostgreSQL backend skips without it:
+  `pytest.importorskip("sqlalchemy")`.  Never install a stand-in module into
+  `sys.modules` to get past a missing dependency: which tests then see the
+  stand-in depends on their order.
 - Tests specify behaviour, not the current implementation: they should keep
   passing after any correct refactor and fail for any change that breaks the
   rule.  Test through the public API (workflows, nodes, ports, the database
