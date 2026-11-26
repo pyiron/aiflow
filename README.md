@@ -43,8 +43,8 @@ pip install git+https://github.com/pyiron/pyiron_nodes.git
 pip install ./evals
 ```
 
-`pip install .` alone installs the headless engine (`aiflow.core`, with
-`aiflow.database`'s HDF5 storage) without the GUI or the assistant.  The
+`pip install .` alone installs the headless engine (`aiflow.core`, with its
+HDF5 result cache) without the GUI or the assistant.  The
 extras are `ai` (the assistant and its tool server), `database` (the SQL
 databases), `gui` (which includes `ai` and `database`) and `all`.
 
@@ -280,8 +280,8 @@ print(library.index()[:500])         # the catalogue the agent picks nodes from
 
 | Distribution | Import name | Role |
 |--------------|-------------|------|
-| `aiflow` | `aiflow.core` | Graph, node, edge, workflow engine |
-| | `aiflow.database` | Hash-based result caching and persistent storage |
+| `aiflow` | `aiflow.core` | Graph, node, edge, workflow engine, hash-based result caching |
+| | `aiflow.database` | PostgreSQL instance database: a result store with a queryable table |
 | | `aiflow.ai` | AI workflow assistant, independent of any node library (extra `ai`) |
 | | `aiflow.gui` | Jupyter visual editor (ReactFlow widget, extra `gui`) |
 | `pyiron_nodes` | `pyiron_nodes` | Pre-built nodes: math, plotting, DataFrames, atomistic simulations |

@@ -247,7 +247,7 @@ ImportError: cannot import name 'X' from partially initialized module
 
 ```{.python notest}
 class Graph:
-    def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
+    def __init__(self, label="", force_module_reload=None, store=None):
         """
         Parameters
         ----------
@@ -258,8 +258,8 @@ class Graph:
             - True: Always reload modules
             - False: Never reload modules
             - None: Use PYIRONFLOW_RELOAD_MODULES env var (default)
-        db, storage_path : optional
-            Where stored node results go
+        store : ResultStore, optional
+            Where runs look up and store node results
         """
 ```
 

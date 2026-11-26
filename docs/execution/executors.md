@@ -174,9 +174,7 @@ outputs are saved under a hash of the node and its inputs; a later run with the
 same hash restores them instead of running the node again:
 
 ```python
-from pathlib import Path
-
-from aiflow.core import Workflow, as_function_node
+from aiflow.core import FileStore, Workflow, as_function_node
 
 
 @as_function_node
@@ -186,26 +184,30 @@ def expensive(x: float):
 
 
 for _ in range(2):  # the second run restores the result
-    wf = Workflow("cached", storage_path=Path("storage"))
+    wf = Workflow("cached", store=FileStore("storage"))
     wf.square = expensive(x=3.0, store=True)
     wf.run()
     print(wf.square.outputs.result.value)  # 9.0
 ```
 
-The outputs are written as HDF5 files to the first of:
+`wf.run(store_all=True)` stores every node's outputs, as if each had
+`store=True`.
 
-1. the database's `storage_path`, when the workflow has one
-   (`Workflow(name, db=...)`), which also records each stored node; see
-   [PostgreSQL tables](../database/multiple-tables.md)
-2. the workflow's `storage_path`
-3. the `data` entry of the section `core` in `~/.pyiron_aiflow_config.json`
-   (`<root>/.storage` by default, with `root` defaulting to
-   `~/pyiron_core_data`), read each time a result is stored or looked up
+A run looks results up in, and stores them into, the first of:
 
-!!! warning
-    Pass `storage_path` as a `pathlib.Path`.  A `str` currently disables
-    storing and restoring without an error
-    ([#104](https://github.com/pyiron/aiflow/issues/104)).
+1. the store given to the run, `wf.run(store=...)`
+2. the store given to the workflow, `Workflow(name, store=...)`
+3. for the subgraph of a GroupNode, the store of the run it is part of
+4. `FileStore()`: the `data` entry of the section `core` in
+   `~/.pyiron_aiflow_config.json` (`<root>/.storage` by default, with `root`
+   defaulting to `~/pyiron_core_data`), read each time a result is stored or
+   looked up
+
+A `FileStore(path)` keeps each result in `<path>/<hash>.hdf5`; `path` may be a
+`str` or a `pathlib.Path`, and `~` is expanded.  A
+`PostgreSQLInstanceDatabase` is a store too: it keeps the files in its own
+`storage_path` and records each node in its table; see
+[PostgreSQL tables](../database/multiple-tables.md).
 
 ### Benefits
 

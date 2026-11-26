@@ -146,6 +146,9 @@ print(settings.load())  # what is configured
 db = settings.connect_configured()  # None when no database is configured
 ```
 
+and runs a workflow on it with `Workflow(name, store=db)` or
+`wf.run(store=db)`; see [Hash-based storage](../execution/executors.md#hash-based-storage).
+
 ## Assistant
 
 The `ai` section holds the assistant's options (`assistant`: backend, model,

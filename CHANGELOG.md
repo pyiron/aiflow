@@ -212,19 +212,52 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   from storing (#55).
 - The workflow guide (`llm_workflow_guide.md`) describes the new return value,
   so benchmark runs made before this hash differently and are not resumed.
+- **`store=` replaces the storage arguments.**  `Workflow(name, store=…)` and
+  `Graph(label, force_module_reload, store=…)` take a result store
+  (`aiflow.core.FileStore`, or `aiflow.database.PostgreSQLInstanceDatabase`)
+  instead of `db` and `storage_path`; `Workflow.run` and `Graph.run` take
+  `store=` and `store_all=` instead of `db`, `store_path`, `global_store` and
+  `verbose`.  A run uses the store given to `run()`, else the one given to the
+  constructor, else, for a GroupNode's subgraph, the store of the run around
+  it, else `FileStore()` on the data directory.  `Graph.load` and
+  `Graph.load_from_code` take `store=` instead of `db=`.  The properties
+  `Workflow.db` and `Workflow.storage_path` are gone; `Workflow.storage_enabled`
+  stays.  `Node.run()` no longer takes `db`: a single node's run neither looks
+  up nor stores; a graph run does.  To migrate: `Workflow(name, db=x)` →
+  `Workflow(name, store=x)`, `storage_path=p` → `store=FileStore(p)`,
+  `run(store_path=p)` → `run(store=FileStore(p))`, `run(global_store=True)` →
+  `run(store_all=True)`, and drop `verbose` (use `logging`).
+- **`aiflow.database` is the PostgreSQL side only.**  It exports
+  `PostgreSQLInstanceDatabase`, `restore_node_from_database`,
+  `load_pyiron_db`, `read_db_table` and `check_db_info`.  `get_hash` is
+  `aiflow.core`'s: `from aiflow.database import get_hash` →
+  `from aiflow.core import get_hash`.  `store_node_outputs`,
+  `restore_node_outputs`, `store_node_in_database` and the `STATUS_*`
+  constants are gone from it; store and look up results through a store
+  (`store.save(node, get_hash(node), outputs=True)`, `store.lookup(key)`).
+- **The `InstanceDatabase` base class is gone**
+  (`aiflow.database.instance_database.InstanceDatabase`).  A store implements
+  the protocol `aiflow.core.ResultStore`, or `CheckpointStore` for queue
+  check-pointing, as `PostgreSQLInstanceDatabase` does; the row type is
+  `PostgreSQLInstanceDatabase.NodeData`.
+- **Cached results may be recomputed once.**  Every path now stores under the
+  key taken before the node runs, and the serialization the key is computed
+  from moved into `aiflow.core`, so a result stored by an earlier version may
+  not be found.  Delete the old files if you need the space.
+- The workflow guide (`llm_workflow_guide.md`) describes `store=` and
+  `store_all=`, so benchmark runs made before this hash differently and are
+  not resumed.
 
 ### Added
 - **`aiflow.core.get_hash`.**  A node's hash, which keys cached results,
-  provenance and queue recovery, now lives in core; `aiflow.database.get_hash`
-  remains for now.
+  provenance and queue recovery, now lives in core.
 - **Result stores in `aiflow.core`.**  `ResultStore` (`lookup`, `exists`,
   `save`) is the interface to stored results, keyed by a node's hash, and
   `Hit` is what `lookup` returns.  `FileStore(path)` keeps each result in
   `<path>/<hash>.hdf5`; without a path it uses the configured data directory.
   `CheckpointStore` adds the run rows queue check-pointing needs
   (`mark_submitted`, `record`), and `PostgreSQLInstanceDatabase` implements
-  it.  The engine does not use them yet.  The `STATUS_*` constants are still
-  importable from `aiflow.database`.
+  it.
 - **`aiflow.database.settings.connect_configured()`** opens the instance
   database configured in the settings panel, with the password stored for it
   (keyring, config file, this session or `PGPASSWORD`), so a script no longer
@@ -273,8 +306,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and the `ipytree` dependency of the `gui` extra: the widget never built the
   ipytree node browser; its node tree is drawn by the frontend.
 - `GroupNode.get_canonical_hash`: an unused second hashing scheme that
-  disagreed with `aiflow.database.get_hash`, the hash results are cached
-  under.  Use `aiflow.database.get_hash`.
+  disagreed with `get_hash`, the hash results are cached under.  Use
+  `aiflow.core.get_hash`.
 - `aiflow.gui.backend_api`: the widget used only `get_file_tree` (now in
   `aiflow.gui.gui_utilities`) and `load_workflow`; the other functions were
   unused wrappers of `Graph` methods.  Load a workflow file with
@@ -340,6 +373,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `run()` no longer returns `None` or another node's output when the last
   node was restored from storage (#103).
 - Sweep cells outside a graph run are restored from where they are stored (#155).
+- `GetStoredOutput` and `GetHashesByUpstreamQualname` read a result from where
+  its row points (`output_path`), not from the database's own directory.
 - Storage failures in a graph run are logged as warnings instead of being
   swallowed or printed.  A lookup that fails is a miss and the node runs;
   a save that fails keeps the result, and the node no longer shows as failed.
