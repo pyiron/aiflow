@@ -16,10 +16,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+import pickle
 
 import pytest
 
-from aiflow.core import Workflow, group_node
+from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.graph import Graph
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
@@ -166,11 +167,19 @@ def _graph_copy_run(wf):
     return graph.nodes["b"]
 
 
+def _pickled_graph_copy_run(wf):
+    """A graph a worker sends back is rebuilt without ``__init__``."""
+    graph = pickle.loads(pickle.dumps(wf._graph)).copy()
+    graph.run()
+    return graph.nodes["b"]
+
+
 #: entry point -> a run of the workflow, which returns the sink
 ENTRIES = {
     "Workflow.run": _workflow_run,
     "Workflow.copy().run": _workflow_copy_run,
     "Graph.copy().run": _graph_copy_run,
+    "pickled Graph.copy().run": _pickled_graph_copy_run,
 }
 
 
@@ -211,10 +220,27 @@ def test_a_workflow_with_storage_off_saves_nothing(entry, storage):
         db.close()
 
 
-def test_a_graph_rebuilt_from_a_pickle_copies_with_its_switch():
-    """A graph a worker sends back is rebuilt without ``__init__``."""
-    import pickle
+CALLS = []
 
-    restored = pickle.loads(pickle.dumps(_graph(False)))
 
-    assert restored.copy()._recording_enabled is False
+@as_function_node("y")
+def Counted(x: float = 0.0, store=False) -> float:
+    CALLS.append(x)
+    y = x + 1
+    return y
+
+
+def test_a_workflow_with_storage_off_still_restores():
+    """The switch stops writing, not reading: what is stored is used."""
+
+    def run(enabled):
+        wf = Workflow("restored", storage_path=pathlib.Path.home() / "results")
+        wf.a = Counted(x=1.0, store=True)
+        wf.storage_enabled = enabled
+        CALLS.clear()
+        wf.run()
+        assert wf.a.outputs.y.value == 2.0
+        return list(CALLS)
+
+    assert run(True) == [1.0]
+    assert run(False) == []
