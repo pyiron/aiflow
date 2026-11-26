@@ -27,19 +27,19 @@ Execution
     results = wf.run()                  {label: {port: value}} for every node
     results["mul"]["result"]            one node's output
     wf.run(executor=pool)               independent nodes in parallel
-    wf.run(global_store=True)           store every node's outputs
+    wf.run(store_all=True)              store every node's outputs
+    wf.run(store=FileStore("results"))  look up and store results there
 """
 
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 from typing import Any
 
 from .graph import Edge, Graph
 from .node import GroupNode, Node, Port, _is_plain_node_type
 from .ports import NotData
-from .result_store import FileStore
+from .result_store import ResultStore
 
 
 class Workflow:
@@ -72,6 +72,9 @@ class Workflow:
     ----------
     name : str
         Human-readable workflow identifier.
+    store : ResultStore, optional
+        Where runs look up and store results, unless :meth:`run` is given a
+        store.  Without one, ``FileStore()`` on the configured data directory.
     """
 
     _PROTECTED: frozenset[str] = frozenset(
@@ -85,8 +88,6 @@ class Workflow:
             "get_node_groups",
             "add_node",
             "remove_node",
-            "db",
-            "storage_path",
             "storage_enabled",
         ]
     )
@@ -97,10 +98,8 @@ class Workflow:
     _groups: dict[str, GroupNode]
     _protected_names: set[str]
 
-    def __init__(self, name: str, db=None, storage_path=None):
-        super().__setattr__(
-            "_graph", Graph(label=name, db=db, storage_path=storage_path)
-        )
+    def __init__(self, name: str, store: ResultStore | None = None):
+        super().__setattr__("_graph", Graph(label=name, store=store))
         super().__setattr__("_groups", {})
         super().__setattr__("_protected_names", set(self._PROTECTED))
         self.name = name
@@ -388,26 +387,6 @@ class Workflow:
         """Read-only copy of the group registry (both list- and factory-created)."""
         return dict(self._groups)
 
-    @property
-    def db(self):
-        """Get the database connection."""
-        return self._graph._db
-
-    @db.setter
-    def db(self, value):
-        """Set the database connection."""
-        self._graph._db = value
-
-    @property
-    def storage_path(self):
-        """Get the storage path for HDF5 files."""
-        return self._graph._storage_path
-
-    @storage_path.setter
-    def storage_path(self, value):
-        """Set the storage path for HDF5 files."""
-        self._graph._storage_path = value
-
     def get_node_groups(
         self,
         node: str | Node,
@@ -422,11 +401,9 @@ class Workflow:
 
     def run(
         self,
-        db=None,
+        store: ResultStore | None = None,
         executor=None,
-        store_path: str | Path | None = None,
-        global_store: bool | None = None,
-        verbose: bool = False,
+        store_all: bool = False,
         wait: bool = True,
         retry: bool = False,
     ) -> dict[str, dict[str, Any]]:
@@ -435,25 +412,17 @@ class Workflow:
 
         Parameters
         ----------
-        db : optional
-            Database to store into and restore from for this run, instead
-            of the one passed to ``__init__``.
+        store : ResultStore, optional
+            Where this run looks up and stores results, instead of the store
+            passed to ``__init__``.
         executor : optional
             A ``concurrent.futures.Executor`` that runs the independent nodes
             of each dependency level in parallel.  Without one, a node named
             ``executor`` that provides one is run first and its executor is
             used; that node is not part of the run.
-        store_path : str or Path, optional
-            Directory to store into and restore from for this run, instead
-            of the ``storage_path`` (or database) passed to ``__init__``.
-            Ignored when ``db`` is given.
-        global_store : bool, optional
+        store_all : bool
             ``True`` stores every node's outputs, as if each had
             ``store=True``.
-        verbose : bool
-            Deprecated, and without effect: the run reports through
-            ``logging``.  Removed together with ``db``, ``store_path`` and
-            ``global_store``.
         wait : bool
             ``False`` submits cluster work and returns instead of blocking
             until the queue is done: the submitted node is left ``Submitted``,
@@ -479,10 +448,6 @@ class Workflow:
             ``{label: {port: value}}`` for every node, in topological order;
             see :meth:`Graph.run`.
         """
-        store = db
-        if store is None and store_path is not None:
-            store = FileStore(store_path)
-
         exclude = set()
         if executor is None and hasattr(self, "executor"):
             candidate = getattr(self, "executor")
@@ -508,7 +473,7 @@ class Workflow:
             node_subset=set(self._graph.nodes) - exclude if exclude else None,
             store=store,
             executor=executor,
-            store_all=bool(global_store),
+            store_all=store_all,
             wait=wait,
             retry=retry,
         )
@@ -538,9 +503,7 @@ class Workflow:
 
     def copy(self) -> "Workflow":
         """Return an independent deep copy of the workflow."""
-        new_wf = Workflow(
-            self.name, db=self._graph._db, storage_path=self._graph._storage_path
-        )
+        new_wf = Workflow(self.name)
         new_wf._graph = self._graph.copy()
         for label, node in new_wf._graph.nodes.items():
             super(Workflow, new_wf).__setattr__(label, node)
@@ -598,7 +561,7 @@ class Workflow:
             format: ``.py`` → "code", ``.json`` → "json".
         **kwargs :
             Forwarded to ``Graph.load`` / ``Graph.load_from_code``
-            (e.g. ``force_module_reload``, ``db``).
+            (e.g. ``force_module_reload``, ``store``).
 
         Returns
         -------

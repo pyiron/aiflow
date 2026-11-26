@@ -59,7 +59,7 @@ def DeleteDB(db, reinitialize: bool = False, delete_hash_files: bool = False):
     Delete the database and all its contents!
 
     Args:
-        db (InstanceDatabase): Database instance
+        db (PostgreSQLInstanceDatabase): Database instance
         reinitialize: If True, reinitialize the database after deletion (default: False)
         delete_hash_files: If True, also delete hash files stored in
                           ~/pyiron_core_data/.storage (default: False)
@@ -96,11 +96,11 @@ def DeleteNode(db, index: int = 0):
     entry.  The associated HDF5 output file (if any) is also deleted.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         index: 0-based row index of the node to delete.
 
     Returns:
-        result (InstanceDatabase): The database connection (pass-through for
+        result (PostgreSQLInstanceDatabase): The database connection (pass-through for
             chaining).
     """
     import pandas as pd
@@ -165,7 +165,7 @@ def FilterTable(
     to ``GetUpstreamGraph`` or ``GetDownstreamNodes``.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         qualname: Exact match on qualname, e.g. ``"Bulk"``.
                   Empty string = no filter.
         module: Exact match on module, e.g. ``"aiflow.core.stdlib.utilities"``.
@@ -214,7 +214,7 @@ def GetDownstreamNodes(db, node_id: int, qualname: str = ""):
     ``GetUpstreamGraph`` or chained into further ``GetDownstreamNodes`` calls.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         node_id: Row index of the upstream node in the full database table.
         qualname: If given, keep only downstream nodes whose qualname matches
                   exactly.  E.g. ``"RunNEB"`` to find only NEB calculations.
@@ -300,10 +300,10 @@ def GetHash(node: Node):
     """
     Get the hash of a node
     """
-    import aiflow.database
+    from aiflow.core import get_hash
 
     print("inputs: ", node.inputs)
-    hash = aiflow.database.get_hash(node)
+    hash = get_hash(node)
     return hash
 
 
@@ -312,7 +312,7 @@ def GetIdFromHash(db, node_hash: str = ""):
     """Return the 0-based row index of the node whose hash matches *node_hash*.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         node_hash: Full or leading-prefix SHA-256 hash string to look up.
 
     Returns:
@@ -342,7 +342,7 @@ def GetHashesByUpstreamQualname(db, qualname: str = "", contains: str = ""):
     are skipped.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         qualname: Qualname of the nodes to search for, e.g. "RunNEB".
         contains: Qualname that must appear somewhere in the ancestor chain
                   of a candidate node, e.g. "Bulk".
@@ -393,21 +393,16 @@ def GetHashesByUpstreamQualname(db, qualname: str = "", contains: str = ""):
         if has_upstream_qualname(row.hash, contains)
     ]
 
-    import aiflow.database
-    from aiflow.database import restore_node_outputs
-
     dataframes = []
     for node_id, node_hash in matches:
         try:
-            node, _ = aiflow.database.restore_node_from_database(
-                db=db, node_hash=node_hash
-            )
-            if not restore_node_outputs(node, storage_path=db.storage_path):
-                continue
+            hit = db.lookup(node_hash)
         except Exception as exc:
             print(f"GetHashesByUpstreamQualname: skipping {node_hash[:16]}… — {exc}")
             continue
-        outputs = {name: port.value for name, port in node.outputs.items()}
+        if hit is None:
+            continue
+        outputs = hit.outputs
         value = next(iter(outputs.values())) if len(outputs) == 1 else outputs
         if isinstance(value, pd.DataFrame):
             value = value.copy()
@@ -430,9 +425,6 @@ def GetStoredOutput(db, index: int = 0):
     import pandas as pd
     from sqlalchemy.orm import sessionmaker
 
-    import aiflow.database
-    from aiflow.database import restore_node_outputs
-
     Session = sessionmaker(bind=db.engine)
     session = Session()
     df = pd.read_sql(session.query(db.table).statement, session.bind)
@@ -446,12 +438,9 @@ def GetStoredOutput(db, index: int = 0):
         return result
 
     node_hash = df.hash.iloc[index]
+    hit = db.lookup(node_hash)
 
-    node, _ = aiflow.database.restore_node_from_database(db=db, node_hash=node_hash)
-
-    success = restore_node_outputs(node, storage_path=db.storage_path)
-
-    if not success:
+    if hit is None:
         result = (
             f"Error: no stored output found for node at index {index} "
             f"(hash: {node_hash[:16]}...). "
@@ -459,7 +448,7 @@ def GetStoredOutput(db, index: int = 0):
         )
         return result
 
-    outputs = {name: port.value for name, port in node.outputs.items()}
+    outputs = hit.outputs
     result = next(iter(outputs.values())) if len(outputs) == 1 else outputs
     return result
 
@@ -480,7 +469,7 @@ def GetUpstreamGraph(db, node_id: int, group: bool = False, workflow_name: str =
     in the GUI.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection
+        db (PostgreSQLInstanceDatabase): the database
         node_id: Integer ID/index of the node in the database table
         group: If True, collapse all nodes in the restored graph into a single
                GroupNode before opening the tab.  The GroupNode can be expanded
@@ -536,7 +525,7 @@ def ShowVariedInputs(db, qualname: str = ""):
     always kept so results can be cross-referenced with ``GetUpstreamGraph``.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         qualname: Node type to inspect, e.g. ``"Relax"`` or ``"RunNEB"``.
 
     Returns:
@@ -593,7 +582,7 @@ def ShowOutstandingSubmissions(db, cache_directory: str = ""):
     in the queue is re-attached to rather than resubmitted.
 
     Args:
-        db (InstanceDatabase): InstanceDatabase connection.
+        db (PostgreSQLInstanceDatabase): the database.
         cache_directory: Where to look for the queue's HDF5 files.  Leave empty
             to take it from each node's own executor row, which is where it was
             recorded at submission time.

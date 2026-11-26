@@ -33,6 +33,7 @@ from aiflow.core import (
     Node,
     QueueJobFailed,
     Workflow,
+    get_hash,
     get_node_from_path,
     secrets,
 )
@@ -569,7 +570,7 @@ class PyironFlowWidget:
         self.flow_widget = flow_widget
 
         if wf is None:
-            self.graph = Graph("Workflow", db=db)
+            self.graph = Graph("Workflow", store=db)
         elif isinstance(wf, Workflow):
             self.graph = wf._graph.copy()
         elif isinstance(wf, Graph):
@@ -579,11 +580,11 @@ class PyironFlowWidget:
         else:
             raise ValueError("wf must be a Workflow or Graph object")
 
-        # Sync _db onto the graph.  Graph.copy() only preserves _db when the
-        # source graph already had it; a plain user-created Workflow has _db=None
-        # even when the caller passes db= here.  Always inject it explicitly.
+        # The tab's runs store into the GUI's database.  Graph.copy() keeps the
+        # source graph's store, which a plain user-created Workflow does not
+        # have, so set it explicitly.
         if hasattr(self, "graph"):
-            self.graph._db = db
+            self.graph._store = db
             self._seed_recording(self.graph, main_widget)
 
         # ----------------------------------------------------------------
@@ -940,7 +941,6 @@ class PyironFlowWidget:
         if self.db is None:
             return
         try:
-            from aiflow import database
             from aiflow.core.node import NodeStatus
 
             # is_outstanding_submission, not is_checkpoint_row: the badge
@@ -959,7 +959,7 @@ class PyironFlowWidget:
                     # This session ran it; what it saw beats what the row says.
                     continue
                 try:
-                    node_hash = database.get_hash(node)
+                    node_hash = get_hash(node)
                     if is_outstanding_submission(self.db.read(node_hash)):
                         node.last_run_status = NodeStatus.SUBMITTED
                 except Exception:
@@ -976,11 +976,7 @@ class PyironFlowWidget:
         the input-change path is never blocked.
         """
         from aiflow.core.node import NodeStatus
-
-        try:
-            from aiflow import database
-        except ImportError:
-            return
+        from aiflow.core.result_store import resolve_store
 
         try:
             node = self.graph.nodes.get(label)
@@ -995,35 +991,8 @@ class PyironFlowWidget:
             if not (has_store_port and store_value):
                 return
 
-            node_hash = database.get_hash(node)
-            has_cache = False
-
-            if self.db is not None:
-                from aiflow.core.remote_cache import is_checkpoint_row
-
-                db_row = self.db.read(node_hash)
-                if (
-                    db_row is not None
-                    and not is_checkpoint_row(db_row)
-                    and getattr(db_row, "output_path", None) is not None
-                ):
-                    has_cache = True
-
-            if not has_cache:
-                # Mirror the storage path resolution in result_store.resolve_store.
-                if self.db is not None and hasattr(self.db, "storage_path"):
-                    store_path = self.db.storage_path
-                elif getattr(self.graph, "_storage_path", None) is not None:
-                    store_path = self.graph._storage_path
-                else:
-                    store_path = storage_paths().data
-                if store_path is not None:
-                    import pathlib
-
-                    if (pathlib.Path(store_path) / f"{node_hash}.hdf5").exists():
-                        has_cache = True
-
-            if has_cache:
+            # The store the tab's next run uses, asked with the run's key.
+            if resolve_store(self.graph).exists(get_hash(node)):
                 node.last_run_status = NodeStatus.WILL_LOAD_FROM_CACHE
                 self._node_status[label] = NodeStatus.WILL_LOAD_FROM_CACHE
                 self._push_node_status()
@@ -3028,7 +2997,7 @@ class PyironFlowWidget:
 
             self._add_log_entry("info", f"open_workflow_file: loading {path.name} …")
             graph = _load_workflow(path, force_module_reload=self._force_reload())
-            graph._db = self.db
+            graph._store = self.db
             self._seed_recording(graph)
             if not graph.label:
                 graph.label = path.parent.name
@@ -3978,7 +3947,7 @@ class PyironFlowWidget:
             code, force_module_reload=self._force_reload()
         )
         new_graph.label = self.graph.label
-        new_graph._db = self.db
+        new_graph._store = self.db
         self._seed_recording(new_graph)
         self.graph = new_graph
         if self.main_widget is not None:
@@ -4493,7 +4462,7 @@ class PyironFlowWidget:
             )
             new_graph.label = self.graph.label
             self.graph = new_graph
-            self.graph._db = self.db
+            self.graph._store = self.db
             self._seed_recording(self.graph)
             if self.main_widget is not None:
                 self.main_widget.graph = new_graph
@@ -4547,7 +4516,7 @@ class PyironFlowWidget:
 
         reloaded.label = self.graph.label
         self.graph = reloaded
-        self.graph._db = self.db
+        self.graph._store = self.db
         if self.main_widget is not None:
             self.main_widget.graph = reloaded
             self.main_widget._broadcast_app_state()
@@ -6324,7 +6293,7 @@ class PyironFlowWidget:
         if p is not None:
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._db = self.db
+                self.graph._store = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
@@ -6356,7 +6325,7 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._db = self.db
+                self.graph._store = self.db
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
@@ -6536,7 +6505,7 @@ class PyironFlowWidget:
             d = json.loads(payload)
             kind = d.get("kind", "node_type")
             dry_run = bool(d.get("dry_run", False))
-            db = getattr(self.graph, "_db", None)
+            db = self.db
 
             # Resolve scan targets: explicit override > tree-view roots > cwd
             raw_targets = d.get("targets") or None

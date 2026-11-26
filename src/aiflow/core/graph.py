@@ -350,13 +350,15 @@ class Graph:
     #: Storage switch; ``None`` means the workflow expresses no preference and
     #: the configured default applies.
     _recording_enabled: bool | None = None
-    #: Where a graph rebuilt by ``__setstate__`` stores: nowhere of its own.
-    _storage_path = None
+    #: The store a run of this graph uses unless the run is given one; see
+    #: :func:`~aiflow.core.result_store.resolve_store`.  A graph rebuilt by
+    #: ``__setstate__`` has none of its own.
+    _store = None
     #: Subgraph nodes that feed a group output port and so must run even when
     #: they look like dead ends — see ``GroupNode._output_source_labels``.
     _required_labels: frozenset[str] = frozenset()
 
-    def __init__(self, label="", force_module_reload=None, db=None, storage_path=None):
+    def __init__(self, label="", force_module_reload=None, store=None):
         self.label = label
         self.description: str = ""
         self.nodes = NodesDict()  # label -> Node
@@ -368,16 +370,8 @@ class Graph:
         # - False: never reload modules (use cached imports)
         self.force_module_reload = force_module_reload
 
-        # Database connection for hash-based node storage
-        # Automatically passed to nodes during execution
-        self._db = db
-
-        # Storage path for HDF5 files (optional, independent from db)
-        # Priority when resolving store path:
-        # 1. Database's storage_path (if db has it)
-        # 2. Graph's storage_path (if set)
-        # 3. The configured data directory (fallback)
-        self._storage_path = storage_path
+        # The ResultStore a run uses unless the run is given one.
+        self._store = store
 
         # Optional ``callback(label, status)`` invoked on every node state
         # transition during a run.  Installed for the duration of a run by
@@ -1799,9 +1793,7 @@ class Graph:
 
     def copy(self):
         new_graph = Graph(
-            force_module_reload=self.force_module_reload,
-            db=self._db,
-            storage_path=self._storage_path,
+            force_module_reload=self.force_module_reload, store=self._store
         )
         new_graph._recording_enabled = self._recording_enabled
         new_graph.label = self.label
@@ -2812,6 +2804,7 @@ class Graph:
 
     def run(
         self,
+        store=None,
         executor=None,
         store_all: bool = False,
         status_cb=None,
@@ -2827,6 +2820,12 @@ class Graph:
         needs it was restored, skipped behind a queue submission, or a
         template only its consumer runs — maps each port to ``NotData``.  A
         GroupNode appears with its own outputs, not its inner nodes'.
+
+        ``store`` (a :class:`~aiflow.core.ResultStore`) is where this run looks
+        up and stores results.  Without one, the run uses the store given to
+        the constructor, else the store of the run it is nested in (a
+        GroupNode's subgraph), else ``FileStore()`` on the configured data
+        directory.
 
         ``executor`` (a ``concurrent.futures.Executor``) runs the independent
         nodes of each dependency level in parallel.  Looking up, storing,
@@ -2851,6 +2850,7 @@ class Graph:
         attempt it replaces.
         """
         return self._run(
+            store=store,
             executor=executor,
             store_all=store_all,
             status_cb=status_cb,
@@ -2871,9 +2871,7 @@ class Graph:
         wait: bool | None = None,
         retry: bool = False,
     ) -> dict[str, dict[str, Any]]:
-        """:meth:`run`, restricted to *node_subset* and with *store* in place
-        of the store the run would resolve (``Workflow.run``'s ``db`` and
-        ``store_path``, until ``store=`` replaces them)."""
+        """:meth:`run`, restricted to *node_subset*."""
         with (
             self._status_reporting(status_cb),
             self._cancellation(cancel),
@@ -3143,7 +3141,8 @@ class Graph:
             "label": self.label,
             "description": self.description,
             "force_module_reload": self.force_module_reload,
-            "_db": None,  # self._db,
+            # Part of the file format; the store itself is never saved.
+            "_db": None,
             "nodes": nodes_state,
             "edges": unique_edges,
         }
@@ -3162,8 +3161,8 @@ class Graph:
         # unconditionally here would erase that distinction.
         if "recording_enabled" in state:
             self._recording_enabled = bool(state["recording_enabled"])
-        # _db is not persisted; must be set explicitly after unpickling
-        self._db = None
+        # The store is not persisted; set it explicitly after unpickling.
+        self._store = None
         self.nodes = NodesDict()
         self.edges = EdgeCollection()
 
@@ -3422,14 +3421,14 @@ class Graph:
 
     @classmethod
     def load(
-        cls, path: str, force_module_reload: bool | None = None, db=None
+        cls, path: str, force_module_reload: bool | None = None, store=None
     ) -> "Graph":
-        """Load a graph from the JSON file at *path*."""
+        """Load a graph from the JSON file at *path*; runs use *store*."""
         with open(path, "r", encoding="utf-8") as f:
             state = json.load(f)
         graph = cls(force_module_reload=force_module_reload)
         graph.__setstate__(state)
-        graph._db = db
+        graph._store = store
         return graph
 
     def save_as_code(
@@ -3464,16 +3463,17 @@ class Graph:
         cls,
         path,
         force_module_reload: bool | None = None,
-        db=None,
+        store=None,
     ) -> "Graph":
-        """Load a Graph from a .py workflow source file at *path*."""
+        """Load a Graph from a .py workflow source file at *path*; runs use
+        *store*."""
         from pathlib import Path
 
         from .workflow_to_graph import workflow_code_to_graph
 
         code = Path(path).read_text(encoding="utf-8")
         graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
-        graph._db = db
+        graph._store = store
         return graph
 
 

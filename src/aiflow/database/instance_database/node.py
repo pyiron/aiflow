@@ -12,6 +12,12 @@ from aiflow.core.identity import (
     node_to_jsongroup,
 )
 from aiflow.core.node import GroupNode, Node
+from aiflow.core.result_store import (
+    STATUS_INCOMPLETE,
+    STATUS_OUTPUTS_SKIPPED,
+    STATUS_PENDING,
+    STATUS_SUBMITTED,
+)
 from aiflow.core.storage.generic import JSONGroup
 from aiflow.core.storage.outputs import (
     StorageSkippedWarning,
@@ -21,13 +27,7 @@ from aiflow.core.storage.reconstruction.util import (
     recreate_obj,
 )
 
-from .InstanceDatabase import (
-    STATUS_INCOMPLETE,
-    STATUS_OUTPUTS_SKIPPED,
-    STATUS_PENDING,
-    STATUS_SUBMITTED,
-    InstanceDatabase,
-)
+from .PostgreSQLInstanceDatabase import NodeData, PostgreSQLInstanceDatabase
 
 # Set up logger for this module
 logger = logging.getLogger(__name__)
@@ -87,9 +87,7 @@ def _provenance_for_port(node: "Node", port_name: str, val: Any) -> dict:
     return record
 
 
-def _write_node_data(
-    db: InstanceDatabase, node_data: InstanceDatabase.NodeData
-) -> None:
+def _write_node_data(db: PostgreSQLInstanceDatabase, node_data: NodeData) -> None:
     """Insert *node_data*, overwriting a checkpoint row left by an earlier submit.
 
     ``create()`` is an ``INSERT ... ON CONFLICT DO NOTHING``: first write wins.
@@ -134,7 +132,7 @@ def _write_node_data(
 
 
 def store_node_in_database(
-    db: InstanceDatabase,
+    db: PostgreSQLInstanceDatabase,
     node: Node,
     store_outputs: bool = False,
     store_input_nodes_recursively: bool = False,
@@ -156,7 +154,7 @@ def store_node_in_database(
     outputs.
 
     Args:
-        db (InstanceDatabase): The database to store the node in.
+        db (PostgreSQLInstanceDatabase): The database to store the node in.
         node (Node): The node to store.
         store_outputs (bool): Whether to store the outputs of the node as well.
         store_input_nodes_recursively (bool): Whether to store all the nodes that are
@@ -169,12 +167,12 @@ def store_node_in_database(
             restored hash does not match the stored hash.  Use this to diagnose
             serialisation asymmetries that produce stale DB entries.
         status (str | None): Lifecycle marker for the row.  Pass
-            :data:`~.InstanceDatabase.STATUS_SUBMITTED` to record a node that is
+            :data:`~aiflow.core.result_store.STATUS_SUBMITTED` to record a node that is
             about to block on a cluster executor; the default ``None`` means the
             row describes a finished run.  When a status is given and
             *store_input_nodes_recursively* is set, the upstream rows written
             alongside it are marked
-            :data:`~.InstanceDatabase.STATUS_PENDING` — they belong to the same
+            :data:`~aiflow.core.result_store.STATUS_PENDING` — they belong to the same
             unfinished run but are not themselves queued.
         executor_hash (str | None): Hash of the executor node to record in the
             row's ``executor`` column.  Normally derived from the node's own
@@ -380,7 +378,7 @@ def store_node_in_database(
             defn_dict["resource_provenance"] = _provenance_vals
         definition = json.dumps(defn_dict)
 
-    node_data = InstanceDatabase.NodeData(
+    node_data = NodeData(
         hash=node_hash,
         qualname=node_dict["node"]["qualname"],
         module=node_dict["node"]["module"],
@@ -429,7 +427,7 @@ def store_node_in_database(
 
 
 def checkpoint_node_in_database(
-    db: InstanceDatabase,
+    db: PostgreSQLInstanceDatabase,
     node: Node,
     node_hash: str,
     *,
@@ -453,7 +451,7 @@ def checkpoint_node_in_database(
 
 
 def restore_node_from_database(
-    db: InstanceDatabase,
+    db: PostgreSQLInstanceDatabase,
     node_hash: str,
     parent: Graph | None = None,
     verbose: bool = False,
@@ -468,7 +466,7 @@ def restore_node_from_database(
     values directly.
 
     Args:
-        db (InstanceDatabase): The InstanceDatabase instance to read from.
+        db (PostgreSQLInstanceDatabase): The database to read from.
         node_hash (str): The hash of the node to restore.
         parent (Graph | None): The workflow to add the restored node to.
         verbose (bool): Print debug logging.

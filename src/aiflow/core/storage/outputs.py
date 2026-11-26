@@ -135,55 +135,6 @@ def store_node_outputs(
         raise
 
 
-def restore_node_outputs(
-    node: Node,
-    storage_path: str | pathlib.Path | None = None,
-    verbose: bool = False,
-) -> bool:
-    """
-    Restore a node's outputs from a stored HDF5 file, given by node.hash.
-
-    Args:
-        node (Node): the node whose outputs should be restored.
-        storage_path (str | pathlib.Path | None): Path to storage directory;
-            ``None`` means the configured data directory
-            (:func:`aiflow.core.settings.storage_paths`) at the time of the call.
-        verbose (bool): Print debug logging.
-
-    Returns:
-        bool: True if the outputs were restored, False if not.
-    """
-
-    node_hash = get_hash(node)
-    if storage_path is None:
-        storage_path = storage_paths().data
-    elif isinstance(storage_path, str):
-        storage_path = pathlib.Path(storage_path)
-
-    output_path = storage_path / f"{node_hash}.hdf5"
-
-    if verbose:
-        logger.info(f"[HDF5] Restoring outputs for '{node.label}' from {output_path}")
-        print(f"  [HDF5] Restoring: {node.label} (hash: {node_hash[:16]}...)")
-
-    outputs = load_outputs(output_path)
-    if outputs is None:
-        if verbose:
-            logger.warning(f"[HDF5] No readable outputs in {output_path}")
-            print(f"  [HDF5] ✗ Not restored: {node.label}")
-        return False
-    for k, value in outputs.items():
-        node.outputs[k]._value = value
-        if verbose:
-            print(f"    → Restored output: {k} (type: {type(value).__name__})")
-
-    if verbose:
-        logger.info(f"[HDF5] Successfully restored outputs for '{node.label}'")
-        print(f"  [HDF5] ✓ Restored: {node.label}")
-
-    return True
-
-
 def load_outputs(output_path: pathlib.Path) -> dict | None:
     """The outputs stored in *output_path*, by port label.
 

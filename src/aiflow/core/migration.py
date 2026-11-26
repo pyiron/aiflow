@@ -583,7 +583,7 @@ def rename_node_type(
         List of ``.py`` files or directories to scan.
         Defaults to the current working directory (recursive).
     db:
-        Optional ``InstanceDatabase`` instance (PostgreSQLInstanceDatabase).
+        Optional ``PostgreSQLInstanceDatabase`` instance.
         When given, database rows are also updated.
         Note: the ``hash`` primary key is **not** recomputed — existing cached
         results become unreachable under the new name.
@@ -647,7 +647,7 @@ def rename_port(
         List of ``.py`` files or directories to scan.
         Defaults to the current working directory (recursive).
     db:
-        Optional ``InstanceDatabase`` instance.
+        Optional ``PostgreSQLInstanceDatabase`` instance.
     dry_run:
         When ``True``, return what would change without writing any files.
     """

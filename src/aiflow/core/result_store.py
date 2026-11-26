@@ -156,18 +156,15 @@ class FileStore:
 def resolve_store(graph=None, override: ResultStore | None = None) -> ResultStore:
     """The store a run of *graph* uses, decided once when the run starts.
 
-    In order: *override*; the graph's own database, or else a
-    :class:`FileStore` on its ``storage_path``; the store of the run this one
-    is nested in (a GroupNode's subgraph); the default :class:`FileStore`.
+    In order: *override* (``run(store=)``); the store given to the graph's
+    constructor; the store of the run this one is nested in (a GroupNode's
+    subgraph); the default :class:`FileStore`.
     """
     if override is not None:
         return override
-    db = getattr(graph, "_db", None)
-    if db is not None:
-        return db
-    path = getattr(graph, "_storage_path", None)
-    if path is not None:
-        return FileStore(path)
+    own = getattr(graph, "_store", None)
+    if own is not None:
+        return own
     # Not at module level: remote_cache imports this module.
     from aiflow.core.remote_cache import current_run_node
 
