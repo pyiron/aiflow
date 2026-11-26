@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +40,12 @@ STATUS_SUBMITTED = "Submitted"
 #: submitted row — they must be *updatable*, so the completion write that lands
 #: when the node really does finish is not dropped by ``ON CONFLICT DO NOTHING``.
 STATUS_PENDING = "Pending"
+
+#: A row's ``status`` for a node that finished and was meant to keep its
+#: outputs, but whose outputs could not be stored (an unpicklable figure).  Such
+#: a row stands in for running the node again, if nothing consumes its outputs;
+#: a row without outputs written only to record a run never does.
+STATUS_OUTPUTS_SKIPPED = "OutputsSkipped"
 
 #: Statuses that mean "this row was written before the node finished".  A row in
 #: one of these states has no outputs by design and may be overwritten.
@@ -181,26 +188,21 @@ def _warn(logger_cb, message: str, *args) -> None:
     to the engine's *logger_cb* (the GUI's log panel) when there is one."""
     logger.warning(message, *args, exc_info=True)
     if logger_cb is not None:
-        logger_cb("warning", message % args)
+        error = sys.exc_info()[1]
+        logger_cb("warning", f"{message % args}: {type(error).__name__}: {error}")
 
 
 def _stands_in(store: ResultStore, key: str, *, is_terminal: bool) -> bool:
     """Whether *store*'s row for *key* may replace running a node that keeps
     its outputs but has none stored.
 
-    Such a row is written when the outputs could not be stored (an
-    unpicklable figure).  It stands in only for a terminal node: a node with
-    consumers has to produce values for them.  A check-point row was written
-    before its node finished, so it never stands in.
+    Only a row marked :data:`STATUS_OUTPUTS_SKIPPED` may, and only for a
+    terminal node: a node with consumers has to produce values for them.
     """
     if not is_terminal or not isinstance(store, CheckpointStore):
         return False
     row = store.record(key)
-    return (
-        row is not None
-        and row.get("status") not in STATUS_INCOMPLETE
-        and row.get("output_path") is None
-    )
+    return row is not None and row.get("status") == STATUS_OUTPUTS_SKIPPED
 
 
 def would_restore(

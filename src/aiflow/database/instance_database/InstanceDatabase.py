@@ -9,6 +9,7 @@ from datetime import datetime
 # Re-exported: the row statuses are defined with the store interfaces in core.
 from aiflow.core.result_store import (  # noqa: F401
     STATUS_INCOMPLETE,
+    STATUS_OUTPUTS_SKIPPED,
     STATUS_PENDING,
     STATUS_SUBMITTED,
     Hit,

@@ -23,6 +23,7 @@ from aiflow.core.storage.reconstruction.util import (
 
 from .InstanceDatabase import (
     STATUS_INCOMPLETE,
+    STATUS_OUTPUTS_SKIPPED,
     STATUS_PENDING,
     STATUS_SUBMITTED,
     InstanceDatabase,
@@ -109,10 +110,14 @@ def _write_node_data(
         existing = None
 
     # A row without outputs is completed by a write that has them, too: a node
-    # recorded without its outputs (store=False) and run again with store=True.
+    # recorded without its outputs (store=False) and run again with store=True,
+    # also when its outputs turned out to be unstorable.
     replaceable = getattr(existing, "status", None) in STATUS_INCOMPLETE or (
         getattr(existing, "output_path", None) is None
-        and node_data.output_path is not None
+        and (
+            node_data.output_path is not None
+            or node_data.status == STATUS_OUTPUTS_SKIPPED
+        )
     )
     if existing is None or not replaceable:
         db.create(node_data)
@@ -302,6 +307,7 @@ def store_node_in_database(
                 StorageSkippedWarning,
                 stacklevel=2,
             )
+            status = STATUS_OUTPUTS_SKIPPED
     node_dict["node"]["master_hash"] = node._hash_parent
     node_dict["node"]["start_time"] = node._start_time
     node_dict["node"]["execution_time"] = node._execution_time

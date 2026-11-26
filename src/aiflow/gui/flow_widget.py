@@ -2402,20 +2402,11 @@ class PyironFlowWidget:
         set_reserved_port(node, "store", True)
         # Save it as the run would have, had it finished in this session: the
         # HDF5 file is written and the check-point row is completed.
-        if graph._recording_enabled is not False:
-            from aiflow import database
+        from aiflow.core.remote_cache import resolve_recording
 
+        if resolve_recording(graph):
             try:
-                database.store_node_in_database(
-                    self.db,
-                    node,
-                    store_outputs=True,
-                    store_input_nodes_recursively=True,
-                    storage_path=self.db.storage_path,
-                    node_hash=node_hash,
-                    verify_roundtrip=True,
-                    is_terminal=True,
-                )
+                self.db.save(node, node_hash, outputs=True, is_terminal=True)
             except Exception as e:
                 logging.getLogger(__name__).warning(
                     "Could not store the result of '%s'", node.label, exc_info=True

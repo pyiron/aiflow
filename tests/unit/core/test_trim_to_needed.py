@@ -123,12 +123,12 @@ def test_a_second_run_executes_only_what_was_not_stored(build, executed, storage
 # ── Pruning agrees with restoring ────────────────────────────────────────────
 
 
-def _source_and_stored(sink: bool):
+def _source_and_stored(sink: bool, store: bool = True):
     """source → stored (keeps its outputs), optionally → sink."""
 
     def build(wf):
         source = _node(wf, "source", 1.0)
-        stored = _node(wf, "stored", source, store=True)
+        stored = _node(wf, "stored", source, store=store)
         if sink:
             _node(wf, "sink", stored)
 
@@ -171,11 +171,26 @@ def _check_point(build):
     return _row(status=STATUS_SUBMITTED)(build)
 
 
+def _outputs_skipped(build):
+    from aiflow.core.result_store import STATUS_OUTPUTS_SKIPPED
+
+    return _row(status=STATUS_OUTPUTS_SKIPPED)(build)
+
+
+def _recorded_only(build):
+    """Run on a database without ``store=True`` first: only recorded."""
+    db = _database()
+    _run(_source_and_stored(sink=False, store=False), db=db)
+    return {"db": db}
+
+
 #: storage state -> how to set it up before the second run
 STATES = {
     "stored elsewhere": _stored_elsewhere,
     "check-point row": _check_point,
     "row without outputs": _row(),
+    "recorded without store=True": _recorded_only,
+    "outputs could not be stored": _outputs_skipped,
 }
 
 
@@ -187,19 +202,23 @@ def test_trimming_never_drops_the_inputs_of_a_node_that_then_runs(state, sink):
 
     wf, executed = _run(build, **construct)
 
-    if state == "row without outputs" and not sink:
+    if state == "outputs could not be stored" and not sink:
         # A finished terminal node whose outputs could not be stored: the row
         # stands in for it, so neither it nor its upstream runs.
         assert executed == []
     else:
         assert executed[:2] == ["source", "stored"]
         assert wf.stored.outputs.y.value == 3.0
+        # ... and its result is stored now, so the next run restores it.
+        assert "stored" not in _run(build, **construct)[1]
     if "db" in construct:
         construct["db"].close()
 
 
 def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
-    """How a row without outputs comes about: an unpicklable sink."""
+    """How a row that stands in comes about: an unpicklable sink."""
+    from aiflow.core.result_store import STATUS_OUTPUTS_SKIPPED
+
     db = _database()
 
     def build(wf):
@@ -208,6 +227,7 @@ def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
 
     wf, executed = _run(build, db=db)
     assert executed == ["source", "plot"]
-    assert db.read(wf.plot._pre_exec_hash).output_path is None
+    row = db.read(wf.plot._pre_exec_hash)
+    assert row.output_path is None and row.status == STATUS_OUTPUTS_SKIPPED
     assert _run(build, db=db)[1] == []
     db.close()

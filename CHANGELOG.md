@@ -313,9 +313,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Trimming agrees with restoring.**  A run no longer prunes the upstream of
   a node that it then executes, which made the node fail on a missing input:
   a result stored in a directory the run does not look in no longer counts, and
-  a database row without outputs stands in for a node only when the node is
-  terminal and keeps its outputs (`store=True`; such a row is written when its
-  outputs cannot be pickled).  That node is now skipped rather than re-run.
+  a database row without outputs no longer stands in for a node, except one
+  with the new status `OutputsSkipped`.  That status is written when a
+  `store=True` node's outputs cannot be pickled (a figure), and such a node is
+  then skipped rather than re-run, as long as nothing consumes its outputs.  A
+  node recorded without `store=True` and later switched to `store=True` runs and
+  is stored.
 - **A database result stored after a run without storing is found.**  When a
   node ran first with `store=False` (its row recorded without outputs) and
   then with `store=True`, the second run's outputs were written but the row
