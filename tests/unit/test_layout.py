@@ -63,13 +63,6 @@ ALLOWED_ABOVE_CORE = [
     ("executor.py", "aiflow.database"),
     # GroupNode._get_pyiron_database.  Stage 8 (#170).
     ("node.py", "aiflow.database"),
-    # is_outstanding_submission / is_checkpoint_row: the STATUS_* constants.
-    # Stage 7 (#169).
-    ("remote_cache.py", "aiflow.database.STATUS_SUBMITTED"),
-    ("remote_cache.py", "aiflow.database.STATUS_INCOMPLETE"),
-    # record_submission: the check-point row, store_node_in_database.
-    # Stage 7 (#169).
-    ("remote_cache.py", "aiflow.database"),
 ]
 
 

@@ -24,6 +24,7 @@ from aiflow.core.storage.reconstruction.util import (
 from .InstanceDatabase import (
     STATUS_INCOMPLETE,
     STATUS_PENDING,
+    STATUS_SUBMITTED,
     InstanceDatabase,
 )
 
@@ -127,6 +128,8 @@ def store_node_in_database(
     is_terminal: bool = False,
     status: str | None = None,
     executor_hash: str | None = None,
+    *,
+    always_store_own_outputs: bool = False,
 ) -> str:
     """
     Store a node in a database.
@@ -161,6 +164,9 @@ def store_node_in_database(
             wired ``executor`` port; a sweep cell has none — its executor sits
             on the sweep — so the sweep passes it here, which is what lets
             ``aiflow.core.remote_cache.cache_directory_for`` find the cell's result.
+        always_store_own_outputs (bool): With *store_outputs*, store this node's
+            outputs even if it has no ``store`` input set (a GroupNode has
+            none).  Upstream nodes still store theirs only if theirs is set.
 
     Returns:
         str: The hash of the stored node.
@@ -271,23 +277,24 @@ def store_node_in_database(
         node_hash = get_hash(node_jsongroup)
     node_dict = node_jsongroup.data
     output_path = None
-    if store_outputs:
-        if "store" in node.inputs.keys():
-            if node.inputs.store.value:
-                try:
-                    output_path = store_node_outputs(
-                        node,
-                        storage_path=storage_path,
-                        verbose=verbose,
-                        node_hash=node_hash,
-                    )
-                except StorageSkippedWarning as e:
-                    warnings.warn(
-                        f"Output storage skipped for '{node.label}': {e}. "
-                        "Node recorded in DB without output file.",
-                        StorageSkippedWarning,
-                        stacklevel=2,
-                    )
+    wants_outputs = always_store_own_outputs or (
+        "store" in node.inputs.keys() and node.inputs.store.value
+    )
+    if store_outputs and wants_outputs:
+        try:
+            output_path = store_node_outputs(
+                node,
+                storage_path=storage_path,
+                verbose=verbose,
+                node_hash=node_hash,
+            )
+        except StorageSkippedWarning as e:
+            warnings.warn(
+                f"Output storage skipped for '{node.label}': {e}. "
+                "Node recorded in DB without output file.",
+                StorageSkippedWarning,
+                stacklevel=2,
+            )
     node_dict["node"]["master_hash"] = node._hash_parent
     node_dict["node"]["start_time"] = node._start_time
     node_dict["node"]["execution_time"] = node._execution_time
@@ -401,6 +408,30 @@ def store_node_in_database(
         )
 
     return node_hash
+
+
+def checkpoint_node_in_database(
+    db: InstanceDatabase,
+    node: Node,
+    node_hash: str,
+    *,
+    executor_hash: str | None = None,
+) -> None:
+    """Write the rows of a check-point: *node* submitted, its upstream pending.
+
+    The rows carry no outputs; they let the workflow be rebuilt from the
+    database if the client dies while *node* waits on an executor.  See
+    :meth:`aiflow.core.CheckpointStore.mark_submitted`.
+    """
+    store_node_in_database(
+        db,
+        node,
+        store_outputs=False,
+        store_input_nodes_recursively=True,
+        node_hash=node_hash,
+        status=STATUS_SUBMITTED,
+        executor_hash=executor_hash,
+    )
 
 
 def restore_node_from_database(

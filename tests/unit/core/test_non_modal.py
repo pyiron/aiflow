@@ -66,6 +66,13 @@ class FakeDB:
     def delete(self, hash):
         self.rows.pop(hash, None)
 
+    def mark_submitted(self, node, key, *, executor_hash=None):
+        from aiflow.database.instance_database.node import (
+            checkpoint_node_in_database,
+        )
+
+        checkpoint_node_in_database(self, node, key, executor_hash=executor_hash)
+
 
 class FakeClusterExecutor:
     """An executorlib cluster executor, minus the cluster.

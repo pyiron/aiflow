@@ -36,6 +36,7 @@ from .remote_cache import (
     mark_non_modal,
     watch_queue,
 )
+from .result_store import CheckpointStore, FileStore, Hit, ResultStore
 from .sweep import run_sweep, sweep_records
 from .workflow import Workflow
 
@@ -91,6 +92,10 @@ __all__ = [
     "job_report",
     "mark_non_modal",
     "watch_queue",
+    "CheckpointStore",
+    "FileStore",
+    "Hit",
+    "ResultStore",
     "run_sweep",
     "sweep_records",
     "Workflow",
