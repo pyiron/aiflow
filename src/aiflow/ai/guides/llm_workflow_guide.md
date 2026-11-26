@@ -542,8 +542,16 @@ graph.add_edge(Edge(
 ## 5. Running a workflow
 
 ```python
-result = wf.run()        # topological execution, returns output of sink node(s)
+results = wf.run()                   # topological execution
+total = results["mul"]["result"]     # {node label: {output port: value}}
 ```
+
+`wf.run()` returns a dict with one entry per node, in topological order, each
+mapping every output port to its value.  A node that has no value from this
+run (it was skipped because a stored result downstream made it unnecessary,
+or it waits on a queue job) maps its ports to `NotData`.  A group node appears
+with its own outputs, not its inner nodes'.  You can also read a value
+straight off the node after the run: `wf.mul.outputs.result.value`.
 
 **`wf.run()` vs `node.pull()`**
 
@@ -554,7 +562,7 @@ result = wf.run()        # topological execution, returns output of sink node(s)
 
 ```python
 # Correct outer usage
-result = wf.run()
+results = wf.run()
 
 # Correct inner usage (inside a higher-order node body)
 @as_function_node("results")
@@ -572,8 +580,8 @@ Do **not** call `node.pull()` as a substitute for `wf.run()` at the top level.
 ```python
 wf.run(
     db=db_connection,      # InstanceDatabase for hash-based caching
-    executor=executor_obj, # concurrent.futures-compatible executor
-    verbose=True,
+    executor=executor_obj, # runs independent nodes in parallel
+    global_store=True,     # store every node's outputs, not only store=True ones
 )
 ```
 
@@ -1610,7 +1618,7 @@ wf.description = "Demonstrates ScaledAdd followed by a constant offset."
 wf.scaled_add    = ScaledAdd(x=3.0, scale=5.0)
 wf.final_offset  = Add(x=wf.scaled_add.outputs.out, y=100.0)
 
-result = wf.run()   # (3 + 1) * 5 + 100 = 120.0
+result = wf.run()   # result["final_offset"]["result"] == (3 + 1) * 5 + 100 = 120.0
 
 wf.save(".")        # writes demo.py  (docstring at the top)
 wf2 = Workflow.load("demo.py")

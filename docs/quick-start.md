@@ -190,7 +190,7 @@ workflow.task_c = process_task(task_id="TaskC", delay=1)
 
 # Execute in parallel
 with ThreadPoolExecutor(max_workers=3) as executor:
-    results = workflow.run(executor=executor, verbose=True)
+    results = workflow.run(executor=executor)
 ```
 
 Operations with no dependencies execute in parallel automatically.
@@ -268,7 +268,7 @@ Enable automatic caching for resumable workflows:
 
 ```{.python continuation}
 # Run with global storage enabled
-results = workflow.run(global_store=True, verbose=True)
+results = workflow.run(global_store=True)
 
 # First run - executes and caches
 # Second run - restores from cache (much faster)
@@ -299,7 +299,7 @@ from pyiron_nodes.math import Add, Multiply
 
 ```{.python continuation}
 # Cache expensive computations
-workflow.run(global_store=True, verbose=True)
+workflow.run(global_store=True)
 ```
 
 ### 4. Use Parallel Execution for Independent Tasks
