@@ -48,7 +48,13 @@ from .remote_cache import (
 from .remote_cache import (
     _active as _remote_run_state,  # the run's executor list; see _RunInContext
 )
-from .result_store import keeps_outputs, resolve_store, start_cached, would_restore
+from .result_store import (
+    ResultStore,
+    keeps_outputs,
+    resolve_store,
+    start_cached,
+    would_restore,
+)
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -358,7 +364,12 @@ class Graph:
     #: they look like dead ends — see ``GroupNode._output_source_labels``.
     _required_labels: frozenset[str] = frozenset()
 
-    def __init__(self, label="", force_module_reload=None, store=None):
+    def __init__(
+        self,
+        label="",
+        force_module_reload=None,
+        store: ResultStore | None = None,
+    ):
         self.label = label
         self.description: str = ""
         self.nodes = NodesDict()  # label -> Node
@@ -2804,7 +2815,7 @@ class Graph:
 
     def run(
         self,
-        store=None,
+        store: ResultStore | None = None,
         executor=None,
         store_all: bool = False,
         status_cb=None,

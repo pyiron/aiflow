@@ -484,8 +484,8 @@ def restore_node_from_database(
     if _seen is None:
         _seen = {}
     if parent is None:
-        parent = Graph()
-        parent._db = db
+        # A re-run of the rebuilt graph restores from and stores into *db*.
+        parent = Graph(store=db)
 
     # Deduplication: if this hash was already restored in this traversal,
     # reuse the existing node rather than creating a duplicate.

@@ -84,8 +84,8 @@ class Storage:
     directory: pathlib.Path | None = None
     db: object = None
     name: str = ""
-    #: A database the case opened but stores nothing in, closed afterwards.
-    closes: object = None
+    #: A database the run's store overrides: it must get no rows.
+    overridden: object = None
 
     @property
     def location(self) -> pathlib.Path:
@@ -141,7 +141,7 @@ def _at_run_over_db(home):
     directory = home / "at_run"
     db = _database(home)
     storage = Storage({"store": db}, {"store": FileStore(directory)}, directory)
-    storage.closes = db
+    storage.overridden = db
     return storage
 
 
@@ -388,7 +388,7 @@ def storage(request):
     storage = STORAGES[request.param](pathlib.Path.home())
     storage.name = request.param
     yield storage
-    for db in (storage.db, storage.closes):
+    for db in (storage.db, storage.overridden):
         if db is not None:
             db.close()
 
@@ -428,6 +428,10 @@ def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     assert run(storage) == result
     assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
     assert stored_results() == earlier | stored
+    if storage.overridden is not None:
+        with storage.overridden.engine.connect() as connection:
+            table = storage.overridden.table
+            assert connection.execute(table.select()).first() is None
 
 
 @pytest.mark.parametrize(

@@ -14,6 +14,7 @@ sqlalchemy = pytest.importorskip("sqlalchemy")
 
 from aiflow.core import Graph, GroupNode, Workflow  # noqa: E402
 from aiflow.core.result_store import STATUS_SUBMITTED  # noqa: E402
+from aiflow.core.settings import storage_paths  # noqa: E402
 from aiflow.database import PostgreSQLInstanceDatabase  # noqa: E402
 from aiflow.database.nodes import (  # noqa: E402
     DeleteDB,
@@ -122,6 +123,15 @@ def test_restored_graph_is_a_core_graph_holding_the_node_and_its_upstream(db, no
         "EnergyTable",
         "Mul",
     ]
+
+    # Re-running it restores from the database it came from, and stores
+    # nothing anywhere else.
+    results = graph.run()
+    (energies,) = [r for label, r in results.items() if "EnergyTable" in label]
+    pd.testing.assert_frame_equal(
+        next(iter(energies.values())), pd.DataFrame({"energy": [9.0, 18.0]})
+    )
+    assert not list(storage_paths().data.glob("*.hdf5"))
 
 
 def test_upstream_graph_takes_its_label_and_grouping_from_the_inputs(db):

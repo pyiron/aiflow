@@ -179,3 +179,65 @@ def test_the_children_of_an_expanded_group_get_their_own_badges(tmp_path):
     # mydata push would say about the very same objects.
     w._sync_node_status()
     assert status_map(w) == published
+
+
+# --------------------------------------------------------------------------- #
+#  Will load from cache                                                        #
+# --------------------------------------------------------------------------- #
+
+
+def _stored_chain_widget(tmp_path, where):
+    """``a -> b -> c`` with ``b`` stored, in the workflow's own directory or in
+    the GUI's database."""
+    from aiflow.core import FileStore
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
+    from fixtures.memory_db import MemoryDB
+    from fixtures.nodes import Add, Mul
+
+    db = MemoryDB(tmp_path / "db") if where == "the GUI's database" else None
+    store = FileStore(tmp_path / "own") if where == "the workflow's store" else None
+    wf = Workflow("chain", store=store)
+    wf.a = Add(x=1, y=2)
+    wf.b = Mul(x=wf.a, y=10, store=True)
+    wf.c = Add(x=wf.b, y=1)
+    return PyironFlowWidget(
+        workflow_path=str(tmp_path),
+        nodes_path="pyiron_nodes",
+        wf=wf,
+        flow_widget=ReactFlowWidget(),
+        db=db,
+    )
+
+
+@pytest.mark.parametrize(
+    "where", ["the workflow's store", "the GUI's database", "the data directory"]
+)
+def test_an_edit_back_to_a_stored_input_is_badged_as_loading_from_cache(
+    tmp_path, where
+):
+    """The badge asks the store the next run uses, with the run's key."""
+    from aiflow.core.settings import storage_paths
+
+    widget = _stored_chain_widget(tmp_path, where)
+    run_and_wait(widget, "c")
+    directory = {
+        "the workflow's store": tmp_path / "own",
+        "the GUI's database": tmp_path / "db",
+        "the data directory": storage_paths().data,
+    }[where]
+    assert len(list(directory.glob("*.hdf5"))) == 1, f"not stored in {directory}"
+
+    def edit(value):
+        widget._dispatch_command(
+            "change_node_value",
+            json.dumps({"label": "b", "handle": "y", "value": value}),
+        )
+        return status_map(widget).get("b")
+
+    assert edit("20") != NodeStatus.WILL_LOAD_FROM_CACHE
+    assert edit("10") == NodeStatus.WILL_LOAD_FROM_CACHE
+
+    # ... and the run then restores it from there.
+    run_and_wait(widget, "c")
+    assert widget.graph.nodes["b"].outputs.result.value == 30

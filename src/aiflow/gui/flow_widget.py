@@ -580,11 +580,12 @@ class PyironFlowWidget:
         else:
             raise ValueError("wf must be a Workflow or Graph object")
 
-        # The tab's runs store into the GUI's database.  Graph.copy() keeps the
-        # source graph's store, which a plain user-created Workflow does not
-        # have, so set it explicitly.
+        # The tab's runs store into the GUI's database, when there is one;
+        # without one they keep the store of the workflow they were opened from
+        # (Graph.copy() carries it over).
         if hasattr(self, "graph"):
-            self.graph._store = db
+            if db is not None:
+                self.graph._store = db
             self._seed_recording(self.graph, main_widget)
 
         # ----------------------------------------------------------------
