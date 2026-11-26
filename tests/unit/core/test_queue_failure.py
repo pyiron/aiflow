@@ -25,12 +25,12 @@ from test_non_modal import (  # noqa: E402 - sibling test module, not a package
     Add,
     Double,
     FakeClusterExecutor,
-    FakeDB,
     _write_result,
 )
 
 from aiflow.core import Workflow
 from aiflow.core.remote_cache import QueueJobFailed, mark_non_modal
+from fixtures.memory_db import MemoryDB
 
 pytest.importorskip("executorlib.standalone.hdf")
 pytest.importorskip("aiflow.database")
@@ -113,7 +113,7 @@ def test_a_dead_job_is_not_submitted_again(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("oom", db=FakeDB())
+    wf = Workflow("oom", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     submit_and_kill(cache, queue, executor, wf)
@@ -128,7 +128,7 @@ def test_the_non_modal_run_reports_the_death_instead_of_raising(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("oom", db=FakeDB())
+    wf = Workflow("oom", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.after = Double(value=wf.slow.outputs.total)
     wf.elsewhere = Add(a=10, b=20)
@@ -149,7 +149,7 @@ def test_the_modal_run_fails_loudly_with_the_post_mortem(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("oom", db=FakeDB())
+    wf = Workflow("oom", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
@@ -182,7 +182,7 @@ def test_refusing_still_lets_go_of_the_executor(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("oom", db=FakeDB())
+    wf = Workflow("oom", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     submit_and_kill(cache, queue, executor, wf)
     executor.shutdowns.clear()
@@ -198,7 +198,7 @@ def test_a_job_still_in_the_queue_is_not_touched(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("patience", db=FakeDB())
+    wf = Workflow("patience", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -222,7 +222,7 @@ def test_a_result_that_arrives_just_in_time_is_collected(cache, queue, monkeypat
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("photo_finish", db=FakeDB())
+    wf = Workflow("photo_finish", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     node_hash = submit_and_kill(cache, queue, executor, wf)
@@ -256,7 +256,7 @@ def test_retry_submits_once_and_keeps_the_evidence(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("retry", db=FakeDB())
+    wf = Workflow("retry", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
@@ -279,7 +279,7 @@ def test_the_refusal_is_recorded_once_however_often_it_is_hit(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("insistent", db=FakeDB())
+    wf = Workflow("insistent", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
@@ -303,7 +303,7 @@ def test_the_job_report_says_what_happened_and_where(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("report", db=FakeDB())
+    wf = Workflow("report", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
@@ -340,7 +340,7 @@ def test_a_job_whose_template_writes_only_one_file_is_still_readable(cache, queu
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("one_file", db=FakeDB())
+    wf = Workflow("one_file", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.run()
     node_hash = wf.last_submissions[0].node_hash
@@ -368,7 +368,7 @@ def test_one_file_serving_as_both_streams_is_printed_once(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("both", db=FakeDB())
+    wf = Workflow("both", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
     # Both names present, both resolving to the same path: what a site that
@@ -388,7 +388,7 @@ def test_the_verdict_distinguishes_the_four_outcomes(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("verdicts", db=FakeDB())
+    wf = Workflow("verdicts", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     assert job_report(str(cache), "nothing_here")["verdict"] == "none"
@@ -414,7 +414,7 @@ def test_a_file_in_the_working_directory_is_read_by_its_tail(cache, queue):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("peek", db=FakeDB())
+    wf = Workflow("peek", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     node_hash = submit_and_kill(cache, queue, executor, wf)
 
@@ -437,7 +437,7 @@ def test_the_node_prints_its_own_job_report(cache, queue, capsys):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("notebook", db=FakeDB())
+    wf = Workflow("notebook", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     submit_and_kill(cache, queue, executor, wf)
 

@@ -18,15 +18,14 @@ executor that pickles them, on the client.
 import concurrent.futures
 import logging
 import os
-import pathlib
 import stat
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node, get_hash
+from aiflow.core import FileStore, Workflow, as_function_node, get_hash
 from aiflow.core.node import set_reserved_port
 from aiflow.core.stdlib.controls import Map
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from fixtures.memory_db import MemoryDB
 
 #: The node every case stores, and the label the warning has to name.
 LABEL = "stored_node"
@@ -60,39 +59,24 @@ def MakeUnpicklable(x: int = 0):
     return unpicklable
 
 
-class FailingDB(InstanceDatabase):
+class FailingDB(MemoryDB):
     """An in-memory database whose ``read`` or ``create`` raises."""
 
     def __init__(self, storage_path, fails: str):
-        self.storage_path = pathlib.Path(storage_path)
+        super().__init__(storage_path)
         self.fails = fails
-        self.rows = {}
 
     def _maybe_fail(self, method):
         if method == self.fails:
             raise OSError(f"database {method} failed")
 
-    def init(self):
-        pass
-
-    def drop(self):
-        self.rows.clear()
-
-    def create(self, node):
+    def create(self, node_data):
         self._maybe_fail("create")
-        self.rows[node.hash] = node
-        return node.hash
+        return super().create(node_data)
 
     def read(self, hash):
         self._maybe_fail("read")
-        return self.rows.get(hash)
-
-    def update(self, hash, **kwargs):
-        for key, value in kwargs.items():
-            setattr(self.rows[hash], key, value)
-
-    def delete(self, hash):
-        self.rows.pop(hash, None)
+        return super().read(hash)
 
 
 # ── Failures: (workflow, node factory, check on a node's output, kind) ───────
@@ -104,12 +88,12 @@ def _unwritable_directory(tmp_path):
     directory = tmp_path / "read_only"
     directory.mkdir()
     directory.chmod(stat.S_IRUSR | stat.S_IXUSR)
-    wf = Workflow("w", storage_path=directory)
+    wf = Workflow("w", store=FileStore(directory))
     return wf, Twice, lambda value: value == 6, "save"
 
 
 def _unpicklable_output(tmp_path):
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     return wf, MakeUnpicklable, lambda value: isinstance(value, Unpicklable), "save"
 
 
@@ -120,17 +104,17 @@ def _unreadable_stored_file(tmp_path):
     setattr(probe, LABEL, Twice(x=3, store=True))
     key = get_hash(getattr(probe, LABEL))
     (tmp_path / f"{key}.hdf5").write_text("not an HDF5 file")
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     return wf, Twice, lambda value: value == 6, "lookup"
 
 
 def _database_read_raises(tmp_path):
-    wf = Workflow("w", db=FailingDB(tmp_path, fails="read"))
+    wf = Workflow("w", store=FailingDB(tmp_path, fails="read"))
     return wf, Twice, lambda value: value == 6, "lookup"
 
 
 def _database_create_raises(tmp_path):
-    wf = Workflow("w", db=FailingDB(tmp_path, fails="create"))
+    wf = Workflow("w", store=FailingDB(tmp_path, fails="create"))
     return wf, Twice, lambda value: value == 6, "save"
 
 

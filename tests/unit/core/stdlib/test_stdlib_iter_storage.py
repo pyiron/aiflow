@@ -9,40 +9,11 @@ import tempfile
 
 import pytest
 
-from aiflow.core import as_function_node
+from aiflow.core import FileStore, as_function_node, get_hash
 from aiflow.core.graph import Graph
 from aiflow.core.stdlib.controls import Branch
 from aiflow.core.sweep import run_sweep
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
-
-
-class MemDB(InstanceDatabase):
-    """Minimal in-memory InstanceDatabase for tests."""
-
-    def __init__(self, storage_path):
-        self.storage_path = pathlib.Path(storage_path)
-        self.rows = {}
-
-    def init(self):
-        pass
-
-    def drop(self):
-        self.rows.clear()
-
-    def create(self, node):
-        self.rows[node.hash] = node
-        return node.hash
-
-    def read(self, hash):
-        return self.rows.get(hash)
-
-    def update(self, hash, **kwargs):
-        for k, v in kwargs.items():
-            setattr(self.rows[hash], k, v)
-
-    def delete(self, hash):
-        self.rows.pop(hash, None)
-
+from fixtures.memory_db import MemoryDB
 
 EXEC = {"n": 0}
 
@@ -66,7 +37,7 @@ def Echo(x: int = 0):
 
 
 def _with_db(node, db):
-    node._graph = Graph(db=db)
+    node._graph = Graph(store=db)
     return node
 
 
@@ -82,7 +53,7 @@ def test_store_false_is_legacy_path():
 def test_per_iteration_storage_and_restore():
     """store=True: each value → a separate row linked to the iter-node; re-run restores."""
     with tempfile.TemporaryDirectory() as tmp:
-        db = MemDB(tmp)
+        db = MemoryDB(tmp)
 
         EXEC["n"] = 0
         node = _with_db(Square(store=True), db)
@@ -120,7 +91,7 @@ def test_branch_unselected_side_never_executes():
 # ---------------------------------------------------------------------------
 
 
-class LockedDB(MemDB):
+class LockedDB(MemoryDB):
     """Like a real database handle: holds a lock, so it cannot be pickled."""
 
     def __init__(self, storage_path):
@@ -273,8 +244,6 @@ def _cells(db):
 def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
     from concurrent.futures import ThreadPoolExecutor
 
-    import aiflow.database as pdb
-
     executor = {
         "sequential": None,
         "threads": ThreadPoolExecutor(max_workers=2),
@@ -282,12 +251,12 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
     }[mode]
     with tempfile.TemporaryDirectory() as tmp:
         g = _sweep_graph(Square(store=True), executor)
-        g._db = MemDB(tmp)
+        g._store = MemoryDB(tmp)
         g.pull_node("Iter")
         assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
-        cells = _cells(g._db)
+        cells = _cells(g._store)
         assert len(cells) == 3
-        assert {r.master_hash for r in cells} == {pdb.get_hash(g.nodes["Iter"])}
+        assert {r.master_hash for r in cells} == {get_hash(g.nodes["Iter"])}
         assert len(list(pathlib.Path(tmp).glob("*.hdf5"))) >= 3
 
         EXEC["n"] = 0
@@ -302,19 +271,17 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
 def test_no_cells_are_stored_when_recording_is_off():
     with tempfile.TemporaryDirectory() as tmp:
         g = _sweep_graph(Square(store=True))
-        g._db = MemDB(tmp)
+        g._store = MemoryDB(tmp)
         g._recording_enabled = False
         g.pull_node("Iter")
-        assert _cells(g._db) == []
+        assert _cells(g._store) == []
 
 
 @pytest.mark.slow
 def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted():
-    import aiflow.database as pdb
-
     with tempfile.TemporaryDirectory() as tmp:
         cache = str(pathlib.Path(tmp) / "cache")
-        db = MemDB(tmp)
+        db = MemoryDB(tmp)
         seen = {}
 
         def at_submit(key):  # the row must exist *before* the job does
@@ -323,13 +290,13 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
 
         ex = CacheExecutor(cache, on_submit=at_submit)
         g = _sweep_graph(Square(), ex)  # no store: check-pointed anyway
-        g._db = db
+        g._store = db
         g.pull_node("Iter")
         ex.shutdown()
         assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
 
-        sweep_hash = pdb.get_hash(g.nodes["Iter"])
-        executor_hash = pdb.get_hash(g.nodes["Ex"])
+        sweep_hash = get_hash(g.nodes["Iter"])
+        executor_hash = get_hash(g.nodes["Ex"])
         assert len(ex.keys) == 3 and all(ex.keys)
         for key in ex.keys:
             assert seen[key] == ("Submitted", executor_hash, sweep_hash)
@@ -343,7 +310,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         # goes to the queue again.
         ex2 = CacheExecutor(cache)
         g2 = _sweep_graph(Square(), ex2)
-        g2._db = db
+        g2._store = db
         g2.pull_node("Iter")
         ex2.shutdown()
         assert ex2.keys == []
@@ -369,7 +336,7 @@ def test_queued_cells_without_a_checkpoint_store_run_unrecoverably_but_are_cache
         ex = CacheExecutor(cache)
         try:
             g = _sweep_graph(stored_prepend(), ex)
-            g._storage_path = pathlib.Path(tmp)
+            g._store = FileStore(tmp)
             g.pull_node("Iter")
         finally:
             ex.shutdown()
@@ -380,7 +347,7 @@ def test_queued_cells_without_a_checkpoint_store_run_unrecoverably_but_are_cache
         ex2 = CacheExecutor(cache)
         try:
             g2 = _sweep_graph(stored_prepend(), ex2)
-            g2._storage_path = pathlib.Path(tmp)
+            g2._store = FileStore(tmp)
             g2.pull_node("Iter")
         finally:
             ex2.shutdown()
@@ -397,11 +364,11 @@ def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
     monkeypatch.setattr(rc, "wait_for_queue_id", lambda *a, **k: None)  # no scheduler
     with tempfile.TemporaryDirectory() as tmp:
         cache = str(pathlib.Path(tmp) / "cache")
-        db = MemDB(tmp)
+        db = MemoryDB(tmp)
         ex = CacheExecutor(cache)
         rc.mark_non_modal(ex)
         g = _sweep_graph(Square(store=True), ex)
-        g._db = db
+        g._store = db
         g.pull_node("Iter")
         assert len(ex.keys) == 3
         assert [s.label for s in g.last_submissions] == ["Iter (3 cell(s))"]
@@ -416,7 +383,7 @@ def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
         ex2 = CacheExecutor(cache)
         rc.mark_non_modal(ex2)
         g2 = _sweep_graph(Square(store=True), ex2)
-        g2._db = db
+        g2._store = db
         g2.pull_node("Iter")
         ex2.shutdown()
         assert ex2.keys == []

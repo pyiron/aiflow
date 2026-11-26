@@ -1197,7 +1197,7 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         self.assertIs(gui.db, fake_db)
         for widget in gui.wf_widgets:
             self.assertIs(widget.db, fake_db)
-            self.assertIs(widget.graph._db, fake_db)
+            self.assertIs(widget.graph._store, fake_db)
 
     def test_a_failed_connect_keeps_the_previous_database(self):
         """A typo in the host must not silently detach a working connection."""
@@ -1307,7 +1307,7 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
         self.assertIsNone(gui.db)
         for widget in gui.wf_widgets:
             self.assertIsNone(widget.db)
-            self.assertIsNone(widget.graph._db)
+            self.assertIsNone(widget.graph._store)
 
 
 # ---------------------------------------------------------------------------

@@ -15,56 +15,14 @@ point and storage configuration, is tested in
 
 import pathlib
 
-from aiflow import database
 from aiflow.core import Graph
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.database.instance_database.node import store_node_in_database
+from fixtures.memory_db import MemoryDB
 from fixtures.nodes import Add
 
 # =========================================================================== #
 # Mock Database Implementation for Isolated Testing
 # =========================================================================== #
-
-
-class MockInstanceDatabase(InstanceDatabase):
-    """
-    Mock database implementation for testing without PostgreSQL.
-
-    Stores NodeData instances in memory (self._data dict) keyed by hash.
-    Provides all methods from InstanceDatabase interface.
-    """
-
-    def __init__(self, storage_path=None):
-        """Initialize mock database with optional storage path."""
-        self._data = {}
-        self.storage_path = storage_path
-
-    def create(self, node_data) -> str:
-        """Store node data in memory."""
-        self._data[node_data.hash] = node_data
-        return node_data.hash
-
-    def read(self, hash):
-        """Read node data from memory."""
-        return self._data.get(hash)
-
-    def update(self, hash, **kwargs) -> None:
-        """Update node data in memory."""
-        if hash in self._data:
-            for k, v in kwargs.items():
-                setattr(self._data[hash], k, v)
-
-    def delete(self, hash) -> None:
-        """Delete node data from memory."""
-        if hash in self._data:
-            del self._data[hash]
-
-    def init(self) -> None:
-        """Initialize database (no-op for mock)."""
-        pass
-
-    def drop(self) -> None:
-        """Drop database (clear memory for mock)."""
-        self._data.clear()
 
 
 # =========================================================================== #
@@ -77,16 +35,16 @@ def test_store_node_in_database_without_outputs(tmp_path):
     Verify store_node_in_database() stores metadata only when store=False.
     """
     # Create mock database
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     # Create and add node to graph
-    graph = Graph(db=db)
+    graph = Graph(store=db)
     node = Add(x=2.0, y=3.0, store=False)  # Don't store outputs
     graph.add_node(node)
     node.run()
 
     # Store in database without outputs
-    node_hash = database.store_node_in_database(
+    node_hash = store_node_in_database(
         db,
         node,
         store_outputs=True,  # Will check node.inputs.store.value
@@ -126,7 +84,7 @@ def test_groupnode_definition_stored_in_db(tmp_path):
 
     from aiflow.database.instance_database.node import store_node_in_database
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     grp = _make_add_group()
 
     node_hash = store_node_in_database(db, grp)
@@ -144,7 +102,7 @@ def test_groupnode_definition_not_stored_for_function_node(tmp_path):
     from aiflow.database.instance_database.node import store_node_in_database
     from fixtures.nodes import Add
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     node = Add(x=1.0, y=2.0)
 
     node_hash = store_node_in_database(db, node)
@@ -161,7 +119,7 @@ def test_groupnode_restored_with_subgraph(tmp_path):
         store_node_in_database,
     )
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     grp = _make_add_group()
     node_hash = store_node_in_database(db, grp)
 
@@ -178,7 +136,7 @@ def test_groupnode_restored_inner_node_values(tmp_path):
         store_node_in_database,
     )
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     grp = _make_add_group()
     inner = list(grp.subgraph.nodes.values())[0]
     inner.inputs["x"].value = 7.5
@@ -198,7 +156,7 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
     )
     from fixtures.nodes import Add
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     # Upstream node whose hash will be referenced twice
     upstream = Add(x=1.0, y=2.0)
@@ -211,10 +169,10 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
         "x": f"{up_hash}@result",
         "y": f"{up_hash}@result",
     }
-    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+    from aiflow.database.instance_database.PostgreSQLInstanceDatabase import NodeData
 
     db.create(
-        InstanceDatabase.NodeData(
+        NodeData(
             hash=downstream_hash,
             qualname="Add",
             module="fixtures.nodes",
@@ -243,21 +201,18 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
 
 def test_a_result_stored_on_a_database_is_restored_from_its_output_path(tmp_path):
     """A node whose output was stored via store_node_in_database is restored
-    from the directory of the row's ``output_path``.
+    from the row's ``output_path``, the full path of its HDF5 file.
 
-    Regression test: db_result.output_path is the FULL HDF5 file path, but
-    restore_node_outputs expects a DIRECTORY.  The graph engine used to
-    pass the full path directly, causing restore_node_outputs to append the
-    hash again → nonexistent path → restore always returned False → node
-    always re-executed even when the DB had a valid cached entry.
+    Regression test: the graph engine used to treat ``output_path`` as a
+    directory and append the hash again, so the restore never found the file
+    and the node always re-executed.
     """
-    from aiflow import database
     from aiflow.database.instance_database.node import (
         store_node_in_database,
     )
     from fixtures.nodes import Add
 
-    db = MockInstanceDatabase(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     # Build a node and give it a store port + output value so outputs are stored.
     node = Add(x=3.0, y=4.0)
@@ -281,30 +236,9 @@ def test_a_result_stored_on_a_database_is_restored_from_its_output_path(tmp_path
     assert full_path.suffix == ".hdf5", f"Expected .hdf5 suffix, got {full_path}"
     assert full_path.exists(), "HDF5 file must exist after storing"
 
-    # Now restore: simulate the same node before execution (output cleared).
-    node2 = Add(x=3.0, y=4.0)
-    node2.inputs.add(
-        "store", port_type=bool, default=False, value=True, has_explicit_default=True
-    )
-
-    # restore_node_outputs with the PARENT directory must find the file.
-    ok = database.restore_node_outputs(node2, full_path.parent)
-    assert ok, (
-        "restore_node_outputs must return True when given the parent directory "
-        f"of db_result.output_path. output_path={full_path}"
-    )
-    assert node2.outputs.ports["result"]._value == 7.0, (
-        "Restored output value should be 7.0"
-    )
-
-    # Passing the full file path directly (old buggy call) must NOT silently
-    # produce a wrong path — the file at 'full_path / hash.hdf5' doesn't exist.
-    ok_buggy = database.restore_node_outputs(node2, full_path)
-    assert not ok_buggy, (
-        "restore_node_outputs with a full .hdf5 path as storage_path must "
-        "return False (the computed sub-path does not exist), confirming the "
-        "bug the graph engine previously triggered."
-    )
+    # The database finds the outputs where the row points.
+    hit = db.lookup(node_hash)
+    assert hit is not None and hit.outputs == {"result": 7.0}
 
 
 # =========================================================================== #
@@ -322,10 +256,10 @@ def test_a_restored_node_reports_loaded_from_cache(tmp_path):
 
     storage = tmp_path / "cache_status"
     storage.mkdir(exist_ok=True)
-    db = MockInstanceDatabase(storage_path=storage)
+    db = MemoryDB(storage_path=storage)
 
     def _build():
-        wf = Workflow("cache_status", db=db)
+        wf = Workflow("cache_status", store=db)
         wf.add = Add(x=7.0, y=8.0, store=True)
         return wf
 
@@ -430,9 +364,9 @@ def test_same_workflow_object_second_run_loads_from_cache(tmp_path):
 
     storage = tmp_path / "same_obj_cache"
     storage.mkdir(exist_ok=True)
-    db = MockInstanceDatabase(storage_path=storage)
+    db = MemoryDB(storage_path=storage)
 
-    wf = Workflow("same_obj", db=db)
+    wf = Workflow("same_obj", store=db)
     wf.add = Add(x=5.0, y=6.0, store=True)
 
     wf.run()

@@ -21,46 +21,19 @@ import dataclasses
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.core.result_store import STATUS_SUBMITTED
+from aiflow.database.instance_database.node import store_node_in_database
+from fixtures.memory_db import MemoryDB
 from fixtures.nodes import Add, Square
 
 
-class FakeDB(InstanceDatabase):
-    """Enough of an InstanceDatabase for the panel: rows in, DataFrame out."""
-
-    def __init__(self, storage_path):
-        self.rows = {}
-        self.order = []
-        self.storage_path = storage_path
-
-    def init(self):
-        pass
-
-    def drop(self):
-        self.rows.clear()
-        self.order.clear()
-
-    def create(self, node_data):
-        if node_data.hash not in self.rows:
-            self.order.append(node_data.hash)
-        self.rows.setdefault(node_data.hash, node_data)
-        return node_data.hash
-
-    def read(self, hash):
-        return self.rows.get(hash)
-
-    def update(self, hash, **kwargs):
-        self.rows[hash] = dataclasses.replace(self.rows[hash], **kwargs)
-
-    def delete(self, hash):
-        self.rows.pop(hash, None)
-        if hash in self.order:
-            self.order.remove(hash)
+class FakeDB(MemoryDB):
+    """Enough of a database for the panel: rows in, DataFrame out."""
 
     def dataframe(self):
         import pandas as pd
 
-        return pd.DataFrame([dataclasses.asdict(self.rows[h]) for h in self.order])
+        return pd.DataFrame([dataclasses.asdict(row) for row in self.rows.values()])
 
 
 @pytest.fixture
@@ -115,9 +88,8 @@ def _submitted_row(db, cache_directory, *, x=1, y=2, node=None):
     ``cache_directory``: that is the trail from a node's row back to the files
     its job wrote, and it is the one the recovery code follows.
     """
-    from aiflow import database
 
-    wf = Workflow("submitted", db=db)
+    wf = Workflow("submitted", store=db)
     wf.a = Add(x=x, y=y) if node is None else node
 
     executor_hash = "executor" + "0" * 56
@@ -133,8 +105,8 @@ def _submitted_row(db, cache_directory, *, x=1, y=2, node=None):
             output_path=None,
         )
     )
-    node_hash = database.store_node_in_database(
-        db, wf.a, store_outputs=False, status=database.STATUS_SUBMITTED
+    node_hash = store_node_in_database(
+        db, wf.a, store_outputs=False, status=STATUS_SUBMITTED
     )
     db.update(node_hash, executor=executor_hash)
     return node_hash
@@ -179,11 +151,10 @@ def test_a_finished_result_shows_as_ready_to_collect(widget, db, tmp_path):
 
 def test_finished_rows_are_not_asked_about(widget, db, tmp_path):
     """A scheduler call per row is not free, and a finished row has no job."""
-    from aiflow import database
 
-    wf = Workflow("done", db=db)
+    wf = Workflow("done", store=db)
     wf.a = Add(x=1, y=2)
-    database.store_node_in_database(db, wf.a, store_outputs=False)
+    store_node_in_database(db, wf.a, store_outputs=False)
 
     assert widget._queue_reports(db.dataframe()) == {}
 
@@ -193,11 +164,9 @@ def test_outstanding_only_hides_everything_that_came_back(widget, db, tmp_path):
     cache.mkdir()
     _submitted_row(db, cache, x=1, y=2)
 
-    from aiflow import database
-
-    wf = Workflow("done", db=db)
+    wf = Workflow("done", store=db)
     wf.b = Add(x=5, y=6)
-    database.store_node_in_database(db, wf.b, store_outputs=False)
+    store_node_in_database(db, wf.b, store_outputs=False)
 
     widget._push_db_data(outstanding=True)
     rows = _rows(widget)

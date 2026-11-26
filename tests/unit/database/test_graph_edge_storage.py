@@ -26,42 +26,15 @@ from aiflow.core.identity import (
     node_inputs_to_jsongroup,
     node_to_jsongroup,
 )
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from aiflow.database.instance_database.node import (
     restore_node_from_database,
     store_node_in_database,
 )
+from fixtures.memory_db import MemoryDB
 
 # ---------------------------------------------------------------------------
 # Re-use the in-memory mock DB from the sibling test module
 # ---------------------------------------------------------------------------
-
-
-class MockDB(InstanceDatabase):
-    def __init__(self, storage_path=None):
-        self._data = {}
-        self.storage_path = storage_path
-
-    def create(self, node_data) -> str:
-        self._data[node_data.hash] = node_data
-        return node_data.hash
-
-    def read(self, hash):
-        return self._data.get(hash)
-
-    def update(self, hash, **kwargs):
-        if hash in self._data:
-            for k, v in kwargs.items():
-                setattr(self._data[hash], k, v)
-
-    def delete(self, hash):
-        self._data.pop(hash, None)
-
-    def init(self):
-        pass
-
-    def drop(self):
-        self._data.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -201,7 +174,7 @@ def test_node_to_jsongroup_connected_inputs_includes_both_sources():
 def test_store_node_recursively_stores_graph_edge_source(tmp_path):
     """When store_input_nodes_recursively=True, source nodes discovered via
     graph edges are stored even if the consuming port has connected=False."""
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     wf, copy = _make_workflow()
 
     store_node_in_database(db, copy, store_input_nodes_recursively=True)
@@ -214,7 +187,7 @@ def test_store_node_recursively_stores_graph_edge_source(tmp_path):
 
 def test_store_node_without_recursion_does_not_store_source(tmp_path):
     """Without store_input_nodes_recursively the source node is not stored."""
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     wf, copy = _make_workflow()
 
     store_node_in_database(db, copy, store_input_nodes_recursively=False)
@@ -230,7 +203,7 @@ def test_store_node_multiple_graph_edge_sources_stored(tmp_path):
     from aiflow.core import Workflow
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     wf = Workflow("multi")
     wf.a = Add(x=1.0, y=2.0)
@@ -252,7 +225,7 @@ def test_store_node_multiple_graph_edge_sources_stored(tmp_path):
 def test_round_trip_restores_graph_edge_connection(tmp_path):
     """Full store/restore cycle: the edge inferred from graph-edge tracing
     is preserved in the restored graph."""
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     wf, copy = _make_workflow()
 
     store_node_in_database(db, copy, store_input_nodes_recursively=True)
@@ -283,7 +256,7 @@ def test_round_trip_two_sources_both_restored(tmp_path):
     from aiflow.core import Workflow
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     wf = Workflow("multi2")
     wf.a = Add(x=1.0, y=2.0)
@@ -307,7 +280,7 @@ def test_round_trip_two_sources_both_restored(tmp_path):
 def test_round_trip_hash_reference_in_inputs_column(tmp_path):
     """The stored DB entry's inputs column contains a hash reference
     (not a serialised value) for the graph-edge–traced port."""
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     wf, copy = _make_workflow()
 
     copy_hash = store_node_in_database(db, copy, store_input_nodes_recursively=True)
@@ -534,7 +507,7 @@ def test_group_boundary_source_stored_recursively(tmp_path):
     the outer source node referenced via _source_node must be stored too."""
     wf = _make_group_workflow()
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
     inner_adder = wf.gn.subgraph.nodes.get("adder")
 
     store_node_in_database(db, inner_adder, store_input_nodes_recursively=True)

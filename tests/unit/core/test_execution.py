@@ -8,7 +8,7 @@ import unittest
 
 import pytest
 
-from aiflow.core import Edge, Graph, Node, NotData, Workflow
+from aiflow.core import Edge, FileStore, Graph, Node, NotData, Workflow
 from aiflow.core.node import NodeStatus, set_reserved_port
 from aiflow.core.remote_cache import mark_non_modal
 from aiflow.core.stdlib.executors import ThreadPoolExecutor as ThreadPoolExecutorNode
@@ -216,14 +216,14 @@ def _chain(wf, store=False, **ports):
 
 
 def _sink_executed(tmp_path):
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     _chain(wf)
     return wf, {"a": {"result": 3.0}, "m": {"result": 9.0}}, set()
 
 
 def _sink_restored_upstream_trimmed(tmp_path):
     def build():
-        wf = Workflow("w", storage_path=tmp_path)
+        wf = Workflow("w", store=FileStore(tmp_path))
         wf.span = SplitRange(x=1.0, width=0.5)
         wf.m = Mul(x=wf.span.outputs.high, y=3.0, store=True)
         return wf
@@ -237,7 +237,7 @@ def _sink_restored_upstream_trimmed(tmp_path):
 
 def _sink_restored_independent_executed(tmp_path):
     def build():
-        wf = Workflow("w", storage_path=tmp_path)
+        wf = Workflow("w", store=FileStore(tmp_path))
         wf.other = Add(x=1.0, y=1.0)
         wf.stored = SplitRange(x=40.0, width=2.0)
         set_reserved_port(wf.stored, "store", True)
@@ -251,7 +251,7 @@ def _sink_restored_independent_executed(tmp_path):
 def _same_workflow_rerun_upstream_trimmed(tmp_path):
     # The ports of ``span`` still hold the first run's values; the second run
     # trims it, so it has no value from *this* run.
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     wf.span = SplitRange(x=1.0, width=0.5)
     wf.m = Mul(x=wf.span.outputs.high, y=3.0, store=True)
     wf.run()
@@ -260,7 +260,7 @@ def _same_workflow_rerun_upstream_trimmed(tmp_path):
 
 
 def _two_sinks(tmp_path):
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     _chain(wf)
     wf.s = Add(x=wf.a.outputs.result, y=10.0)
     expected = {"a": {"result": 3.0}, "m": {"result": 9.0}, "s": {"result": 13.0}}
@@ -270,7 +270,7 @@ def _two_sinks(tmp_path):
 def _skipped_after_non_modal_submission(tmp_path):
     executor = _QueueOnlyExecutor(tmp_path)
     mark_non_modal(executor)
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     _chain(wf, executor=executor)
     wf.independent = Add(x=5.0, y=5.0)
     expected = {
@@ -282,7 +282,7 @@ def _skipped_after_non_modal_submission(tmp_path):
 
 
 def _workflow_executor_node(tmp_path):
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     wf.executor = ThreadPoolExecutorNode()
     _chain(wf)
     expected = {
@@ -294,7 +294,7 @@ def _workflow_executor_node(tmp_path):
 
 
 def _group_node(tmp_path):
-    wf = Workflow("w", storage_path=tmp_path)
+    wf = Workflow("w", store=FileStore(tmp_path))
     wf.g = MulAddGroup(x=2.0, y=3.0, z=1.0)
     wf.m = Mul(x=wf.g.outputs.total, y=3.0)
     expected = {"g": {"product": 6.0, "total": 7.0}, "m": {"result": 21.0}}
