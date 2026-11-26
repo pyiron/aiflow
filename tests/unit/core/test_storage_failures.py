@@ -213,29 +213,22 @@ def _port(factory):
     return next(iter(factory().outputs.ports))
 
 
-ENTRY_POINTS = {
-    _workflow_run: None,
-    _graph_pull_node_with_logger: None,
-    _workflow_run_with_executor: None,
-    _sweep_in_graph_run: None,
-    _remote_sweep_in_graph_run: None,
-}
+ENTRY_POINTS = [
+    _workflow_run,
+    _graph_pull_node_with_logger,
+    _workflow_run_with_executor,
+    _sweep_in_graph_run,
+    _remote_sweep_in_graph_run,
+]
 
 
 def _cases():
-    for entry, stage in ENTRY_POINTS.items():
+    for entry in ENTRY_POINTS:
         for failure in FAILURES:
-            marks = []
-            if stage is not None:
-                marks = pytest.mark.xfail(
-                    strict=True,
-                    reason=f"#50 / brief #161 Decision 4, {stage}",
-                )
             yield pytest.param(
                 failure,
                 entry,
                 id=f"{entry.__name__.lstrip('_')}-{failure.__name__.lstrip('_')}",
-                marks=marks,
             )
 
 
