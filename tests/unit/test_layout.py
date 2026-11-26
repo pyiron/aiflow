@@ -9,7 +9,6 @@ else is installed.  A rule that spans packages is tested here, directly in
 """
 
 import ast
-import collections
 import pathlib
 
 import pytest
@@ -48,14 +47,6 @@ def test_core_and_database_tests_import_neither_the_assistant_nor_the_gui(packag
 #: The packages above core, which its source must not import.
 ABOVE_CORE = ("aiflow.database", "aiflow.ai", "aiflow.gui")
 
-#: Core's imports of the packages above it that are still left, one entry per
-#: import statement: ``(module under aiflow/core, imported name)``.  The list
-#: may only shrink: an entry whose import is gone fails the test too.
-ALLOWED_ABOVE_CORE = [
-    # GroupNode._get_pyiron_database.  Stage 8 (#170).
-    ("node.py", "aiflow.database"),
-]
-
 
 def _imported_names(path: pathlib.Path, package: str) -> list[str]:
     """One absolute name per name *path* imports, at any depth.
@@ -82,17 +73,12 @@ def _is_within(name: str, packages: tuple[str, ...]) -> bool:
     return any(name == p or name.startswith(p + ".") for p in packages)
 
 
-def test_core_imports_no_package_above_it_except_the_shrinking_allow_list():
-    found = collections.Counter()
+def test_core_imports_no_package_above_it():
+    found = []
     for path in sorted(CORE.rglob("*.py")):
         module = path.relative_to(CORE)
         package = ".".join(("aiflow", "core", *module.parent.parts))
         for name in _imported_names(path, package):
             if _is_within(name, ABOVE_CORE):
-                found[(module.as_posix(), name)] += 1
-    allowed = collections.Counter(ALLOWED_ABOVE_CORE)
-
-    new = sorted((found - allowed).elements())
-    gone = sorted((allowed - found).elements())
-    assert not new, f"core imports a package above it: {new}"
-    assert not gone, f"remove these entries from ALLOWED_ABOVE_CORE: {gone}"
+                found.append((module.as_posix(), name))
+    assert not found, f"core imports a package above it: {found}"

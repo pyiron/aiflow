@@ -12,7 +12,7 @@ import threading
 
 import pytest
 
-from aiflow.core import NodeStatus, NotData, Workflow, as_function_node
+from aiflow.core import FileStore, NodeStatus, NotData, Workflow, as_function_node
 from aiflow.core.stdlib.controls import Map
 from fixtures.nodes import Add
 
@@ -95,18 +95,18 @@ def test_only_the_nodes_that_keep_their_outputs_are_stored_and_restored(
     run_executor, store_all, tmp_path
 ):
     def build():
-        wf = Workflow("stored", storage_path=tmp_path)
+        wf = Workflow("stored", store=FileStore(tmp_path))
         wf.a = Counted(x=1.0, store=True)
         wf.b = Counted(x=3.0)
         wf.total = Counted(x=wf.b)  # no store flag of its own
         return wf
 
-    build().run(executor=run_executor, global_store=store_all)
+    build().run(executor=run_executor, store_all=store_all)
     assert len(list(tmp_path.glob("*.hdf5"))) == (3 if store_all else 1)
 
     CALLS.clear()
     wf = build()
-    result = wf.run(executor=run_executor, global_store=store_all)
+    result = wf.run(executor=run_executor, store_all=store_all)
 
     nodes = wf._graph.nodes.values()
     restored = {n.label for n in nodes if n.last_run_status == NodeStatus.CACHED}
@@ -121,7 +121,7 @@ def test_only_the_nodes_that_keep_their_outputs_are_stored_and_restored(
 
 
 def test_a_map_template_runs_only_through_its_map(run_executor, tmp_path):
-    wf = Workflow("swept", storage_path=tmp_path)
+    wf = Workflow("swept", store=FileStore(tmp_path))
     wf.template = Counted(store=True)
     wf.sweep = Map(node=wf.template, input_label="x", values=[5.0, 6.0])
     CALLS.clear()

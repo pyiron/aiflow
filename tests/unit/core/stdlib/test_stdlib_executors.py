@@ -56,7 +56,7 @@ def test_every_run_level_executor_node_runs_a_workflow_like_a_sequential_run(nam
         wf.b = Len(obj=wf.a)
         return wf
 
-    expected = build().run(global_store=False)
+    expected = build().run(store_all=False)
     executor = getattr(ex, name)().run()
     try:
         assert build().run(executor=executor) == expected

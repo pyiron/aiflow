@@ -6,7 +6,7 @@ node with ``store=True`` and every way of telling it where to store:
 
 * the stored files land in the location the configuration names, and in no
   other storage location (the test's ``HOME`` holds all of them: the
-  configured data directory, every ``storage_path`` and the database's
+  configured data directory, every ``FileStore`` directory and the database's
   directory); with a database, each file also has the row that points to it;
 * a second run of a fresh, equal workflow executes no stored node, which the
   counting node ``Counted`` shows, and gives the same output values.
@@ -16,16 +16,11 @@ the ``core`` section takes effect in the same process, without a restart or a
 reload (#137, R5): the ``default, root changed`` configuration.  The code that
 writes the result creates the directory.
 
-Excluded combinations:
+A store given at ``run()`` overrides the constructor's, whether that is a
+directory or a database.
 
-* a location given at ``run()`` (``store_path=``) with ``Graph.run``,
-  ``Graph.copy().run()``, a direct ``run_sweep`` and ``store_node_outputs``:
-  none of them takes one;
-* the database with ``store_node_outputs``, which takes a directory, not a
-  database;
-* a location at ``run()`` over a database: ``store_path`` names a directory and
-  ``db`` names a store, and which of them wins is not defined before Stage 8's
-  ``store=`` (#170) replaces both.
+Excluded combinations: a store given at ``run()`` with a direct ``run_sweep``
+and a store's own ``save`` and ``lookup``, none of which takes one.
 """
 
 import concurrent.futures
@@ -40,8 +35,14 @@ from test_non_modal import (  # noqa: F401 - sibling test module, not a package
     fake_queue,  # autouse: answers for the scheduler, so no case asks a real one
 )
 
-from aiflow import database
-from aiflow.core import Graph, Workflow, as_function_node, group_node
+from aiflow.core import (
+    FileStore,
+    Graph,
+    Workflow,
+    as_function_node,
+    get_hash,
+    group_node,
+)
 from aiflow.core.edge import Edge
 from aiflow.core.settings import save_section, storage_paths
 
@@ -76,13 +77,15 @@ class Storage:
 
     #: Keyword arguments of ``Workflow`` / ``Graph``.
     construct: dict
-    #: Keyword arguments of ``Workflow.run``.
+    #: Keyword arguments of ``run()``.
     run: dict
     #: The directory; ``None`` for the database's or, without one, the
     #: configured data directory, resolved when the test looks.
     directory: pathlib.Path | None = None
     db: object = None
     name: str = ""
+    #: A database the run's store overrides: it must get no rows.
+    overridden: object = None
 
     @property
     def location(self) -> pathlib.Path:
@@ -95,41 +98,68 @@ class Storage:
 
 def _path(home):
     directory = home / "by_path"
-    return Storage({"storage_path": directory}, {}, directory)
+    return Storage({"store": FileStore(directory)}, {}, directory)
 
 
 def _str(home):
     directory = home / "by_str"
-    return Storage({"storage_path": str(directory)}, {}, directory)
+    return Storage({"store": FileStore(str(directory))}, {}, directory)
 
 
 def _default(home):
     return Storage({}, {})
 
 
-def _db(home):
+def _default_store(home):
+    return Storage({"store": FileStore()}, {})
+
+
+def _database(home):
     pytest.importorskip("sqlalchemy")
     from aiflow.database import PostgreSQLInstanceDatabase
 
     db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'x.sqlite'}")
     db.init()
-    return Storage({"db": db}, {}, db=db)
+    return db
+
+
+def _db(home):
+    db = _database(home)
+    return Storage({"store": db}, {}, db=db)
 
 
 def _at_run(home):
     directory = home / "at_run"
     return Storage(
-        {"storage_path": home / "at_construction"}, {"store_path": directory}, directory
+        {"store": FileStore(home / "at_construction")},
+        {"store": FileStore(directory)},
+        directory,
     )
 
 
+def _at_run_over_db(home):
+    directory = home / "at_run"
+    db = _database(home)
+    storage = Storage({"store": db}, {"store": FileStore(directory)}, directory)
+    storage.overridden = db
+    return storage
+
+
+def _db_at_run(home):
+    db = _database(home)
+    return Storage({"store": FileStore(home / "at_construction")}, {"store": db}, db=db)
+
+
 STORAGES = {
-    "storage_path=Path": _path,
-    "storage_path=str": _str,
-    "default": _default,
-    "default, root changed": _default,
-    "db=PostgreSQL on SQLite": _db,
-    "store_path= at run": _at_run,
+    "FileStore(Path)": _path,
+    "FileStore(str)": _str,
+    "nothing": _default,
+    "FileStore()": _default_store,
+    "nothing, root changed": _default,
+    "PostgreSQL on SQLite": _db,
+    "run(store=) over FileStore": _at_run,
+    "run(store=FileStore) over PostgreSQL": _at_run_over_db,
+    "run(store=PostgreSQL) over FileStore": _db_at_run,
 }
 
 
@@ -162,13 +192,13 @@ def workflow_run(storage):
 
 def graph_run(storage):
     g = _graph(storage)
-    g.run()
+    g.run(**storage.run)
     return g.nodes["stored"].outputs.y.value
 
 
 def graph_copy_run(storage):
     g = _graph(storage).copy()
-    g.run()
+    g.run(**storage.run)
     return g.nodes["stored"].outputs.y.value
 
 
@@ -179,15 +209,9 @@ def run_with_executor(storage):
     return wf.stored.outputs.y.value
 
 
-def run_global_store(storage):
+def run_store_all(storage):
     wf = _workflow(storage)
-    wf.run(global_store=True, **storage.run)
-    return wf.stored.outputs.y.value
-
-
-def run_verbose(storage):
-    wf = _workflow(storage)
-    wf.run(verbose=True, **storage.run)
+    wf.run(store_all=True, **storage.run)
     return wf.stored.outputs.y.value
 
 
@@ -287,13 +311,17 @@ def queue_collected(storage):
     return wf.stored.outputs.y.value
 
 
-def store_node_outputs(storage):
-    path = storage.construct.get("storage_path")
+def store_lookup_and_save(storage):
+    """A store used directly: ``lookup``, else run the node and ``save`` it."""
+    store = storage.construct.get("store", FileStore())
     node = Counted(x=2.0, store=True)
-    if not database.restore_node_outputs(node, storage_path=path):
+    key = get_hash(node)
+    hit = store.lookup(key)
+    if hit is None:
         node.run()
-        database.store_node_outputs(node, storage_path=path)
-    return node.outputs.y.value
+        store.save(node, key, outputs=True)
+        return node.outputs.y.value
+    return hit.outputs["y"]
 
 
 #: What a second run must not compute again: the stored node, and the nodes
@@ -302,15 +330,14 @@ STORED = [2.0]
 EVERYTHING = [1.0, 2.0]
 
 #: entry point -> (how to run it, its result, what a second run must not
-#: compute, how many results it stores: ``global_store`` stores every node, a
+#: compute, how many results it stores: ``store_all`` stores every node, a
 #: sweep every cell)
 ENTRIES = {
     "Workflow.run": (workflow_run, 3.0, EVERYTHING, 1),
     "Graph.run": (graph_run, 3.0, EVERYTHING, 1),
     "Graph.copy().run": (graph_copy_run, 3.0, EVERYTHING, 1),
     "run(executor=)": (run_with_executor, 3.0, EVERYTHING, 1),
-    "run(global_store=True)": (run_global_store, 3.0, EVERYTHING, 2),
-    "run(verbose=True)": (run_verbose, 3.0, EVERYTHING, 1),
+    "run(store_all=True)": (run_store_all, 3.0, EVERYTHING, 2),
     "GroupNode subgraph": (group_subgraph, 3.0, STORED, 1),
     "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT, 2),
     "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT, 2),
@@ -323,30 +350,27 @@ ENTRIES = {
     ),
     "run_sweep on a bare node": (sweep_bare_node, [6.0, 7.0], SWEPT, 2),
     "run(wait=False), collected": (queue_collected, 3.0, STORED, 1),
-    "store_node_outputs": (store_node_outputs, 3.0, STORED, 1),
+    "ResultStore.lookup / save": (store_lookup_and_save, 3.0, STORED, 1),
 }
 
-NO_RUN_LOCATION = {
-    "Graph.run",
-    "Graph.copy().run",
+#: Entry points that take no store at ``run()``.
+NO_RUN_STORE = {
     "run_sweep outside a graph run",
     "run_sweep remote, outside a graph run",
     "run_sweep on a bare node",
-    "store_node_outputs",
+    "ResultStore.lookup / save",
 }
 
 #: Entry points that take no configuration at all.
 UNCONFIGURED = {"run_sweep on a bare node"}
 #: Configurations that name no location: the configured data directory.
-DEFAULT = {"default", "default, root changed"}
+DEFAULT = {"nothing", "nothing, root changed"}
 
 
 def _cases():
     for entry in ENTRIES:
         for storage in STORAGES:
-            if storage == "store_path= at run" and entry in NO_RUN_LOCATION:
-                continue
-            if storage.startswith("db=") and entry == "store_node_outputs":
+            if storage.startswith("run(store=") and entry in NO_RUN_STORE:
                 continue
             if entry in UNCONFIGURED and storage not in DEFAULT:
                 continue
@@ -364,15 +388,16 @@ def storage(request):
     storage = STORAGES[request.param](pathlib.Path.home())
     storage.name = request.param
     yield storage
-    if storage.db is not None:
-        storage.db.close()
+    for db in (storage.db, storage.overridden):
+        if db is not None:
+            db.close()
 
 
 @pytest.mark.parametrize("entry, storage", list(_cases()), indirect=["storage"])
 def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     run, result, skipped, count = ENTRIES[entry]
     home = pathlib.Path.home()
-    root_changed = storage.name == "default, root changed"
+    root_changed = storage.name == "nothing, root changed"
     if root_changed:
         # A result stored under the root configured first, then the root
         # changed in the same process, as saving the settings does.
@@ -403,6 +428,10 @@ def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     assert run(storage) == result
     assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
     assert stored_results() == earlier | stored
+    if storage.overridden is not None:
+        with storage.overridden.engine.connect() as connection:
+            table = storage.overridden.table
+            assert connection.execute(table.select()).first() is None
 
 
 @pytest.mark.parametrize(

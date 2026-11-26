@@ -340,7 +340,7 @@ def test_a_degraded_insert_does_not_name_the_missing_column():
     """
     from sqlalchemy.dialects import postgresql
 
-    from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+    from aiflow.database.instance_database.PostgreSQLInstanceDatabase import NodeData
 
     db = _make(table_name="old_nodes")
     db._build_table("old_nodes", exclude=frozenset({"status"}))
@@ -357,7 +357,7 @@ def test_a_degraded_insert_does_not_name_the_missing_column():
             return _Result()
 
     db.engine.connect = lambda: _Capture([])
-    node = InstanceDatabase.NodeData(
+    node = NodeData(
         hash="h1",
         qualname="Q",
         module="m",

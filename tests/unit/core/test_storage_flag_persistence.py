@@ -20,7 +20,7 @@ import pickle
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node, group_node
+from aiflow.core import FileStore, Workflow, as_function_node, group_node
 from aiflow.core.graph import Graph
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
@@ -188,7 +188,7 @@ def _default(home):
 
 
 def _directory(home):
-    return {"storage_path": home / "results"}, None
+    return {"store": FileStore(home / "results")}, None
 
 
 def _database(home):
@@ -197,7 +197,7 @@ def _database(home):
 
     db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'off.sqlite'}")
     db.init()
-    return {"db": db}, db
+    return {"store": db}, db
 
 
 @pytest.mark.parametrize(
@@ -234,7 +234,7 @@ def test_a_workflow_with_storage_off_still_restores():
     """The switch stops writing, not reading: what is stored is used."""
 
     def run(enabled):
-        wf = Workflow("restored", storage_path=pathlib.Path.home() / "results")
+        wf = Workflow("restored", store=FileStore(pathlib.Path.home() / "results"))
         wf.a = Counted(x=1.0, store=True)
         wf.storage_enabled = enabled
         CALLS.clear()

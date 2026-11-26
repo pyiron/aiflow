@@ -579,11 +579,17 @@ Do **not** call `node.pull()` as a substitute for `wf.run()` at the top level.
 `wf.run()` accepts optional arguments:
 ```python
 wf.run(
-    db=db_connection,      # InstanceDatabase for hash-based caching
-    executor=executor_obj, # runs independent nodes in parallel
-    global_store=True,     # store every node's outputs, not only store=True ones
+    store=FileStore("results"),  # where results are looked up and stored
+    executor=executor_obj,       # runs independent nodes in parallel
+    store_all=True,              # store every node's outputs, not only store=True ones
 )
 ```
+
+`store` is a `ResultStore` (`from aiflow.core import FileStore`): a
+`FileStore(path)` directory, or a `PostgreSQLInstanceDatabase` (from
+`aiflow.database`), which also records each node in its table.  Without one,
+the run uses the store given to `Workflow(name, store=...)`, else
+`FileStore()` in the configured data directory.
 
 Nodes run in **topological order**.  A node whose inputs are not ready raises
 `ValueError` at execution time.
@@ -597,7 +603,7 @@ are **excluded from hash computation**.
 
 | Port | Type | Default | Behaviour |
 |------|------|---------|-----------|
-| `store` | `bool` | `False` | When `True` and a DB is attached, node outputs are cached by hash |
+| `store` | `bool` | `False` | When `True`, node outputs are cached by hash in the run's store |
 | `executor` | `object` | `None` | When set to a `concurrent.futures`-compatible executor and not declared in the function signature, the function is dispatched via `executor.submit()` |
 | `debug` | `bool` | `False` | Reserved for future use |
 

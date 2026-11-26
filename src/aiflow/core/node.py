@@ -40,7 +40,6 @@ from .ports import (
     get_port_list,
     is_port_list_port,
 )
-from .storage import outputs as output_files
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -66,21 +65,6 @@ __all__ = [
 # ---------------------------------------------------------------------------
 # Import helper
 # ---------------------------------------------------------------------------
-
-
-def _node_wants_storage(node: "Node") -> bool:
-    """
-    Return True if this node has opted into hash-based storage.
-    A node opts in by having an input port named 'store' with value True.
-    Nodes without a 'store' port never interact with the database.
-    The 'store' port is intentionally excluded from hash computation so
-    that toggling store=True never invalidates existing cached results.
-    """
-    store_port = node.inputs.ports.get("store")
-    if store_port is None:
-        return False
-    val = store_port._value
-    return val is True or val == "True"
 
 
 def get_node_from_path(
@@ -540,23 +524,15 @@ class Node:
         """Run node logic. Must be implemented by concrete subclasses."""
         raise NotImplementedError("Subclasses must implement execute()")
 
-    def run(self, db=None) -> Any:
+    def run(self) -> Any:
+        """Execute this node alone and return its outputs.
+
+        A single node's run neither looks up nor stores results; a graph run
+        does (see :meth:`aiflow.core.Graph.run`).
+        """
         import getpass
         from datetime import datetime
 
-        wants_storage = _node_wants_storage(self)
-
-        # ── Attempt restore (only if store=True AND outputs were stored) ──
-        if wants_storage and db is not None:
-            try:
-                restored = output_files.restore_node_outputs(self, db)
-                if restored:
-                    self.last_run_status = NodeStatus.CACHED
-                    return self._collect_outputs()
-            except Exception:
-                pass
-
-        # ── Execute ───────────────────────────────────────────────────────
         # Status is also driven by Graph._execute_nodes() when this node runs
         # as part of a graph; setting it here covers standalone node.run().
         self._start_time = datetime.now()
@@ -1622,21 +1598,6 @@ class GroupNode(Node):
         if child_port:
             group_port._value = child_port._value
             group_port.ready = child_port.ready
-
-    # ------------------------------------------------------------------ #
-    #  Hash helpers                                                        #
-    # ------------------------------------------------------------------ #
-
-    def _get_pyiron_database(self):
-        try:
-            from aiflow import database
-
-            return database
-        except ImportError:
-            return None
-
-    def _node_wants_storage(self) -> bool:
-        return _node_wants_storage(self)
 
     # ------------------------------------------------------------------ #
     #  Copy                                                                #

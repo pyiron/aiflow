@@ -24,13 +24,13 @@ scheduler that is not there.
 """
 
 import concurrent.futures
-import dataclasses
 
 import pytest
 
 from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.remote_cache import NodeSubmitted, mark_non_modal
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
+from aiflow.core.result_store import STATUS_SUBMITTED
+from fixtures.memory_db import MemoryDB
 
 
 @as_function_node("total")
@@ -43,36 +43,6 @@ def Add(a: int = 1, b: int = 2):
 def Double(value: int = 1):
     doubled = 2 * value
     return doubled
-
-
-class FakeDB(InstanceDatabase):
-    """An InstanceDatabase that remembers what it was told, in order."""
-
-    def __init__(self):
-        self.rows = {}
-        self.writes = []
-        self.storage_path = None  # the configured data directory
-
-    def init(self):
-        pass
-
-    def drop(self):
-        self.rows.clear()
-
-    def create(self, node_data):
-        self.writes.append(("create", node_data.hash, node_data.status))
-        self.rows.setdefault(node_data.hash, node_data)
-        return node_data.hash
-
-    def read(self, hash):
-        return self.rows.get(hash)
-
-    def update(self, hash, **kwargs):
-        self.writes.append(("update", hash, kwargs.get("status")))
-        self.rows[hash] = dataclasses.replace(self.rows[hash], **kwargs)
-
-    def delete(self, hash):
-        self.rows.pop(hash, None)
 
 
 class FakeClusterExecutor:
@@ -201,7 +171,7 @@ def test_the_run_ends_with_the_node_in_the_queue(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("non_modal", db=FakeDB())
+    wf = Workflow("non_modal", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -216,7 +186,7 @@ def test_the_run_returns_normally_and_names_the_job(cache):
     executor = FakeClusterExecutor(cache, queue_id=777)
     mark_non_modal(executor)
 
-    wf = Workflow("reported", db=FakeDB())
+    wf = Workflow("reported", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -234,7 +204,7 @@ def test_only_the_nodes_that_need_the_result_are_skipped(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("branches", db=FakeDB())
+    wf = Workflow("branches", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.after = Double(value=wf.slow.outputs.total)
     wf.elsewhere = Add(a=10, b=20)
@@ -268,20 +238,19 @@ def _in_a_group(wf, executor):
 def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache, place):
     """Without the row, the one node worth finding again is the one lost:
     also inside a GroupNode, whose subgraph has no database of its own."""
-    from aiflow import database
 
-    db = FakeDB()
+    db = MemoryDB()
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("recorded", db=db)
+    wf = Workflow("recorded", store=db)
     place(wf, executor)
 
     wf.run()
 
     (submission,) = executor.submissions
     node_hash = submission["cache_key"]
-    assert db.rows[node_hash].status == database.STATUS_SUBMITTED
+    assert db.rows[node_hash].status == STATUS_SUBMITTED
     assert db.rows[node_hash].output_path is None
 
 
@@ -304,7 +273,7 @@ def test_the_executor_is_released_without_cancelling_the_job(cache, run_executor
 
     # Two nodes share it, so it is released once, when the run is done with
     # it, also when a run-level executor runs the two side by side.
-    wf = Workflow("released", db=FakeDB())
+    wf = Workflow("released", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.slower = Add(a=3, b=4, executor=executor)
 
@@ -318,7 +287,7 @@ def test_a_modal_run_leaves_the_executor_alone(cache):
     """Nothing to let go of: the run waited, and may run more nodes on it."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("modal", db=FakeDB())
+    wf = Workflow("modal", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=InMemoryExecutor(cache))
 
     wf.run()
@@ -337,7 +306,7 @@ def test_a_second_run_collects_the_result_and_finishes_the_branch(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("collect", db=FakeDB())
+    wf = Workflow("collect", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.after = Double(value=wf.slow.outputs.total)
 
@@ -356,7 +325,7 @@ def test_a_job_still_in_the_queue_is_not_submitted_twice(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("patience", db=FakeDB())
+    wf = Workflow("patience", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -381,7 +350,7 @@ def test_a_job_the_scheduler_has_forgotten_is_reported_not_resubmitted(
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("gone", db=FakeDB())
+    wf = Workflow("gone", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -403,7 +372,7 @@ def test_an_executor_with_no_cache_directory_waits_instead(cache, caplog):
     executor = InMemoryExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("in_memory", db=FakeDB())
+    wf = Workflow("in_memory", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     with caplog.at_level("WARNING"):
@@ -423,7 +392,7 @@ def test_wait_false_makes_an_ordinary_executor_non_modal(cache):
     """``wf.run(wait=False)`` is the per-run form of the same decision."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("run_level", db=FakeDB())
+    wf = Workflow("run_level", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run(wait=False)
@@ -436,7 +405,7 @@ def test_the_next_run_waits_again(cache):
     """The run-level flag belongs to the run, not to the executor."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("back_to_modal", db=FakeDB())
+    wf = Workflow("back_to_modal", store=MemoryDB())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run(wait=False)

@@ -21,42 +21,15 @@ Scenarios covered
 
 from aiflow.core.graph import Edge, Graph
 from aiflow.core.identity import get_hash
-from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from aiflow.database.instance_database.node import (
     restore_node_from_database,
     store_node_in_database,
 )
+from fixtures.memory_db import MemoryDB
 
 # ---------------------------------------------------------------------------
 # In-memory mock DB (mirrors the one in test_graph_edge_storage.py)
 # ---------------------------------------------------------------------------
-
-
-class MockDB(InstanceDatabase):
-    def __init__(self, storage_path=None):
-        self._data = {}
-        self.storage_path = storage_path
-
-    def create(self, node_data) -> str:
-        self._data[node_data.hash] = node_data
-        return node_data.hash
-
-    def read(self, hash):
-        return self._data.get(hash)
-
-    def update(self, hash, **kwargs):
-        if hash in self._data:
-            for k, v in kwargs.items():
-                setattr(self._data[hash], k, v)
-
-    def delete(self, hash):
-        self._data.pop(hash, None)
-
-    def init(self):
-        pass
-
-    def drop(self):
-        self._data.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -100,7 +73,7 @@ def test_plain_executor_hash_stored(tmp_path):
     """executor column holds the hash of the directly-connected executor node."""
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_node = Add(x=1.0, y=2.0)
@@ -132,7 +105,7 @@ def test_plain_executor_node_stored_recursively(tmp_path):
     """When store_input_nodes_recursively=True, the executor node is also in DB."""
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_node = Add(x=1.0, y=2.0)
@@ -158,7 +131,7 @@ def test_plain_executor_restore_adds_port_dynamically(tmp_path):
     the function signature (mirroring the GUI's toggle_reserved_port)."""
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_node = Add(x=1.0, y=2.0)
@@ -188,7 +161,7 @@ def test_plain_executor_restore_wires_edge(tmp_path):
     """Restore wires the executor node back to the consumer's executor port."""
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_node = Add(x=1.0, y=2.0)
@@ -229,7 +202,7 @@ def test_groupnode_executor_connect_after_group_hash(tmp_path):
     the executor hash is the GroupNode hash and restore works correctly."""
     from fixtures.nodes import AddGroup, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_group = AddGroup(x=1.0, y=2.0)
@@ -260,7 +233,7 @@ def test_groupnode_executor_connect_after_group_restore(tmp_path):
     """Restore for connect-after-group: GroupNode appears in recovered graph."""
     from fixtures.nodes import AddGroup, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     g = Graph()
     exec_group = AddGroup(x=1.0, y=2.0)
@@ -311,7 +284,7 @@ def _setup_group_after_connect(tmp_path):
     """
     from fixtures.nodes import Add, Mul
 
-    db = MockDB(storage_path=tmp_path)
+    db = MemoryDB(storage_path=tmp_path)
 
     # main_node: the node that uses the executor
     main_node = Mul(x=3.0, y=4.0)

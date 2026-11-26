@@ -112,7 +112,7 @@ class PyironFlow:
                 sys.path = [abs_parent] + sys.path
 
         if wf_list is None:
-            wf_list = [Graph(label="Workflow", db=db)]
+            wf_list = [Graph(label="Workflow", store=db)]
 
         # Single shared ReactFlowWidget
         self._shared_flow_widget = ReactFlowWidget(
@@ -261,7 +261,7 @@ class PyironFlow:
         """
         label = f"Workflow_{len(self.wf_widgets)}"
         new_wf = Graph(
-            label=label, force_module_reload=self.force_module_reload, db=self.db
+            label=label, force_module_reload=self.force_module_reload, store=self.db
         )
         w = PyironFlowWidget(
             wf=new_wf,
@@ -313,7 +313,7 @@ class PyironFlow:
             default = Graph(
                 label="Workflow",
                 force_module_reload=self.force_module_reload,
-                db=self.db,
+                store=self.db,
             )
             w = PyironFlowWidget(
                 wf=default,
@@ -460,7 +460,7 @@ class PyironFlow:
         self.db = db
         for widget in self.wf_widgets:
             widget.db = db
-            widget.graph._db = db
+            widget.graph._store = db
 
     def update_settings(
         self,

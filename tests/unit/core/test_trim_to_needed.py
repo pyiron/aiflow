@@ -9,7 +9,7 @@ restored from the store instead of executed.  Two things are checked through
 * that the decision to prune agrees with the decision to restore, over the
   storage states where the two used to disagree: a result stored somewhere
   else than where the run looks (the configured data directory, while the
-  workflow has its own ``storage_path``), and database rows without outputs: a
+  workflow has its own store), and database rows without outputs: a
   check-point, and a finished node whose outputs could not be stored.  Such a
   row stands in for a *terminal* node only.
 """
@@ -20,7 +20,7 @@ import pathlib
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node, group_node
+from aiflow.core import FileStore, Workflow, as_function_node, group_node
 from aiflow.core.settings import storage_paths
 from fixtures.nodes import Add
 
@@ -90,12 +90,12 @@ def _default():
 
 
 def _directory():
-    return {"storage_path": pathlib.Path.home() / "results"}
+    return {"store": FileStore(pathlib.Path.home() / "results")}
 
 
 def _on_database():
     # Every node gets a row here, also those without ``store=True``.
-    return {"db": _database()}
+    return {"store": _database()}
 
 
 @pytest.mark.parametrize("storage", [_default, _directory, _on_database])
@@ -116,8 +116,8 @@ def test_a_second_run_executes_only_what_was_not_stored(build, executed, storage
     _, second = _run(build, **construct)
 
     assert second == executed
-    if "db" in construct:
-        construct["db"].close()
+    if hasattr(construct.get("store"), "close"):
+        construct["store"].close()
 
 
 # ── Pruning agrees with restoring ────────────────────────────────────────────
@@ -148,7 +148,7 @@ def _stored_elsewhere(build):
     """Stored in the data directory; the workflow looks in its own."""
     _run(build)
     assert list(storage_paths().data.glob("*.hdf5"))
-    return {"storage_path": pathlib.Path.home() / "own"}
+    return {"store": FileStore(pathlib.Path.home() / "own")}
 
 
 def _row(**columns):
@@ -156,17 +156,17 @@ def _row(**columns):
 
     def state(build):
         db = _database()
-        wf, _ = _run(build, db=db)
+        wf, _ = _run(build, store=db)
         key = wf.stored._pre_exec_hash
         pathlib.Path(db.read(key).output_path).unlink()
         db.update(key, output_path=None, **columns)
-        return {"db": db}
+        return {"store": db}
 
     return state
 
 
 def _check_point(build):
-    from aiflow.database import STATUS_SUBMITTED
+    from aiflow.core.result_store import STATUS_SUBMITTED
 
     return _row(status=STATUS_SUBMITTED)(build)
 
@@ -180,8 +180,8 @@ def _outputs_skipped(build):
 def _recorded_only(build):
     """Run on a database without ``store=True`` first: only recorded."""
     db = _database()
-    _run(_source_and_stored(sink=False, store=False), db=db)
-    return {"db": db}
+    _run(_source_and_stored(sink=False, store=False), store=db)
+    return {"store": db}
 
 
 #: storage state -> how to set it up before the second run
@@ -211,8 +211,8 @@ def test_trimming_never_drops_the_inputs_of_a_node_that_then_runs(state, sink):
         assert wf.stored.outputs.y.value == 3.0
         # ... and its result is stored now, so the next run restores it.
         assert "stored" not in _run(build, **construct)[1]
-    if "db" in construct:
-        construct["db"].close()
+    if hasattr(construct.get("store"), "close"):
+        construct["store"].close()
 
 
 def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
@@ -225,11 +225,11 @@ def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
         source = _node(wf, "source", 1.0)
         wf.plot = Plot(name="plot", x=source, store=True)
 
-    wf, executed = _run(build, db=db)
+    wf, executed = _run(build, store=db)
     assert executed == ["source", "plot"]
     row = db.read(wf.plot._pre_exec_hash)
     assert row.output_path is None and row.status == STATUS_OUTPUTS_SKIPPED
-    assert _run(build, db=db)[1] == []
+    assert _run(build, store=db)[1] == []
     db.close()
 
 
@@ -249,8 +249,8 @@ def test_a_node_feeding_a_group_output_is_not_terminal():
     def build(wf):
         wf.group = PlotGroup(x=1.0)
 
-    _run(build, db=db)
-    wf, executed = _run(build, db=db)
+    _run(build, store=db)
+    wf, executed = _run(build, store=db)
 
     assert executed == ["source", "plot"]
     assert isinstance(wf.group.outputs.figure.value, Unpicklable)

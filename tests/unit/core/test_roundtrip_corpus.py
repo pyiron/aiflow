@@ -74,9 +74,14 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
 
     Structural isomorphism up to assumption (A3): identical node labels, node
     classes, unconnected input-port values, and edge tuples, recursing into
-    ``GroupNode`` subgraphs.
+    ``GroupNode`` subgraphs; and the same storage switch
+    (``Workflow.storage_enabled``).
     """
     diffs: list[str] = []
+    if g1._recording_enabled != g2._recording_enabled:
+        diffs.append(
+            f"storage switch {g1._recording_enabled} != {g2._recording_enabled}"
+        )
 
     n1, n2 = set(g1.nodes.keys()), set(g2.nodes.keys())
     if n1 != n2:
@@ -157,11 +162,18 @@ def _wf_higher_order():
     return wf
 
 
+def _wf_storage_off():
+    wf = _wf_chain()
+    wf.storage_enabled = False
+    return wf
+
+
 CORPUS = {
     "chain": _wf_chain,
     "with_group": _wf_group,
     "multi_out_group": _wf_multi_output_group,
     "higher_order": _wf_higher_order,
+    "storage_off": _wf_storage_off,
 }
 
 

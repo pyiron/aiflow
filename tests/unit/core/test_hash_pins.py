@@ -17,7 +17,7 @@ import tempfile
 import pytest
 from test_roundtrip_corpus import CORPUS  # sibling test module, not a package
 
-from aiflow import database
+from aiflow.core import get_hash
 from aiflow.core.graph import Graph
 from aiflow.core.node import GroupNode
 
@@ -90,7 +90,7 @@ PINNED = {
 def _hashes(graph: Graph, prefix: str = "") -> dict[str, str]:
     out = {}
     for label, node in graph.nodes.items():
-        out[prefix + label] = database.get_hash(node)[:16]
+        out[prefix + label] = get_hash(node)[:16]
         if isinstance(node, GroupNode):
             out.update(_hashes(node.subgraph, f"{prefix}{label}/"))
     return out

@@ -165,8 +165,10 @@ When `storage_path=None` (default):
 
 ## Workflow Integration
 
-Pass the database to a workflow; nodes with `store=True` are recorded in its
-table, and their HDF5 files go to its `storage_path`:
+A `PostgreSQLInstanceDatabase` is a result store
+(`aiflow.core.CheckpointStore`).  Pass it to a workflow as its store; nodes with
+`store=True` are recorded in its table, and their HDF5 files go to its
+`storage_path`:
 
 ```{.python continuation}
 from aiflow.core import Workflow
@@ -177,9 +179,10 @@ db = PostgreSQLInstanceDatabase(
 )
 print(db.storage_path)  # e.g., ~/pyiron_core_data/.storage/my_table
 
-wf = Workflow("my_workflow", db=db)
+wf = Workflow("my_workflow", store=db)  # or wf.run(store=db)
 ```
 
 ## See Also
 
-- `src/aiflow/database/instance_database/InstanceDatabase.py` for the base class documentation
+- `aiflow.core.ResultStore` and `aiflow.core.CheckpointStore` for the store interface it implements
+- [Hash-based storage](../execution/executors.md#hash-based-storage) for which store a run uses

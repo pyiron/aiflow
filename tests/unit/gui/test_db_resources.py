@@ -21,18 +21,19 @@ import pytest
 
 from aiflow.core import Workflow
 from aiflow.core.remote_cache import resources_for
+from aiflow.database.instance_database.node import store_node_in_database
 from fixtures.nodes import Add
 
 
 class FakeDB:
-    """Enough of an InstanceDatabase for the panel: rows in, DataFrame out."""
+    """Enough of a database for the panel: rows in, DataFrame out."""
 
     def __init__(self):
-        from aiflow.database.instance_database.InstanceDatabase import (
-            InstanceDatabase,
+        from aiflow.database.instance_database.PostgreSQLInstanceDatabase import (
+            NodeData,
         )
 
-        self.NodeData = InstanceDatabase.NodeData
+        self.NodeData = NodeData
         self.rows = {}
         self.order = []
 
@@ -206,12 +207,11 @@ def _rows(widget):
 
 
 def test_the_panel_rows_carry_the_cores_and_gpus(widget, db):
-    from aiflow import database
 
     executor = _slurm_executor(db, cores=2, threads_per_core=4, gpus_per_core=2)
-    wf = Workflow("sized", db=db)
+    wf = Workflow("sized", store=db)
     wf.a = Add(x=1, y=2)
-    node_hash = database.store_node_in_database(db, wf.a, store_outputs=False)
+    node_hash = store_node_in_database(db, wf.a, store_outputs=False)
     db.update(node_hash, executor=executor)
 
     widget._push_db_data()
@@ -222,11 +222,10 @@ def test_the_panel_rows_carry_the_cores_and_gpus(widget, db):
 
 
 def test_a_row_that_never_saw_a_cluster_leaves_the_columns_empty(widget, db):
-    from aiflow import database
 
-    wf = Workflow("local", db=db)
+    wf = Workflow("local", store=db)
     wf.a = Add(x=1, y=2)
-    database.store_node_in_database(db, wf.a, store_outputs=False)
+    store_node_in_database(db, wf.a, store_outputs=False)
 
     widget._push_db_data()
 
@@ -237,13 +236,12 @@ def test_a_row_that_never_saw_a_cluster_leaves_the_columns_empty(widget, db):
 
 def test_each_executor_is_looked_up_once_however_many_rows_it_ran(widget, db):
     """Two hundred nodes on one executor must not be two hundred queries."""
-    from aiflow import database
 
     executor = _slurm_executor(db, threads_per_core=2)
     for i in range(5):
-        wf = Workflow(f"many{i}", db=db)
+        wf = Workflow(f"many{i}", store=db)
         wf.a = Add(x=i, y=1)
-        node_hash = database.store_node_in_database(db, wf.a, store_outputs=False)
+        node_hash = store_node_in_database(db, wf.a, store_outputs=False)
         db.update(node_hash, executor=executor)
 
     reads = []

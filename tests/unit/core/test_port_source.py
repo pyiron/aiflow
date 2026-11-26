@@ -4,8 +4,7 @@ Grouping, ungrouping and deleting edges rewrite the edges; anything that
 remembered the source separately went stale.
 """
 
-from aiflow import database
-from aiflow.core import Workflow
+from aiflow.core import Workflow, get_hash
 from aiflow.core.identity import node_inputs_to_jsongroup
 from fixtures.nodes import Add
 
@@ -51,4 +50,4 @@ def test_after_grouping_the_hash_names_the_group():
 
     reference = node_inputs_to_jsongroup(graph.nodes["b"])["x"]
 
-    assert reference == database.get_hash(graph.nodes["grp"]) + "@result"
+    assert reference == get_hash(graph.nodes["grp"]) + "@result"

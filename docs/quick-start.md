@@ -267,8 +267,8 @@ For complete details on all settings and their priority system, see the **[Setti
 Enable automatic caching for resumable workflows:
 
 ```{.python continuation}
-# Run with global storage enabled
-results = workflow.run(global_store=True)
+# Store every node's outputs
+results = workflow.run(store_all=True)
 
 # First run - executes and caches
 # Second run - restores from cache (much faster)
@@ -299,7 +299,7 @@ from pyiron_nodes.math import Add, Multiply
 
 ```{.python continuation}
 # Cache expensive computations
-workflow.run(global_store=True)
+workflow.run(store_all=True)
 ```
 
 ### 4. Use Parallel Execution for Independent Tasks
