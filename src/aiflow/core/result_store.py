@@ -255,6 +255,40 @@ def run_cached(
     Returns:
         ``True`` when the node was restored or skipped instead of executed.
     """
+    save = start_cached(
+        node,
+        store,
+        is_terminal=is_terminal,
+        store_all=store_all,
+        record=record,
+        logger=logger,
+    )
+    if save is None:
+        return True
+    execute()
+    save()
+    return False
+
+
+def start_cached(
+    node,
+    store: ResultStore,
+    *,
+    is_terminal: bool,
+    store_all: bool = False,
+    record: bool = True,
+    logger=None,
+) -> Callable[[], None] | None:
+    """:func:`run_cached` up to the point where the node would execute.
+
+    Pins the key and restores *node* when the store has its result.  For an
+    engine that executes several nodes at once: it starts each of them, runs
+    those this did not restore, then calls what this returned for each.
+
+    Returns:
+        ``None`` when the node was restored or skipped; otherwise a function
+        that saves the node once it has run.
+    """
     stores = keeps_outputs(node, store_all)
     records = record and isinstance(store, CheckpointStore)
     key = None
@@ -279,16 +313,16 @@ def run_cached(
             _warn(logger, "Could not restore the stored result of '%s'", node.label)
             restored = False
         if restored:
-            return True
+            return None
 
-    execute()
+    def save() -> None:
+        if record and key is not None and (stores or records):
+            try:
+                store.save(node, key, outputs=stores, is_terminal=is_terminal)
+            except Exception:
+                _warn(logger, "Could not store the result of '%s'", node.label)
 
-    if record and key is not None and (stores or records):
-        try:
-            store.save(node, key, outputs=stores, is_terminal=is_terminal)
-        except Exception:
-            _warn(logger, "Could not store the result of '%s'", node.label)
-    return False
+    return save
 
 
 def _has_executor(node) -> bool:
