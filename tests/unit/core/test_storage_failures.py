@@ -11,7 +11,8 @@ database whose ``read`` or ``create`` raises.  Each runs through every entry
 point that consults storage: a plain ``Workflow.run()``,
 ``Graph.pull_node(logger=…)`` (the GUI's route, whose callback must hear of it
 too), ``Workflow.run(executor=…)``, and a sweep
-inside a graph run, whose cells are stored one by one.
+inside a graph run, whose cells are stored one by one, in the run or, for an
+executor that pickles them, on the client.
 """
 
 import concurrent.futures
@@ -169,6 +170,35 @@ def _sweep_in_graph_run(wf, factory, check):
     assert all(check(value) for value in results)
 
 
+class PicklingExecutor(concurrent.futures.Executor):
+    """Sends each task through a pickle, as a process pool or a queue does, so
+    a sweep saves and looks up its cells on the client; runs it here."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        import cloudpickle
+
+        fn, args, kwargs = cloudpickle.loads(cloudpickle.dumps((fn, args, kwargs)))
+        future = concurrent.futures.Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
+
+
+def _remote_sweep_in_graph_run(wf, factory, check):
+    template = factory()
+    set_reserved_port(template, "store", True)
+    setattr(wf, LABEL, template)
+    wf.sweep = Map(
+        node=getattr(wf, LABEL),
+        input_label="x",
+        values=[3, 3],
+        executor=PicklingExecutor(),
+    )
+    wf.run()
+    results = wf.sweep.outputs.results.value
+    assert len(results) == 2
+    assert all(check(value) for value in results)
+
+
 def _graph_pull_node_with_logger(wf, factory, check):
     """The GUI runs through ``Graph.pull_node`` and shows what reaches its
     ``logger`` callback: the warning has to get there too."""
@@ -188,6 +218,7 @@ ENTRY_POINTS = {
     _graph_pull_node_with_logger: None,
     _workflow_run_with_executor: None,
     _sweep_in_graph_run: None,
+    _remote_sweep_in_graph_run: None,
 }
 
 

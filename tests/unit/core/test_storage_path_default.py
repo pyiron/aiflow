@@ -247,6 +247,15 @@ def sweep_bare_node(storage):
     return outputs
 
 
+def remote_sweep_outside_graph(storage):
+    from aiflow.core.sweep import run_sweep
+
+    wf = Workflow("stored_cells", **storage.construct)
+    wf.template = Counted(store=True)
+    outputs, _, _ = run_sweep(wf.template, "x", SWEPT, executor=PicklingExecutor())
+    return outputs
+
+
 def sweep_outside_graph(storage):
     from aiflow.core.sweep import run_sweep
 
@@ -306,6 +315,12 @@ ENTRIES = {
     "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT, 2),
     "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT, 2),
     "run_sweep remote, in a graph run": (remote_sweep_in_graph, [6.0, 7.0], SWEPT, 2),
+    "run_sweep remote, outside a graph run": (
+        remote_sweep_outside_graph,
+        [6.0, 7.0],
+        SWEPT,
+        2,
+    ),
     "run_sweep on a bare node": (sweep_bare_node, [6.0, 7.0], SWEPT, 2),
     "run(wait=False), collected": (queue_collected, 3.0, STORED, 1),
     "store_node_outputs": (store_node_outputs, 3.0, STORED, 1),
@@ -315,6 +330,7 @@ NO_RUN_LOCATION = {
     "Graph.run",
     "Graph.copy().run",
     "run_sweep outside a graph run",
+    "run_sweep remote, outside a graph run",
     "run_sweep on a bare node",
     "store_node_outputs",
 }
