@@ -4,24 +4,12 @@ import abc
 from dataclasses import dataclass
 from datetime import datetime
 
-#: ``NodeData.status`` for a node that has been handed to an executor but has
-#: not come back yet.  The row exists only so the node can be found again after
-#: the client dies; it carries no outputs, and the restore path must never treat
-#: it as a completed run.
-STATUS_SUBMITTED = "Submitted"
-
-#: ``NodeData.status`` for a node recorded as part of *another* node's
-#: check-point.  Writing a submitted node stores its whole upstream graph so the
-#: workflow can be rebuilt, but those upstream rows describe nodes that are not
-#: queued and whose outputs were not stored.  They need their own marker for two
-#: reasons: they must not be listed as outstanding queue jobs, and — like a
-#: submitted row — they must be *updatable*, so the completion write that lands
-#: when the node really does finish is not dropped by ``ON CONFLICT DO NOTHING``.
-STATUS_PENDING = "Pending"
-
-#: Statuses that mean "this row was written before the node finished".  A row in
-#: one of these states has no outputs by design and may be overwritten.
-STATUS_INCOMPLETE = frozenset({STATUS_SUBMITTED, STATUS_PENDING})
+# Re-exported: the row statuses are defined with the store interfaces in core.
+from aiflow.core.result_store import (  # noqa: F401
+    STATUS_INCOMPLETE,
+    STATUS_PENDING,
+    STATUS_SUBMITTED,
+)
 
 
 class InstanceDatabase(abc.ABC):
@@ -125,6 +113,20 @@ class InstanceDatabase(abc.ABC):
             hash (str): The hash of the node to be deleted.
         """
         pass
+
+    def mark_submitted(
+        self, node, key: str, *, executor_hash: str | None = None
+    ) -> None:
+        """Write a check-point: *node* submitted under *key*, its upstream pending.
+
+        See :meth:`aiflow.core.CheckpointStore.mark_submitted`.  Defined here so
+        that every backend keeps check-pointing until this class is replaced
+        by the store protocols.
+        """
+        # Not at module level: .node imports this module.
+        from .node import checkpoint_node_in_database
+
+        checkpoint_node_in_database(self, node, key, executor_hash=executor_hash)
 
     def close(self) -> None:
         """Release database resources (connections, drivers, etc.).

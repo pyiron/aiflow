@@ -166,39 +166,42 @@ def restore_node_outputs(
         logger.info(f"[HDF5] Restoring outputs for '{node.label}' from {output_path}")
         print(f"  [HDF5] Restoring: {node.label} (hash: {node_hash[:16]}...)")
 
-    # Check if file exists before attempting to open it
-    if not output_path.exists():
+    outputs = load_outputs(output_path)
+    if outputs is None:
         if verbose:
-            logger.warning(f"[HDF5] File not found: {output_path}")
-            print(f"  [HDF5] ✗ File not found: {node.label}")
+            logger.warning(f"[HDF5] No readable outputs in {output_path}")
+            print(f"  [HDF5] ✗ Not restored: {node.label}")
         return False
-
-    with generic.HDF5Storage(str(output_path), "r") as storage:
-        for k, v in storage.items():
-            loaded = pickle_load(v)
-            result = deserialize_obj(loaded)
-            if result is None:
-                # deserialize_obj couldn't reconstruct the type (e.g. old files
-                # that used asdict() for nested dataclasses, or an unrecognised
-                # format).  Treat as a cache miss so the node re-executes and
-                # overwrites the file with the correct format.
-                if verbose:
-                    logger.warning(
-                        f"[HDF5] Could not deserialize output '{k}' for "
-                        f"'{node.label}' — treating as cache miss."
-                    )
-                return False
-            node.outputs[k]._value = result
-            if verbose:
-                print(
-                    f"    → Restored output: {k} (type: {type(node.outputs[k].value).__name__})"
-                )
+    for k, value in outputs.items():
+        node.outputs[k]._value = value
+        if verbose:
+            print(f"    → Restored output: {k} (type: {type(value).__name__})")
 
     if verbose:
         logger.info(f"[HDF5] Successfully restored outputs for '{node.label}'")
         print(f"  [HDF5] ✓ Restored: {node.label}")
 
     return True
+
+
+def load_outputs(output_path: pathlib.Path) -> dict | None:
+    """The outputs stored in *output_path*, by port label.
+
+    ``None`` when the file does not exist, or when an output cannot be
+    reconstructed (e.g. old files that used asdict() for nested dataclasses, or
+    an unrecognised format): the node then re-executes and overwrites the file.
+    Raises when the file exists but cannot be read.
+    """
+    if not output_path.exists():
+        return None
+    outputs = {}
+    with generic.HDF5Storage(str(output_path), "r") as storage:
+        for k, v in storage.items():
+            result = deserialize_obj(pickle_load(v))
+            if result is None:
+                return None
+            outputs[k] = result
+    return outputs
 
 
 def node_outputs_to_dict(node: Node) -> JSONGroup:

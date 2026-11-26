@@ -197,6 +197,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **`aiflow.core.get_hash`.**  A node's hash, which keys cached results,
   provenance and queue recovery, now lives in core; `aiflow.database.get_hash`
   remains for now.
+- **Result stores in `aiflow.core`.**  `ResultStore` (`lookup`, `exists`,
+  `save`) is the interface to stored results, keyed by a node's hash, and
+  `Hit` is what `lookup` returns.  `FileStore(path)` keeps each result in
+  `<path>/<hash>.hdf5`; without a path it uses the configured data directory.
+  `CheckpointStore` adds the run rows queue check-pointing needs
+  (`mark_submitted`, `record`), and `PostgreSQLInstanceDatabase` implements
+  it.  The engine does not use them yet.  The `STATUS_*` constants are still
+  importable from `aiflow.database`.
 - **`aiflow.database.settings.connect_configured()`** opens the instance
   database configured in the settings panel, with the password stored for it
   (keyring, config file, this session or `PGPASSWORD`), so a script no longer
@@ -293,6 +301,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A database result stored after a run without storing is found.**  When a
+  node ran first with `store=False` (its row recorded without outputs) and
+  then with `store=True`, the second run's outputs were written but the row
+  kept no `output_path`, so the result was never restored.  The row is now
+  completed.
 - **The assistant finds an API key saved in the settings panel on a machine
   without a keyring.**  The panel stores it in the config file there, and
   the assistant used to look only in the keyring and the environment.  The

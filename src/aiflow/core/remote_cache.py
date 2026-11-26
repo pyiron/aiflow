@@ -56,6 +56,7 @@ import threading
 import weakref
 
 from aiflow.core.identity import get_hash
+from aiflow.core.result_store import STATUS_INCOMPLETE, STATUS_SUBMITTED
 
 logger = logging.getLogger(__name__)
 
@@ -124,10 +125,6 @@ def is_outstanding_submission(node_data) -> bool:
     """
     if node_data is None:
         return False
-    try:
-        from aiflow.database import STATUS_SUBMITTED
-    except ImportError:
-        STATUS_SUBMITTED = "Submitted"
     return getattr(node_data, "status", None) == STATUS_SUBMITTED
 
 
@@ -141,10 +138,6 @@ def is_checkpoint_row(node_data) -> bool:
     """
     if node_data is None:
         return False
-    try:
-        from aiflow.database import STATUS_INCOMPLETE
-    except ImportError:
-        STATUS_INCOMPLETE = frozenset({"Submitted", "Pending"})
     return getattr(node_data, "status", None) in STATUS_INCOMPLETE
 
 
@@ -1116,17 +1109,7 @@ def record_submission(
     if master_hash is not None:
         node._hash_parent = master_hash
     try:
-        from aiflow import database
-
-        database.store_node_in_database(
-            db,
-            node,
-            store_outputs=False,
-            store_input_nodes_recursively=True,
-            node_hash=node_hash,
-            status=database.STATUS_SUBMITTED,
-            executor_hash=executor_hash,
-        )
+        db.mark_submitted(node, node_hash, executor_hash=executor_hash)
     except Exception:
         logger.warning(
             "Could not check-point '%s' before submitting it; the result will "
