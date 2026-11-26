@@ -385,7 +385,20 @@ def _short_traceback(limit: int = 3000) -> str:
 
 
 def _results_equal(a: Any, b: Any) -> bool | None:
-    """Compare two ``wf.run()`` results; ``None`` when they are not comparable."""
+    """Compare two ``wf.run()`` results; ``None`` when they are not comparable.
+
+    A run's result, ``{label: {port: value}}``, is compared value by value: it
+    differs when any value differs, and is equal when every value is.
+    """
+    if a is b:
+        return True
+    if isinstance(a, dict) and isinstance(b, dict):
+        if a.keys() != b.keys():
+            return False
+        verdicts = [_results_equal(a[key], b[key]) for key in a]
+        if False in verdicts:
+            return False
+        return True if all(verdicts) else None
     try:
         import numpy as np
         import pandas as pd

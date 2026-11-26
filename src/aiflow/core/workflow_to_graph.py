@@ -126,7 +126,8 @@ def workflow_code_to_graph_and_run(
 ) -> "tuple[Graph, object, str]":
     """
     Execute *code*, extract the Graph, run it once, return
-    (graph, run_result, stdout_output).
+    (graph, run_result, stdout_output).  *run_result* is what ``Graph.run()``
+    returns: ``{label: {port: value}}`` for every node.
     """
     import contextlib
     import io

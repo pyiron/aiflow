@@ -455,6 +455,21 @@ def _lift_code_out_of_tool_args(message: dict) -> dict:
     return message
 
 
+def _shown_result(graph, result: dict):
+    """What the output panel shows of a run's ``{label: {port: value}}``.
+
+    The widget (an nglview view, any ipywidget) that a node at the end of the
+    graph produced, so a viewer workflow still shows its viewer; the last
+    such node's, when there are several.  Otherwise the whole result.
+    """
+    sources = {edge.source for edge in graph.edges}
+    for label in reversed([label for label in result if label not in sources]):
+        for value in result[label].values():
+            if _is_nglview_widget(value) or _is_ipywidget(value):
+                return value
+    return result
+
+
 class PyironFlowWidget:
     """
     Manages a single workflow tab.
@@ -1355,7 +1370,7 @@ class PyironFlowWidget:
         """One tab as the frontend needs it, including its storage state.
 
         ``recording`` is read off the graph rather than off the main widget's
-        setting because the graph is what ``aiflow.core.executor`` actually consults,
+        setting because the graph is what the graph engine actually consults,
         and it is per-graph: two tabs can differ.
 
         ``running``/``queued`` are what let the tab bar mark a workflow that is
@@ -4599,6 +4614,7 @@ class PyironFlowWidget:
                     return
 
                 execution_time = time.time() - start_time
+                run_result = _shown_result(graph, run_result)
 
                 self._add_log_entry(
                     "info",
