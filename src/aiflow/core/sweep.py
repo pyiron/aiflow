@@ -9,15 +9,21 @@ that build their own sweeps on it (a DataFrame of the cells, say).
 """
 
 import logging
-import pathlib
-from concurrent.futures import as_completed
+from concurrent.futures import Future, as_completed
 from contextlib import contextmanager
 from copy import copy
+from dataclasses import dataclass
 from typing import Any
 
 from aiflow.core.identity import get_hash
-from aiflow.core.node import _node_wants_storage, inject_executor_resource_kwargs
-from aiflow.core.storage.outputs import restore_node_outputs
+from aiflow.core.node import inject_executor_resource_kwargs
+from aiflow.core.result_store import (
+    CheckpointStore,
+    ResultStore,
+    keeps_outputs,
+    resolve_store,
+    run_cached,
+)
 
 
 def _is_sequence(value) -> bool:
@@ -33,134 +39,66 @@ def _is_sequence(value) -> bool:
 # Per-iteration content-addressed storage for higher-order nodes
 # ---------------------------------------------------------------------------
 #
-# Higher-order nodes (Map, Reduce) execute a *template* node once
-# per swept value.  When the template opts into storage (``store=True``) and a
-# database is reachable, each executed instance is persisted as its own node —
-# distinct input value -> distinct content hash -> separate stored row — with a
-# ``master_hash`` link back to the sweep that ran it.  This recovers full
-# per-iteration provenance on demand, and the Database panel lists a sweep's
-# cells by that link.
+# Higher-order nodes (Map, Reduce) execute a *template* node once per swept
+# value.  When the template opts into storage (``store=True``) each cell goes
+# through :func:`aiflow.core.result_store.run_cached`, as a node of a graph
+# does: distinct input value -> distinct key -> its own stored result.  A store
+# that keeps rows (a ``CheckpointStore``) also gets a ``master_hash`` link back
+# to the sweep that ran the cell, which recovers per-iteration provenance and
+# lets the Database panel list a sweep's cells.
 #
-# The database is the one of the graph *running the sweep*, published as
-# ``aiflow.core.remote_cache.current_run_node()`` — not ``template._graph``, which after
-# ``Graph.copy()`` (the GUI always runs a copy) points at a graph without one.
-# ``storage_enabled = False`` on the workflow turns all of this off.
+# The store is the one of the graph *running the sweep*, published as
+# ``aiflow.core.remote_cache.current_run_node()`` — not ``template._graph``,
+# which after ``Graph.copy()`` (the GUI always runs a copy) points at a graph
+# without one.  Outside a graph run it is the store a run of the template's
+# graph would use.  ``storage_enabled = False`` on the workflow turns saving off.
 #
-# With an out-of-process executor (Slurm, Flux, process pools) the database
-# never travels with the task — it cannot be pickled and carries credentials.
-# Restore and storage then run on the client, around each submission; see
-# ``_restore_on_client`` / ``_store_on_client``.  On a cluster executor every
-# cell is also check-pointed and submitted under its own hash, whether or not
-# the template stores, so a crashed client loses nothing: see ``_submit_cells``.
-#
-# NOTE: storage is mirrored from the Graph path (db.read + restore_node_outputs
-# + store_node_in_database), NOT from Node.run(db): the latter's restore branch
-# passes a db where a storage path is expected and never restores.
+# With an out-of-process executor (Slurm, Flux, process pools) the store never
+# travels with the task — a database cannot be pickled and carries
+# credentials.  Restore and storage then run on the client, around each
+# submission; see ``_restore_on_client`` / ``_store_on_client``.  On a cluster
+# executor with a ``CheckpointStore`` every cell is also check-pointed and
+# submitted under its own key, whether or not the template stores, so a crashed
+# client loses nothing: see ``_submit_cells``.
 
 
-def _storage_context(node):
-    """``(db, storage_path, parent_hash)`` for the cells a run of *node* stores.
+@dataclass(frozen=True)
+class _CellStorage:
+    """Where the cells of one sweep are stored.
 
-    All three are ``None`` when nothing is stored: no database is reachable or
-    recording is off.  *parent_hash* is what each cell's row links back to.
+    *record* is the run's ``Workflow.storage_enabled``; *parent_hash* is what
+    each cell's row links back to, ``None`` for a store without rows.
     """
-    db, storage_path = _database(node)
-    parent_hash = _parent_hash(node) if db is not None else None
-    return db, storage_path, parent_hash
+
+    store: ResultStore
+    record: bool
+    parent_hash: str | None
 
 
-def _database(node):
-    """Return (db, storage_path) the sweep of *node* may store into, or (None, None).
-
-    The graph executing the sweep publishes itself (``current_run_node``); that
-    is where the database is.  ``node._graph`` is only a fallback for sweeps run
-    outside a graph: nodes are shared between a graph and its copies, and the
-    GUI runs a copy, so the template's back-reference points at a graph without
-    the database.  ``storage_enabled = False`` on the workflow turns it off.
-    """
-    from aiflow.core.remote_cache import current_run_node
+def _cell_storage(node) -> _CellStorage:
+    """The storage of the cells a sweep of *node* runs: the store of the graph
+    run executing the sweep or, outside one, of a run of *node*'s graph."""
+    from aiflow.core.remote_cache import current_run_node, resolve_recording
 
     run = current_run_node()
-    if run is not None and run.db is not None:
-        if not run.recording:
-            return None, None
-        return run.db, run.storage_path
-
-    graph = getattr(node, "_graph", None)
-    db = getattr(graph, "_db", None)
-    if db is None or graph._recording_enabled is False:
-        return None, None
-    storage_path = getattr(db, "storage_path", None)
-    if storage_path is None:
-        storage_path = getattr(graph, "_storage_path", None)
-    return db, storage_path
+    graph = run.graph if run is not None else getattr(node, "_graph", None)
+    store = resolve_store(None if run is not None else graph)
+    parent_hash = _parent_hash(node) if isinstance(store, CheckpointStore) else None
+    return _CellStorage(store, resolve_recording(graph), parent_hash)
 
 
-def _restore_instance(node, db, storage_path) -> bool:
-    """Restore an instance's outputs from store if present. Mirrors Graph path."""
-    node_hash = get_hash(node)
-    record = db.read(node_hash) if db is not None else None
-    if record is not None and getattr(record, "output_path", None) is not None:
-        output_dir = pathlib.Path(record.output_path).parent
-        if restore_node_outputs(node, output_dir):
-            return True
-    if (
-        storage_path is not None
-        and (pathlib.Path(storage_path) / f"{node_hash}.hdf5").exists()
-    ):
-        return restore_node_outputs(node, storage_path)
-    return False
+def _run_cell(node, cells: _CellStorage | None) -> Any:
+    """Run one cell, restoring it from or saving it to *cells* when the
+    template keeps its outputs.
 
-
-def _store_instance(
-    node, db, storage_path, outputs=True, node_hash=None, executor_hash=None
-) -> None:
-    """Persist an executed instance as its own database row (+ HDF5 output)."""
-    import aiflow.database as _pdb
-
-    _pdb.store_node_in_database(
-        db,
-        node,
-        store_outputs=outputs,
-        store_input_nodes_recursively=False,
-        storage_path=storage_path,
-        node_hash=node_hash,
-        executor_hash=executor_hash,
-    )
-
-
-def _run_instance(node, db, storage_path, parent_hash) -> Any:
-    """Run one iteration instance, persisting it when the template opted in.
-
-    When ``store`` is off or no db is reachable this is exactly ``node.run()``.
+    Without *cells* (a worker that has no store), or when the template does not
+    store, this is exactly ``node.run()``.
     """
-    if db is None or not _node_wants_storage(node):
-        return node.run()  # legacy path — unchanged behavior
-
-    # Link this instance back to the iterating template (NodeData.master_hash).
-    node._hash_parent = parent_hash
-
-    try:
-        if _restore_instance(node, db, storage_path):
-            return node._collect_outputs()
-    except Exception as exc:  # noqa: BLE001 — cache miss must never be fatal
-        logging.warning(
-            "per-iteration restore failed for '%s': %s",
-            getattr(node, "label", None),
-            exc,
-        )
-
-    out = node.run()
-
-    try:
-        _store_instance(node, db, storage_path)
-    except Exception as exc:  # noqa: BLE001 — storage must never crash a sweep
-        logging.warning(
-            "per-iteration storage failed for '%s': %s",
-            getattr(node, "label", None),
-            exc,
-        )
-    return out
+    if cells is None or not keeps_outputs(node, False):
+        return node.run()
+    node._hash_parent = cells.parent_hash
+    run_cached(node, cells.store, node.run, is_terminal=False, record=cells.record)
+    return node._collect_outputs()
 
 
 def _sweep_labels(input_label: str) -> list[str]:
@@ -237,10 +175,10 @@ def _warn_about_set_swept_ports(node, labels: list[str]) -> None:
             )
 
 
-def _run_instance_closure(node, input_label, value, db, storage_path, parent_hash):
+def _run_cell_closure(node, input_label, value, cells):
     """Module-level (picklable) worker for the parallel iteration path."""
     _set_sweep_inputs(node, input_label, value)
-    return _run_instance(node, db, storage_path, parent_hash)
+    return _run_cell(node, cells)
 
 
 def _cell_copy(node):
@@ -287,63 +225,38 @@ def _check_picklable(node, values) -> None:
         ) from exc
 
 
-def _restore_on_client(node, input_label, value, db, storage_path):
-    """A completed future holding the stored outputs of this cell, or ``None``."""
-    from concurrent.futures import Future
+def _restore_on_client(node, input_label, value, cells):
+    """A completed future holding the stored outputs of this cell, or ``None``.
 
+    The lookup is :func:`run_cached`'s; it runs nothing here, because the
+    cell runs on the executor if it is not stored.
+    """
     _set_sweep_inputs(node, input_label, value)
-    try:
-        if not _restore_instance(node, db, storage_path):
-            return None
-    except Exception as exc:  # noqa: BLE001 — cache miss must never be fatal
-        logging.warning(
-            "per-iteration restore failed for '%s': %s",
-            getattr(node, "label", None),
-            exc,
-        )
+    if not run_cached(node, cells.store, lambda: None, is_terminal=False, record=False):
         return None
     future = Future()
     future.set_result(node._collect_outputs())
     return future
 
 
-def _store_on_client(
-    out,
-    node,
-    input_label,
-    value,
-    db,
-    storage_path,
-    parent_hash,
-    outputs=True,
-    node_hash=None,
-    executor_hash=None,
-):
-    """Persist one remotely computed cell, as ``_run_instance`` does in-process.
+def _store_on_client(out, node, input_label, value, cells):
+    """Save one remotely computed cell, as :func:`_run_cell` does in-process.
 
-    With ``outputs=False`` only the row is written — the completion of a cell
-    that was check-pointed for recovery but whose template does not store.
+    A template that does not store saves only a record of the run, if the
+    store keeps records: the completion of a cell that was check-pointed for
+    recovery.
     """
     from aiflow.core.node import set_node_outputs
 
-    try:
-        _set_sweep_inputs(node, input_label, value)
-        set_node_outputs(node, out)
-        node._hash_parent = parent_hash
-        _store_instance(
-            node,
-            db,
-            storage_path,
-            outputs=outputs,
-            node_hash=node_hash,
-            executor_hash=executor_hash,
-        )
-    except Exception as exc:  # noqa: BLE001 — storage must never crash a sweep
-        logging.warning(
-            "per-iteration storage failed for '%s': %s",
-            getattr(node, "label", None),
-            exc,
-        )
+    _set_sweep_inputs(node, input_label, value)
+    node._hash_parent = cells.parent_hash
+    run_cached(
+        node,
+        cells.store,
+        lambda: set_node_outputs(node, out),
+        is_terminal=False,
+        record=cells.record,
+    )
 
 
 def _parent_hash(node):
@@ -361,14 +274,6 @@ def _parent_hash(node):
         return get_hash(node)
     except Exception:  # noqa: BLE001 — provenance link is best-effort
         return None
-
-
-def _executor_hash():
-    """Hash of the executor node wired into the running sweep, or ``None``."""
-    from aiflow.core.remote_cache import current_run_node
-
-    run = current_run_node()
-    return run.executor_hash if run is not None else None
 
 
 def _cells_are_recoverable(node, executor) -> bool:
@@ -392,9 +297,7 @@ def _cells_are_recoverable(node, executor) -> bool:
     )
 
 
-def _submit_cells(
-    node, input_label, values, executor, db, storage_path, parent_hash, stores, to_store
-) -> dict:
+def _submit_cells(node, input_label, values, executor, cells, stores, to_store) -> dict:
     """Submit every cell of a sweep so that it survives the client.
 
     Per cell, keyed on the cell's own hash (the template with the swept inputs
@@ -414,11 +317,9 @@ def _submit_cells(
     is check-pointed and :class:`~aiflow.core.remote_cache.NodeSubmitted` raised.  A
     later run picks up what has finished.
 
-    Returns ``{future: (index, value)}``; completed rows are registered in
-    *to_store* for the result loop.
+    Returns ``{future: (index, value)}``; the futures whose cells are saved on
+    completion are added to *to_store* for the result loop.
     """
-    from concurrent.futures import Future
-
     from aiflow.core.cancellation import _submit
     from aiflow.core.remote_cache import (
         NodeSubmitted,
@@ -462,14 +363,12 @@ def _submit_cells(
             cell_hash = None
         if cell_hash is None:
             futures[
-                executor.submit(
-                    _run_instance_closure, node, input_label, value, None, None, None
-                )
+                executor.submit(_run_cell_closure, node, input_label, value, None)
             ] = (idx, value)
             continue
 
         if stores:
-            restored = _restore_on_client(node, input_label, value, db, storage_path)
+            restored = _restore_on_client(node, input_label, value, cells)
             if restored is not None:
                 futures[restored] = (idx, value)
                 continue
@@ -478,7 +377,7 @@ def _submit_cells(
         if ready:
             future = done(result)
             futures[future] = (idx, value)
-            to_store[future] = (stores, cell_hash)
+            to_store.add(future)
             continue
 
         try:
@@ -497,10 +396,10 @@ def _submit_cells(
 
         record_submission(
             node,
-            db=db,
+            cells.store,
             node_hash=cell_hash,
             executor_hash=executor_hash,
-            master_hash=parent_hash,
+            master_hash=cells.parent_hash,
             show_status=False,
         )
         kwargs, _ = node._call_inputs()
@@ -516,14 +415,14 @@ def _submit_cells(
             pending.append(cell_hash)
             continue
         futures[future] = (idx, value)
-        to_store[future] = (stores, cell_hash)
+        to_store.add(future)
 
     if pending:
         _note_executor(executor)
         sweep = run.node if run is not None else node
-        sweep_hash = run.node_hash if run is not None else parent_hash
+        sweep_hash = run.node_hash if run is not None else cells.parent_hash
         if run is not None and sweep_hash:
-            record_submission(sweep, db=db, node_hash=sweep_hash)
+            record_submission(sweep, cells.store, node_hash=sweep_hash)
         raise NodeSubmitted(
             label=f"{getattr(sweep, 'label', 'sweep')} ({len(pending)} cell(s))",
             node_hash=sweep_hash or "",
@@ -604,12 +503,10 @@ def _run_sweep_unguarded(
     inp_lst = []
     err_lst: list[str | None] = []
 
-    # Resolve per-iteration storage context: the database of the run executing
-    # the sweep, if recording is on.
-    db, storage_path, parent_hash = _storage_context(node)
+    cells = _cell_storage(node)
 
-    # remotely computed cells to persist on this thread: future -> (outputs?, hash)
-    to_store: dict = {}
+    # futures of remotely computed cells to save on this thread
+    to_store: set = set()
     # The executor lives on the sweep, not on the template, so a GroupNode
     # template never injects its resource kwargs (threads_per_core, …) itself.
     # Both parallel branches below carry the injected values: the in-process
@@ -620,7 +517,7 @@ def _run_sweep_unguarded(
         for value in values:
             _set_sweep_inputs(node, input_label, value)
             try:
-                out = _run_instance(node, db, storage_path, parent_hash)
+                out = _run_cell(node, cells)
                 if copy_results:
                     out = copy(out)
                 err = None
@@ -637,21 +534,15 @@ def _run_sweep_unguarded(
                 print(f"iterating over {input_label} = {value}, out={out}")
                 print("out list: ", [id(o) for o in out_lst])
     elif _runs_in_process(executor):
-        # Parallel execution in threads of this process: the db object is
-        # shared in memory, so per-iteration storage happens in the worker.
+        # Parallel execution in threads of this process: the store is shared
+        # in memory, so per-iteration storage happens in the worker.
         # Every cell gets its own copy of the template: with one shared node,
         # concurrent cells overwrite each other's inputs and outputs between
         # setting them and reading them back.  The copy shares the input
         # *values* — an engine stays one engine — only the ports are its own.
         futures = {
             executor.submit(
-                _run_instance_closure,
-                _cell_copy(node),
-                input_label,
-                value,
-                db,
-                storage_path,
-                parent_hash,
+                _run_cell_closure, _cell_copy(node), input_label, value, cells
             ): (
                 idx,
                 value,
@@ -660,24 +551,20 @@ def _run_sweep_unguarded(
         }
     else:
         # Parallel execution in other processes or batch jobs.  Only the node and
-        # the swept value cross over: the database handle holds locks and
+        # the swept value cross over: a database handle holds locks and
         # credentials, and an executor that cannot serialise an argument (such
         # as executorlib's background thread) dies silently, leaving the sweep
         # waiting forever on futures that never complete.  Storage runs here on
         # the client instead, around each submission.
         _check_picklable(node, values)
-        stores = db is not None and _node_wants_storage(node)
-        if db is not None and _cells_are_recoverable(node, executor):
+        stores = keeps_outputs(node, False)
+        if (
+            cells.record
+            and isinstance(cells.store, CheckpointStore)
+            and _cells_are_recoverable(node, executor)
+        ):
             futures = _submit_cells(
-                node,
-                input_label,
-                values,
-                executor,
-                db,
-                storage_path,
-                parent_hash,
-                stores,
-                to_store,
+                node, input_label, values, executor, cells, stores, to_store
             )
             values_iter = ()
         else:
@@ -685,18 +572,14 @@ def _run_sweep_unguarded(
             values_iter = values
         for idx, value in enumerate(values_iter):
             restored = (
-                _restore_on_client(node, input_label, value, db, storage_path)
-                if stores
-                else None
+                _restore_on_client(node, input_label, value, cells) if stores else None
             )
             if restored is not None:
                 futures[restored] = (idx, value)
                 continue
-            future = executor.submit(
-                _run_instance_closure, node, input_label, value, None, None, None
-            )
+            future = executor.submit(_run_cell_closure, node, input_label, value, None)
             if stores:
-                to_store[future] = (True, None)
+                to_store.add(future)
             futures[future] = (idx, value)
 
     if executor is not None:
@@ -707,19 +590,7 @@ def _run_sweep_unguarded(
             try:
                 out = future.result()
                 if future in to_store:
-                    outputs, cell_hash = to_store[future]
-                    _store_on_client(
-                        out,
-                        node,
-                        input_label,
-                        val,
-                        db,
-                        storage_path,
-                        parent_hash,
-                        outputs=outputs,
-                        node_hash=cell_hash,
-                        executor_hash=_executor_hash(),
-                    )
+                    _store_on_client(out, node, input_label, val, cells)
                 if copy_results:
                     out = copy(out)
                 err = None
@@ -755,13 +626,13 @@ def run_fold(node, input_label: str, values, initial):
             f"input_label {input_label!r} must name two ports of the template: "
             "the result so far and the next value, e.g. 'acc, x'"
         )
-    db, storage_path, parent_hash = _storage_context(node)
+    cells = _cell_storage(node)
     _warn_about_set_swept_ports(node, labels)
     result = initial
     with _swept_ports_restored(node, labels):
         for value in values:
             _set_sweep_inputs(node, input_label, (result, value))
-            result = copy(_run_instance(node, db, storage_path, parent_hash))
+            result = copy(_run_cell(node, cells))
     return result
 
 
@@ -789,12 +660,12 @@ def run_until(node, loop_variable: str, max_steps: int):
             "step needs two: the next value of the loop variable and a boolean "
             "that ends the loop"
         )
-    db, storage_path, parent_hash = _storage_context(node)
+    cells = _cell_storage(node)
     x = node.inputs.ports[loop_variable].value
     with _swept_ports_restored(node, [loop_variable]):
         for n_steps in range(1, max_steps + 1):
             _set_sweep_inputs(node, loop_variable, x)
-            x, done = _run_instance(node, db, storage_path, parent_hash)
+            x, done = _run_cell(node, cells)
             x = copy(x)
             if done:
                 return x, n_steps

@@ -2083,7 +2083,7 @@ class PyironFlowWidget:
             if not node_hash:
                 continue
             try:
-                cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
+                cache_dir = cache_directory_for(self.db, node_hash)
                 report = queue_status_for(cache_dir, node_hash)
                 report["cache_directory"] = cache_dir
                 report["final_state"] = ""
@@ -2315,7 +2315,7 @@ class PyironFlowWidget:
                 )
                 return
 
-            cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
+            cache_dir = cache_directory_for(self.db, node_hash)
 
             if not self._collect_into(live_node, live_graph, node_hash, cache_dir):
                 live_graph._set_status(live_node, NodeStatus.SUBMITTED)
@@ -2483,7 +2483,7 @@ class PyironFlowWidget:
                 # every row is isolated — and one dead job among twenty is the
                 # normal case this button exists for.
                 try:
-                    cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
+                    cache_dir = cache_directory_for(self.db, node_hash)
                     ready, _ = collect_from_cache(cache_dir, node_hash)
                     if not ready:
                         waiting += 1
@@ -2527,7 +2527,7 @@ class PyironFlowWidget:
             raise IndexError(f"index {node_index} out of range ({len(df)} rows)")
         row = df.iloc[node_index]
         node_hash = str(row["hash"])
-        cache_dir = cache_directory_for(self.db, self.db.read(node_hash))
+        cache_dir = cache_directory_for(self.db, node_hash)
         return node_hash, cache_dir, str(row.get("qualname", "") or "")
 
     def _job_report_refresh_link(self, node_hash: str) -> str:
@@ -2632,7 +2632,7 @@ class PyironFlowWidget:
 
             record = self.db.read(node_hash)
             self._show_job_report(
-                cache_directory_for(self.db, record),
+                cache_directory_for(self.db, node_hash),
                 node_hash,
                 str(getattr(record, "qualname", "") or ""),
             )
@@ -5763,7 +5763,7 @@ class PyironFlowWidget:
             )
 
             node_hash = recovery_hash(node) or ""
-            cache_dir = node._queue_cache_directory()
+            cache_dir = node._queue_cache_directory(self.db)
             if not node_hash or not cache_dir:
                 self._add_log_entry(
                     "warning",

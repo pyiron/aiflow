@@ -60,6 +60,7 @@ from aiflow.core.result_store import (
     STATUS_INCOMPLETE,
     STATUS_SUBMITTED,
     CheckpointStore,
+    resolve_store,
 )
 
 logger = logging.getLogger(__name__)
@@ -230,27 +231,28 @@ def resolve_cache_directory(cache_directory: str) -> str:
     return str((storage_paths().data / "executorlib_cache" / path).resolve())
 
 
-def cache_directory_for(db, node_data) -> str:
-    """Where the queue wrote this node's result, according to the database.
+def cache_directory_for(store, key: str | None) -> str:
+    """Where the queue wrote the result of the node stored under *key*,
+    according to *store*'s rows.
 
     Submission records the hash of the executor node in the row's ``executor``
     column, and that node's own row carries ``cache_directory`` among its
-    inputs.  So the directory is recoverable from the database alone — no
-    schema change, and no need for the executor object to still exist.
+    inputs.  So the directory is recoverable from the rows alone — no schema
+    change, and no need for the executor object to still exist.
 
     Returns ``""`` when the chain cannot be followed, which is not an error:
-    the node may simply never have run on a cluster.
+    the node may simply never have run on a cluster, or *store* keeps no rows
+    (it is not a :class:`~aiflow.core.result_store.CheckpointStore`).
     """
-    if db is None or node_data is None:
-        return ""
-    executor_hash = getattr(node_data, "executor", None)
-    if not executor_hash:
+    if not key or not isinstance(store, CheckpointStore):
         return ""
     try:
-        executor_row = db.read(executor_hash)
+        executor_hash = (store.record(key) or {}).get("executor")
+        if not executor_hash:
+            return ""
+        inputs = (store.record(executor_hash) or {}).get("inputs")
     except Exception:
         return ""
-    inputs = getattr(executor_row, "inputs", None)
     if not isinstance(inputs, dict):
         return ""
     return resolve_cache_directory(inputs.get("cache_directory", "") or "")
@@ -456,8 +458,11 @@ def collect_from_cache(cache_directory: str, node_hash: str):
     return True, future.result()
 
 
-def live_submission(node, db=None, node_hash=None) -> dict | None:
+def live_submission(node, store=None, node_hash=None) -> dict | None:
     """The queue job this node already has outstanding, or ``None``.
+
+    *store* is where the node is check-pointed; by default the store of the
+    run executing it (:func:`run_store`).
 
     "Outstanding" is not enough on its own: a check-point row also survives a
     job that was cancelled or that the scheduler has long forgotten, and those
@@ -466,18 +471,18 @@ def live_submission(node, db=None, node_hash=None) -> dict | None:
 
     Never raises — a node whose history cannot be read simply runs.
     """
-    if db is None:
-        db = run_database(node)
-    if db is None:
+    if store is None:
+        store = run_store(node)
+    if not isinstance(store, CheckpointStore):
         return None
     node_hash = recovery_hash(node, node_hash)
     if node_hash is None:
         return None
     try:
-        row = db.read(node_hash)
-        if not is_outstanding_submission(row):
+        row = store.record(node_hash)
+        if row is None or row.get("status") != STATUS_SUBMITTED:
             return None
-        cache_directory = cache_directory_for(db, row)
+        cache_directory = cache_directory_for(store, node_hash)
         report = queue_status_for(cache_directory, node_hash)
     except Exception:
         logger.debug("Could not check for a live submission", exc_info=True)
@@ -1045,10 +1050,11 @@ def clear_submission(cache_directory: str, node_hash: str, report=None) -> dict:
     return outcome
 
 
-def _records_status(db) -> bool:
-    """Whether *db* can store the ``STATUS_SUBMITTED`` marker.
+def _records_status(store) -> bool:
+    """Whether *store* can check-point: keep a ``STATUS_SUBMITTED`` row.
 
-    A shared PostgreSQL table owned by another role cannot be migrated by the
+    Only a :class:`~aiflow.core.result_store.CheckpointStore` keeps rows.  And a
+    shared PostgreSQL table owned by another role cannot be migrated by the
     user connecting to it, so ``init()`` may have had to drop the ``status``
     column and carry on at the older schema level.  Check-pointing must then be
     switched off rather than degraded: an unmarked row with no ``output_path``
@@ -1056,10 +1062,12 @@ def _records_status(db) -> bool:
     "already ran, nothing to restore", and writing one would make the next run
     skip the node.
 
-    Backends that do not advertise their columns (test doubles) are taken
+    Stores that do not advertise their columns (test doubles) are taken
     at their word.
     """
-    has_column = getattr(db, "has_column", None)
+    if not isinstance(store, CheckpointStore):
+        return False
+    has_column = getattr(store, "has_column", None)
     if has_column is None:
         return True
     try:
@@ -1070,18 +1078,20 @@ def _records_status(db) -> bool:
 
 def record_submission(
     node,
-    db=None,
+    store=None,
     node_hash: str | None = None,
     *,
     executor_hash: str | None = None,
     master_hash: str | None = None,
     show_status: bool = True,
 ) -> str | None:
-    """Check-point *node* and its upstream graph in the database before waiting.
+    """Check-point *node* and its upstream graph in *store* before waiting.
 
-    Returns the hash written, or ``None`` if nothing was written — no database,
-    no hash, or a backend that cannot store one.  Never raises: a run must not
-    fail because its safety net could not be hung.
+    *store* defaults to the store of the run executing *node*
+    (:func:`run_store`).  Returns the hash written, or ``None`` if nothing was
+    written — a store that keeps no rows, no hash, or a backend that cannot
+    store a status.  Never raises: a run must not fail because its safety net
+    could not be hung.
 
     A sweep check-pointing one of its cells passes the cell's *node_hash*, the
     *executor_hash* of the sweep's executor (the template has no executor port
@@ -1093,12 +1103,12 @@ def record_submission(
     no ``output_path`` as "this node already ran and had nothing to store" and
     skip execution on the next run, handing ``NotData`` downstream.
     """
-    if db is None:
-        db = run_database(node)
-    if db is None:
+    if store is None:
+        store = run_store(node)
+    if not isinstance(store, CheckpointStore):
         return None
 
-    if not _records_status(db):
+    if not _records_status(store):
         logger.info(
             "Not check-pointing '%s': this database cannot record a submission "
             "status, so a row written now would be indistinguishable from a "
@@ -1114,7 +1124,7 @@ def record_submission(
     if master_hash is not None:
         node._hash_parent = master_hash
     try:
-        db.mark_submitted(node, node_hash, executor_hash=executor_hash)
+        store.mark_submitted(node, node_hash, executor_hash=executor_hash)
     except Exception:
         logger.warning(
             "Could not check-point '%s' before submitting it; the result will "
@@ -1503,36 +1513,19 @@ class RunNode:
     cannot find any of that through its own ``_graph``: nodes are shared
     between a graph and its copies, and the GUI runs a copy.
 
-    ``recording`` is the run's ``Workflow.storage_enabled``: the graph's own
-    setting, or else the enclosing run's.
+    ``enclosing`` is the run node that was current when this one was published:
+    the GroupNode whose subgraph this run belongs to, if any.
 
     Hashes are computed on first use; most nodes never ask.
     """
 
-    def __init__(self, graph, node, store):
+    def __init__(self, graph, node, store, enclosing=None):
         self.graph = graph
         self.node = node
         self.store = store
-        self.recording = resolve_recording(graph)
+        self.enclosing = enclosing
         self._hash = None
         self._executor_hash = None
-
-    @property
-    def db(self):
-        """The store, if it keeps rows; until the sweeps read :attr:`store`."""
-        return self.store if isinstance(self.store, CheckpointStore) else None
-
-    @property
-    def storage_path(self):
-        """The store's directory; until the sweeps read :attr:`store`."""
-        path = getattr(self.store, "storage_path", None)
-        if path is None:
-            path = getattr(self.store, "path", None)
-        if path is None:
-            from aiflow.core.settings import storage_paths
-
-            path = storage_paths().data
-        return path
 
     @property
     def node_hash(self) -> str | None:
@@ -1553,28 +1546,31 @@ class RunNode:
         return self._executor_hash
 
 
-def run_database(node):
-    """The database *node* check-points into: the store of the run executing
-    it, if that keeps rows, or else its graph's.
+def run_store(node):
+    """The store *node* check-points into: the store of the run executing it,
+    or else the store a run of its graph would use.
 
     The run's comes first because a node inside a GroupNode belongs to the
-    subgraph, which has no database of its own; until Stage 7 moves these
-    callers onto :attr:`RunNode.store`.
+    subgraph, which names no store of its own.
     """
     run = current_run_node()
-    if run is not None and run.node is node and run.db is not None:
-        return run.db
-    return getattr(getattr(node, "_graph", None), "_db", None)
+    if run is not None and run.node is node:
+        return run.store
+    return resolve_store(getattr(node, "_graph", None))
 
 
 def resolve_recording(graph) -> bool:
     """Whether a run of *graph* saves anything: its ``storage_enabled``, or
-    else the enclosing run's, or else ``True``."""
-    flag = getattr(graph, "_recording_enabled", None)
-    if flag is not None:
-        return flag
-    enclosing = current_run_node()
-    return enclosing.recording if enclosing is not None else True
+    else that of the graph of the nearest enclosing run that sets it, or else
+    ``True``."""
+    run = current_run_node()
+    while True:
+        flag = getattr(graph, "_recording_enabled", None)
+        if flag is not None:
+            return flag
+        if run is None:
+            return True
+        graph, run = run.graph, run.enclosing
 
 
 @contextlib.contextmanager
@@ -1582,7 +1578,7 @@ def publish_run_node(graph, node, store):
     """Publish *node* as the one *graph* is executing into *store*, for the
     duration."""
     previous = getattr(_active, "run_node", None)
-    _active.run_node = RunNode(graph, node, store)
+    _active.run_node = RunNode(graph, node, store, enclosing=previous)
     try:
         yield
     finally:

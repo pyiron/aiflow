@@ -26,9 +26,6 @@ Excluded combinations:
 * a location at ``run()`` over a database: ``store_path`` names a directory and
   ``db`` names a store, and which of them wins is not defined before Stage 8's
   ``store=`` (#170) replaces both.
-
-Cases that break the rule today are ``xfail(strict=True)`` and name the issue
-and the stage of the storage redesign (#162) that fixes them.
 """
 
 import concurrent.futures
@@ -215,6 +212,50 @@ def sweep_in_graph(storage):
     return wf.sweep.outputs.results.value
 
 
+class PicklingExecutor(concurrent.futures.Executor):
+    """Sends each task through a pickle, as a process pool or a queue does,
+    and runs it here, so ``CALLS`` still counts it."""
+
+    def submit(self, fn, /, *args, **kwargs):
+        import cloudpickle
+
+        fn, args, kwargs = cloudpickle.loads(cloudpickle.dumps((fn, args, kwargs)))
+        future = concurrent.futures.Future()
+        future.set_result(fn(*args, **kwargs))
+        return future
+
+
+def remote_sweep_in_graph(storage):
+    """Cells sent to an executor that pickles them: restored and stored on the
+    client, around each submission."""
+    from aiflow.core.stdlib.controls import Map
+
+    wf = Workflow("stored_cells", **storage.construct)
+    wf.template = Counted(store=True)
+    wf.sweep = Map(
+        node=wf.template, input_label="x", values=SWEPT, executor=PicklingExecutor()
+    )
+    wf.run(**storage.run)
+    return wf.sweep.outputs.results.value
+
+
+def sweep_bare_node(storage):
+    """A template in no workflow names no location: the data directory."""
+    from aiflow.core.sweep import run_sweep
+
+    outputs, _, _ = run_sweep(Counted(store=True), "x", SWEPT)
+    return outputs
+
+
+def remote_sweep_outside_graph(storage):
+    from aiflow.core.sweep import run_sweep
+
+    wf = Workflow("stored_cells", **storage.construct)
+    wf.template = Counted(store=True)
+    outputs, _, _ = run_sweep(wf.template, "x", SWEPT, executor=PicklingExecutor())
+    return outputs
+
+
 def sweep_outside_graph(storage):
     from aiflow.core.sweep import run_sweep
 
@@ -273,6 +314,14 @@ ENTRIES = {
     "GroupNode subgraph": (group_subgraph, 3.0, STORED, 1),
     "run_sweep in a graph run": (sweep_in_graph, [6.0, 7.0], SWEPT, 2),
     "run_sweep outside a graph run": (sweep_outside_graph, [6.0, 7.0], SWEPT, 2),
+    "run_sweep remote, in a graph run": (remote_sweep_in_graph, [6.0, 7.0], SWEPT, 2),
+    "run_sweep remote, outside a graph run": (
+        remote_sweep_outside_graph,
+        [6.0, 7.0],
+        SWEPT,
+        2,
+    ),
+    "run_sweep on a bare node": (sweep_bare_node, [6.0, 7.0], SWEPT, 2),
     "run(wait=False), collected": (queue_collected, 3.0, STORED, 1),
     "store_node_outputs": (store_node_outputs, 3.0, STORED, 1),
 }
@@ -281,18 +330,15 @@ NO_RUN_LOCATION = {
     "Graph.run",
     "Graph.copy().run",
     "run_sweep outside a graph run",
+    "run_sweep remote, outside a graph run",
+    "run_sweep on a bare node",
     "store_node_outputs",
 }
 
-
-def _known_failures(entry, storage):
-    """Why *entry* breaks the rule under *storage* today, one reason per cause."""
-    if entry.startswith("run_sweep") and not storage.startswith("db="):
-        yield (
-            "#155: sweep cells are stored only with a database"
-            if entry == "run_sweep outside a graph run"
-            else "found by Stage 1: sweep cells are stored only with a database"
-        ) + "; fixed by Stage 7 (#169)"
+#: Entry points that take no configuration at all.
+UNCONFIGURED = {"run_sweep on a bare node"}
+#: Configurations that name no location: the configured data directory.
+DEFAULT = {"default", "default, root changed"}
 
 
 def _cases():
@@ -302,13 +348,9 @@ def _cases():
                 continue
             if storage.startswith("db=") and entry == "store_node_outputs":
                 continue
-            reasons = list(_known_failures(entry, storage))
-            marks = (
-                [pytest.mark.xfail(strict=True, reason="; ".join(reasons))]
-                if reasons
-                else []
-            )
-            yield pytest.param(entry, storage, id=f"{entry} | {storage}", marks=marks)
+            if entry in UNCONFIGURED and storage not in DEFAULT:
+                continue
+            yield pytest.param(entry, storage, id=f"{entry} | {storage}")
 
 
 def stored_results():

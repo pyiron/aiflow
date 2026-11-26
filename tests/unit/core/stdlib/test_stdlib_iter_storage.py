@@ -333,7 +333,10 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         assert len(ex.keys) == 3 and all(ex.keys)
         for key in ex.keys:
             assert seen[key] == ("Submitted", executor_hash, sweep_hash)
-            assert getattr(db.read(key), "status", None) != "Submitted"  # completed
+            row = db.read(key)
+            assert getattr(row, "status", None) != "Submitted"  # completed
+            # ... and still leads to its executor, and so to its job.
+            assert (row.executor, row.master_hash) == (executor_hash, sweep_hash)
             assert (pathlib.Path(cache) / f"{key}_o.h5").exists()
 
         # A new session over the same cache: everything is collected, nothing
@@ -345,6 +348,44 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         ex2.shutdown()
         assert ex2.keys == []
         assert g2.nodes["Iter"].outputs.results.value == [1, 4, 9]
+
+
+@pytest.mark.slow
+def test_queued_cells_without_a_checkpoint_store_run_unrecoverably_but_are_cached():
+    """A store without rows (a directory) cannot check-point: cells go to the
+    queue without a recovery key, and only the stored ones are kept."""
+    from aiflow.core.node import set_reserved_port
+    from aiflow.core.stdlib.utilities import Prepend
+
+    def stored_prepend():
+        # From the stdlib: the whole node goes to the queue here, and a fresh
+        # interpreter cannot import this test module.
+        node = Prepend(xs=[])
+        set_reserved_port(node, "store", True)
+        return node
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = str(pathlib.Path(tmp) / "cache")
+        ex = CacheExecutor(cache)
+        try:
+            g = _sweep_graph(stored_prepend(), ex)
+            g._storage_path = pathlib.Path(tmp)
+            g.pull_node("Iter")
+        finally:
+            ex.shutdown()
+        assert g.nodes["Iter"].outputs.results.value == [[1], [2], [3]]
+        assert ex.keys == [None] * 3
+        assert len(list(pathlib.Path(tmp).glob("*.hdf5"))) == 3
+
+        ex2 = CacheExecutor(cache)
+        try:
+            g2 = _sweep_graph(stored_prepend(), ex2)
+            g2._storage_path = pathlib.Path(tmp)
+            g2.pull_node("Iter")
+        finally:
+            ex2.shutdown()
+        assert ex2.keys == []
+        assert g2.nodes["Iter"].outputs.results.value == [[1], [2], [3]]
 
 
 @pytest.mark.slow
