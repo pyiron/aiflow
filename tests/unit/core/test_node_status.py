@@ -6,6 +6,8 @@ status ring and header badge on the GUI canvas, so what is asserted here is
 exactly what a user sees light up while a workflow runs.
 """
 
+import threading
+
 import pytest
 
 from aiflow.core import Edge, Graph, NodeStatus, Workflow
@@ -80,10 +82,17 @@ def test_a_failing_standalone_node_is_marked_failed():
 
 def test_the_callback_sees_queued_then_running_then_success(chain, run_executor):
     seen = []
-    chain._graph.run(
-        executor=run_executor,
-        status_cb=lambda label, status: seen.append((label, status)),
-    )
+    threads = set()
+
+    def status_cb(label, status):
+        seen.append((label, status))
+        threads.add(threading.current_thread())
+
+    chain._graph.run(executor=run_executor, status_cb=status_cb)
+
+    # The GUI hears every change from the thread that runs the graph, never
+    # from an executor's worker.
+    assert threads == {threading.current_thread()}
 
     # Everything is announced as queued up front, so the canvas can show the
     # whole work list rather than only the node currently executing.

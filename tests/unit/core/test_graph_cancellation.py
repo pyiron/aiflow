@@ -32,6 +32,17 @@ def chain():
     return wf
 
 
+@pytest.fixture
+def wide():
+    """``a``, then ``b1`` and ``b2`` side by side, then ``c``: a level of two."""
+    wf = Workflow("wide")
+    wf.a = Add(x=1, y=2)
+    wf.b1 = Mul(x=wf.a, y=10)
+    wf.b2 = Mul(x=wf.a, y=20)
+    wf.c = Add(x=wf.b1, y=wf.b2)
+    return wf
+
+
 def stop_after(event, target_label, target_status=NodeStatus.SUCCESS):
     """A ``status_cb`` that sets *event* once *target_label* reaches a status.
 
@@ -92,6 +103,30 @@ def test_stopping_mid_run_keeps_what_already_finished(chain, run_executor):
     }
     # The result of the node that did run is still there.
     assert chain._graph.nodes["a"].outputs.result.value == 3
+
+
+@pytest.mark.parametrize("stop_at", [None, "a"])
+def test_stopping_before_a_level_of_two_cancels_both_and_what_follows(
+    wide, run_executor, stop_at
+):
+    event = threading.Event()
+    if stop_at is None:
+        event.set()
+    cb = stop_after(event, stop_at or "a")
+
+    with pytest.raises(GraphCancelled):
+        wide._graph.run(executor=run_executor, cancel=event, status_cb=cb)
+
+    expected = NodeStatus.CANCELLED if stop_at is None else NodeStatus.SUCCESS
+    assert statuses(wide) == {
+        "a": expected,
+        "b1": NodeStatus.CANCELLED,
+        "b2": NodeStatus.CANCELLED,
+        "c": NodeStatus.CANCELLED,
+    }
+    for label in statuses(wide):
+        reported = [s for lbl, s in cb.seen if lbl == label]
+        assert NodeStatus.RUNNING not in reported[-1:]
 
 
 def test_the_node_executing_when_stop_arrives_still_finishes(chain, run_executor):

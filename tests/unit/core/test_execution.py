@@ -113,6 +113,7 @@ class TestGraphExecution(unittest.TestCase):
     def test_run_execution(self):
         """Test full graph execution propagates values correctly."""
         for executor in _RUN_EXECUTORS:
+            self.setUp()
             with self.subTest(executor=executor), executor() as pool:
                 self.graph.run(executor=pool)
 
@@ -122,10 +123,10 @@ class TestGraphExecution(unittest.TestCase):
 
     def test_run_unready_inputs(self):
         """Test execution fails with unready inputs."""
-        # Remove connection to one input
-        self.graph.delete_edge("B", "value", "Add", "b")
-
         for executor in _RUN_EXECUTORS:
+            self.setUp()
+            # Remove connection to one input
+            self.graph.delete_edge("B", "value", "Add", "b")
             with self.subTest(executor=executor), executor() as pool:
                 with self.assertRaises(ValueError):
                     self.graph.run(executor=pool)
@@ -313,6 +314,11 @@ def _workflow_run_with_executor(wf):
         return wf.run(executor=executor)
 
 
+def _graph_run_with_executor(wf):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        return wf._graph.run(executor=executor)
+
+
 _GRAPH_CASES = [
     _sink_executed,
     _sink_restored_upstream_trimmed,
@@ -325,7 +331,12 @@ _GRAPH_CASES = [
 
 
 def _return_cases():
-    for run in (_workflow_run, _graph_run, _workflow_run_with_executor):
+    for run in (
+        _workflow_run,
+        _graph_run,
+        _workflow_run_with_executor,
+        _graph_run_with_executor,
+    ):
         for build in _GRAPH_CASES:
             yield pytest.param(build, run, id=f"{run.__name__}-{build.__name__}")
     # Only Workflow.run() picks ``wf.executor`` as the run's executor; Graph.run()
