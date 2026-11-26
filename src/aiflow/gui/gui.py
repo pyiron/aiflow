@@ -313,7 +313,7 @@ class PyironFlow:
             default = Graph(
                 label="Workflow",
                 force_module_reload=self.force_module_reload,
-                db=self.db,
+                store=self.db,
             )
             w = PyironFlowWidget(
                 wf=default,

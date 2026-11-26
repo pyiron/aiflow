@@ -178,7 +178,8 @@ def test_removed_names_are_gone(owner, name):
 
 def _calls():
     from aiflow.core import Graph, Workflow
-    from fixtures.nodes import Add
+
+    from .fixtures.nodes import Add
 
     return {
         "Workflow()": lambda **kw: Workflow("w", **kw),
