@@ -174,6 +174,10 @@ ENTRIES = {
 }
 
 
+def _default(home):
+    return {}, None
+
+
 def _directory(home):
     return {"storage_path": home / "results"}, None
 
@@ -187,7 +191,9 @@ def _database(home):
     return {"db": db}, db
 
 
-@pytest.mark.parametrize("storage", [_directory, _database], ids=["path", "db"])
+@pytest.mark.parametrize(
+    "storage", [_default, _directory, _database], ids=["default", "path", "db"]
+)
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_a_workflow_with_storage_off_saves_nothing(entry, storage):
     """Not its own ``store=True`` nodes, not the ones inside a GroupNode, and

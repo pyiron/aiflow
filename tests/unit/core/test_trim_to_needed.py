@@ -17,8 +17,6 @@ restored from the store instead of executed.  Two things are checked through
 from __future__ import annotations
 
 import pathlib
-import unittest
-from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -87,6 +85,20 @@ def _shared_ancestor(wf):
     wf.c = Add(x=b, y=d)
 
 
+def _default():
+    return {}
+
+
+def _directory():
+    return {"storage_path": pathlib.Path.home() / "results"}
+
+
+def _on_database():
+    # Every node gets a row here, also those without ``store=True``.
+    return {"db": _database()}
+
+
+@pytest.mark.parametrize("storage", [_default, _directory, _on_database])
 @pytest.mark.parametrize(
     "build, executed",
     [
@@ -96,13 +108,16 @@ def _shared_ancestor(wf):
         pytest.param(_shared_ancestor, ["a", "d"], id="shared ancestor kept"),
     ],
 )
-def test_a_second_run_executes_only_what_was_not_stored(build, executed):
-    _, first = _run(build)
+def test_a_second_run_executes_only_what_was_not_stored(build, executed, storage):
+    construct = storage()
+    _, first = _run(build, **construct)
     assert set(first) >= set(executed)
 
-    _, second = _run(build)
+    _, second = _run(build, **construct)
 
     assert second == executed
+    if "db" in construct:
+        construct["db"].close()
 
 
 # ── Pruning agrees with restoring ────────────────────────────────────────────
@@ -191,48 +206,8 @@ def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
         source = _node(wf, "source", 1.0)
         wf.plot = Plot(name="plot", x=source, store=True)
 
-    assert _run(build, db=db)[1] == ["source", "plot"]
+    wf, executed = _run(build, db=db)
+    assert executed == ["source", "plot"]
+    assert db.read(wf.plot._pre_exec_hash).output_path is None
     assert _run(build, db=db)[1] == []
     db.close()
-
-
-# ── The database row for an unpicklable output ───────────────────────────────
-
-
-class TestTerminalNodeStorage(unittest.TestCase):
-    def test_store_node_in_database_creates_db_entry_when_output_unpicklable(self):
-        """When store_node_outputs raises StorageSkippedWarning, db.create()
-        must still be called with output_path=None."""
-        from aiflow.core.storage.outputs import StorageSkippedWarning
-        from aiflow.database.instance_database.node import store_node_in_database
-
-        node = Add(store=True)
-        node.inputs.ports["x"].set_value(1.0)
-        node.inputs.ports["y"].set_value(2.0)
-        node.outputs.ports["result"].set_value(3.0)
-
-        mock_db = MagicMock()
-        mock_db.create = MagicMock()
-
-        with (
-            patch(
-                "aiflow.database.instance_database.node.store_node_outputs",
-                side_effect=StorageSkippedWarning("cannot pickle"),
-            ),
-            patch(
-                "aiflow.database.instance_database.node.get_hash",
-                return_value="deadbeef" * 8,
-            ),
-        ):
-            import warnings
-
-            with warnings.catch_warnings(record=True):
-                warnings.simplefilter("always")
-                store_node_in_database(mock_db, node, store_outputs=True)
-
-        mock_db.create.assert_called_once()
-        node_data = mock_db.create.call_args[0][0]
-        self.assertIsNone(
-            node_data.output_path,
-            "DB entry must have output_path=None when pickling failed",
-        )
