@@ -241,6 +241,34 @@ def test_an_unimportable_node_path_is_reported(ctx):
     assert "x" not in ctx.graph.nodes
 
 
+def test_run_workflow_reports_every_nodes_outputs(ctx):
+    """A long value upstream must not push the sink's out of the report."""
+    ctx.call(
+        "apply_workflow_code",
+        {
+            "code": (
+                "from aiflow.core import Workflow, as_function_node\n"
+                '\n@as_function_node("text")\n'
+                "def Long(n: int = 5000):\n"
+                '    text = "x" * n\n'
+                "    return text\n"
+                '\n@as_function_node("length")\n'
+                "def Length(text: str = ''):\n"
+                "    length = len(text)\n"
+                "    return length\n"
+                '\nwf = Workflow("long")\n'
+                "wf.long = Long()\n"
+                "wf.size = Length(text=wf.long)\n"
+            )
+        },
+    )
+
+    out = ctx.call("run_workflow", {})
+
+    assert "long: text='xxx" in out
+    assert "size: length=5000" in out
+
+
 def test_apply_workflow_code_reports_a_parse_failure_without_touching_the_canvas(ctx):
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 

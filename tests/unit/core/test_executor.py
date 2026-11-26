@@ -132,3 +132,22 @@ def test_a_map_template_runs_only_through_its_map(run_executor, tmp_path):
     assert result["template"] == {"y": NotData}
     assert result["sweep"]["results"] == [6.0, 7.0]
     assert wf.template.last_run_status == NodeStatus.NOT_RUN
+
+
+@pytest.mark.slow
+def test_a_process_pool_gives_the_same_result_as_a_sequential_run():
+    """Each node runs on a pickled copy, so its outputs, a group's included,
+    come back only as the return value of its run."""
+    import concurrent.futures
+
+    from fixtures.nodes import AddGroup
+
+    def build():
+        wf = Workflow("processes")
+        wf.g = AddGroup(x=2.0, y=3.0)
+        wf.a = Add(x=wf.g, y=1.0)
+        wf.b = Add(x=4.0, y=5.0)
+        return wf
+
+    with concurrent.futures.ProcessPoolExecutor(max_workers=2) as executor:
+        assert build().run(executor=executor) == build().run()

@@ -15,6 +15,7 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Union
 
+from . import remote_cache
 from ._html import html_table
 
 # Re-exported: GraphCancelled lives in cancellation.py so that run_external()
@@ -2583,9 +2584,6 @@ class Graph:
                     save()
                     self._set_status(node, NodeStatus.SUCCESS)
                     has_value.add(node.label)
-                    # Sync exposed outputs for GroupNodes after execution.
-                    if isinstance(node, GroupNode):
-                        self._sync_exposed_outputs(node)
                     self._propagate_outputs(node)
                 elif isinstance(error, GraphCancelled):
                     # Either a GroupNode whose subgraph stopped part-way, or a
@@ -2666,6 +2664,8 @@ class Graph:
                 except Exception as error:
                     outcomes.append(error)
                     break
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_outputs(node)
                 outcomes.append(None)
             return outcomes
 
@@ -2692,6 +2692,10 @@ class Graph:
                 continue
             error = future.exception()
             if error is None:
+                # A group run in another process has its children's outputs
+                # there, not here: its returned values are the ones to keep.
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_outputs(node)
                 _apply_remote_outputs(node, future.result())
             outcomes.append(error)
         return outcomes
@@ -3479,32 +3483,47 @@ class Graph:
 class _RunInContext:
     """``node.run()`` as submitted to a run-level executor.
 
-    The run's context — its store (``publish_run_node``), ``wait``, ``retry``
-    and cancel event — lives on the thread that drives the run.  A worker
-    thread of the executor gets it published again, so a GroupNode or sweep
-    running there stores where the run does.  Pickled for another process,
-    only the node goes: none of that context can follow it there.
+    The run's context — its store (``publish_run_node``), ``wait``, ``retry``,
+    cancel event and the executors it releases when it ends — lives on the
+    thread that drives the run.  A worker thread of the executor gets it
+    published again, so a GroupNode or sweep running there stores where the
+    run does, and a cluster executor that two nodes share is released once,
+    after the run, not after the first submission.  Pickled for another
+    process, only the node goes: none of that context can follow it there.
     """
 
     def __init__(self, graph, node, store):
         self.node = node
         self._context = (graph, store, run_is_non_modal(), run_is_retry())
         self._cancel = current_cancel()
+        # collect_executors()' list.  Read from remote_cache's thread-local
+        # because remote_cache has no function to publish it yet.
+        self._used_executors = getattr(remote_cache._active, "used_executors", None)
 
     def __getstate__(self):
-        return {"node": self.node, "_context": None, "_cancel": None}
+        return {
+            "node": self.node,
+            "_context": None,
+            "_cancel": None,
+            "_used_executors": None,
+        }
 
     def __call__(self):
         if self._context is None:
             return self.node.run()
         graph, store, non_modal, retry = self._context
-        with (
-            publish_run_node(graph, self.node, store),
-            publish_non_modal(not non_modal),
-            publish_retry(retry),
-            publish_cancel(self._cancel),
-        ):
-            return self.node.run()
+        previous = getattr(remote_cache._active, "used_executors", None)
+        remote_cache._active.used_executors = self._used_executors
+        try:
+            with (
+                publish_run_node(graph, self.node, store),
+                publish_non_modal(not non_modal),
+                publish_retry(retry),
+                publish_cancel(self._cancel),
+            ):
+                return self.node.run()
+        finally:
+            remote_cache._active.used_executors = previous
 
 
 def _apply_remote_outputs(node: Node, result) -> None:

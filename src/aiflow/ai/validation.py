@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from aiflow.ai.claude_cli import _kill_group
+from aiflow.core import NotData
 
 #: Ladder tiers in order.  ``final_stage`` is ``"<tier>_fail"`` or ``"complete"``.
 STAGES = ("syntax", "constructs", "executes", "plausible", "roundtrip")
@@ -388,10 +389,14 @@ def _results_equal(a: Any, b: Any) -> bool | None:
     """Compare two ``wf.run()`` results; ``None`` when they are not comparable.
 
     A run's result, ``{label: {port: value}}``, is compared value by value: it
-    differs when any value differs, and is equal when every value is.
+    differs when any value differs, and is equal when every value is.  A port
+    without a value in one run (``NotData``: the node was skipped because a
+    stored result made it unnecessary) decides nothing.
     """
     if a is b:
         return True
+    if a is NotData or b is NotData:
+        return None
     if isinstance(a, dict) and isinstance(b, dict):
         if a.keys() != b.keys():
             return False
