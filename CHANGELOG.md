@@ -293,7 +293,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   warning with its exception.  In a database a cell is now saved as a node of
   a graph is: its row is checked by rebuilding the cell from it, and nodes
   wired into the template get rows too.  A remote cell whose result does not
-  fit the template's outputs fails instead of only logging a warning.
+  fit the template's outputs fails instead of only logging a warning.  With
+  `storage_enabled = False` stored cells are still restored, as a graph's
+  nodes are; only saving is off.
 - **The GUI finds its default node library through the
   `aiflow.node_libraries` entry point.**  Without a `nodes_path` argument or
   a saved `nodes_path` setting, the GUI opens the source root of the first
