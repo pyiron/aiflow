@@ -635,15 +635,21 @@ class Node:
     #  Looking at the queue job behind this node                          #
     # ------------------------------------------------------------------ #
 
-    def _queue_cache_directory(self) -> str:
+    def _queue_cache_directory(self, store=None) -> str:
         """Where the queue would have written this node's result, or ``""``.
 
         First from the executor wired to this node, which is authoritative and
-        needs nothing else; failing that from the database, which remembers the
-        executor of a node submitted in an earlier session (see
+        needs nothing else; failing that from the rows of *store* (by default
+        the store a run of this node uses), which remember the executor of a
+        node submitted in an earlier session (see
         :func:`aiflow.core.remote_cache.cache_directory_for`).
         """
-        from .remote_cache import cache_directory_for, executor_cache_directory
+        from .remote_cache import (
+            cache_directory_for,
+            executor_cache_directory,
+            recovery_hash,
+            run_store,
+        )
 
         port = self.inputs.ports.get("executor")
         executor = getattr(port, "_value", None)
@@ -652,19 +658,9 @@ class Node:
             if directory:
                 return directory
 
-        from .remote_cache import recovery_hash, run_database
-
-        db = run_database(self)
-        if db is None:
-            return ""
-
-        node_hash = recovery_hash(self)
-        if node_hash is None:
-            return ""
-        try:
-            return cache_directory_for(db, db.read(node_hash))
-        except Exception:
-            return ""
+        if store is None:
+            store = run_store(self)
+        return cache_directory_for(store, recovery_hash(self))
 
     def job_report(self, quiet: bool = False) -> dict:
         """What became of the queue job for this node.

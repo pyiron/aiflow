@@ -26,9 +26,6 @@ Excluded combinations:
 * a location at ``run()`` over a database: ``store_path`` names a directory and
   ``db`` names a store, and which of them wins is not defined before Stage 8's
   ``store=`` (#170) replaces both.
-
-Cases that break the rule today are ``xfail(strict=True)`` and name the issue
-and the stage of the storage redesign (#162) that fixes them.
 """
 
 import concurrent.futures
@@ -285,16 +282,6 @@ NO_RUN_LOCATION = {
 }
 
 
-def _known_failures(entry, storage):
-    """Why *entry* breaks the rule under *storage* today, one reason per cause."""
-    if entry.startswith("run_sweep") and not storage.startswith("db="):
-        yield (
-            "#155: sweep cells are stored only with a database"
-            if entry == "run_sweep outside a graph run"
-            else "found by Stage 1: sweep cells are stored only with a database"
-        ) + "; fixed by Stage 7 (#169)"
-
-
 def _cases():
     for entry in ENTRIES:
         for storage in STORAGES:
@@ -302,13 +289,7 @@ def _cases():
                 continue
             if storage.startswith("db=") and entry == "store_node_outputs":
                 continue
-            reasons = list(_known_failures(entry, storage))
-            marks = (
-                [pytest.mark.xfail(strict=True, reason="; ".join(reasons))]
-                if reasons
-                else []
-            )
-            yield pytest.param(entry, storage, id=f"{entry} | {storage}", marks=marks)
+            yield pytest.param(entry, storage, id=f"{entry} | {storage}")
 
 
 def stored_results():

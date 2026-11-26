@@ -52,8 +52,6 @@ ABOVE_CORE = ("aiflow.database", "aiflow.ai", "aiflow.gui")
 #: import statement: ``(module under aiflow/core, imported name)``.  The list
 #: may only shrink: an entry whose import is gone fails the test too.
 ALLOWED_ABOVE_CORE = [
-    # _store_instance: store_node_in_database.  Stage 7 (#169).
-    ("sweep.py", "aiflow.database"),
     # GroupNode._get_pyiron_database.  Stage 8 (#170).
     ("node.py", "aiflow.database"),
 ]

@@ -286,6 +286,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **Sweep cells are cached without a database too.**  A `Map`, `Reduce` or
+  loop whose template has `store=True` stores and restores each cell in the
+  run's store, a `storage_path` directory or the data directory included, not
+  only in a database.  A failed lookup or save of a cell is logged as a
+  warning with its exception.
 - **The GUI finds its default node library through the
   `aiflow.node_libraries` entry point.**  Without a `nodes_path` argument or
   a saved `nodes_path` setting, the GUI opens the source root of the first
@@ -329,6 +334,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Map`'s template as an ordinary node.
 - `run()` no longer returns `None` or another node's output when the last
   node was restored from storage (#103).
+- Sweep cells outside a graph run are restored from where they are stored (#155).
 - Storage failures in a graph run are logged as warnings instead of being
   swallowed or printed.  A lookup that fails is a miss and the node runs;
   a save that fails keeps the result, and the node no longer shows as failed.

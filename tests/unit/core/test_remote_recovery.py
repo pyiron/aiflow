@@ -217,7 +217,7 @@ class FakeDB(InstanceDatabase):
 
 
 def test_no_database_means_no_checkpoint_and_no_error():
-    assert record_submission(Add(), db=None) is None
+    assert record_submission(Add(), store=None) is None
 
 
 def test_a_checkpoint_records_the_node_as_submitted():
@@ -225,7 +225,7 @@ def test_a_checkpoint_records_the_node_as_submitted():
     db = FakeDB()
     node = Add(a=1, b=1)
 
-    written = record_submission(node, db=db)
+    written = record_submission(node, store=db)
 
     assert written == database.get_hash(node)
     assert db.rows[written].status == database.STATUS_SUBMITTED
@@ -236,7 +236,7 @@ def test_a_checkpoint_is_recognised_as_outstanding():
     pytest.importorskip("aiflow.database")
     db = FakeDB()
     node = Add()
-    written = record_submission(node, db=db)
+    written = record_submission(node, store=db)
     assert is_outstanding_submission(db.read(written))
 
 
@@ -264,14 +264,14 @@ def test_a_database_without_a_status_column_is_not_checkpointed():
             return name != "status"
 
     db = OldSchemaDB()
-    assert record_submission(Add(a=1, b=1), db=db) is None
+    assert record_submission(Add(a=1, b=1), store=db) is None
     assert db.writes == []
 
 
 def test_a_backend_that_does_not_advertise_its_columns_is_trusted():
     pytest.importorskip("aiflow.database")
     db = FakeDB()  # no has_column at all
-    assert record_submission(Add(a=1, b=1), db=db) is not None
+    assert record_submission(Add(a=1, b=1), store=db) is not None
 
 
 def test_completion_overwrites_the_checkpoint_rather_than_being_dropped():
@@ -286,7 +286,7 @@ def test_completion_overwrites_the_checkpoint_rather_than_being_dropped():
     db = FakeDB()
     node = Add(a=6, b=7)
 
-    written = record_submission(node, db=db)
+    written = record_submission(node, store=db)
     node.run()
     database.store_node_in_database(db, node, node_hash=written)
 
@@ -325,7 +325,7 @@ def test_an_outstanding_submission_does_not_skip_execution(tmp_path):
 
     wf = Workflow("resume", db=db, storage_path=str(tmp_path))
     wf.add = Add(a=10, b=11, store=True)
-    written = record_submission(wf.add, db=db)
+    written = record_submission(wf.add, store=db)
     assert is_outstanding_submission(db.read(written))
 
     wf.run()
@@ -391,7 +391,7 @@ def test_upstream_rows_of_a_checkpoint_are_marked_pending():
     wf.first = Add(a=2, b=3)
     wf.second = Add(a=wf.first.outputs.total, b=10)
 
-    written = record_submission(wf.second, db=db)
+    written = record_submission(wf.second, store=db)
 
     upstream = [h for h in db.rows if h != written]
     assert upstream, "the upstream graph was not recorded"
@@ -415,7 +415,7 @@ def test_a_pending_upstream_row_is_completed_later_rather_than_dropped():
     wf.first = Add(a=2, b=3)
     wf.second = Add(a=wf.first.outputs.total, b=10)
 
-    record_submission(wf.second, db=db)
+    record_submission(wf.second, store=db)
     first_hash = database.get_hash(wf.first)
     assert db.rows[first_hash].status == database.STATUS_PENDING
 
@@ -506,9 +506,9 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
 
     db = FakeDB()
     node = Add(a=1, b=1)
-    record_submission(node, db=db)
+    record_submission(node, store=db)
     # No cache directory recorded, nothing on disk, no job.
-    assert live_submission(node, db=db) is None
+    assert live_submission(node, store=db) is None
 
 
 def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path):
@@ -522,7 +522,7 @@ def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path)
     wf = Workflow("live", db=db)
     wf.n = Add(a=1, b=1)
     node = wf.n
-    written = record_submission(node, db=db)
+    written = record_submission(node, store=db)
     _write_cache_entry(tmp_path, written, output=2, queue_id=7)
 
     # Stand in for the executor node's row, which is where the cache
@@ -535,7 +535,7 @@ def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path)
         executor=None,
     )
 
-    live = live_submission(node, db=db)
+    live = live_submission(node, store=db)
     assert live is not None
     assert live["result_ready"] is True
     assert live["cache_directory"] == str(tmp_path)

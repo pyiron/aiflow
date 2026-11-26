@@ -333,7 +333,10 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         assert len(ex.keys) == 3 and all(ex.keys)
         for key in ex.keys:
             assert seen[key] == ("Submitted", executor_hash, sweep_hash)
-            assert getattr(db.read(key), "status", None) != "Submitted"  # completed
+            row = db.read(key)
+            assert getattr(row, "status", None) != "Submitted"  # completed
+            # ... and still leads to its executor, and so to its job.
+            assert (row.executor, row.master_hash) == (executor_hash, sweep_hash)
             assert (pathlib.Path(cache) / f"{key}_o.h5").exists()
 
         # A new session over the same cache: everything is collected, nothing
