@@ -15,7 +15,6 @@ import warnings
 from dataclasses import dataclass
 from typing import Any, Union
 
-from . import remote_cache
 from ._html import html_table
 
 # Re-exported: GraphCancelled lives in cancellation.py so that run_external()
@@ -45,6 +44,9 @@ from .remote_cache import (
     resolve_recording,
     run_is_non_modal,
     run_is_retry,
+)
+from .remote_cache import (
+    _active as _remote_run_state,  # the run's executor list; see _RunInContext
 )
 from .result_store import keeps_outputs, resolve_store, start_cached, would_restore
 
@@ -3498,7 +3500,7 @@ class _RunInContext:
         self._cancel = current_cancel()
         # collect_executors()' list.  Read from remote_cache's thread-local
         # because remote_cache has no function to publish it yet.
-        self._used_executors = getattr(remote_cache._active, "used_executors", None)
+        self._used_executors = getattr(_remote_run_state, "used_executors", None)
 
     def __getstate__(self):
         return {
@@ -3512,8 +3514,8 @@ class _RunInContext:
         if self._context is None:
             return self.node.run()
         graph, store, non_modal, retry = self._context
-        previous = getattr(remote_cache._active, "used_executors", None)
-        remote_cache._active.used_executors = self._used_executors
+        previous = getattr(_remote_run_state, "used_executors", None)
+        _remote_run_state.used_executors = self._used_executors
         try:
             with (
                 publish_run_node(graph, self.node, store),
@@ -3523,7 +3525,7 @@ class _RunInContext:
             ):
                 return self.node.run()
         finally:
-            remote_cache._active.used_executors = previous
+            _remote_run_state.used_executors = previous
 
 
 def _apply_remote_outputs(node: Node, result) -> None:
