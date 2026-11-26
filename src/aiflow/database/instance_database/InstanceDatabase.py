@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import abc
+import dataclasses
+import pathlib
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -9,7 +11,9 @@ from aiflow.core.result_store import (  # noqa: F401
     STATUS_INCOMPLETE,
     STATUS_PENDING,
     STATUS_SUBMITTED,
+    Hit,
 )
+from aiflow.core.storage.outputs import load_outputs
 
 
 class InstanceDatabase(abc.ABC):
@@ -113,6 +117,64 @@ class InstanceDatabase(abc.ABC):
             hash (str): The hash of the node to be deleted.
         """
         pass
+
+    # ------------------------------------------------------------------
+    # CheckpointStore, on top of the rows (read / create)
+    # ------------------------------------------------------------------
+
+    def _result_file(self, key: str) -> pathlib.Path | None:
+        """The file holding the outputs stored under *key*, if the row has one.
+
+        ``None`` for a missing row, a row without outputs and a check-point
+        row, which is written before its node finished.
+        """
+        row = self.read(key)
+        if row is None or row.status in STATUS_INCOMPLETE or row.output_path is None:
+            return None
+        return pathlib.Path(row.output_path)
+
+    def lookup(self, key: str) -> Hit | None:
+        """The outputs the row for *key* points to; ``None`` when there are none.
+
+        Raises when the file exists but cannot be read.
+        """
+        path = self._result_file(key)
+        outputs = None if path is None else load_outputs(path)
+        return None if outputs is None else Hit(outputs)
+
+    def exists(self, key: str) -> bool:
+        path = self._result_file(key)
+        return path is not None and path.exists()
+
+    def save(self, node, key: str, *, outputs: bool, is_terminal: bool = False) -> None:
+        """Write the row for *node* under *key*.
+
+        With ``outputs=True`` its outputs go into :attr:`storage_path`, its
+        upstream nodes get rows too, and the row is checked to rebuild a node
+        with the same hash.  With ``outputs=False`` only the node's own row is
+        written, without outputs.
+        """
+        # Not at module level: .node imports this module.
+        from .node import store_node_in_database
+
+        if outputs:
+            store_node_in_database(
+                self,
+                node,
+                store_outputs=True,
+                store_input_nodes_recursively=True,
+                storage_path=self.storage_path,
+                node_hash=key,
+                verify_roundtrip=True,
+                is_terminal=is_terminal,
+                always_store_own_outputs=True,
+            )
+        else:
+            store_node_in_database(self, node, node_hash=key, is_terminal=is_terminal)
+
+    def record(self, key: str) -> dict | None:
+        row = self.read(key)
+        return None if row is None else dataclasses.asdict(row)
 
     def mark_submitted(
         self, node, key: str, *, executor_hash: str | None = None
