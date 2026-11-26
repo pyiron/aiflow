@@ -13,10 +13,8 @@ import pytest
 sqlalchemy = pytest.importorskip("sqlalchemy")
 
 from aiflow.core import Graph, GroupNode, Workflow  # noqa: E402
-from aiflow.database import (  # noqa: E402
-    STATUS_SUBMITTED,
-    PostgreSQLInstanceDatabase,
-)
+from aiflow.core.result_store import STATUS_SUBMITTED  # noqa: E402
+from aiflow.database import PostgreSQLInstanceDatabase  # noqa: E402
 from aiflow.database.nodes import (  # noqa: E402
     DeleteDB,
     DeleteNode,
@@ -44,7 +42,7 @@ def db(tmp_path):
         inactivity_timeout=0,
     )
     db.init()
-    wf = Workflow("stored", db=db, storage_path=db.storage_path)
+    wf = Workflow("stored", store=db)
     wf.add = Add(x=1.0, y=2.0, store=True)
     wf.mul3 = Mul(x=wf.add, y=3.0, store=True)
     wf.mul4 = Mul(x=wf.add, y=4.0, store=True)
@@ -52,6 +50,22 @@ def db(tmp_path):
     wf.run()
     yield db
     db.close()
+
+
+@pytest.fixture(params=["in its directory", "elsewhere"])
+def stored(request, db, tmp_path):
+    """The database, with its output files where the rows say they are: in the
+    database's own directory, or moved out of it with the rows following."""
+    if request.param == "elsewhere":
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        for row in ShowTable(db=db).run().itertuples():
+            moved = pathlib.Path(row.output_path).rename(
+                elsewhere / pathlib.Path(row.output_path).name
+            )
+            db.update(row.hash, output_path=str(moved))
+        assert not list(db.storage_path.glob("*.hdf5"))
+    return db
 
 
 def _id(db, qualname, **inputs):
@@ -123,7 +137,8 @@ def test_upstream_graph_takes_its_label_and_grouping_from_the_inputs(db):
     assert len(group.subgraph.nodes) == 2
 
 
-def test_stored_outputs_are_read_back_from_the_database(db):
+def test_stored_outputs_are_read_back_from_where_the_row_points(stored):
+    db = stored
     assert GetStoredOutput(db=db, index=_id(db, "Mul", y=3.0)).run() == 9.0
     assert GetStoredOutput(db=db, index=_id(db, "Mul", y=4.0)).run() == 12.0
     pd.testing.assert_frame_equal(
@@ -141,7 +156,8 @@ def test_stored_output_is_missing_once_its_file_is_gone(db):
     )
 
 
-def test_dataframe_outputs_are_collected_by_any_upstream_qualname(db):
+def test_dataframe_outputs_are_collected_by_any_upstream_qualname(stored):
+    db = stored
     energies = _id(db, "EnergyTable")
     for ancestor in ("Mul", "Add"):  # direct parent and grandparent
         merged = GetHashesByUpstreamQualname(

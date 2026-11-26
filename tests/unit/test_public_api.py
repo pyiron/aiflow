@@ -104,17 +104,10 @@ PUBLIC_API = {
     ),
     "aiflow.database": (
         "PostgreSQLInstanceDatabase",
-        "STATUS_INCOMPLETE",
-        "STATUS_PENDING",
-        "STATUS_SUBMITTED",
         "check_db_info",
-        "get_hash",
         "load_pyiron_db",
         "read_db_table",
         "restore_node_from_database",
-        "restore_node_outputs",
-        "store_node_in_database",
-        "store_node_outputs",
     ),
     "aiflow.database.nodes": (
         "CreateDB",
@@ -152,15 +145,57 @@ def test_public_package_lists_exactly_the_pinned_names_and_each_resolves(package
     assert unresolved == []
 
 
-@pytest.mark.parametrize(
-    "name", ["get_hash", "restore_node_outputs", "store_node_outputs"]
-)
-def test_database_reexports_cores_hash_and_output_files_not_a_copy(name):
-    """A node has one hash: ``aiflow.database`` hands out core's functions
-    until Stage 8 (#170) removes the names, so its cache keys cannot drift."""
-    import aiflow.database
-    from aiflow.core import identity
-    from aiflow.core.storage import outputs
+#: Names removed from the public API, by where they were: none may come back
+#: as an alias.  ``get_hash`` is ``aiflow.core``'s; storing and restoring go
+#: through a ``ResultStore``.
+REMOVED = {
+    "aiflow.database": (
+        "STATUS_INCOMPLETE",
+        "STATUS_PENDING",
+        "STATUS_SUBMITTED",
+        "get_hash",
+        "restore_node_outputs",
+        "store_node_in_database",
+        "store_node_outputs",
+    ),
+    "aiflow.core:Workflow": ("db", "storage_path"),
+}
 
-    core = identity if name == "get_hash" else outputs
-    assert getattr(aiflow.database, name) is getattr(core, name)
+
+def _resolve(owner):
+    """``"package"`` or ``"package:Class"``."""
+    module, _, cls = owner.partition(":")
+    found = importlib.import_module(module)
+    return getattr(found, cls) if cls else found
+
+
+@pytest.mark.parametrize(
+    "owner, name", [(owner, name) for owner, names in REMOVED.items() for name in names]
+)
+def test_removed_names_are_gone(owner, name):
+    assert not hasattr(_resolve(owner), name)
+
+
+def _calls():
+    from aiflow.core import Graph, Workflow
+    from fixtures.nodes import Add
+
+    return {
+        "Workflow()": lambda **kw: Workflow("w", **kw),
+        "Workflow.run()": lambda **kw: Workflow("w").run(**kw),
+        "Graph()": lambda **kw: Graph("g", **kw),
+        "Graph.run()": lambda **kw: Graph("g").run(**kw),
+        "Node.run()": lambda **kw: Add().run(**kw),
+    }
+
+
+@pytest.mark.parametrize(
+    "keyword", ["db", "storage_path", "store_path", "global_store", "verbose"]
+)
+@pytest.mark.parametrize(
+    "call", ["Workflow()", "Workflow.run()", "Graph()", "Graph.run()", "Node.run()"]
+)
+def test_the_old_storage_keywords_are_refused(call, keyword):
+    """``store=`` and ``store_all=`` replace them; none is silently ignored."""
+    with pytest.raises(TypeError, match=keyword):
+        _calls()[call](**{keyword: None})
