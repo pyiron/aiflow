@@ -290,7 +290,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   loop whose template has `store=True` stores and restores each cell in the
   run's store, a `storage_path` directory or the data directory included, not
   only in a database.  A failed lookup or save of a cell is logged as a
-  warning with its exception.
+  warning with its exception.  In a database a cell is now saved as a node of
+  a graph is: its row is checked by rebuilding the cell from it, and nodes
+  wired into the template get rows too.  A remote cell whose result does not
+  fit the template's outputs fails instead of only logging a warning.
 - **The GUI finds its default node library through the
   `aiflow.node_libraries` entry point.**  Without a `nodes_path` argument or
   a saved `nodes_path` setting, the GUI opens the source root of the first

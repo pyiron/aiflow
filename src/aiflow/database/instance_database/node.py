@@ -125,9 +125,10 @@ def _write_node_data(
 
     fields = {f.name: getattr(node_data, f.name) for f in dataclasses.fields(node_data)}
     fields.pop("hash", None)
-    # The row's link to its executor, and so to the queue job, outlives the
-    # completion write of a node that names no executor itself (a sweep cell).
-    if fields["executor"] is None:
+    # A submitted row's link to its executor, and so to the queue job, outlives
+    # the completion write of a node that names no executor itself (a sweep
+    # cell).  It cannot tell that completion from one that ran locally.
+    if fields["executor"] is None and existing.status == STATUS_SUBMITTED:
         fields.pop("executor")
     db.update(node_data.hash, **fields)
 
