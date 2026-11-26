@@ -35,8 +35,8 @@ def test_a_fresh_node_has_not_run():
     assert node.last_run_status == NodeStatus.NOT_RUN
 
 
-def test_a_completed_run_leaves_every_node_successful(chain):
-    chain.run()
+def test_a_completed_run_leaves_every_node_successful(chain, run_executor):
+    chain.run(executor=run_executor)
 
     assert [n.last_run_status for n in chain._graph.nodes.values()] == [
         NodeStatus.SUCCESS,
@@ -50,12 +50,14 @@ def test_a_standalone_node_run_records_success():
     assert node.last_run_status == NodeStatus.SUCCESS
 
 
-def test_a_failing_node_is_marked_failed_and_its_upstream_stays_successful(chain):
+def test_a_failing_node_is_marked_failed_and_its_upstream_stays_successful(
+    chain, run_executor
+):
     # Make the multiplication blow up without touching the addition before it.
     chain._graph.nodes["b"].func = lambda **kw: 1 / 0
 
     with pytest.raises(ZeroDivisionError):
-        chain.run()
+        chain.run(executor=run_executor)
 
     assert chain._graph.nodes["a"].last_run_status == NodeStatus.SUCCESS
     assert chain._graph.nodes["b"].last_run_status == NodeStatus.FAILED
@@ -76,9 +78,12 @@ def test_a_failing_standalone_node_is_marked_failed():
 # --------------------------------------------------------------------------- #
 
 
-def test_the_callback_sees_queued_then_running_then_success(chain):
+def test_the_callback_sees_queued_then_running_then_success(chain, run_executor):
     seen = []
-    chain._graph.run(status_cb=lambda label, status: seen.append((label, status)))
+    chain._graph.run(
+        executor=run_executor,
+        status_cb=lambda label, status: seen.append((label, status)),
+    )
 
     # Everything is announced as queued up front, so the canvas can show the
     # whole work list rather than only the node currently executing.
@@ -97,12 +102,15 @@ def test_the_callback_sees_queued_then_running_then_success(chain):
     assert seen.index(("a", NodeStatus.SUCCESS)) < seen.index(("b", NodeStatus.RUNNING))
 
 
-def test_the_callback_reports_a_failure(chain):
+def test_the_callback_reports_a_failure(chain, run_executor):
     seen = []
     chain._graph.nodes["b"].func = lambda **kw: 1 / 0
 
     with pytest.raises(ZeroDivisionError):
-        chain._graph.run(status_cb=lambda label, status: seen.append((label, status)))
+        chain._graph.run(
+            executor=run_executor,
+            status_cb=lambda label, status: seen.append((label, status)),
+        )
 
     assert ("b", NodeStatus.FAILED) in seen
 

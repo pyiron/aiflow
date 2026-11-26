@@ -3,6 +3,7 @@ Unit tests for graph execution capabilities.
 """
 
 import concurrent.futures
+import contextlib
 import unittest
 
 import pytest
@@ -56,6 +57,14 @@ class MultiplyNode(Node):
         self.outputs.product.set_value(a * b)
 
 
+#: A run without and with a run-level executor (see the ``run_executor``
+#: fixture, which a ``unittest.TestCase`` cannot take).
+_RUN_EXECUTORS = (
+    contextlib.nullcontext,
+    lambda: concurrent.futures.ThreadPoolExecutor(max_workers=2),
+)
+
+
 class TestGraphExecution(unittest.TestCase):
     def setUp(self):
         """Create a simple computation graph for testing."""
@@ -103,19 +112,23 @@ class TestGraphExecution(unittest.TestCase):
 
     def test_run_execution(self):
         """Test full graph execution propagates values correctly."""
-        self.graph.run()
+        for executor in _RUN_EXECUTORS:
+            with self.subTest(executor=executor), executor() as pool:
+                self.graph.run(executor=pool)
 
-        # Verify final output
-        multiply_node = self.graph.nodes["Multiply"]
-        self.assertEqual(multiply_node.outputs.product.value, 24)  # (5+3)*3 = 24
+                # Verify final output
+                multiply_node = self.graph.nodes["Multiply"]
+                self.assertEqual(multiply_node.outputs.product.value, 24)
 
     def test_run_unready_inputs(self):
         """Test execution fails with unready inputs."""
         # Remove connection to one input
         self.graph.delete_edge("B", "value", "Add", "b")
 
-        with self.assertRaises(ValueError):
-            self.graph.run()
+        for executor in _RUN_EXECUTORS:
+            with self.subTest(executor=executor), executor() as pool:
+                with self.assertRaises(ValueError):
+                    self.graph.run(executor=pool)
 
     def test_pull_node(self):
         """Test pulling a specific node executes only necessary dependencies."""
@@ -163,10 +176,6 @@ class TestGraphExecution(unittest.TestCase):
 # topological order, whatever path each node took (executed, restored from
 # storage, trimmed or skipped).  A node without a value in this run maps its
 # ports to ``NotData``; a GroupNode appears with its own outputs only.
-
-_RETURN_XFAIL = pytest.mark.xfail(
-    strict=True, reason="#103 / brief #161 Decision 7, Stage 6 (#168)"
-)
 
 
 class _QueueOnlyExecutor:
@@ -238,6 +247,17 @@ def _sink_restored_independent_executed(tmp_path):
     return build(), expected, {"stored"}
 
 
+def _same_workflow_rerun_upstream_trimmed(tmp_path):
+    # The ports of ``span`` still hold the first run's values; the second run
+    # trims it, so it has no value from *this* run.
+    wf = Workflow("w", storage_path=tmp_path)
+    wf.span = SplitRange(x=1.0, width=0.5)
+    wf.m = Mul(x=wf.span.outputs.high, y=3.0, store=True)
+    wf.run()
+    expected = {"span": {"low": NotData, "high": NotData}, "m": {"result": 4.5}}
+    return wf, expected, {"m"}
+
+
 def _two_sinks(tmp_path):
     wf = Workflow("w", storage_path=tmp_path)
     _chain(wf)
@@ -297,37 +317,23 @@ _GRAPH_CASES = [
     _sink_executed,
     _sink_restored_upstream_trimmed,
     _sink_restored_independent_executed,
+    _same_workflow_rerun_upstream_trimmed,
     _two_sinks,
     _skipped_after_non_modal_submission,
     _group_node,
 ]
 
 
-#: Cases that hold today: GraphExecutor, behind ``run(executor=…)``, already
-#: returns this shape.  Every other case is a strict xfail.
-_PASSING_TODAY = {
-    (_workflow_run_with_executor, _sink_executed),
-    (_workflow_run_with_executor, _two_sinks),
-    (_workflow_run_with_executor, _group_node),
-}
-
-
 def _return_cases():
     for run in (_workflow_run, _graph_run, _workflow_run_with_executor):
         for build in _GRAPH_CASES:
-            yield pytest.param(
-                build,
-                run,
-                id=f"{run.__name__}-{build.__name__}",
-                marks=[] if (run, build) in _PASSING_TODAY else _RETURN_XFAIL,
-            )
+            yield pytest.param(build, run, id=f"{run.__name__}-{build.__name__}")
     # Only Workflow.run() picks ``wf.executor`` as the run's executor; Graph.run()
     # and run(executor=…) treat that node as an ordinary one.
     yield pytest.param(
         _workflow_executor_node,
         _workflow_run,
         id="_workflow_run-_workflow_executor_node",
-        marks=_RETURN_XFAIL,
     )
 
 

@@ -1140,7 +1140,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
         self.assertEqual(
             [rebuilt.g.inputs.ports[label].type for label in children], [int] * 3
         )
-        self.assertEqual(rebuilt.run(), 6)
+        self.assertEqual(rebuilt.run()["g"], {"result": 6})
 
 
 if __name__ == "__main__":

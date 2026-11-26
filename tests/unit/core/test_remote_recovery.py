@@ -556,7 +556,7 @@ def test_a_remote_result_is_written_onto_the_local_ports():
     ports empty and every downstream node reading NotData, while the run still
     reports success.
     """
-    from aiflow.core.executor import _apply_remote_outputs
+    from aiflow.core.graph import _apply_remote_outputs
 
     node = Add(a=4, b=5)
     _apply_remote_outputs(node, 9)
@@ -579,7 +579,7 @@ def test_outputs_reach_downstream_nodes_through_a_process_pool():
 
 def test_a_single_output_node_can_return_a_tuple():
     """One port, one value — even when that value happens to be a tuple."""
-    from aiflow.core.executor import _apply_remote_outputs
+    from aiflow.core.graph import _apply_remote_outputs
 
     node = Add(a=4, b=5)
     _apply_remote_outputs(node, (1, 2, 3))
@@ -588,7 +588,7 @@ def test_a_single_output_node_can_return_a_tuple():
 
 def test_a_mismatched_result_leaves_the_ports_alone():
     """Better the node's own ports than a guess at which value went where."""
-    from aiflow.core.executor import _apply_remote_outputs
+    from aiflow.core.graph import _apply_remote_outputs
 
     node = Split(value=5)
     node.run()

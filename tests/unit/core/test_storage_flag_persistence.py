@@ -1,6 +1,6 @@
 """The database storage switch travels with the workflow file.
 
-``Graph._recording_enabled`` is what ``aiflow.core.executor`` consults before writing a
+``Graph._recording_enabled`` is what the graph engine consults before writing a
 result, and the GUI exposes it per graph.  It used to live only in memory, so
 switching storage off, saving and reopening quietly turned it back on.
 

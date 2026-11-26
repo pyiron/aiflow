@@ -114,7 +114,7 @@ class TestGroupNodeMultiChildAlias(unittest.TestCase):
         graph2 = pickle.loads(pickle.dumps(wf._graph))
         result = graph2.run()
         # A = 1*4 = 4, B = 1*4 = 4, Sum = 8
-        self.assertAlmostEqual(result, 8.0)
+        self.assertAlmostEqual(result["ds"]["total"], 8.0)
 
     # ------------------------------------------------------------------
     # Copy preserves extra map and still runs correctly

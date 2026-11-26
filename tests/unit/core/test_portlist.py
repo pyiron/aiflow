@@ -799,7 +799,7 @@ class TestItemTypeSurvivesEveryRoundTrip:
 
     def test_baseline(self, wf):
         assert self._types(wf.total) == [int] * 3
-        assert wf.run() == 6
+        assert wf.run()["total"] == {"result": 6}
 
     def test_copy(self, wf):
         assert self._types(wf.total.copy()) == [int] * 3
@@ -812,7 +812,7 @@ class TestItemTypeSurvivesEveryRoundTrip:
         g.__setstate__(json.loads(json.dumps(wf._graph.__getstate__())))
 
         assert self._types(g.nodes["total"]) == [int] * 3
-        assert g.run() == 6
+        assert g.run()["total"] == {"result": 6}
 
     def test_generated_code(self, wf, tmp_path):
         path = tmp_path / "wf.py"
@@ -820,7 +820,7 @@ class TestItemTypeSurvivesEveryRoundTrip:
         reloaded = Graph.load_from_code(path)
 
         assert self._types(reloaded.nodes["total"]) == [int] * 3
-        assert reloaded.run() == 6
+        assert reloaded.run()["total"] == {"result": 6}
 
     def test_required_false_children_keep_their_type(self):
         node = OptionalFloats()

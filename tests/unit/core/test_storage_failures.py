@@ -103,10 +103,8 @@ def _unwritable_directory(tmp_path):
     directory = tmp_path / "read_only"
     directory.mkdir()
     directory.chmod(stat.S_IRUSR | stat.S_IXUSR)
-    # Today only the graph engine writes here: run(executor=...) saves to the
-    # default directory (#148), and a sweep stores cells only with a database
-    # (#155), so neither has a failure to report until Stage 6 / Stage 7 send
-    # them through the run's store.
+    # A sweep stores cells only with a database (#155), so it has no failure
+    # to report until Stage 7 sends it through the run's store.
     wf = Workflow("w", storage_path=directory)
     return wf, Twice, lambda value: value == 6, "save"
 
@@ -190,7 +188,7 @@ def _port(factory):
 ENTRY_POINTS = {
     _workflow_run: None,
     _graph_pull_node_with_logger: None,
-    _workflow_run_with_executor: "Stage 6 (#168)",
+    _workflow_run_with_executor: None,
     _sweep_in_graph_run: "Stage 7 (#169)",
 }
 

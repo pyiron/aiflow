@@ -285,21 +285,8 @@ NO_RUN_LOCATION = {
 }
 
 
-GRAPH_EXECUTOR = {"run(executor=)", "run(global_store=True)", "run(verbose=True)"}
-#: Configurations that name no location: the configured data directory.
-DEFAULT = {"default", "default, root changed"}
-
-
 def _known_failures(entry, storage):
     """Why *entry* breaks the rule under *storage* today, one reason per cause."""
-    if storage == "store_path= at run" or (
-        entry in GRAPH_EXECUTOR and storage not in DEFAULT
-    ):
-        yield (
-            "#148: run(executor=, store_path=, global_store=, verbose=) runs "
-            "GraphExecutor, which stores into the data directory whatever the "
-            "configuration names; fixed by Stage 6 (#168)"
-        )
     if entry.startswith("run_sweep") and not storage.startswith("db="):
         yield (
             "#155: sweep cells are stored only with a database"
