@@ -652,10 +652,11 @@ class Node:
             if directory:
                 return directory
 
-        db = getattr(getattr(self, "_graph", None), "_db", None)
+        from .remote_cache import recovery_hash, run_database
+
+        db = run_database(self)
         if db is None:
             return ""
-        from .remote_cache import recovery_hash
 
         node_hash = recovery_hash(self)
         if node_hash is None:

@@ -467,7 +467,7 @@ def live_submission(node, db=None, node_hash=None) -> dict | None:
     Never raises — a node whose history cannot be read simply runs.
     """
     if db is None:
-        db = getattr(getattr(node, "_graph", None), "_db", None)
+        db = run_database(node)
     if db is None:
         return None
     node_hash = recovery_hash(node, node_hash)
@@ -1094,7 +1094,7 @@ def record_submission(
     skip execution on the next run, handing ``NotData`` downstream.
     """
     if db is None:
-        db = getattr(getattr(node, "_graph", None), "_db", None)
+        db = run_database(node)
     if db is None:
         return None
 
@@ -1551,6 +1551,20 @@ class RunNode:
                         self._executor_hash = recovery_hash(source)
                     break
         return self._executor_hash
+
+
+def run_database(node):
+    """The database *node* check-points into: the store of the run executing
+    it, if that keeps rows, or else its graph's.
+
+    The run's comes first because a node inside a GroupNode belongs to the
+    subgraph, which has no database of its own; until Stage 7 moves these
+    callers onto :attr:`RunNode.store`.
+    """
+    run = current_run_node()
+    if run is not None and run.node is node and run.db is not None:
+        return run.db
+    return getattr(getattr(node, "_graph", None), "_db", None)
 
 
 def resolve_recording(graph) -> bool:

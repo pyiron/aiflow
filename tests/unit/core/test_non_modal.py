@@ -28,8 +28,9 @@ import dataclasses
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.remote_cache import NodeSubmitted, mark_non_modal
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
 
 @as_function_node("total")
@@ -44,12 +45,19 @@ def Double(value: int = 1):
     return doubled
 
 
-class FakeDB:
+class FakeDB(InstanceDatabase):
     """An InstanceDatabase that remembers what it was told, in order."""
 
     def __init__(self):
         self.rows = {}
         self.writes = []
+        self.storage_path = None  # the configured data directory
+
+    def init(self):
+        pass
+
+    def drop(self):
+        self.rows.clear()
 
     def create(self, node_data):
         self.writes.append(("create", node_data.hash, node_data.status))
@@ -65,13 +73,6 @@ class FakeDB:
 
     def delete(self, hash):
         self.rows.pop(hash, None)
-
-    def mark_submitted(self, node, key, *, executor_hash=None):
-        from aiflow.database.instance_database.node import (
-            checkpoint_node_in_database,
-        )
-
-        checkpoint_node_in_database(self, node, key, executor_hash=executor_hash)
 
 
 class FakeClusterExecutor:
@@ -247,8 +248,26 @@ def test_only_the_nodes_that_need_the_result_are_skipped(cache):
     assert wf.last_submissions[0].blocked == ["after"]
 
 
-def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache):
-    """Without the row, the one node worth finding again is the one lost."""
+def _top_level(wf, executor):
+    wf.slow = Add(a=1, b=2, executor=executor)
+
+
+@group_node("total")
+def QueuedGroup(a: int = 1, queue=None):
+    # Not ``executor``: that would send the whole group to the queue.
+    inner = Workflow("inner")
+    inner.slow = Add(a=a, b=2, executor=queue)
+    return inner.slow
+
+
+def _in_a_group(wf, executor):
+    wf.group = QueuedGroup(a=1, queue=executor)
+
+
+@pytest.mark.parametrize("place", [_top_level, _in_a_group])
+def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache, place):
+    """Without the row, the one node worth finding again is the one lost:
+    also inside a GroupNode, whose subgraph has no database of its own."""
     from aiflow import database
 
     db = FakeDB()
@@ -256,11 +275,12 @@ def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache):
     mark_non_modal(executor)
 
     wf = Workflow("recorded", db=db)
-    wf.slow = Add(a=1, b=2, executor=executor)
+    place(wf, executor)
 
     wf.run()
 
-    node_hash = wf.last_submissions[0].node_hash
+    (submission,) = executor.submissions
+    node_hash = submission["cache_key"]
     assert db.rows[node_hash].status == database.STATUS_SUBMITTED
     assert db.rows[node_hash].output_path is None
 

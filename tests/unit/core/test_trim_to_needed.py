@@ -20,7 +20,7 @@ import pathlib
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.settings import storage_paths
 from fixtures.nodes import Add
 
@@ -230,4 +230,28 @@ def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
     row = db.read(wf.plot._pre_exec_hash)
     assert row.output_path is None and row.status == STATUS_OUTPUTS_SKIPPED
     assert _run(build, db=db)[1] == []
+    db.close()
+
+
+@group_node("figure")
+def PlotGroup(x: float = 0.0):
+    inner = Workflow("inner")
+    inner.source = Counted(name="source", x=x)
+    inner.plot = Plot(name="plot", x=inner.source, store=True)
+    return inner.plot
+
+
+def test_a_node_feeding_a_group_output_is_not_terminal():
+    """Its outputs leave the subgraph, so a row stands in for it only as for a
+    node with consumers: never.  The group's output must be produced."""
+    db = _database()
+
+    def build(wf):
+        wf.group = PlotGroup(x=1.0)
+
+    _run(build, db=db)
+    wf, executed = _run(build, db=db)
+
+    assert executed == ["source", "plot"]
+    assert isinstance(wf.group.outputs.figure.value, Unpicklable)
     db.close()

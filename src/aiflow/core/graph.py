@@ -344,6 +344,8 @@ class Graph:
     #: Storage switch; ``None`` means the workflow expresses no preference and
     #: the configured default applies.
     _recording_enabled: bool | None = None
+    #: Where a graph rebuilt by ``__setstate__`` stores: nowhere of its own.
+    _storage_path = None
     #: Subgraph nodes that feed a group output port and so must run even when
     #: they look like dead ends — see ``GroupNode._output_source_labels``.
     _required_labels: frozenset[str] = frozenset()

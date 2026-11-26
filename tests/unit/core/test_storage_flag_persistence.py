@@ -209,3 +209,12 @@ def test_a_workflow_with_storage_off_saves_nothing(entry, storage):
         with db.engine.connect() as connection:
             assert connection.execute(db.table.select()).first() is None
         db.close()
+
+
+def test_a_graph_rebuilt_from_a_pickle_copies_with_its_switch():
+    """A graph a worker sends back is rebuilt without ``__init__``."""
+    import pickle
+
+    restored = pickle.loads(pickle.dumps(_graph(False)))
+
+    assert restored.copy()._recording_enabled is False
