@@ -4,7 +4,7 @@ The button used to be a red "REC" disc driven by ``ControlSettings.recording_ena
 Two things were wrong with that.  It claimed results were being recorded even
 with no database attached, when nothing was being stored anywhere; and it read
 one global flag although ``Graph._recording_enabled`` — the attribute
-``aiflow.core.executor`` actually consults before writing a result — is per graph.
+the graph engine actually consults before writing a result — is per graph.
 Toggling it also wrote the whole settings object back, saving the config file
 on every click and forcing every other tab to match.
 

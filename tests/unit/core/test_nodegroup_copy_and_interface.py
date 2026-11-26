@@ -326,7 +326,7 @@ class TestGroupNodeCopyAliasRebinding(unittest.TestCase):
 
         result = wf2.run()
         # [1,4,9,16,25] → mean = 11.0 → scaled × 2 = 22.0
-        self.assertAlmostEqual(result, 22.0)
+        self.assertAlmostEqual(result["scaler"]["result"], 22.0)
 
     def test_copy_boundary_input_sets_internal_value(self):
         """

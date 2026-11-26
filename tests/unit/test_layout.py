@@ -54,8 +54,6 @@ ABOVE_CORE = ("aiflow.database", "aiflow.ai", "aiflow.gui")
 ALLOWED_ABOVE_CORE = [
     # _store_instance: store_node_in_database.  Stage 7 (#169).
     ("sweep.py", "aiflow.database"),
-    # GraphExecutor._get_pyiron_database: store_node_in_database.  Stage 6 (#168).
-    ("executor.py", "aiflow.database"),
     # GroupNode._get_pyiron_database.  Stage 8 (#170).
     ("node.py", "aiflow.database"),
 ]

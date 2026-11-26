@@ -167,7 +167,8 @@ wf = Workflow("my_workflow")
 wf.first = add(a=1, b=2)
 wf.second = add(a=wf.first, b=10)  # passing a node creates an edge
 
-result = wf.run()  # 13.0: the output of the last node
+results = wf.run()  # {node label: {output port: value}} for every node
+print(results["second"]["result"])  # 13.0
 print(wf.first.outputs.result.value)  # 3.0: every node keeps its outputs
 ```
 
@@ -184,7 +185,7 @@ print(wf.first.outputs.result.value)  # 3.0: every node keeps its outputs
 ### Sequential Execution
 
 ```{.python continuation}
-result = wf.run()
+results = wf.run()
 ```
 
 Nodes execute in topological order, ensuring dependencies are satisfied.
@@ -198,8 +199,8 @@ with ThreadPoolExecutor(max_workers=4) as executor:
     results = wf.run(executor=executor)
 ```
 
-Nodes at the same dependency level execute in parallel.  With an executor,
-`run()` returns the outputs of every node as `{node_label: {port: value}}`.
+Nodes at the same dependency level execute in parallel.  Everything else
+is as without an executor: the same result, the same stored results.
 
 ### Cluster Execution
 

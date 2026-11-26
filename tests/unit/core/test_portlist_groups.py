@@ -100,7 +100,7 @@ class TestGroupPortListConstruction:
         w = Workflow("w")
         w.g = CombineGroup(inputs_list=["x", "y"], x=1, y=2)
         assert _surface(w.g) == ["inputs_list", "x", "y"]
-        assert w.run() == ["x=1", "y=2"]
+        assert w.run()["g"]["result"] == ["x=1", "y=2"]
 
     def test_an_unknown_kwarg_still_raises(self):
         with pytest.raises(ValueError, match="Unknown input alias"):
@@ -136,7 +136,7 @@ class TestGroupPortListMutation:
     def test_an_added_port_reaches_the_function_body(self, wf):
         wf._graph.add_port_list_port("g", "inputs_list")
         wf.g.inputs["inputs_list_1"].value = 9
-        assert wf.run() == ["a=1", "b=2", "inputs_list_1=9"]
+        assert wf.run()["g"]["result"] == ["a=1", "b=2", "inputs_list_1=9"]
 
     def test_rename_rewrites_both_sides(self, wf):
         wf._graph.rename_port("g", "a", "alpha")
@@ -147,7 +147,7 @@ class TestGroupPortListMutation:
     def test_rename_keeps_the_value(self, wf):
         wf._graph.rename_port("g", "a", "alpha")
         assert wf.g.inputs["alpha"].value == 1
-        assert wf.run() == ["alpha=1", "b=2"]
+        assert wf.run()["g"]["result"] == ["alpha=1", "b=2"]
 
     def test_rename_preserves_position(self, wf):
         wf._graph.add_port_list_port("g", "inputs_list")
@@ -173,18 +173,18 @@ class TestGroupPortListMutation:
         wf.run()
         wf._graph.add_port_list_port("g", "inputs_list")
         wf.g.inputs["inputs_list_1"].value = 3
-        assert wf.run() == ["a=1", "b=2", "inputs_list_1=3"]
+        assert wf.run()["g"]["result"] == ["a=1", "b=2", "inputs_list_1=3"]
         wf._graph.remove_port_list_port("g", "inputs_list_1")
-        assert wf.run() == ["a=1", "b=2"]
+        assert wf.run()["g"]["result"] == ["a=1", "b=2"]
 
     def test_a_full_add_rename_remove_cycle_stays_consistent(self, wf):
         g = wf._graph
         g.add_port_list_port("g", "inputs_list")
         wf.g.inputs["inputs_list_1"].value = 9
         g.rename_port("g", "a", "alpha")
-        assert wf.run() == ["alpha=1", "b=2", "inputs_list_1=9"]
+        assert wf.run()["g"]["result"] == ["alpha=1", "b=2", "inputs_list_1=9"]
         g.remove_port_list_port("g", "inputs_list_1")
-        assert wf.run() == ["alpha=1", "b=2"]
+        assert wf.run()["g"]["result"] == ["alpha=1", "b=2"]
         assert _surface(wf.g) == ["inputs_list", "alpha", "b"]
         assert _inner(wf.g) == ["items", "alpha", "b"]
 
@@ -218,7 +218,7 @@ class TestGroupPortListPersistence:
         node = restored.nodes["g"]
         assert _surface(node) == ["inputs_list", "alpha", "b", "inputs_list_1"]
         assert _inner(node) == ["items", "alpha", "b", "inputs_list_1"]
-        assert restored.run() == ["alpha=1", "b=2", "inputs_list_1=9"]
+        assert restored.run()["g"]["result"] == ["alpha=1", "b=2", "inputs_list_1=9"]
 
     def test_json_round_trip_drops_a_removed_port(self, wf):
         g = wf._graph
@@ -263,4 +263,4 @@ class TestExpandAndCollapse:
         g.expand("g")
         g.collapse("g")
         assert _surface(g.nodes["g"]) == ["inputs_list", "a", "b", "inputs_list_1"]
-        assert g.run() == ["a=1", "b=2", "inputs_list_1=9"]
+        assert g.run()["g"]["result"] == ["a=1", "b=2", "inputs_list_1=9"]

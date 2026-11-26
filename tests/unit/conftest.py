@@ -182,3 +182,20 @@ def register_node_libraries(monkeypatch):
         monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 
     return register
+
+
+@pytest.fixture(params=["sequential", "ThreadPoolExecutor"])
+def run_executor(request):
+    """The run-level ``executor`` of a run: none, or an in-process pool.
+
+    A test of the engine's behaviour takes it so it holds with and without a
+    run-level executor: there is one engine, and the executor only changes
+    which thread a node's own work runs on.
+    """
+    if request.param == "sequential":
+        yield None
+        return
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        yield executor

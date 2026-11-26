@@ -192,6 +192,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   the old top-level path keys) or the storage directories under
   `~/pyiron_core_data`; the config file is written when a setting is saved,
   and a directory when something is stored in it.
+- **`run()` returns every node's outputs.**  `Graph.run()` and
+  `Workflow.run()` return `{label: {port: value}}`, one entry per top-level
+  node in topological order, instead of the output of the last node that
+  executed.  A node without a value from this run (trimmed because a stored
+  result downstream made it unnecessary, skipped behind a queue submission,
+  the workflow's `executor` node) maps its ports to `NotData`; a GroupNode
+  appears with its own outputs.  Replace `result = wf.run()` by
+  `wf.run()["<label>"]["<port>"]`, or read `wf.<label>.outputs.<port>.value`
+  (#103).
+- **One execution engine.**  `aiflow.core.executor` is gone, with
+  `GraphExecutor`, `run_graph` and `execution_stats`.  `Graph.run(executor=…,
+  store_all=…)` and `Workflow.run(executor=…)` run the independent nodes of
+  each dependency level in parallel on the graph engine, which looks results
+  up, trims, pins keys and reports statuses as a sequential run does.  A
+  failing node raises its own exception, not a `RuntimeError` wrapping it.
+  `Workflow.run`'s `verbose` no longer changes the engine and prints nothing
+  (use `logging`); `global_store=False` no longer stops `store=True` nodes
+  from storing (#55).
+- The workflow guide (`llm_workflow_guide.md`) describes the new return value,
+  so benchmark runs made before this hash differently and are not resumed.
 
 ### Added
 - **`aiflow.core.get_hash`.**  A node's hash, which keys cached results,
@@ -302,6 +322,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 - `storage_path` given as a `str` no longer turns caching off (#104).
+- `Workflow.run(executor=…)`, `run(store_path=…)`, `run(global_store=True)`
+  and `run(verbose=True)` store where they restore from: the run's `db`,
+  `store_path` or the workflow's storage, not always the data directory
+  (#148).  They also look results up in the database and no longer run a
+  `Map`'s template as an ordinary node.
+- `run()` no longer returns `None` or another node's output when the last
+  node was restored from storage (#103).
 - Storage failures in a graph run are logged as warnings instead of being
   swallowed or printed.  A lookup that fails is a miss and the node runs;
   a save that fails keeps the result, and the node no longer shows as failed.

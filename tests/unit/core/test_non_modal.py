@@ -290,7 +290,7 @@ def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache, place):
 # --------------------------------------------------------------------------
 
 
-def test_the_executor_is_released_without_cancelling_the_job(cache):
+def test_the_executor_is_released_without_cancelling_the_job(cache, run_executor):
     """Both halves matter.
 
     Releasing is what lets the interpreter exit at all: executorlib runs the
@@ -302,11 +302,15 @@ def test_the_executor_is_released_without_cancelling_the_job(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
+    # Two nodes share it, so it is released once, when the run is done with
+    # it, also when a run-level executor runs the two side by side.
     wf = Workflow("released", db=FakeDB())
     wf.slow = Add(a=1, b=2, executor=executor)
+    wf.slower = Add(a=3, b=4, executor=executor)
 
-    wf.run()
+    wf.run(executor=run_executor)
 
+    assert len(executor.submissions) == 2
     assert executor.shutdowns == [{"wait": False, "cancel_futures": False}]
 
 

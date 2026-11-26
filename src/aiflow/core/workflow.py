@@ -24,20 +24,22 @@ Group interface
 
 Execution
 ---------
-    wf.run()                            basic topological execution
-    wf.run(verbose=True)                with progress output
-    wf.run(executor=..., verbose=True)  parallel via GraphExecutor
-    wf.run(global_store=True)           hash-based output caching
+    results = wf.run()                  {label: {port: value}} for every node
+    results["mul"]["result"]            one node's output
+    wf.run(executor=pool)               independent nodes in parallel
+    wf.run(global_store=True)           store every node's outputs
 """
 
 from __future__ import annotations
 
 import logging
 from pathlib import Path
+from typing import Any
 
 from .graph import Edge, Graph
 from .node import GroupNode, Node, Port, _is_plain_node_type
 from .ports import NotData
+from .result_store import FileStore
 
 
 class Workflow:
@@ -49,7 +51,7 @@ class Workflow:
         wf = Workflow("my_workflow")
         wf.add = AddNode(a=3.0, b=4.0)
         wf.mul = MulNode(x=wf.add.outputs.result, y=2.0)
-        result = wf.run()
+        results = wf.run()   # {"add": {...}, "mul": {"result": 14.0}}
 
     WorkflowGroup instances (produced by @group_node factories) are also
     registered by attribute assignment.  Because WorkflowGroup is a
@@ -427,24 +429,31 @@ class Workflow:
         verbose: bool = False,
         wait: bool = True,
         retry: bool = False,
-    ):
+    ) -> dict[str, dict[str, Any]]:
         """
         Execute the workflow.
 
         Parameters
         ----------
         db : optional
-            Database connection for node storage and retrieval.
-            If None, uses the database passed to __init__ (if any).
+            Database to store into and restore from for this run, instead
+            of the one passed to ``__init__``.
         executor : optional
-            Execution backend (e.g., MPIExecutor for parallel execution).
+            A ``concurrent.futures.Executor`` that runs the independent nodes
+            of each dependency level in parallel.  Without one, a node named
+            ``executor`` that provides one is run first and its executor is
+            used; that node is not part of the run.
         store_path : str or Path, optional
-            Storage path for HDF5 files.
-            If None, uses storage_path from __init__ or global default.
+            Directory to store into and restore from for this run, instead
+            of the ``storage_path`` (or database) passed to ``__init__``.
+            Ignored when ``db`` is given.
         global_store : bool, optional
-            Enable global storage mode.
+            ``True`` stores every node's outputs, as if each had
+            ``store=True``.
         verbose : bool
-            Print detailed execution information.
+            Deprecated, and without effect: the run reports through
+            ``logging``.  Removed together with ``db``, ``store_path`` and
+            ``global_store``.
         wait : bool
             ``False`` submits cluster work and returns instead of blocking
             until the queue is done: the submitted node is left ``Submitted``,
@@ -464,68 +473,45 @@ class Workflow:
             inputs are not part of the node hash, so the retry still lands on
             the same cache key.
 
-        Backends
-        --------
-        Basic     Sequential topological execution (backward-compatible).
-        Enhanced  Activated by executor / store_path / global_store / verbose.
+        Returns
+        -------
+        dict
+            ``{label: {port: value}}`` for every node, in topological order;
+            see :meth:`Graph.run`.
         """
-        # Use instance database if not provided
-        if db is None:
-            db = self._graph._db
+        store = db
+        if store is None and store_path is not None:
+            store = FileStore(store_path)
 
-        executor_node = None
-
+        exclude = set()
         if executor is None and hasattr(self, "executor"):
             candidate = getattr(self, "executor")
             if isinstance(candidate, Node) and len(candidate.outputs) > 0:
-                executor_node = candidate
-                if verbose:
-                    print(f"Using executor node: {executor_node.label} … ", end="")
+                exclude.add(candidate.label)
                 try:
-                    for _, port in executor_node.inputs.ports.items():
+                    for _, port in candidate.inputs.ports.items():
                         if not port.ready and port.default is not None:
                             port._value = port.default
                             port.ready = True
-                    executor_node.run(db=db)
-                    executor = list(executor_node.outputs.values())[0].value
-                    if verbose:
-                        print("✓")
-                except Exception as exc:
-                    if verbose:
-                        print(f"✗ ({exc})")
+                    candidate.run()
+                    executor = list(candidate.outputs.values())[0].value
+                except Exception:
+                    logging.warning(
+                        "Could not create the executor of node '%s'; "
+                        "running without one",
+                        candidate.label,
+                        exc_info=True,
+                    )
                     executor = None
 
-        needs_enhanced = (
-            executor is not None
-            or store_path is not None
-            or global_store is not None
-            or verbose
+        return self._graph._run(
+            node_subset=set(self._graph.nodes) - exclude if exclude else None,
+            store=store,
+            executor=executor,
+            store_all=bool(global_store),
+            wait=wait,
+            retry=retry,
         )
-        if needs_enhanced:
-            from .executor import GraphExecutor
-            from .remote_cache import publish_non_modal, publish_retry
-
-            exclude = [executor_node] if executor_node else []
-            gx = GraphExecutor(self._graph, exclude_nodes=exclude)
-            with publish_non_modal(wait), publish_retry(retry):
-                return gx.run(
-                    db=db,
-                    executor=executor,
-                    store_path=store_path,
-                    global_store=global_store,
-                    verbose=verbose,
-                )
-
-        if executor_node is not None:
-            tmp = self._graph.copy()
-            tmp.nodes.pop(executor_node.label, None)
-            result = tmp.run(wait=wait, retry=retry)
-            # The copy ran, so the copy is what knows what went to the queue.
-            self._graph._last_submissions = tmp.last_submissions
-            self._graph._last_job_failures = tmp.last_job_failures
-            return result
-
-        return self._graph.run(wait=wait, retry=retry)
 
     @property
     def last_submissions(self) -> list:

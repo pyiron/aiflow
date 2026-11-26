@@ -373,7 +373,7 @@ class TestWorkflowGroupInWorkflowPickle:
         restored = pickle_roundtrip(graph)
         result = restored.run()
         # (5 + 3) * 2 = 16
-        assert result == 16.0
+        assert result["mul"] == {"result": 16.0}
 
 
 # =========================================================================== #

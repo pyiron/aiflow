@@ -85,6 +85,25 @@ def test_full_ladder_passes_including_roundtrip(good_result):
 
 
 @pytest.mark.slow
+def test_roundtrip_tier_passes_when_the_reloaded_workflow_restores_its_sink():
+    # The second run restores the sink and skips the node feeding it, which
+    # then has no value from that run: not a different result.
+    result = v.validate_workflow_file(FIXTURES / "good_stored.py", timeout_s=120)
+
+    assert result.stage == "complete", result.error
+    assert result.roundtrip_ok
+
+
+@pytest.mark.slow
+def test_roundtrip_tier_fails_when_the_reloaded_workflow_gives_another_result():
+    result = v.validate_workflow_file(FIXTURES / "roundtrip_mismatch.py", timeout_s=120)
+
+    assert result.executes_ok
+    assert result.stage == "roundtrip_fail"
+    assert "Round-trip mismatch" in result.error
+
+
+@pytest.mark.slow
 def test_timeout_kills_the_validator_child():
     result = v.validate_workflow_file(FIXTURES / "hangs.py", timeout_s=2)
 

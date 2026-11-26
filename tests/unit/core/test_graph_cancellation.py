@@ -32,6 +32,17 @@ def chain():
     return wf
 
 
+@pytest.fixture
+def wide():
+    """``a``, then ``b1`` and ``b2`` side by side, then ``c``: a level of two."""
+    wf = Workflow("wide")
+    wf.a = Add(x=1, y=2)
+    wf.b1 = Mul(x=wf.a, y=10)
+    wf.b2 = Mul(x=wf.a, y=20)
+    wf.c = Add(x=wf.b1, y=wf.b2)
+    return wf
+
+
 def stop_after(event, target_label, target_status=NodeStatus.SUCCESS):
     """A ``status_cb`` that sets *event* once *target_label* reaches a status.
 
@@ -58,12 +69,14 @@ def statuses(wf):
 # --------------------------------------------------------------------------- #
 
 
-def test_an_event_set_before_the_run_stops_it_before_the_first_node(chain):
+def test_an_event_set_before_the_run_stops_it_before_the_first_node(
+    chain, run_executor
+):
     event = threading.Event()
     event.set()
 
     with pytest.raises(GraphCancelled) as excinfo:
-        chain._graph.run(cancel=event)
+        chain._graph.run(executor=run_executor, cancel=event)
 
     # The check sits at the *top* of the loop, so not one node started.
     assert excinfo.value.node_label == "a"
@@ -74,11 +87,13 @@ def test_an_event_set_before_the_run_stops_it_before_the_first_node(chain):
     }
 
 
-def test_stopping_mid_run_keeps_what_already_finished(chain):
+def test_stopping_mid_run_keeps_what_already_finished(chain, run_executor):
     event = threading.Event()
 
     with pytest.raises(GraphCancelled) as excinfo:
-        chain._graph.run(cancel=event, status_cb=stop_after(event, "a"))
+        chain._graph.run(
+            executor=run_executor, cancel=event, status_cb=stop_after(event, "a")
+        )
 
     assert excinfo.value.node_label == "b"
     assert statuses(chain) == {
@@ -90,7 +105,31 @@ def test_stopping_mid_run_keeps_what_already_finished(chain):
     assert chain._graph.nodes["a"].outputs.result.value == 3
 
 
-def test_the_node_executing_when_stop_arrives_still_finishes(chain):
+@pytest.mark.parametrize("stop_at", [None, "a"])
+def test_stopping_before_a_level_of_two_cancels_both_and_what_follows(
+    wide, run_executor, stop_at
+):
+    event = threading.Event()
+    if stop_at is None:
+        event.set()
+    cb = stop_after(event, stop_at or "a")
+
+    with pytest.raises(GraphCancelled):
+        wide._graph.run(executor=run_executor, cancel=event, status_cb=cb)
+
+    expected = NodeStatus.CANCELLED if stop_at is None else NodeStatus.SUCCESS
+    assert statuses(wide) == {
+        "a": expected,
+        "b1": NodeStatus.CANCELLED,
+        "b2": NodeStatus.CANCELLED,
+        "c": NodeStatus.CANCELLED,
+    }
+    for label in statuses(wide):
+        reported = [s for lbl, s in cb.seen if lbl == label]
+        assert NodeStatus.RUNNING not in reported[-1:]
+
+
+def test_the_node_executing_when_stop_arrives_still_finishes(chain, run_executor):
     """Stop lands while ``b`` is running; ``b`` completes, ``c`` never starts.
 
     This is the cooperative part made explicit: a stop cannot unwind a call that
@@ -100,7 +139,7 @@ def test_the_node_executing_when_stop_arrives_still_finishes(chain):
     cb = stop_after(event, "b", NodeStatus.RUNNING)
 
     with pytest.raises(GraphCancelled):
-        chain._graph.run(cancel=event, status_cb=cb)
+        chain._graph.run(executor=run_executor, cancel=event, status_cb=cb)
 
     assert statuses(chain) == {
         "a": NodeStatus.SUCCESS,
@@ -110,12 +149,12 @@ def test_the_node_executing_when_stop_arrives_still_finishes(chain):
     assert NodeStatus.RUNNING not in statuses(chain).values()
 
 
-def test_no_node_is_left_reported_as_running(chain):
+def test_no_node_is_left_reported_as_running(chain, run_executor):
     event = threading.Event()
     cb = stop_after(event, "a")
 
     with pytest.raises(GraphCancelled):
-        chain._graph.run(cancel=event, status_cb=cb)
+        chain._graph.run(executor=run_executor, cancel=event, status_cb=cb)
 
     # Whatever went Running was followed by a terminal status for that label.
     for label in ("a", "b", "c"):
@@ -139,8 +178,8 @@ def test_a_pull_can_be_cancelled_the_same_way(chain):
 # --------------------------------------------------------------------------- #
 
 
-def test_an_unset_event_changes_nothing(chain):
-    chain._graph.run(cancel=threading.Event())
+def test_an_unset_event_changes_nothing(chain, run_executor):
+    chain._graph.run(executor=run_executor, cancel=threading.Event())
 
     assert set(statuses(chain).values()) == {NodeStatus.SUCCESS}
 
@@ -151,12 +190,12 @@ def test_no_event_at_all_changes_nothing(chain):
     assert set(statuses(chain).values()) == {NodeStatus.SUCCESS}
 
 
-def test_a_failure_is_still_a_failure_not_a_cancellation(chain):
+def test_a_failure_is_still_a_failure_not_a_cancellation(chain, run_executor):
     """``GraphCancelled`` must not swallow real errors."""
     chain._graph.nodes["b"].func = lambda **kw: 1 / 0
 
     with pytest.raises(ZeroDivisionError):
-        chain._graph.run(cancel=threading.Event())
+        chain._graph.run(executor=run_executor, cancel=threading.Event())
 
     assert statuses(chain)["b"] == NodeStatus.FAILED
 

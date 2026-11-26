@@ -39,8 +39,9 @@ wf = Workflow("my_workflow")
 wf.first = add(a=1, b=2)
 wf.second = add(a=wf.first, b=10)
 
-# Sequential execution (default); returns the output of the last node
-result = wf.run()
+# Sequential execution (default)
+results = wf.run()
+print(results["second"]["result"])  # 13.0: {node label: {output port: value}}
 ```
 
 ### When to Use
@@ -67,11 +68,14 @@ Execute independent nodes in parallel using threads. Best for I/O-bound tasks.
 from concurrent.futures import ThreadPoolExecutor
 
 with ThreadPoolExecutor(max_workers=4) as executor:
-    results = wf.run(executor=executor, verbose=True)
+    results = wf.run(executor=executor)
 ```
 
-With an executor, `run()` returns the outputs of every node as
-`{node_label: {port: value}}`.
+The run goes level by level (see [Execution Levels](#execution-levels-and-parallelism)):
+the nodes of a level that have no stored result are submitted to the
+executor together, and the next level starts when all of them are back.
+Everything else is as in a sequential run: the same returned dict, the same
+stored results, the same statuses, and Stop takes effect between levels.
 
 ### When to Use
 
@@ -104,8 +108,13 @@ from concurrent.futures import ProcessPoolExecutor
 
 if __name__ == "__main__":  # required where worker processes are spawned
     with ProcessPoolExecutor(max_workers=4) as executor:
-        results = wf.run(executor=executor, verbose=True)
+        results = wf.run(executor=executor)
 ```
+
+Each node is pickled to its worker, and its outputs come back as the return
+value of its run.  A node that itself runs other nodes (a group, a `Map`)
+looks up and stores its inner results through the run's storage only when it
+runs in the same process, as under a `ThreadPoolExecutor`.
 
 ### When to Use
 

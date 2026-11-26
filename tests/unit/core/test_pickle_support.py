@@ -98,7 +98,7 @@ class TestPickleSupport:
 
         # Execute and verify
         result = unpickled_wf.run()
-        assert result == 49.0  # (3 + 4)^2
+        assert result["result"]["result"] == 49.0  # (3 + 4)^2
 
     def test_pickle_preserves_getstate(self):
         """Test that __getstate__ still works for JSON serialization."""

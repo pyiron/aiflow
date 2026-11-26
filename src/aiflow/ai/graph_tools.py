@@ -338,6 +338,11 @@ class PendingConfirmation:
 # --------------------------------------------------------------------------- #
 
 
+def _render_outputs(outputs: dict) -> str:
+    """A node's outputs for the model, each value cut to 200 characters."""
+    return ", ".join(f"{port}={value!r:.200}" for port, value in outputs.items())
+
+
 class GraphToolContext:
     """Binds :data:`TOOL_SPECS` to one live ``PyironFlowWidget``.
 
@@ -854,15 +859,17 @@ class GraphToolContext:
     def _tool_run_workflow(self) -> str:
         result = self.graph.run()
         self._refresh()
-        return f"Ran the workflow. Result: {result!r:.1000}"
+        rendered = "\n".join(
+            f"  {label}: {_render_outputs(ports)}" for label, ports in result.items()
+        )
+        return f"Ran the workflow. Outputs:\n{rendered}"
 
     def _tool_run_node(self, label: str) -> str:
         if label not in self.graph.nodes:
             return f"Error: no node labelled {label!r}. {self._labels_hint()}"
         outputs = self.graph.pull_node(label, logger=self._log)
         self._refresh()
-        rendered = ", ".join(f"{k}={v!r:.200}" for k, v in outputs.items())
-        return f"Ran '{label}'. Outputs: {rendered}"
+        return f"Ran '{label}'. Outputs: {_render_outputs(outputs)}"
 
     def _tool_create_node_in_library(self, module: str, code: str) -> str:
         library = self.library

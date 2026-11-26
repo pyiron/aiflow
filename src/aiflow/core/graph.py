@@ -7,6 +7,7 @@
 Graph container and grouping logic for the graph system.
 """
 
+import concurrent.futures
 import contextlib
 import json
 import logging
@@ -19,7 +20,7 @@ from ._html import html_table
 # Re-exported: GraphCancelled lives in cancellation.py so that run_external()
 # can raise it without importing the graph machinery.  Everything already
 # imports it from here.
-from .cancellation import GraphCancelled, publish_cancel
+from .cancellation import GraphCancelled, current_cancel, publish_cancel
 from .edge import Edge
 from .graph_utils import collapse_node, expand_node
 from .identity import get_hash
@@ -32,7 +33,7 @@ from .node import (
     _serialise_port,
     get_node_from_path,
 )
-from .ports import PortList, get_port_list, is_port_list_port
+from .ports import NotData, PortList, get_port_list, is_port_list_port
 from .remote_cache import (
     NodeSubmitted,
     QueueJobFailed,
@@ -41,8 +42,13 @@ from .remote_cache import (
     publish_retry,
     publish_run_node,
     resolve_recording,
+    run_is_non_modal,
+    run_is_retry,
 )
-from .result_store import keeps_outputs, resolve_store, run_cached, would_restore
+from .remote_cache import (
+    _active as _remote_run_state,  # the run's executor list; see _RunInContext
+)
+from .result_store import keeps_outputs, resolve_store, start_cached, would_restore
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -2152,10 +2158,11 @@ class Graph:
             )
 
     @contextlib.contextmanager
-    def _status_reporting_subgraph_of(self, node: Node):
+    def _status_reporting_subgraph_of(self, node: Node, *, status: bool = True):
         """Lend this graph's run context to ``node``'s subgraph, if it has one.
 
-        Two things are lent: the status callback and the cancel event.
+        Two things are lent: the status callback (unless *status* is false) and
+        the cancel event.
 
         Children of an expanded GroupNode are drawn on the canvas in their own
         right, so each needs its own badge while the group runs.  The callback is
@@ -2172,7 +2179,7 @@ class Graph:
         subgraph that may later be copied or pickled.
         """
         subgraph = getattr(node, "subgraph", None)
-        cb = getattr(self, "_status_cb", None)
+        cb = getattr(self, "_status_cb", None) if status else None
         cancel = getattr(self, "_cancel", None)
         if subgraph is None or (cb is None and cancel is None):
             yield
@@ -2227,7 +2234,9 @@ class Graph:
             e.source == label and e.target in labels for e in self.edges
         )
 
-    def _trim_to_needed(self, ordered_nodes: list, store) -> list:
+    def _trim_to_needed(
+        self, ordered_nodes: list, store, store_all: bool = False
+    ) -> list:
         """Prune nodes whose outputs are not needed because all their downstream
         consumers can be restored from hash-based storage.
 
@@ -2257,12 +2266,13 @@ class Graph:
         restorable = {
             n.label
             for n in ordered_nodes
-            if keeps_outputs(n, False)
+            if keeps_outputs(n, store_all)
             and would_restore(
                 n,
                 store,
                 key(n),
                 is_terminal=self._is_terminal(n.label, subset_labels),
+                store_all=store_all,
             )
         }
         if not restorable:
@@ -2303,7 +2313,11 @@ class Graph:
         node_subset: set[str] | None = None,
         force_execute: str | None = None,
         logger=None,
-    ) -> Any:
+        *,
+        store=None,
+        executor=None,
+        store_all: bool = False,
+    ) -> dict[str, dict[str, Any]]:
         """
         Parameters
         ----------
@@ -2315,6 +2329,10 @@ class Graph:
         logger : optional
             A callback function for logging messages: logger(level, message),
             for GUI integration.  Storage warnings are passed to it too.
+        store : optional
+            The store this run uses instead of the one it would resolve.
+        executor, store_all :
+            See :meth:`run`.
 
         The store is resolved here, once per run
         (:func:`~aiflow.core.result_store.resolve_store`).
@@ -2327,7 +2345,12 @@ class Graph:
         self._last_job_failures = []
         with collect_executors():
             return self._run_work_list(
-                node_subset, force_execute, logger, store=resolve_store(self)
+                node_subset,
+                force_execute,
+                logger,
+                store=resolve_store(self, store),
+                executor=executor,
+                store_all=store_all,
             )
 
     @property
@@ -2442,22 +2465,36 @@ class Graph:
         logger=None,
         *,
         store,
-    ) -> Any:
-        """Execute the nodes themselves — see :meth:`_execute_nodes`."""
+        executor=None,
+        store_all: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Execute the nodes themselves — see :meth:`_execute_nodes`.
+
+        Without *executor* the nodes run one by one, on this thread.  With one,
+        the work list runs one dependency level at a time: each node of the
+        level is looked up first, then those that have to run are submitted to
+        *executor* together, and their results are saved and passed on once
+        the whole level is back.  Either way every node goes through the same
+        lookup and save (:func:`~aiflow.core.result_store.start_cached`), and
+        every status change and log message happens on this thread.
+        """
         record = resolve_recording(self)
         ordered = self.topological_sort()
         if node_subset is not None:
             ordered = [n for n in ordered if n.label in node_subset]
-        ordered = self._trim_to_needed(ordered, store)
+        ordered = self._trim_to_needed(ordered, store, store_all)
 
         # Announce the whole work list up front so the GUI can show what is
         # about to run, not just what is running right now.
         for node in ordered:
             self._set_status(node, NodeStatus.QUEUED)
 
-        out = None
-
         _executed_labels = {n.label for n in ordered}
+
+        # The nodes that have a value from this run: executed or restored.
+        # What run() returns is built from it, not from the ports, which still
+        # hold whatever an earlier run left there.
+        has_value: set[str] = set()
 
         # Labels waiting on a node that went to the queue without this run
         # waiting for it.  They are not failures and not cancellations: their
@@ -2465,9 +2502,21 @@ class Graph:
         # on with whatever does not depend on them.
         _blocked: set[str] = set()
 
-        for i, node in enumerate(ordered):
-            if node.label in _blocked:
-                continue
+        def skip_dependents_of(node) -> list[str]:
+            blocked = self._collect_dependents(node.label) - {node.label}
+            blocked &= _executed_labels
+            _blocked.update(blocked)
+            for label in blocked:
+                self._set_status(self.nodes[label], NodeStatus.NOT_RUN)
+            return sorted(blocked)
+
+        levels = (
+            [[node] for node in ordered]
+            if executor is None
+            else self._dependency_levels(ordered)
+        )
+        position = 0
+        for level in levels:
             # Stop requested?  Checked at the *top* of the loop, before any
             # work: a stop that arrives during the very first node still
             # cancels the rest, and no node is ever left showing Running with
@@ -2478,200 +2527,243 @@ class Graph:
             # without going through __init__, so the field may be absent — the
             # same reason _set_status reads _status_cb this way.
             _cancel = getattr(self, "_cancel", None)
-            if _cancel is not None and _cancel.is_set():
-                for remaining in ordered[i:]:
+            pending = [n for n in level if n.label not in _blocked]
+            if pending and _cancel is not None and _cancel.is_set():
+                for remaining in ordered[position:]:
                     self._set_status(remaining, NodeStatus.CANCELLED)
-                raise GraphCancelled(node.label)
+                raise GraphCancelled(pending[0].label)
+            position += len(level)
 
-            # Reference-only nodes are passed as Node objects to their
-            # consumers and must not be executed independently —
-            # UNLESS this is the specific node being force-pulled
-            # (i.e. it's acting as a standalone calculator).
-            if node.label != force_execute and self._is_node_reference_only(node):
-                # Not run here — its consumer executes it — so undo the Queued
-                # marker rather than leaving it stuck on the canvas.
-                self._set_status(node, NodeStatus.NOT_RUN)
-                continue
+            # Look up every node of the level before any of them runs: each
+            # key is pinned before its node executes.
+            started = []
+            for node in pending:
+                # Reference-only nodes are passed as Node objects to their
+                # consumers and must not be executed independently —
+                # UNLESS this is the specific node being force-pulled
+                # (i.e. it's acting as a standalone calculator).
+                if node.label != force_execute and self._is_node_reference_only(node):
+                    # Not run here — its consumer executes it — so undo the
+                    # Queued marker rather than leaving it stuck on the canvas.
+                    self._set_status(node, NodeStatus.NOT_RUN)
+                    continue
 
-            # Sync exposed inputs for GroupNodes before execution.
-            if isinstance(node, GroupNode):
-                self._sync_exposed_inputs(node)
+                # Sync exposed inputs for GroupNodes before execution.
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_inputs(node)
 
-            # Live graph structure, not the stored ``is_terminal`` column: the
-            # same node may be a sink in one graph and feed others in the next,
-            # and only the current run knows which.
-            is_terminal = self._is_terminal(node.label, _executed_labels)
-
-            def execute(node=node):
-                nonlocal out
-                self._wire_inputs(node)
-                with (
-                    self._status_reporting_subgraph_of(node),
-                    publish_run_node(self, node, store),
-                ):
-                    out = node.run()
-
-            # Restore, or execute and store: the one place that decides.
-            self._set_status(node, NodeStatus.RUNNING)
-            try:
-                restored = run_cached(
+                # Restore, or execute and store: the one place that decides.
+                # Live graph structure, not the stored ``is_terminal`` column:
+                # the same node may be a sink in one graph and feed others in
+                # the next, and only the current run knows which.
+                self._set_status(node, NodeStatus.RUNNING)
+                save = start_cached(
                     node,
                     store,
-                    execute,
-                    is_terminal=is_terminal,
+                    is_terminal=self._is_terminal(node.label, _executed_labels),
+                    store_all=store_all,
                     record=record,
                     logger=logger,
                 )
-            except GraphCancelled:
-                # Either a GroupNode whose subgraph stopped part-way, or a node
-                # that killed its own external process through
-                # aiflow.core.cancellation.run_external().  Nothing failed, so mark it
-                # Cancelled like the nodes that never started, do the same for
-                # everything still behind it, and let it travel up to the caller.
-                self._set_status(node, NodeStatus.CANCELLED)
-                for remaining in ordered[i + 1 :]:
-                    self._set_status(remaining, NodeStatus.CANCELLED)
-                raise
-            except NodeSubmitted as submission:
-                # The node is in the queue and this run is not waiting for it.
-                # Skip what needs its output, keep the independent branches
-                # going, and return normally — a for loop submitting one
-                # workflow per parameter must never have to catch anything.
-                self._set_status(node, NodeStatus.SUBMITTED)
-                blocked = self._collect_dependents(node.label) - {node.label}
-                blocked &= _executed_labels
-                _blocked |= blocked
-                for label in blocked:
-                    self._set_status(self.nodes[label], NodeStatus.NOT_RUN)
-                submission.blocked = sorted(blocked)
-                self._last_submissions.append(submission)
+                if save is None:
+                    self._set_status(node, NodeStatus.CACHED)
+                    has_value.add(node.label)
+                    # NOTE: do NOT call _sync_exposed_outputs here — the store
+                    # already set the GroupNode's output ports directly, and
+                    # calling _sync_exposed_outputs would overwrite them with
+                    # empty values from the un-executed inner nodes.
+                    self._propagate_outputs(node)
+                    continue
+                started.append((node, save))
 
-                message = submission.describe()
-                if blocked:
-                    message += "; waiting for it: " + ", ".join(
-                        f"'{label}'" for label in submission.blocked
-                    )
-                logging.info(message)
-                if logger is not None:
-                    logger("info", message)
-                # run_cached saved nothing: a save would overwrite the
-                # check-point row the submission just wrote, and a row without
-                # the Submitted marker is one the next run reads as "already
-                # ran, nothing to restore".
-                continue
-            except QueueJobFailed as failure:
-                # The node's previous job died, so it was not submitted again.
-                # A modal run treats that like any other failed node; a
-                # non-modal run reports it the way it reports submissions —
-                # the loop that submitted twenty parameters must be able to
-                # hear that one of them came back dead without losing the
-                # other nineteen.
-                if not failure.non_modal:
+            outcomes = self._execute_level(started, store, executor)
+
+            # Every node of the level is accounted for before the first
+            # failure is raised: what did finish is saved and passed on.
+            raised = None
+            for (node, save), error in zip(started, outcomes):
+                if error is None:
+                    save()
+                    self._set_status(node, NodeStatus.SUCCESS)
+                    has_value.add(node.label)
+                    self._propagate_outputs(node)
+                elif isinstance(error, GraphCancelled):
+                    # Either a GroupNode whose subgraph stopped part-way, or a
+                    # node that killed its own external process through
+                    # aiflow.core.cancellation.run_external().  Nothing failed,
+                    # so mark it Cancelled like the nodes that never started.
+                    self._set_status(node, NodeStatus.CANCELLED)
+                    raised = raised or error
+                elif isinstance(error, NodeSubmitted):
+                    # The node is in the queue and this run is not waiting for
+                    # it.  Skip what needs its output, keep the independent
+                    # branches going, and return normally — a for loop
+                    # submitting one workflow per parameter must never have to
+                    # catch anything.  Nothing is saved: a save would overwrite
+                    # the check-point row the submission just wrote, and a row
+                    # without the Submitted marker is one the next run reads as
+                    # "already ran, nothing to restore".
+                    self._set_status(node, NodeStatus.SUBMITTED)
+                    error.blocked = skip_dependents_of(node)
+                    self._last_submissions.append(error)
+                    message = error.describe()
+                    if error.blocked:
+                        message += "; waiting for it: " + ", ".join(
+                            f"'{label}'" for label in error.blocked
+                        )
+                    logging.info(message)
+                    if logger is not None:
+                        logger("info", message)
+                elif isinstance(error, QueueJobFailed) and error.non_modal:
+                    # The node's previous job died, so it was not submitted
+                    # again.  A non-modal run reports it the way it reports
+                    # submissions — the loop that submitted twenty parameters
+                    # must be able to hear that one of them came back dead
+                    # without losing the other nineteen.  No storage here
+                    # either: the check-point row must keep its Submitted
+                    # marker until the node is either collected or retried.
                     self._set_status(node, NodeStatus.FAILED)
-                    raise
-                self._set_status(node, NodeStatus.FAILED)
-                blocked = self._collect_dependents(node.label) - {node.label}
-                blocked &= _executed_labels
-                _blocked |= blocked
-                for label in blocked:
-                    self._set_status(self.nodes[label], NodeStatus.NOT_RUN)
-                failure.blocked = sorted(blocked)
-                self._last_job_failures.append(failure)
+                    error.blocked = skip_dependents_of(node)
+                    self._last_job_failures.append(error)
+                    message = error.describe()
+                    if error.blocked:
+                        message += "; also not run: " + ", ".join(
+                            f"'{label}'" for label in error.blocked
+                        )
+                    logging.warning(message)
+                    if logger is not None:
+                        logger("warning", message)
+                else:
+                    # A modal run treats a dead queue job like any other
+                    # failed node.
+                    self._set_status(node, NodeStatus.FAILED)
+                    raised = raised or error
+            if isinstance(raised, GraphCancelled):
+                for remaining in ordered[position:]:
+                    self._set_status(remaining, NodeStatus.CANCELLED)
+            if raised is not None:
+                raise raised
 
-                message = failure.describe()
-                if blocked:
-                    message += "; also not run: " + ", ".join(
-                        f"'{label}'" for label in failure.blocked
+        return self._run_result(has_value)
+
+    def _execute_level(self, started: list, store, executor) -> list:
+        """Run the nodes of *started*, ``(node, save)`` pairs; return each
+        one's exception, or ``None``.
+
+        Without *executor* they run here, and the first failure stops the
+        rest: they are left Queued, as a sequential run leaves them.
+        """
+        if executor is None:
+            outcomes = []
+            for node, _ in started:
+                try:
+                    self._wire_inputs(node)
+                    with (
+                        self._status_reporting_subgraph_of(node),
+                        publish_run_node(self, node, store),
+                    ):
+                        node.run()
+                except Exception as error:
+                    outcomes.append(error)
+                    break
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_outputs(node)
+                outcomes.append(None)
+            return outcomes
+
+        # A group running on a worker thread still sees Stop, but reports its
+        # children's statuses only when it runs on this thread.
+        futures = []
+        with contextlib.ExitStack() as lent:
+            for node, _ in started:
+                try:
+                    self._wire_inputs(node)
+                    lent.enter_context(
+                        self._status_reporting_subgraph_of(node, status=False)
                     )
-                logging.warning(message)
-                if logger is not None:
-                    logger("warning", message)
-                # No storage here either, and for the same reason: the
-                # check-point row must keep its Submitted marker until the node
-                # is either collected or retried.
+                    futures.append(executor.submit(_RunInContext(self, node, store)))
+                except Exception as error:
+                    futures.append(error)
+            concurrent.futures.wait(
+                [f for f in futures if isinstance(f, concurrent.futures.Future)]
+            )
+        outcomes = []
+        for (node, _), future in zip(started, futures):
+            if isinstance(future, Exception):
+                outcomes.append(future)
                 continue
-            except Exception:
-                self._set_status(node, NodeStatus.FAILED)
-                raise
+            error = future.exception()
+            if error is None:
+                # A group run in another process has its children's outputs
+                # there, not here: its returned values are the ones to keep.
+                if isinstance(node, GroupNode):
+                    self._sync_exposed_outputs(node)
+                _apply_remote_outputs(node, future.result())
+            outcomes.append(error)
+        return outcomes
 
-            if restored:
-                self._set_status(node, NodeStatus.CACHED)
-                # Node outputs were restored, skip execution but still propagate
-                # NOTE: do NOT call _sync_exposed_outputs here — run_cached
-                # already set the GroupNode's output ports directly from the store, and
-                # calling _sync_exposed_outputs would overwrite them with empty values
-                # from the un-executed inner nodes.
+    def _dependency_levels(self, ordered: list) -> list[list]:
+        """*ordered* split into levels: a node's level is one past the deepest
+        of its sources among *ordered*, so the nodes of a level are independent
+        of each other.  Topological order is kept within each level."""
+        labels = {n.label for n in ordered}
+        depth: dict[str, int] = {}
+        for node in ordered:
+            depth[node.label] = 1 + max(
+                (
+                    depth[e.source]
+                    for e in self.edges
+                    if e.target == node.label and e.source in labels
+                ),
+                default=-1,
+            )
+        levels: list[list] = [[] for _ in range(max(depth.values(), default=-1) + 1)]
+        for node in ordered:
+            levels[depth[node.label]].append(node)
+        return levels
 
-                # Post-restore propagation: push output values to downstream ports
-                for edge in self.edges:
-                    if edge.source != node.label:
-                        continue
-                    target_node = self.nodes.get(edge.target)
-                    if target_node is None:
-                        continue
-                    target_port = target_node.inputs.ports.get(edge.targetHandle)
-                    if target_port is None:
-                        continue
-
-                    if edge.sourceHandle == "self":
-                        # self-edges always carry the source Node itself.
-                        target_port.value = node
-                        target_port.ready = True
-                        continue
-
-                    source_port = node.outputs.ports.get(edge.sourceHandle)
-                    if source_port is not None:
-                        target_port.set_value(source_port.value)
-
-                # Continue to next node
+    def _propagate_outputs(self, node: Node) -> None:
+        """Push *node*'s output values into the input ports they feed."""
+        for edge in self.edges:
+            if edge.source != node.label:
+                continue
+            target_node = self.nodes.get(edge.target)
+            if target_node is None:
+                continue
+            target_port = target_node.inputs.ports.get(edge.targetHandle)
+            if target_port is None:
                 continue
 
-            self._set_status(node, NodeStatus.SUCCESS)
+            if edge.sourceHandle == "self":
+                # self-edges always carry the source Node itself.
+                target_port.value = node
+                target_port.ready = True
+                continue
 
-            # # DEBUG — inspect all output port values after execution.
-            # print(f"  [after execution]")
-            # for port_label, port in node.outputs.ports.items():
-            #     val = port._value
-            #     print(
-            #         f"  output '{port_label}': type={type(val).__name__!r}, "
-            #         f"value={val!r}, ready={port.ready}"
-            #     )
+            source_port = node.outputs.ports.get(edge.sourceHandle)
+            if source_port is not None:
+                target_port.set_value(self._resolve_port_value(source_port))
 
-            # Sync exposed outputs for GroupNodes after execution.
-            if isinstance(node, GroupNode):
-                self._sync_exposed_outputs(node)
+    def _run_result(self, has_value: set[str]) -> dict[str, dict[str, Any]]:
+        """What a run returns: ``{label: {port: value}}`` for every top-level
+        node, in topological order.
 
-            # Post-execution propagation: push output values to downstream ports.
-            for edge in self.edges:
-                if edge.source != node.label:
-                    continue
-                target_node = self.nodes.get(edge.target)
-                if target_node is None:
-                    continue
-                target_port = target_node.inputs.ports.get(edge.targetHandle)
-                if target_port is None:
-                    continue
-
-                if edge.sourceHandle == "self":
-                    # self-edges always carry the source Node itself.
-                    target_port.value = node
-                    target_port.ready = True
-                    continue
-
-                source_port = node.outputs.ports.get(edge.sourceHandle)
-                if source_port is not None:
-                    # Dereference Port object references stored by add_edge()
-                    # to obtain the real computed value.
-                    resolved = self._resolve_port_value(source_port)
-                    # # DEBUG
-                    # print(
-                    #     f"  propagating {node.label}.{edge.sourceHandle} → "
-                    #     f"{edge.target}.{edge.targetHandle}: "
-                    #     f"type={type(resolved).__name__!r}, value={resolved!r}"
-                    # )
-                    target_port.set_value(resolved)
-
-        return out
+        A node not in *has_value* — trimmed, skipped, submitted, not part of
+        the run — maps each port to ``NotData``, whatever an earlier run left
+        on it.  A GroupNode appears with its own outputs only.
+        """
+        return {
+            node.label: {
+                port.label: (
+                    self._resolve_port_value(port)
+                    if node.label in has_value
+                    else NotData
+                )
+                for port in node.outputs.ports.values()
+                if port.label != "self"
+            }
+            for node in self.topological_sort()
+        }
 
     @contextlib.contextmanager
     def _status_reporting(self, status_cb):
@@ -2720,12 +2812,30 @@ class Graph:
 
     def run(
         self,
+        executor=None,
+        store_all: bool = False,
         status_cb=None,
         cancel=None,
         wait: bool | None = None,
         retry: bool = False,
-    ) -> Any:
+    ) -> dict[str, dict[str, Any]]:
         """Execute all nodes in topological order.
+
+        Returns ``{label: {port: value}}`` for every top-level node, in
+        topological order, whether the node executed or was restored from
+        storage.  A node without a value from this run — trimmed because what
+        needs it was restored, skipped behind a queue submission, or a
+        template only its consumer runs — maps each port to ``NotData``.  A
+        GroupNode appears with its own outputs, not its inner nodes'.
+
+        ``executor`` (a ``concurrent.futures.Executor``) runs the independent
+        nodes of each dependency level in parallel.  Looking up, storing,
+        status changes and cancellation behave as without it, and stay on the
+        calling thread; a node's run on the executor sees the run's store,
+        ``wait`` and ``retry`` when the executor runs it in this process.
+
+        ``store_all=True`` stores every node's outputs, as if each had
+        ``store=True``.
 
         ``wait=False`` makes this run non-modal: a node handed to a cluster
         executor is submitted and left in the queue, the nodes downstream of it
@@ -2740,13 +2850,42 @@ class Graph:
         beside the cache entry, so retrying never destroys the evidence of the
         attempt it replaces.
         """
+        return self._run(
+            executor=executor,
+            store_all=store_all,
+            status_cb=status_cb,
+            cancel=cancel,
+            wait=wait,
+            retry=retry,
+        )
+
+    def _run(
+        self,
+        *,
+        node_subset: set[str] | None = None,
+        store=None,
+        executor=None,
+        store_all: bool = False,
+        status_cb=None,
+        cancel=None,
+        wait: bool | None = None,
+        retry: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """:meth:`run`, restricted to *node_subset* and with *store* in place
+        of the store the run would resolve (``Workflow.run``'s ``db`` and
+        ``store_path``, until ``store=`` replaces them)."""
         with (
             self._status_reporting(status_cb),
             self._cancellation(cancel),
             publish_non_modal(wait),
             publish_retry(retry),
         ):
-            return self._execute_nodes(node_subset=None)
+            return self._execute_nodes(
+                node_subset=node_subset,
+                store=store,
+                executor=executor,
+                store_all=store_all,
+            )
 
     def pull(self, status_cb=None, cancel=None) -> Any:
         """Execute the graph and return the output of the last node."""
@@ -3336,3 +3475,78 @@ class Graph:
         graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
         graph._db = db
         return graph
+
+
+# ---------------------------------------------------------------------------
+# Running a node on a run-level executor
+# ---------------------------------------------------------------------------
+
+
+class _RunInContext:
+    """``node.run()`` as submitted to a run-level executor.
+
+    The run's context — its store (``publish_run_node``), ``wait``, ``retry``,
+    cancel event and the executors it releases when it ends — lives on the
+    thread that drives the run.  A worker thread of the executor gets it
+    published again, so a GroupNode or sweep running there stores where the
+    run does, and a cluster executor that two nodes share is released once,
+    after the run, not after the first submission.  Pickled for another
+    process, only the node goes: none of that context can follow it there.
+    """
+
+    def __init__(self, graph, node, store):
+        self.node = node
+        self._context = (graph, store, run_is_non_modal(), run_is_retry())
+        self._cancel = current_cancel()
+        # collect_executors()' list.  Read from remote_cache's thread-local
+        # because remote_cache has no function to publish it yet.
+        self._used_executors = getattr(_remote_run_state, "used_executors", None)
+
+    def __getstate__(self):
+        return {
+            "node": self.node,
+            "_context": None,
+            "_cancel": None,
+            "_used_executors": None,
+        }
+
+    def __call__(self):
+        if self._context is None:
+            return self.node.run()
+        graph, store, non_modal, retry = self._context
+        previous = getattr(_remote_run_state, "used_executors", None)
+        _remote_run_state.used_executors = self._used_executors
+        try:
+            with (
+                publish_run_node(graph, self.node, store),
+                publish_non_modal(not non_modal),
+                publish_retry(retry),
+                publish_cancel(self._cancel),
+            ):
+                return self.node.run()
+        finally:
+            _remote_run_state.used_executors = previous
+
+
+def _apply_remote_outputs(node: Node, result) -> None:
+    """Write a result computed on an executor back onto the local node's ports.
+
+    ``Node.run`` returns its outputs — a single value, or a tuple in port order —
+    and it runs in the *worker's* copy of the node.  Under a
+    ``ThreadPoolExecutor`` that copy is this very object, so the ports are
+    already filled and this is a harmless rewrite.  Under a process or cluster
+    executor it is a pickled duplicate that dies with the task, and without this
+    the local ports stay empty: the nodes downstream then read ``NotData``
+    while the run reports success.
+
+    A result that does not match the port layout is left alone rather than
+    guessed at — the node's own ports are then the better source.
+    """
+    ports = list(node.outputs.values())
+    if not ports or result is None:
+        return
+    values = (result,) if len(ports) == 1 else result
+    if not isinstance(values, tuple) or len(values) != len(ports):
+        return
+    for port, value in zip(ports, values):
+        port.set_value(value)
