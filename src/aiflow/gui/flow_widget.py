@@ -580,12 +580,8 @@ class PyironFlowWidget:
         else:
             raise ValueError("wf must be a Workflow or Graph object")
 
-        # The tab's runs store into the GUI's database, when there is one;
-        # without one they keep the store of the workflow they were opened from
-        # (Graph.copy() carries it over).
         if hasattr(self, "graph"):
-            if db is not None:
-                self.graph._store = db
+            self.graph._store = self._tab_store(self.graph._store)
             self._seed_recording(self.graph, main_widget)
 
         # ----------------------------------------------------------------
@@ -967,6 +963,12 @@ class PyironFlowWidget:
                     continue
         except Exception as e:
             self._add_log_entry("warning", f"outstanding submissions: {e}")
+
+    def _tab_store(self, previous):
+        """The store this tab's runs use: the GUI's database when there is
+        one, else *previous*, the store of the graph the tab had (a workflow
+        opened with its own store keeps it)."""
+        return self.db if self.db is not None else previous
 
     def _check_node_cache_after_input_change(self, label: str) -> None:
         """Badge a node WillLoadFromCache if its new hash is already stored.
@@ -2998,7 +3000,7 @@ class PyironFlowWidget:
 
             self._add_log_entry("info", f"open_workflow_file: loading {path.name} …")
             graph = _load_workflow(path, force_module_reload=self._force_reload())
-            graph._store = self.db
+            graph._store = self._tab_store(None)
             self._seed_recording(graph)
             if not graph.label:
                 graph.label = path.parent.name
@@ -3948,7 +3950,7 @@ class PyironFlowWidget:
             code, force_module_reload=self._force_reload()
         )
         new_graph.label = self.graph.label
-        new_graph._store = self.db
+        new_graph._store = self._tab_store(self.graph._store)
         self._seed_recording(new_graph)
         self.graph = new_graph
         if self.main_widget is not None:
@@ -4462,8 +4464,8 @@ class PyironFlowWidget:
                 force_module_reload=self._force_reload(),
             )
             new_graph.label = self.graph.label
+            new_graph._store = self._tab_store(self.graph._store)
             self.graph = new_graph
-            self.graph._store = self.db
             self._seed_recording(self.graph)
             if self.main_widget is not None:
                 self.main_widget.graph = new_graph
@@ -4516,8 +4518,8 @@ class PyironFlowWidget:
             return str(e) or repr(e)
 
         reloaded.label = self.graph.label
+        reloaded._store = self._tab_store(self.graph._store)
         self.graph = reloaded
-        self.graph._store = self.db
         if self.main_widget is not None:
             self.main_widget.graph = reloaded
             self.main_widget._broadcast_app_state()
@@ -6294,7 +6296,7 @@ class PyironFlowWidget:
         if p is not None:
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._store = self.db
+                self.graph._store = self._tab_store(None)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
@@ -6326,7 +6328,7 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._store = self.db
+                self.graph._store = self._tab_store(None)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")

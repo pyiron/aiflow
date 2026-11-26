@@ -241,3 +241,11 @@ def test_an_edit_back_to_a_stored_input_is_badged_as_loading_from_cache(
     # ... and the run then restores it from there.
     run_and_wait(widget, "c")
     assert widget.graph.nodes["b"].outputs.result.value == 30
+
+    # Rebuilding the tab's graph (undo, redo, applied code) keeps its store.
+    edit("20")
+    widget.dispatch_command("undo", "")
+    widget.graph.nodes["b"].inputs.y.value = 30  # a result not stored yet
+    run_and_wait(widget, "c")
+    stored = set(tmp_path.rglob("*.hdf5")) | set(storage_paths().data.rglob("*.hdf5"))
+    assert len(stored) == 2 and {p.parent for p in stored} == {directory}
