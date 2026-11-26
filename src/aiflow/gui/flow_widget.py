@@ -9,6 +9,7 @@ import contextlib
 import datetime
 import io
 import json
+import logging
 import pathlib
 import sys
 import threading
@@ -994,7 +995,7 @@ class PyironFlowWidget:
                     has_cache = True
 
             if not has_cache:
-                # Mirror the three-level storage path resolution in _handle_node_storage.
+                # Mirror the storage path resolution in result_store.resolve_store.
                 if self.db is not None and hasattr(self.db, "storage_path"):
                     store_path = self.db.storage_path
                 elif getattr(self.graph, "_storage_path", None) is not None:
@@ -2399,17 +2400,20 @@ class PyironFlowWidget:
         # storage on, and completing it is the whole point of Recover, so put
         # the port back rather than let the write be skipped silently.
         set_reserved_port(node, "store", True)
-        # Hand the completion to the ordinary store path so the HDF5 file is
-        # written and the check-point row is updated exactly as it would have
-        # been had the run finished in this session.
-        graph._handle_node_storage(
-            node,
-            db=self.db,
-            before_execution=False,
-            logger=self._add_log_entry,
-            precomputed_hash=node_hash,
-            is_terminal=True,
-        )
+        # Save it as the run would have, had it finished in this session: the
+        # HDF5 file is written and the check-point row is completed.
+        from aiflow.core.remote_cache import resolve_recording
+
+        if resolve_recording(graph):
+            try:
+                self.db.save(node, node_hash, outputs=True, is_terminal=True)
+            except Exception as e:
+                logging.getLogger(__name__).warning(
+                    "Could not store the result of '%s'", node.label, exc_info=True
+                )
+                self._add_log_entry(
+                    "warning", f"Could not store the result of '{node.label}': {e}"
+                )
         graph._set_status(node, NodeStatus.SUCCESS)
         return True
 

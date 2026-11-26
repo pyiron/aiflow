@@ -556,9 +556,6 @@ class Workflow:
             self.name, db=self._graph._db, storage_path=self._graph._storage_path
         )
         new_wf._graph = self._graph.copy()
-        # Preserve _db and _storage_path on the copied graph
-        new_wf._graph._db = self._graph._db
-        new_wf._graph._storage_path = self._graph._storage_path
         for label, node in new_wf._graph.nodes.items():
             super(Workflow, new_wf).__setattr__(label, node)
             node._workflow = new_wf

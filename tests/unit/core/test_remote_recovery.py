@@ -25,6 +25,7 @@ from aiflow.core.remote_cache import (
     record_submission,
     recovery_hash,
 )
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 
 
 @as_function_node("total")
@@ -185,12 +186,19 @@ def test_a_colliding_submit_kwarg_does_not_shadow_a_node_argument():
 # --------------------------------------------------------------------------
 
 
-class FakeDB:
+class FakeDB(InstanceDatabase):
     """An InstanceDatabase that remembers what it was told, in order."""
 
     def __init__(self):
         self.rows = {}
         self.writes = []
+        self.storage_path = None  # the configured data directory
+
+    def init(self):
+        pass
+
+    def drop(self):
+        self.rows.clear()
 
     def create(self, node_data):
         self.writes.append(("create", node_data.hash, node_data.status))
@@ -206,13 +214,6 @@ class FakeDB:
 
     def delete(self, hash):
         self.rows.pop(hash, None)
-
-    def mark_submitted(self, node, key, *, executor_hash=None):
-        from aiflow.database.instance_database.node import (
-            checkpoint_node_in_database,
-        )
-
-        checkpoint_node_in_database(self, node, key, executor_hash=executor_hash)
 
 
 def test_no_database_means_no_checkpoint_and_no_error():

@@ -9,17 +9,22 @@ runs, which queue check-pointing needs; ``aiflow.database``'s
 
 from __future__ import annotations
 
+import logging
 import os
-from collections.abc import Mapping
+import sys
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from aiflow.core.identity import get_hash
 from aiflow.core.settings import storage_paths
 from aiflow.core.storage.outputs import load_outputs, store_node_outputs
 
 if TYPE_CHECKING:
     from aiflow.core.node import Node
+
+logger = logging.getLogger(__name__)
 
 #: A row's ``status`` for a node that has been handed to an executor but has
 #: not come back yet.  The row exists only so the node can be found again after
@@ -35,6 +40,12 @@ STATUS_SUBMITTED = "Submitted"
 #: submitted row — they must be *updatable*, so the completion write that lands
 #: when the node really does finish is not dropped by ``ON CONFLICT DO NOTHING``.
 STATUS_PENDING = "Pending"
+
+#: A row's ``status`` for a node that finished and was meant to keep its
+#: outputs, but whose outputs could not be stored (an unpicklable figure).  Such
+#: a row stands in for running the node again, if nothing consumes its outputs;
+#: a row without outputs written only to record a run never does.
+STATUS_OUTPUTS_SKIPPED = "OutputsSkipped"
 
 #: Statuses that mean "this row was written before the node finished".  A row in
 #: one of these states has no outputs by design and may be overwritten.
@@ -135,3 +146,150 @@ class FileStore:
         """Write *node*'s outputs under *key*; with ``outputs=False``, nothing."""
         if outputs:
             store_node_outputs(node, self.path, node_hash=key)
+
+
+# --------------------------------------------------------------------------- #
+#  The run's one way to a store                                                #
+# --------------------------------------------------------------------------- #
+
+
+def resolve_store(graph=None, override: ResultStore | None = None) -> ResultStore:
+    """The store a run of *graph* uses, decided once when the run starts.
+
+    In order: *override*; the graph's own database, or else a
+    :class:`FileStore` on its ``storage_path``; the store of the run this one
+    is nested in (a GroupNode's subgraph); the default :class:`FileStore`.
+    """
+    if override is not None:
+        return override
+    db = getattr(graph, "_db", None)
+    if db is not None:
+        return db
+    path = getattr(graph, "_storage_path", None)
+    if path is not None:
+        return FileStore(path)
+    # Not at module level: remote_cache imports this module.
+    from aiflow.core.remote_cache import current_run_node
+
+    run = current_run_node()
+    if run is not None and run.store is not None:
+        return run.store
+    return FileStore()
+
+
+def keeps_outputs(node, store_all: bool) -> bool:
+    """Whether *node*'s outputs are kept: its ``store`` input, or ``store_all``."""
+    port = node.inputs.ports.get("store")
+    return store_all or bool(getattr(port, "value", False))
+
+
+def _warn(logger_cb, message: str, *args) -> None:
+    """Log a storage failure, with the exception being handled, and pass it on
+    to the engine's *logger_cb* (the GUI's log panel) when there is one."""
+    logger.warning(message, *args, exc_info=True)
+    if logger_cb is not None:
+        error = sys.exc_info()[1]
+        logger_cb("warning", f"{message % args}: {type(error).__name__}: {error}")
+
+
+def _stands_in(store: ResultStore, key: str, *, is_terminal: bool) -> bool:
+    """Whether *store*'s row for *key* may replace running a node that keeps
+    its outputs but has none stored.
+
+    Only a row marked :data:`STATUS_OUTPUTS_SKIPPED` may, and only for a
+    terminal node: a node with consumers has to produce values for them.
+    """
+    if not is_terminal or not isinstance(store, CheckpointStore):
+        return False
+    row = store.record(key)
+    return row is not None and row.get("status") == STATUS_OUTPUTS_SKIPPED
+
+
+def would_restore(
+    node,
+    store: ResultStore,
+    key: str | None,
+    *,
+    is_terminal: bool,
+    store_all: bool = False,
+) -> bool:
+    """Whether :func:`run_cached` would restore *node* rather than run it.
+
+    The same decision without loading anything, for trimming the nodes whose
+    only consumers will be restored.  A failure counts as "would not": the
+    node then runs, and :func:`run_cached` warns about its failed lookup.
+    """
+    if key is None or not keeps_outputs(node, store_all):
+        return False
+    try:
+        return store.exists(key) or _stands_in(store, key, is_terminal=is_terminal)
+    except Exception:
+        logger.debug("Could not check for a result of '%s'", node.label, exc_info=True)
+        return False
+
+
+def run_cached(
+    node,
+    store: ResultStore,
+    execute: Callable[[], Any],
+    *,
+    is_terminal: bool,
+    store_all: bool = False,
+    record: bool = True,
+    logger=None,
+) -> bool:
+    """Restore *node* from *store*, or run *execute* and save the result.
+
+    The node's key, :func:`aiflow.core.get_hash`, is taken once, before it
+    runs, and pinned on ``node._pre_exec_hash`` (an executor's cache uses it
+    too).  A node that keeps its outputs (its ``store`` input, or
+    *store_all*) is restored from the store when the store has them, or
+    skipped when :func:`would_restore` says a row stands in for it.
+    Otherwise *execute* runs.  Afterwards, unless *record* is ``False``
+    (``Workflow.storage_enabled``), the node is saved: with its outputs if it
+    keeps them, else only as a record, which stores without records ignore.
+
+    A failed lookup is a miss and a failed save keeps the result; both log a
+    warning.  Exceptions from *execute* propagate, and nothing is saved.
+
+    Returns:
+        ``True`` when the node was restored or skipped instead of executed.
+    """
+    stores = keeps_outputs(node, store_all)
+    records = record and isinstance(store, CheckpointStore)
+    key = None
+    if stores or records or _has_executor(node):
+        try:
+            key = get_hash(node)
+        except Exception:
+            if stores or records:
+                _warn(logger, "Could not compute the storage key of '%s'", node.label)
+    node._pre_exec_hash = key
+
+    if stores and key is not None:
+        try:
+            hit = store.lookup(key)
+            if hit is None:
+                restored = _stands_in(store, key, is_terminal=is_terminal)
+            else:
+                for label, value in hit.outputs.items():
+                    node.outputs[label]._value = value
+                restored = True
+        except Exception:
+            _warn(logger, "Could not restore the stored result of '%s'", node.label)
+            restored = False
+        if restored:
+            return True
+
+    execute()
+
+    if record and key is not None and (stores or records):
+        try:
+            store.save(node, key, outputs=stores, is_terminal=is_terminal)
+        except Exception:
+            _warn(logger, "Could not store the result of '%s'", node.label)
+    return False
+
+
+def _has_executor(node) -> bool:
+    return bool(getattr(node.inputs.ports.get("executor"), "connected", False))

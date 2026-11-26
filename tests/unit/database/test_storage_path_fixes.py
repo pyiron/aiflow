@@ -241,12 +241,12 @@ def test_shared_upstream_node_not_duplicated(tmp_path):
 # =========================================================================== #
 
 
-def test_handle_node_storage_restores_from_db_output_path(tmp_path):
-    """_handle_node_storage must successfully restore a node whose output was
-    stored via store_node_in_database.
+def test_a_result_stored_on_a_database_is_restored_from_its_output_path(tmp_path):
+    """A node whose output was stored via store_node_in_database is restored
+    from the directory of the row's ``output_path``.
 
     Regression test: db_result.output_path is the FULL HDF5 file path, but
-    restore_node_outputs expects a DIRECTORY.  _handle_node_storage used to
+    restore_node_outputs expects a DIRECTORY.  The graph engine used to
     pass the full path directly, causing restore_node_outputs to append the
     hash again → nonexistent path → restore always returned False → node
     always re-executed even when the DB had a valid cached entry.
@@ -303,7 +303,7 @@ def test_handle_node_storage_restores_from_db_output_path(tmp_path):
     assert not ok_buggy, (
         "restore_node_outputs with a full .hdf5 path as storage_path must "
         "return False (the computed sub-path does not exist), confirming the "
-        "bug that _handle_node_storage previously triggered."
+        "bug the graph engine previously triggered."
     )
 
 

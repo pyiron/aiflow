@@ -21,21 +21,24 @@ import dataclasses
 import pytest
 
 from aiflow.core import Workflow
+from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
 from fixtures.nodes import Add, Square
 
 
-class FakeDB:
+class FakeDB(InstanceDatabase):
     """Enough of an InstanceDatabase for the panel: rows in, DataFrame out."""
 
     def __init__(self, storage_path):
-        from aiflow.database.instance_database.InstanceDatabase import (
-            InstanceDatabase,
-        )
-
-        self.NodeData = InstanceDatabase.NodeData
         self.rows = {}
         self.order = []
         self.storage_path = storage_path
+
+    def init(self):
+        pass
+
+    def drop(self):
+        self.rows.clear()
+        self.order.clear()
 
     def create(self, node_data):
         if node_data.hash not in self.rows:

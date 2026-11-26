@@ -15,8 +15,12 @@ unchanged.
 from __future__ import annotations
 
 import json
+import pathlib
+import pickle
 
-from aiflow.core import Workflow
+import pytest
+
+from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.graph import Graph
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.workflow_to_graph import workflow_code_to_graph
@@ -125,3 +129,118 @@ def test_a_legacy_json_file_leaves_the_attribute_unset(tmp_path):
     restored = Graph.load(str(p))
 
     assert restored._recording_enabled is None
+
+
+# --------------------------------------------------------------------------- #
+#  Running: the switch holds wherever the run goes                              #
+# --------------------------------------------------------------------------- #
+
+
+@group_node("sum")
+def StoredAddGroup(x: float = 0.0, y: float = 0.0):
+    inner = Workflow("inner")
+    inner.add = Add(x=x, y=y, store=True)
+    return inner.add
+
+
+def _stored_workflow(**storage):
+    wf = Workflow("off", **storage)
+    wf.a = Add(x=1, y=2, store=True)
+    wf.group = StoredAddGroup(x=wf.a, y=1)
+    wf.b = Add(x=wf.group, y=1)
+    wf.storage_enabled = False
+    return wf
+
+
+def _workflow_run(wf):
+    wf.run()
+    return wf.b
+
+
+def _workflow_copy_run(wf):
+    return _workflow_run(wf.copy())
+
+
+def _graph_copy_run(wf):
+    graph = wf._graph.copy()
+    graph.run()
+    return graph.nodes["b"]
+
+
+def _pickled_graph_copy_run(wf):
+    """A graph a worker sends back is rebuilt without ``__init__``."""
+    graph = pickle.loads(pickle.dumps(wf._graph)).copy()
+    graph.run()
+    return graph.nodes["b"]
+
+
+#: entry point -> a run of the workflow, which returns the sink
+ENTRIES = {
+    "Workflow.run": _workflow_run,
+    "Workflow.copy().run": _workflow_copy_run,
+    "Graph.copy().run": _graph_copy_run,
+    "pickled Graph.copy().run": _pickled_graph_copy_run,
+}
+
+
+def _default(home):
+    return {}, None
+
+
+def _directory(home):
+    return {"storage_path": home / "results"}, None
+
+
+def _database(home):
+    pytest.importorskip("sqlalchemy")
+    from aiflow.database import PostgreSQLInstanceDatabase
+
+    db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'off.sqlite'}")
+    db.init()
+    return {"db": db}, db
+
+
+@pytest.mark.parametrize(
+    "storage", [_default, _directory, _database], ids=["default", "path", "db"]
+)
+@pytest.mark.parametrize("entry", ENTRIES)
+def test_a_workflow_with_storage_off_saves_nothing(entry, storage):
+    """Not its own ``store=True`` nodes, not the ones inside a GroupNode, and
+    not on a copy, which is what the GUI runs."""
+    home = pathlib.Path.home()
+    construct, db = storage(home)
+
+    sink = ENTRIES[entry](_stored_workflow(**construct))
+
+    assert sink.outputs.result.value == 5
+    assert list(home.rglob("*.hdf5")) == []
+    if db is not None:
+        with db.engine.connect() as connection:
+            assert connection.execute(db.table.select()).first() is None
+        db.close()
+
+
+CALLS = []
+
+
+@as_function_node("y")
+def Counted(x: float = 0.0, store=False) -> float:
+    CALLS.append(x)
+    y = x + 1
+    return y
+
+
+def test_a_workflow_with_storage_off_still_restores():
+    """The switch stops writing, not reading: what is stored is used."""
+
+    def run(enabled):
+        wf = Workflow("restored", storage_path=pathlib.Path.home() / "results")
+        wf.a = Counted(x=1.0, store=True)
+        wf.storage_enabled = enabled
+        CALLS.clear()
+        wf.run()
+        assert wf.a.outputs.y.value == 2.0
+        return list(CALLS)
+
+    assert run(True) == [1.0]
+    assert run(False) == []

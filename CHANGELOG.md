@@ -301,6 +301,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- `storage_path` given as a `str` no longer turns caching off (#104).
+- Storage failures in a graph run are logged as warnings instead of being
+  swallowed or printed.  A lookup that fails is a miss and the node runs;
+  a save that fails keeps the result, and the node no longer shows as failed.
+- **A graph run stores where it restores from, everywhere.**  `Graph.copy()`
+  keeps the database, `storage_path` and `storage_enabled` of the original,
+  and a GroupNode's subgraph uses the store and the `storage_enabled` setting
+  of the run around it, so its inner `store=True` nodes no longer write into
+  the data directory.
+- **Trimming agrees with restoring.**  A run no longer prunes the upstream of
+  a node that it then executes, which made the node fail on a missing input:
+  a result stored in a directory the run does not look in no longer counts, and
+  a database row without outputs no longer stands in for a node, except one
+  with the new status `OutputsSkipped`.  That status is written when a
+  `store=True` node's outputs cannot be pickled (a figure), and such a node is
+  then skipped rather than re-run, as long as nothing consumes its outputs.  A
+  node recorded without `store=True` and later switched to `store=True` runs and
+  is stored.
 - **A database result stored after a run without storing is found.**  When a
   node ran first with `store=False` (its row recorded without outputs) and
   then with `store=True`, the second run's outputs were written but the row

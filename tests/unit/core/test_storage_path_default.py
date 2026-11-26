@@ -292,7 +292,6 @@ DEFAULT = {"default", "default, root changed"}
 
 def _known_failures(entry, storage):
     """Why *entry* breaks the rule under *storage* today, one reason per cause."""
-    explicit = storage not in DEFAULT and not storage.startswith("db=")
     if storage == "store_path= at run" or (
         entry in GRAPH_EXECUTOR and storage not in DEFAULT
     ):
@@ -300,17 +299,6 @@ def _known_failures(entry, storage):
             "#148: run(executor=, store_path=, global_store=, verbose=) runs "
             "GraphExecutor, which stores into the data directory whatever the "
             "configuration names; fixed by Stage 6 (#168)"
-        )
-    if storage == "storage_path=str" and entry in {
-        "Workflow.run",
-        "Graph.run",
-        "run(wait=False), collected",
-    }:
-        yield "#104: a str storage_path turns storage off; fixed by Stage 5 (#167)"
-    if entry in {"Graph.copy().run", "GroupNode subgraph"} and explicit:
-        yield (
-            "found by Stage 1: Graph.copy() and GroupNode subgraphs drop "
-            "storage_path; fixed by Stage 5 (#167)"
         )
     if entry.startswith("run_sweep") and not storage.startswith("db="):
         yield (
