@@ -40,9 +40,9 @@ from .remote_cache import (
     publish_non_modal,
     publish_retry,
     publish_run_node,
+    resolve_recording,
 )
-from .settings import storage_paths
-from .storage.outputs import restore_node_outputs, store_node_outputs
+from .result_store import keeps_outputs, resolve_store, run_cached, would_restore
 
 # ---------------------------------------------------------------------------
 # BoundaryPort: explicit metadata for GroupNode boundary ports.
@@ -682,7 +682,7 @@ class Graph:
         # ----------------------------------------------------------
         # 2. Build the subgraph — remove children from top-level
         # ----------------------------------------------------------
-        subgraph = Graph(force_module_reload=self.force_module_reload, db=self._db)
+        subgraph = Graph(force_module_reload=self.force_module_reload)
         for name in node_names:
             # Pop from the top-level dict (single residency).
             node = self.nodes.pop(name)
@@ -1790,7 +1790,12 @@ class Graph:
     # ------------------------------------------------------------------
 
     def copy(self):
-        new_graph = Graph(force_module_reload=self.force_module_reload, db=self._db)
+        new_graph = Graph(
+            force_module_reload=self.force_module_reload,
+            db=self._db,
+            storage_path=self._storage_path,
+        )
+        new_graph._recording_enabled = self._recording_enabled
         new_graph.label = self.label
         new_graph.edges = self.edges.copy()
         new_graph.nodes = self.nodes.copy()
@@ -2213,337 +2218,21 @@ class Graph:
             val = val._value
         return val
 
-    def _handle_node_storage(
-        self,
-        node: Node,
-        db=None,
-        before_execution: bool = True,
-        verbose: bool = False,
-        logger=None,
-        precomputed_hash: str | None = None,
-        is_terminal: bool = False,
-    ) -> bool:
-        """
-        Handle hash-based storage for a node (both file and database).
-
-        This method manages both restoration (before execution) and storage
-        (after execution) of node outputs using two mechanisms:
-        1. Database storage (when db parameter is provided)
-        2. File-based storage (HDF5 files in ``aiflow.core.settings.storage_paths().data``)
-
-        Parameters
-        ----------
-        node : Node
-            The node to handle storage for
-        db : optional
-            Database connection for node storage
-        before_execution : bool
-            If True, attempt to restore from storage.
-            If False, store outputs after execution.
-        verbose : bool
-            Print storage activity for debugging
-        logger : optional
-            A callback function for logging messages: logger(level, message)
-            If None, uses print() for logging (backward compatible).
-        is_terminal : bool
-            Whether *node* has no consumer among the nodes being executed.
-            Recorded on the row when storing; when restoring it decides whether
-            a row with no stored output may stand in for running the node —
-            only a terminal node may, since a node with consumers must actually
-            produce values for them.  The default ``False`` is the safe one: a
-            caller that does not know re-runs rather than skips.
-
-        Returns
-        -------
-        bool
-            True if restoration was successful (before_execution=True) or
-            if storage was attempted (before_execution=False).
-            False if restoration failed and execution should proceed.
-        """
-
-        def log(level, message):
-            if logger is not None:
-                logger(level, message)
-            else:
-                print(f"[Storage] {message}")
-
-        has_store_port = "store" in node.inputs.ports
-        store_value = (
-            getattr(node.inputs.store, "value", False) if has_store_port else False
+    def _is_terminal(self, label: str, labels: set[str]) -> bool:
+        """Whether nothing among *labels*, nor a group output port, consumes
+        the outputs of node *label*."""
+        return label not in self._required_labels and not any(
+            e.source == label and e.target in labels for e in self.edges
         )
-        wants_storage = has_store_port and store_value
 
-        if not wants_storage:
-            return False
-
-        # Only import when actually needed
-        from aiflow import database
-
-        log("info", f"Node: {node.label}")
-        log("info", f"  Has 'store' input: {has_store_port}")
-        log("info", f"  Store value: {store_value}")
-        log("info", f"  Wants storage: {wants_storage}")
-
-        # Get store path - priority order:
-        # 1. Database's storage_path (if db has it)
-        # 2. Graph's storage_path (if set)
-        # 3. The configured data directory (fallback)
-        if db is not None and hasattr(db, "storage_path"):
-            store_path = db.storage_path
-            log("info", f"  Store path (from db): {store_path}")
-        elif self._storage_path is not None:
-            store_path = self._storage_path
-            log("info", f"  Store path (from graph): {store_path}")
-        else:
-            store_path = storage_paths().data
-            log("info", f"  Store path (global): {store_path}")
-
-        if before_execution:
-            # ==================== RESTORE FROM STORAGE ====================
-            log("info", "RESTORE mode (before execution)")
-
-            # Try database first (if db is provided)
-            if db is not None:
-                log("info", f"Trying database restoration (db={db is not None})")
-                try:
-                    node_hash = get_hash(node, debug=verbose, ext_logger=logger)
-                    log("info", f"Node hash({node.label}): {node_hash[:16]}...")
-
-                    # Check if node exists in database
-                    from .remote_cache import is_checkpoint_row
-
-                    db_result = db.read(node_hash)
-                    if is_checkpoint_row(db_result):
-                        # A check-point row left by a run that blocked on an
-                        # executor and never came back — either the submitted
-                        # node itself or one of the upstream nodes stored with
-                        # it.  Neither has outputs by design; treating them like
-                        # the metadata-only case below would skip the node and
-                        # hand NotData downstream.  Fall through to execution —
-                        # which, with the same hash as the executorlib cache
-                        # key, re-attaches to the queued job or reads the result
-                        # the compute job already wrote.
-                        log(
-                            "info",
-                            f"↻ Re-running node with an outstanding submission: {node.label}",
-                        )
-                        db_result = None
-
-                    if db_result is not None:
-                        log("info", "DB restore returned: True")
-                        if db_result.output_path is not None:
-                            # db_result.output_path is the full HDF5 file path;
-                            # restore_node_outputs expects the parent directory and
-                            # recomputes the filename from the node hash itself.
-                            import pathlib as _pl
-
-                            _output_dir = _pl.Path(db_result.output_path).parent
-                            restored = restore_node_outputs(
-                                node, _output_dir, verbose=verbose
-                            )
-                            if restored:
-                                log(
-                                    "info",
-                                    f"✓ ✓ Restored from DATABASE (via file): {node.label}",
-                                )
-                                return True
-                        elif is_terminal:
-                            if not wants_storage:
-                                # Metadata-only entry for a node that does not
-                                # want its output stored (e.g. a plot node
-                                # returning an unpicklable Figure). Skip
-                                # execution — there are no outputs to restore.
-                                log(
-                                    "info",
-                                    f"✓ Skipping terminal node (metadata-only DB entry): {node.label}",
-                                )
-                                return True
-                            # wants_storage=True but output_path is None: the
-                            # HDF5 was never written (the auto-record predates
-                            # store=True, or storage failed on the prior run).
-                            # Fall through so the node runs and its result is
-                            # persisted this time.
-                            log(
-                                "info",
-                                f"↻ DB entry for '{node.label}' has no stored "
-                                f"output but store=True — re-running to produce "
-                                f"and persist the result",
-                            )
-                        else:
-                            # The same row, but on a node that feeds others.
-                            # Skipping here would hand them nothing: a node that
-                            # does not run produces no outputs, and the consumer
-                            # fails on None far from the cause.  Re-run instead.
-                            log(
-                                "info",
-                                f"↻ DB entry for '{node.label}' has no stored "
-                                f"output and this node feeds others — re-running",
-                            )
-                    else:
-                        log("info", "DB restore returned: False (node not found)")
-                except Exception as e:
-                    import traceback as _tb
-
-                    log(
-                        "error",
-                        f"✗ DB restore FAILED for '{node.label}': {type(e).__name__}: {e}",
-                    )
-                    log("error", _tb.format_exc())
-
-            # Try file-based storage
-            if store_path is not None:
-                log("info", "Trying file-based restoration")
-                try:
-                    node_hash = get_hash(node)
-                    output_path = store_path / f"{node_hash}.hdf5"
-                    log("info", f"Output path: {output_path}")
-                    log("info", f"File exists: {output_path.exists()}")
-
-                    if output_path.exists():
-                        log("info", "Restoring from file...")
-                        restore_node_outputs(node, store_path, verbose=True)
-                        log("info", f"✓ ✓ Restored from FILE: {node.label}")
-                        return True
-                    else:
-                        log("info", "File not found, will execute node")
-                except Exception as e:
-                    import traceback as _tb
-
-                    log(
-                        "error",
-                        f"✗ File restore FAILED for '{node.label}': {type(e).__name__}: {e}",
-                    )
-                    log("error", _tb.format_exc())
-            else:
-                log("info", "No store_path available for file-based restoration")
-
-            # No successful restoration, execution needed
-            log("info", f"→ → EXECUTING: {node.label} (no stored outputs found)")
-            return False
-
-        else:
-            # ==================== STORE AFTER EXECUTION ====================
-            if self._recording_enabled is False:
-                log(
-                    "info",
-                    f"Recording to database disabled — skipping storage for: {node.label}",
-                )
-                return True
-
-            log("info", "STORE mode (after execution)")
-
-            # Store to database (if db is provided)
-            # Note: This handles BOTH database storage AND file storage (when store_outputs=True)
-            if db is not None:
-                log("info", f"Trying database storage (db={db is not None})")
-                try:
-                    node_hash = database.store_node_in_database(
-                        db,
-                        node,
-                        store_outputs=True,
-                        store_input_nodes_recursively=True,
-                        storage_path=store_path,
-                        node_hash=precomputed_hash,
-                        verbose=verbose,
-                        verify_roundtrip=True,
-                        is_terminal=is_terminal,
-                    )
-                    log(
-                        "info",
-                        f"✓ ✓ Stored to DATABASE: {node.label} (hash: {node_hash[:16]}...)",
-                    )
-                except Exception as e:
-                    import traceback as _tb
-
-                    log(
-                        "error",
-                        f"✗ DB store FAILED for '{node.label}': {type(e).__name__}: {e}",
-                    )
-                    log("error", _tb.format_exc())
-            else:
-                # No database - try file-only storage
-                log("info", "No db connection provided, trying file-only storage")
-                if store_path is not None:
-                    log("info", "Trying file-based storage")
-                    try:
-                        node_hash = get_hash(node)
-                        output_path = store_path / f"{node_hash}.hdf5"
-                        log("info", f"Output path: {output_path}")
-                        log("info", "Storing to file...")
-                        store_node_outputs(node, store_path, verbose=True)
-                        log(
-                            "info",
-                            f"✓ ✓ Stored to FILE: {node.label} (hash: {node_hash[:16]}...)",
-                        )
-                    except Exception as e:
-                        import traceback as _tb
-
-                        log(
-                            "error",
-                            f"✗ File store FAILED for '{node.label}': {type(e).__name__}: {e}",
-                        )
-                        log("error", _tb.format_exc())
-                else:
-                    log("info", "No store_path available, skipping storage entirely")
-
-            return True
-
-    def _can_restore_node(self, node: "Node") -> bool:
-        """Return True if node has store=True and its output already exists in storage.
-
-        This check is purely structural — it computes the node hash from the graph
-        topology and literal input values without executing any upstream nodes.
-        Used by _trim_to_needed to prune unnecessary upstream execution.
-        """
-        if "store" not in node.inputs.ports:
-            return False
-        if not getattr(node.inputs.ports.get("store"), "value", False):
-            return False
-        try:
-            node_hash = get_hash(node)
-
-            # File-based check — mirrors priority order in _handle_node_storage
-            if self._db is not None and hasattr(self._db, "storage_path"):
-                if (self._db.storage_path / f"{node_hash}.hdf5").exists():
-                    return True
-            if self._storage_path is not None:
-                if (self._storage_path / f"{node_hash}.hdf5").exists():
-                    return True
-            if (storage_paths().data / f"{node_hash}.hdf5").exists():
-                return True
-
-            # DB-only check.  This must agree with the restore branch of
-            # _handle_node_storage, or _trim_to_needed prunes the ancestors of
-            # a node that then turns out to need running after all — and it
-            # runs with stale inputs.
-            if self._db is not None:
-                result = self._db.read(node_hash)
-                if result is not None:
-                    from .remote_cache import is_checkpoint_row
-
-                    if is_checkpoint_row(result):
-                        # Written before the node finished: no outputs, and its
-                        # upstream is exactly what re-running will need.
-                        return False
-                    if getattr(result, "output_path", None) is not None:
-                        return True
-                    # Metadata-only entry (output_path=None) counts as "done"
-                    # only for a node nothing consumes — a plot or summary,
-                    # which is what such rows were introduced for.  For a node
-                    # with consumers it means the opposite: there is nothing to
-                    # hand them, so it has to run.
-                    return not any(e.source == node.label for e in self.edges)
-        except Exception:
-            pass  # conservative: keep the node if the check fails
-        return False
-
-    def _trim_to_needed(self, ordered_nodes: list) -> list:
+    def _trim_to_needed(self, ordered_nodes: list, store) -> list:
         """Prune nodes whose outputs are not needed because all their downstream
         consumers can be restored from hash-based storage.
 
         Algorithm (backward traversal):
         1. Pre-screen: identify which nodes in the ordered list are restorable
-           (stored output exists) using _can_restore_node.
+           from *store*, with the decision the run makes
+           (:func:`~aiflow.core.result_store.would_restore`).
         2. Seed 'needs_processing' with every leaf node (no successor within
            the subset).
         3. Walk in reverse topological order: if a node needs processing AND is
@@ -2557,7 +2246,23 @@ class Graph:
 
         subset_labels = {n.label for n in ordered_nodes}
 
-        restorable = {n.label for n in ordered_nodes if self._can_restore_node(n)}
+        def key(node):
+            try:
+                return get_hash(node)
+            except Exception:  # not restorable; run_cached reports it
+                return None
+
+        restorable = {
+            n.label
+            for n in ordered_nodes
+            if keeps_outputs(n, False)
+            and would_restore(
+                n,
+                store,
+                key(n),
+                is_terminal=self._is_terminal(n.label, subset_labels),
+            )
+        }
         if not restorable:
             return ordered_nodes
 
@@ -2606,8 +2311,11 @@ class Graph:
             Node label that must always execute regardless of
             _is_node_reference_only(). None means standard behaviour.
         logger : optional
-            A callback function for logging messages: logger(level, message)
-            Passed to _handle_node_storage for GUI integration.
+            A callback function for logging messages: logger(level, message),
+            for GUI integration.  Storage warnings are passed to it too.
+
+        The store is resolved here, once per run
+        (:func:`~aiflow.core.result_store.resolve_store`).
         """
         # Executors submitted to without waiting are released when the work
         # list is done — around the whole run, not per node, because several
@@ -2616,7 +2324,9 @@ class Graph:
         self._last_submissions = []
         self._last_job_failures = []
         with collect_executors():
-            return self._run_work_list(node_subset, force_execute, logger)
+            return self._run_work_list(
+                node_subset, force_execute, logger, store=resolve_store(self)
+            )
 
     @property
     def last_job_failures(self) -> list:
@@ -2642,17 +2352,101 @@ class Graph:
         """
         return getattr(self, "_last_submissions", [])
 
+    def _wire_inputs(self, node: Node) -> None:
+        """Feed *node*'s input ports from its sources' outputs, and check that
+        every input it needs is ready."""
+        # # DEBUG — inspect all input port values before wiring.
+        # print(f"\n=== Executing node: {node.label} ===")
+        # print(f"  [before wiring]")
+        # for port_label, port in node.inputs.ports.items():
+        #     val = port._value
+        #     print(
+        #         f"  input '{port_label}': type={type(val).__name__!r}, "
+        #         f"value={val!r}, ready={port.ready}, "
+        #         f"connected={port._connected}"
+        #     )
+        #     if isinstance(val, Port):
+        #         print(
+        #             f"    → Port._value: type={type(val._value).__name__!r}, "
+        #             f"value={val._value!r}"
+        #         )
+
+        # Pre-execution wiring: feed input ports from source output ports.
+        for edge in self.edges:
+            if edge.target != node.label:
+                continue
+            src_node = self.nodes.get(edge.source)
+            if src_node is None:
+                continue
+            tgt_port = node.inputs.ports.get(edge.targetHandle)
+            if tgt_port is None:
+                continue
+
+            # Respect injected values from GroupNode._forward_inputs
+            if getattr(tgt_port, "_injected", False):
+                continue
+
+            if edge.sourceHandle == "self":
+                # self-edges always carry the source Node itself.
+                tgt_port.value = src_node
+                tgt_port.ready = True
+                continue
+            else:
+                src_port = src_node.outputs.ports.get(edge.sourceHandle)
+                if src_port is not None:
+                    resolved = self._resolve_port_value(src_port)
+                    tgt_port.set_value(resolved)
+
+            src_port = src_node.outputs.ports.get(edge.sourceHandle)
+            if src_port is not None:
+                # Dereference Port object references stored by add_edge()
+                # to obtain the real computed value.
+                resolved = self._resolve_port_value(src_port)
+                # # DEBUG
+                # print(
+                #     f"  wiring {edge.source}.{edge.sourceHandle} → "
+                #     f"{node.label}.{edge.targetHandle}: "
+                #     f"type={type(resolved).__name__!r}, value={resolved!r}"
+                # )
+                tgt_port.set_value(resolved)
+
+        # # DEBUG — inspect all input port values after wiring.
+        # print(f"  [after wiring]")
+        # for port_label, port in node.inputs.ports.items():
+        #     val = port._value
+        #     print(
+        #         f"  input '{port_label}': type={type(val).__name__!r}, "
+        #         f"value={val!r}, ready={port.ready}"
+        #     )
+
+        # Readiness check.
+        for port_label, port in node.inputs.ports.items():
+            if port.ready:
+                continue
+            expected_type = getattr(port, "type", None)
+            if _is_plain_node_type(expected_type):
+                continue
+            if port._has_explicit_default:
+                continue
+            self._set_status(node, NodeStatus.FAILED)
+            raise ValueError(
+                f"Node '{node.label}' has unready input port '{port_label}'"
+            )
+
     def _run_work_list(
         self,
         node_subset: set[str] | None = None,
         force_execute: str | None = None,
         logger=None,
+        *,
+        store,
     ) -> Any:
         """Execute the nodes themselves — see :meth:`_execute_nodes`."""
+        record = resolve_recording(self)
         ordered = self.topological_sort()
         if node_subset is not None:
             ordered = [n for n in ordered if n.label in node_subset]
-        ordered = self._trim_to_needed(ordered)
+        ordered = self._trim_to_needed(ordered, store)
 
         # Announce the whole work list up front so the GUI can show what is
         # about to run, not just what is running right now.
@@ -2661,14 +2455,7 @@ class Graph:
 
         out = None
 
-        # Pre-compute which node labels have outgoing edges to other nodes in
-        # this execution set.  Nodes NOT in this set are "terminal" sinks.
         _executed_labels = {n.label for n in ordered}
-        _has_outgoing = {
-            e.source
-            for e in self.edges
-            if e.source in _executed_labels and e.target in _executed_labels
-        }
 
         # Labels waiting on a node that went to the queue without this run
         # waiting for it.  They are not failures and not cancellations: their
@@ -2708,158 +2495,31 @@ class Graph:
             if isinstance(node, GroupNode):
                 self._sync_exposed_inputs(node)
 
-            # Capture pre-execution hash for stable DB keys.  Some nodes (e.g.
-            # RelaxStructuresDataFrame) accept mutable Node inputs and mutate them
-            # during execution.  Without pinning, the post-execution hash (used
-            # for storage) differs from the pre-execution hash (used for lookup on
-            # the next run), causing a perpetual cache miss.
-            # A node with an executor wired needs the same pinning for a second
-            # reason: the pre-execution hash is the executorlib cache key and the
-            # key of the check-point row written before the node blocks, so the
-            # completion write has to land on that same row.
-            _pre_exec_hash = None
-            if (
-                "store" in node.inputs
-                and getattr(node.inputs.ports.get("store"), "value", False)
-            ) or getattr(node.inputs.ports.get("executor"), "connected", False):
-                try:
-                    _pre_exec_hash = get_hash(node)
-                except Exception:
-                    pass
-            # Published on the node so the submit site can reuse it instead of
-            # re-deriving a hash that execution may since have invalidated.
-            node._pre_exec_hash = _pre_exec_hash
+            # Live graph structure, not the stored ``is_terminal`` column: the
+            # same node may be a sink in one graph and feed others in the next,
+            # and only the current run knows which.
+            is_terminal = self._is_terminal(node.label, _executed_labels)
 
-            # ==================== ATTEMPT RESTORE FROM STORAGE ====================
-            self._set_status(node, NodeStatus.RUNNING)
-            restored_from_storage = self._handle_node_storage(
-                node,
-                db=self._db,
-                before_execution=True,
-                logger=logger,
-                # Live graph structure, not the stored ``is_terminal`` column:
-                # the same node may be a sink in one graph and feed others in
-                # the next, and only the current run knows which.
-                is_terminal=node.label not in _has_outgoing,
-            )
-
-            if restored_from_storage:
-                self._set_status(node, NodeStatus.CACHED)
-                # Node outputs were restored, skip execution but still propagate
-                # NOTE: do NOT call _sync_exposed_outputs here — restore_node_outputs
-                # already set the GroupNode's output ports directly from the file, and
-                # calling _sync_exposed_outputs would overwrite them with empty values
-                # from the un-executed inner nodes.
-
-                # Post-restore propagation: push output values to downstream ports
-                for edge in self.edges:
-                    if edge.source != node.label:
-                        continue
-                    target_node = self.nodes.get(edge.target)
-                    if target_node is None:
-                        continue
-                    target_port = target_node.inputs.ports.get(edge.targetHandle)
-                    if target_port is None:
-                        continue
-
-                    if edge.sourceHandle == "self":
-                        # self-edges always carry the source Node itself.
-                        target_port.value = node
-                        target_port.ready = True
-                        continue
-
-                    source_port = node.outputs.ports.get(edge.sourceHandle)
-                    if source_port is not None:
-                        target_port.set_value(source_port.value)
-
-                # Continue to next node
-                continue
-
-            # # DEBUG — inspect all input port values before wiring.
-            # print(f"\n=== Executing node: {node.label} ===")
-            # print(f"  [before wiring]")
-            # for port_label, port in node.inputs.ports.items():
-            #     val = port._value
-            #     print(
-            #         f"  input '{port_label}': type={type(val).__name__!r}, "
-            #         f"value={val!r}, ready={port.ready}, "
-            #         f"connected={port._connected}"
-            #     )
-            #     if isinstance(val, Port):
-            #         print(
-            #             f"    → Port._value: type={type(val._value).__name__!r}, "
-            #             f"value={val._value!r}"
-            #         )
-
-            # Pre-execution wiring: feed input ports from source output ports.
-            for edge in self.edges:
-                if edge.target != node.label:
-                    continue
-                src_node = self.nodes.get(edge.source)
-                if src_node is None:
-                    continue
-                tgt_port = node.inputs.ports.get(edge.targetHandle)
-                if tgt_port is None:
-                    continue
-
-                # Respect injected values from GroupNode._forward_inputs
-                if getattr(tgt_port, "_injected", False):
-                    continue
-
-                if edge.sourceHandle == "self":
-                    # self-edges always carry the source Node itself.
-                    tgt_port.value = src_node
-                    tgt_port.ready = True
-                    continue
-                else:
-                    src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                    if src_port is not None:
-                        resolved = self._resolve_port_value(src_port)
-                        tgt_port.set_value(resolved)
-
-                src_port = src_node.outputs.ports.get(edge.sourceHandle)
-                if src_port is not None:
-                    # Dereference Port object references stored by add_edge()
-                    # to obtain the real computed value.
-                    resolved = self._resolve_port_value(src_port)
-                    # # DEBUG
-                    # print(
-                    #     f"  wiring {edge.source}.{edge.sourceHandle} → "
-                    #     f"{node.label}.{edge.targetHandle}: "
-                    #     f"type={type(resolved).__name__!r}, value={resolved!r}"
-                    # )
-                    tgt_port.set_value(resolved)
-
-            # # DEBUG — inspect all input port values after wiring.
-            # print(f"  [after wiring]")
-            # for port_label, port in node.inputs.ports.items():
-            #     val = port._value
-            #     print(
-            #         f"  input '{port_label}': type={type(val).__name__!r}, "
-            #         f"value={val!r}, ready={port.ready}"
-            #     )
-
-            # Readiness check.
-            for port_label, port in node.inputs.ports.items():
-                if port.ready:
-                    continue
-                expected_type = getattr(port, "type", None)
-                if _is_plain_node_type(expected_type):
-                    continue
-                if port._has_explicit_default:
-                    continue
-                self._set_status(node, NodeStatus.FAILED)
-                raise ValueError(
-                    f"Node '{node.label}' has unready input port '{port_label}'"
-                )
-
-            # Execute.
-            try:
+            def execute(node=node):
+                nonlocal out
+                self._wire_inputs(node)
                 with (
                     self._status_reporting_subgraph_of(node),
-                    publish_run_node(self, node),
+                    publish_run_node(self, node, store),
                 ):
-                    out = node.run(db=self._db)
+                    out = node.run()
+
+            # Restore, or execute and store: the one place that decides.
+            self._set_status(node, NodeStatus.RUNNING)
+            try:
+                restored = run_cached(
+                    node,
+                    store,
+                    execute,
+                    is_terminal=is_terminal,
+                    record=record,
+                    logger=logger,
+                )
             except GraphCancelled:
                 # Either a GroupNode whose subgraph stopped part-way, or a node
                 # that killed its own external process through
@@ -2892,10 +2552,10 @@ class Graph:
                 logging.info(message)
                 if logger is not None:
                     logger("info", message)
-                # Deliberately no storage and no auto-record below: both would
-                # overwrite the check-point row the submission just wrote, and
-                # a row without the Submitted marker is one the next run reads
-                # as "already ran, nothing to restore".
+                # run_cached saved nothing: a save would overwrite the
+                # check-point row the submission just wrote, and a row without
+                # the Submitted marker is one the next run reads as "already
+                # ran, nothing to restore".
                 continue
             except QueueJobFailed as failure:
                 # The node's previous job died, so it was not submitted again.
@@ -2932,49 +2592,39 @@ class Graph:
                 self._set_status(node, NodeStatus.FAILED)
                 raise
 
-            # ==================== STORE OUTPUTS AFTER EXECUTION ====================
-            _is_terminal = node.label not in _has_outgoing
-            try:
-                self._handle_node_storage(
-                    node,
-                    db=self._db,
-                    before_execution=False,
-                    logger=logger,
-                    precomputed_hash=_pre_exec_hash,
-                    is_terminal=_is_terminal,
-                )
-            except Exception:
-                # The node itself computed fine, but the result could not be
-                # persisted — surface that as a failure rather than a green
-                # node with nothing in the store.
-                self._set_status(node, NodeStatus.FAILED)
-                raise
+            if restored:
+                self._set_status(node, NodeStatus.CACHED)
+                # Node outputs were restored, skip execution but still propagate
+                # NOTE: do NOT call _sync_exposed_outputs here — run_cached
+                # already set the GroupNode's output ports directly from the store, and
+                # calling _sync_exposed_outputs would overwrite them with empty values
+                # from the un-executed inner nodes.
+
+                # Post-restore propagation: push output values to downstream ports
+                for edge in self.edges:
+                    if edge.source != node.label:
+                        continue
+                    target_node = self.nodes.get(edge.target)
+                    if target_node is None:
+                        continue
+                    target_port = target_node.inputs.ports.get(edge.targetHandle)
+                    if target_port is None:
+                        continue
+
+                    if edge.sourceHandle == "self":
+                        # self-edges always carry the source Node itself.
+                        target_port.value = node
+                        target_port.ready = True
+                        continue
+
+                    source_port = node.outputs.ports.get(edge.sourceHandle)
+                    if source_port is not None:
+                        target_port.set_value(source_port.value)
+
+                # Continue to next node
+                continue
+
             self._set_status(node, NodeStatus.SUCCESS)
-
-            # Auto-record every executed node in the DB when a db is available.
-            # Nodes with store=True are already handled by _handle_node_storage;
-            # this covers all others (metadata-only row, no HDF5 output).
-            _wants_storage = "store" in node.inputs and getattr(
-                node.inputs.ports.get("store"), "value", False
-            )
-            if (
-                self._db is not None
-                and not _wants_storage
-                and self._recording_enabled is not False
-            ):
-                try:
-                    import aiflow.database as _pyd
-
-                    _pyd.store_node_in_database(
-                        self._db,
-                        node,
-                        store_outputs=False,
-                        store_input_nodes_recursively=False,
-                        node_hash=_pre_exec_hash,
-                        is_terminal=_is_terminal,
-                    )
-                except Exception:
-                    pass
 
             # # DEBUG — inspect all output port values after execution.
             # print(f"  [after execution]")

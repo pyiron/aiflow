@@ -56,7 +56,11 @@ import threading
 import weakref
 
 from aiflow.core.identity import get_hash
-from aiflow.core.result_store import STATUS_INCOMPLETE, STATUS_SUBMITTED
+from aiflow.core.result_store import (
+    STATUS_INCOMPLETE,
+    STATUS_SUBMITTED,
+    CheckpointStore,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1048,8 +1052,9 @@ def _records_status(db) -> bool:
     user connecting to it, so ``init()`` may have had to drop the ``status``
     column and carry on at the older schema level.  Check-pointing must then be
     switched off rather than degraded: an unmarked row with no ``output_path``
-    is exactly what :meth:`Graph._handle_node_storage` reads as "already ran,
-    nothing to restore", and writing one would make the next run skip the node.
+    is exactly what :func:`aiflow.core.result_store.run_cached` reads as
+    "already ran, nothing to restore", and writing one would make the next run
+    skip the node.
 
     Backends that do not advertise their columns (test doubles) are taken
     at their word.
@@ -1084,9 +1089,9 @@ def record_submission(
     — the template on the canvas is not itself the thing in the queue.
 
     The row carries no outputs.  That is what ``STATUS_SUBMITTED`` is for:
-    :meth:`Graph._handle_node_storage` would otherwise read a row with no
-    ``output_path`` as "this node already ran and had nothing to store" and skip
-    execution on the next run, handing ``NotData`` downstream.
+    :func:`aiflow.core.result_store.run_cached` would otherwise read a row with
+    no ``output_path`` as "this node already ran and had nothing to store" and
+    skip execution on the next run, handing ``NotData`` downstream.
     """
     if db is None:
         db = getattr(getattr(node, "_graph", None), "_db", None)
@@ -1489,38 +1494,40 @@ def run_is_retry() -> bool:
 
 
 class RunNode:
-    """The node a graph is executing right now, and what it may store into.
+    """The node a graph is executing right now, and the store the run uses.
 
     Published by :meth:`Graph._execute_nodes` around each node's execution, so
     that a node which runs *other* nodes — a sweep running its template once per
-    cell — can reach the run's database, link what it stores to itself, and
-    name the executor its cells go to.  The template cannot find any of that
-    through its own ``_graph``: nodes are shared between a graph and its copies,
-    and the GUI runs a copy, so the back-reference points at a graph that has
-    no database.
+    cell, a GroupNode running its subgraph — reaches the run's store, links what
+    it stores to itself, and names the executor its cells go to.  The template
+    cannot find any of that through its own ``_graph``: nodes are shared
+    between a graph and its copies, and the GUI runs a copy.
+
+    ``recording`` is the run's ``Workflow.storage_enabled``: the graph's own
+    setting, or else the enclosing run's.
 
     Hashes are computed on first use; most nodes never ask.
     """
 
-    def __init__(self, graph, node):
+    def __init__(self, graph, node, store):
         self.graph = graph
         self.node = node
+        self.store = store
+        self.recording = resolve_recording(graph)
         self._hash = None
         self._executor_hash = None
 
     @property
     def db(self):
-        return getattr(self.graph, "_db", None)
-
-    @property
-    def recording(self) -> bool:
-        return self.graph._recording_enabled is not False
+        """The store, if it keeps rows; until the sweeps read :attr:`store`."""
+        return self.store if isinstance(self.store, CheckpointStore) else None
 
     @property
     def storage_path(self):
-        path = getattr(self.db, "storage_path", None)
+        """The store's directory; until the sweeps read :attr:`store`."""
+        path = getattr(self.store, "storage_path", None)
         if path is None:
-            path = getattr(self.graph, "_storage_path", None)
+            path = getattr(self.store, "path", None)
         if path is None:
             from aiflow.core.settings import storage_paths
 
@@ -1546,11 +1553,22 @@ class RunNode:
         return self._executor_hash
 
 
+def resolve_recording(graph) -> bool:
+    """Whether a run of *graph* saves anything: its ``storage_enabled``, or
+    else the enclosing run's, or else ``True``."""
+    flag = getattr(graph, "_recording_enabled", None)
+    if flag is not None:
+        return flag
+    enclosing = current_run_node()
+    return enclosing.recording if enclosing is not None else True
+
+
 @contextlib.contextmanager
-def publish_run_node(graph, node):
-    """Publish *node* as the one *graph* is executing, for the duration."""
+def publish_run_node(graph, node, store):
+    """Publish *node* as the one *graph* is executing into *store*, for the
+    duration."""
     previous = getattr(_active, "run_node", None)
-    _active.run_node = RunNode(graph, node)
+    _active.run_node = RunNode(graph, node, store)
     try:
         yield
     finally:

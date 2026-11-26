@@ -1440,12 +1440,8 @@ class GroupNode(Node):
             # _collect_subgraph_outputs() can pull them onto GroupNode ports.
             self._apply_subgraph_snapshot(_result_snapshot)
         else:
-            # Propagate _db from the outer graph so inner nodes with store=True
-            # can persist their results.  Done here (at execution time) so that
-            # _db set after graph construction (e.g. by flow_widget) is picked up.
-            outer_db = getattr(self._graph, "_db", None)
-            if outer_db is not None:
-                self.subgraph._db = outer_db
+            # The subgraph's run stores where the enclosing run does: it finds
+            # the store through the run context (resolve_store).
             # The run-status callback that lets child nodes report individually
             # on the canvas is lent to self.subgraph by the driving graph — see
             # Graph._status_reporting_subgraph_of.  Nothing to do here.

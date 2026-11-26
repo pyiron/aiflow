@@ -6,8 +6,8 @@ that fails keeps the computed result, so ``run()`` succeeds with the right port
 values, and a ``WARNING`` naming the node is logged.
 
 Each failure is real, not mocked: a storage directory nobody may write to, an
-output that cannot be pickled, and a database whose ``read`` or ``create``
-raises.  Each runs through every entry point that consults storage: a plain
+output that cannot be pickled, a stored file that cannot be read, and a
+database whose ``read`` or ``create`` raises.  Each runs through every entry point that consults storage: a plain
 ``Workflow.run()``, ``Workflow.run(executor=…)``, and a sweep inside a graph
 run, whose cells are stored one by one.
 """
@@ -20,7 +20,7 @@ import stat
 
 import pytest
 
-from aiflow.core import Workflow, as_function_node
+from aiflow.core import Workflow, as_function_node, get_hash
 from aiflow.core.node import set_reserved_port
 from aiflow.core.stdlib.controls import Map
 from aiflow.database.instance_database.InstanceDatabase import InstanceDatabase
@@ -114,6 +114,17 @@ def _unpicklable_output(tmp_path):
     return wf, MakeUnpicklable, lambda value: isinstance(value, Unpicklable), "save"
 
 
+def _unreadable_stored_file(tmp_path):
+    # The file the lookup finds is not HDF5.  Its key is the stored node's,
+    # which does not depend on the workflow around it.
+    probe = Workflow("probe")
+    setattr(probe, LABEL, Twice(x=3, store=True))
+    key = get_hash(getattr(probe, LABEL))
+    (tmp_path / f"{key}.hdf5").write_text("not an HDF5 file")
+    wf = Workflow("w", storage_path=tmp_path)
+    return wf, Twice, lambda value: value == 6, "lookup"
+
+
 def _database_read_raises(tmp_path):
     wf = Workflow("w", db=FailingDB(tmp_path, fails="read"))
     return wf, Twice, lambda value: value == 6, "lookup"
@@ -127,6 +138,7 @@ def _database_create_raises(tmp_path):
 FAILURES = [
     _unwritable_directory,
     _unpicklable_output,
+    _unreadable_stored_file,
     _database_read_raises,
     _database_create_raises,
 ]
@@ -164,7 +176,7 @@ def _port(factory):
 
 
 ENTRY_POINTS = {
-    _workflow_run: "Stage 5 (#167)",
+    _workflow_run: None,
     _workflow_run_with_executor: "Stage 6 (#168)",
     _sweep_in_graph_run: "Stage 7 (#169)",
 }
@@ -177,7 +189,7 @@ def _cases():
     for entry, stage in ENTRY_POINTS.items():
         for failure in FAILURES:
             marks = []
-            if (entry, failure) not in PASSING_TODAY:
+            if stage is not None and (entry, failure) not in PASSING_TODAY:
                 marks = pytest.mark.xfail(
                     strict=True,
                     reason=f"#50 / brief #161 Decision 4, {stage}",
