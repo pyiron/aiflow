@@ -98,7 +98,8 @@ def _write_node_data(
     precisely because the run had *not* finished.  Without this the completion
     write would be silently dropped and the node would stay "submitted" (or
     "pending") forever, with its outputs on disk but no ``output_path``
-    pointing at them.
+    pointing at them.  The same holds for a finished row without outputs when
+    the new row has them.
     """
     existing = None
     try:
@@ -107,7 +108,13 @@ def _write_node_data(
         # A read failure must not cost us the write; fall through to create().
         existing = None
 
-    if existing is None or getattr(existing, "status", None) not in STATUS_INCOMPLETE:
+    # A row without outputs is completed by a write that has them, too: a node
+    # recorded without its outputs (store=False) and run again with store=True.
+    replaceable = getattr(existing, "status", None) in STATUS_INCOMPLETE or (
+        getattr(existing, "output_path", None) is None
+        and node_data.output_path is not None
+    )
+    if existing is None or not replaceable:
         db.create(node_data)
         return
 

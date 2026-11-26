@@ -301,6 +301,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A database result stored after a run without storing is found.**  When a
+  node ran first with `store=False` (its row recorded without outputs) and
+  then with `store=True`, the second run's outputs were written but the row
+  kept no `output_path`, so the result was never restored.  The row is now
+  completed.
 - **The assistant finds an API key saved in the settings panel on a machine
   without a keyring.**  The panel stores it in the config file there, and
   the assistant used to look only in the keyring and the environment.  The

@@ -169,6 +169,8 @@ def test_a_store_returns_what_it_saved_under_a_key(case, kind):
     assert isinstance(store, ResultStore)
     assert store.lookup(key) is None
     _assert_agree(store, key)
+    # A record of an earlier run without outputs does not hide the result.
+    store.save(node, key, outputs=False)
 
     store.save(node, key, outputs=True)
 
