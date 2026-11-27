@@ -162,7 +162,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `aiflow.ai.workflow_assistant` to `aiflow.ai.settings`, together with
   `BACKENDS`, `MODES` and `VERIFY_LEVELS`.  `aiflow.ai.settings` also holds
   `get_api_key`, `get_anthropic_api_key`, `get_api_base` and the new
-  `set_api_base`.  The getters stay importable from `aiflow.ai.llm_settings`.
+  `set_api_base`.
+- **`aiflow.ai.llm_settings` is removed.**  Read the keys and the endpoint
+  with `get_api_key`, `get_anthropic_api_key` and `get_api_base` from
+  `aiflow.ai.settings` (`llm_settings.API_KEY` is `get_api_key()`); the
+  `openai` backend's default model, `llm_settings.MODEL`, is
+  `aiflow.ai.settings.DEFAULT_OPENAI_MODEL`.  The direct-call helpers
+  `extract_code`, `_openai_generate` and `_ollama_generate` are gone without a
+  replacement; call the `openai` client directly.  The `ai` extra no longer
+  installs `requests`.
 - **The database settings must be entered again.**  They now live in the
   section `database` of `~/.pyiron_aiflow_config.json`; a `database` entry in
   the GUI's settings (`CONTROL_SETTINGS` or `gui`) is ignored.  Enter the

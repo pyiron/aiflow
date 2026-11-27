@@ -18,6 +18,7 @@ from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
 from aiflow.ai.settings import AssistantConfig
 from aiflow.ai.workflow_assistant import AssistantResult
+from fixtures.openai_endpoint import openai_endpoint
 
 
 @pytest.fixture
@@ -329,12 +330,8 @@ def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
 
 
 def test_listing_models_asks_the_engine_and_publishes_what_it_says(widget, monkeypatch):
-    from aiflow.ai import llm_settings
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
-    )
+    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
 
@@ -344,13 +341,10 @@ def test_listing_models_asks_the_engine_and_publishes_what_it_says(widget, monke
 
 
 def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
-    from aiflow.ai import llm_settings
-
-    def boom(**kw):
-        raise RuntimeError("no api key")
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(llm_settings, "_list_available_models", boom)
+    monkeypatch.setattr(
+        "openai.OpenAI", openai_endpoint(error=RuntimeError("no api key"))
+    )
 
     widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
 
@@ -388,12 +382,8 @@ def test_a_model_the_engine_will_swap_out_is_flagged_as_it_is_set(widget):
 
 def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
     """An authoritative list turns "cannot be checked" into a real answer."""
-    from aiflow.ai import llm_settings
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
-    )
+    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
     widget.dispatch_command(
         "ai_set_config", json.dumps({"backend": "openai", "model": "gpt-4o-mini"})
     )

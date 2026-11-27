@@ -105,22 +105,50 @@ def _ai_get_anthropic_api_key(slot):
     return settings.get_anthropic_api_key()
 
 
-def _llm_settings_get_api_key(slot):
-    from aiflow.ai import llm_settings
+def _assistant_openai_client(slot):
+    """The key the assistant hands the OpenAI client when it lists models."""
+    openai = pytest.importorskip("openai")
+    keys = []
 
-    return llm_settings.get_api_key()
+    class _RecordingClient:
+        def __init__(self, api_key=None, **kwargs):
+            keys.append(api_key)
+            self.models = self
+
+        def list(self):
+            return type("ModelList", (), {"data": []})()
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(openai, "OpenAI", _RecordingClient)
+        from aiflow.ai import workflow_assistant
+
+        workflow_assistant.available_models("openai", refresh=True)
+    return keys[0]
 
 
-def _llm_settings_get_anthropic_api_key(slot):
-    from aiflow.ai import llm_settings
+def _assistant_openai_chat(slot):
+    """The key the assistant's OpenAI backend hands the client for a chat turn."""
+    openai = pytest.importorskip("openai")
+    keys = []
 
-    return llm_settings.get_anthropic_api_key()
+    class _RecordingClient:
+        def __init__(self, api_key=None, **kwargs):
+            keys.append(api_key)
+            self.chat = self.completions = self
 
+        def create(self, **kwargs):
+            raise ConnectionError("not a real endpoint")
 
-def _llm_settings_api_key(slot):
-    from aiflow.ai import llm_settings
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(openai, "OpenAI", _RecordingClient)
+        from aiflow.ai.settings import AssistantConfig
+        from aiflow.ai.workflow_assistant import make_backend
 
-    return llm_settings.API_KEY
+        backend = make_backend(
+            AssistantConfig(backend="openai"), ctx=None, workdir=pathlib.Path()
+        )
+        assert "not a real endpoint" in backend.generate("add two numbers").error
+    return keys[0]
 
 
 def _claude_cli_child_env(slot):
@@ -200,9 +228,8 @@ CASES = [
 
     *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
 
-    *_cases(_llm_settings_get_api_key, OPENAI, "llm_settings.get_api_key"),
-    *_cases(_llm_settings_get_anthropic_api_key, ANTHROPIC, "llm_settings.get_anthropic_api_key"),
-    *_cases(_llm_settings_api_key, OPENAI, "llm_settings.API_KEY"),
+    *_cases(_assistant_openai_client, OPENAI, "assistant-openai-client"),
+    *_cases(_assistant_openai_chat, OPENAI, "assistant-openai-chat"),
 
     *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
 

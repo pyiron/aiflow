@@ -31,6 +31,9 @@ ANTHROPIC_API_KEY = secrets.SecretSlot("anthropic", "api_key", ("ANTHROPIC_API_K
 #: Endpoint used when neither the config file nor the environment names one.
 DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
 
+#: Model the ``openai`` backend uses when none, or a Claude model, is configured.
+DEFAULT_OPENAI_MODEL = "openai-gpt-oss-120b"
+
 BACKENDS = ("claude_code", "openai")
 MODES = ("create", "edit")
 VERIFY_LEVELS = ("constructs", "executes")

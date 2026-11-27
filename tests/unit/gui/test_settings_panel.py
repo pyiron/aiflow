@@ -37,7 +37,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aiflow.ai import llm_settings
 from aiflow.ai import settings as ai_settings
 from aiflow.ai.settings import AssistantConfig
 from aiflow.core import secrets as core_secrets
@@ -1118,12 +1117,6 @@ class TestSetApiKey(unittest.TestCase):
     [
         pytest.param(_SECRETS[0], ai_settings.get_api_key, id="openai"),
         pytest.param(_SECRETS[1], ai_settings.get_anthropic_api_key, id="anthropic"),
-        pytest.param(_SECRETS[0], llm_settings.get_api_key, id="llm_settings-openai"),
-        pytest.param(
-            _SECRETS[1],
-            llm_settings.get_anthropic_api_key,
-            id="llm_settings-anthropic",
-        ),
     ],
 )
 def test_a_key_saved_in_the_panel_without_a_keyring(secret, read_key, restart):

@@ -19,6 +19,7 @@ from aiflow.ai import workflow_assistant as wa
 from aiflow.ai.settings import AssistantConfig
 from aiflow.ai.workflow_assistant import Reply, run_assistant
 from aiflow.core import settings
+from fixtures.openai_endpoint import openai_endpoint
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
@@ -763,9 +764,10 @@ def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
     Sending "sonnet" to an OpenAI-compatible endpoint (or a GPT model name to
     Claude Code) is a 404 the user cannot do anything about.
     """
-    from aiflow.ai.llm_settings import MODEL
-
-    assert wa._model_for(AssistantConfig(backend="openai", model="sonnet")) == MODEL
+    assert (
+        wa._model_for(AssistantConfig(backend="openai", model="sonnet"))
+        == ai_settings.DEFAULT_OPENAI_MODEL
+    )
     assert (
         wa._model_for(
             AssistantConfig(backend="claude_code", model="openai-gpt-oss-120b")
@@ -786,34 +788,28 @@ def test_a_model_the_backend_can_use_is_passed_through_untouched():
 
 
 def test_an_empty_model_falls_back_to_the_backend_s_default():
-    from aiflow.ai.llm_settings import MODEL
-
     assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
-    assert wa._model_for(AssistantConfig(backend="openai", model="")) == MODEL
+    assert (
+        wa._model_for(AssistantConfig(backend="openai", model=""))
+        == ai_settings.DEFAULT_OPENAI_MODEL
+    )
 
 
 def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
     """Opening the panel must not cost a network call."""
-    from aiflow.ai import llm_settings
-
     monkeypatch.setattr(
-        llm_settings,
-        "_list_available_models",
+        "openai.OpenAI",
         lambda **kw: pytest.fail("the Claude list is fixed; nothing to fetch"),
     )
     assert "sonnet" in wa.available_models("claude_code")
 
 
 def test_the_openai_model_list_is_fetched_only_when_asked_for(monkeypatch):
-    from aiflow.ai import llm_settings
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b", "a-model"]
-    )
+    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b", "a-model"]))
 
     # Without a refresh the panel gets the default, not the endpoint's list.
-    assert wa.available_models("openai") == [llm_settings.MODEL]
+    assert wa.available_models("openai") == [ai_settings.DEFAULT_OPENAI_MODEL]
     assert wa.available_models("openai", refresh=True) == ["a-model", "qwen3-32b"]
     # Cached: the next open shows the fetched list without asking again.
     assert wa.available_models("openai") == ["a-model", "qwen3-32b"]
@@ -857,12 +853,8 @@ def test_a_full_claude_id_is_unchecked_rather_than_called_wrong(monkeypatch):
 
 def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatch):
     """Once the endpoint has enumerated what it serves, absence is an answer."""
-    from aiflow.ai import llm_settings
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        llm_settings, "_list_available_models", lambda **kw: ["qwen3-32b"]
-    )
+    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
     config = AssistantConfig(backend="openai", model="gpt-4o-mini")
 
     # Before the list is fetched there is nothing to be sure about.
@@ -880,17 +872,14 @@ def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatc
 
 def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
     """The user clicked refresh, so they get to hear why it did not work."""
-    from aiflow.ai import llm_settings
-
-    def boom(**kw):
-        raise RuntimeError("no api key")
-
     monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(llm_settings, "_list_available_models", boom)
+    monkeypatch.setattr(
+        "openai.OpenAI", openai_endpoint(error=RuntimeError("no api key"))
+    )
 
     with pytest.raises(RuntimeError, match="no api key"):
         wa.available_models("openai", refresh=True)
-    assert wa.available_models("openai") == [llm_settings.MODEL]
+    assert wa.available_models("openai") == [ai_settings.DEFAULT_OPENAI_MODEL]
 
 
 # --------------------------------------------------------------------------- #
