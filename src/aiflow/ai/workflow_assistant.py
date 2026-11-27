@@ -47,7 +47,13 @@ from aiflow.ai.claude_cli import (
 )
 from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext, openai_tool_schema
 from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
-from aiflow.ai.settings import AssistantConfig, get_api_base, get_api_key, load_config
+from aiflow.ai.settings import (
+    DEFAULT_OPENAI_MODEL,
+    AssistantConfig,
+    get_api_base,
+    get_api_key,
+    load_config,
+)
 from aiflow.ai.validation import (
     STAGE_HINTS,
     normalise_error,
@@ -376,19 +382,25 @@ def available_models(backend: str, *, refresh: bool = False) -> list[str]:
     if backend == "claude_code":
         return list(CLAUDE_MODELS)
 
-    from aiflow.ai.llm_settings import MODEL
-
     global _openai_models
     if refresh:
-        from aiflow.ai.llm_settings import _list_available_models
-
         # Deliberately unguarded: a failure here is the answer to a question the
         # user asked out loud, so the caller reports it rather than silently
-        # handing back the same list again.  The key and endpoint are resolved
-        # inside the call, so a credential just saved in the settings panel is
-        # used by this refresh.
-        _openai_models = tuple(sorted(_list_available_models()))
-    return list(_openai_models) or [MODEL]
+        # handing back the same list again.
+        models = _openai_client().models.list().data
+        _openai_models = tuple(sorted(m.id for m in models))
+    return list(_openai_models) or [DEFAULT_OPENAI_MODEL]
+
+
+def _openai_client():
+    """A client for the OpenAI-compatible endpoint.
+
+    The key and endpoint are resolved on every call, not at import: the
+    settings panel can change both while this kernel is running.
+    """
+    import openai
+
+    return openai.OpenAI(api_key=get_api_key(), base_url=get_api_base().rstrip("/"))
 
 
 def _model_for(config: AssistantConfig) -> str:
@@ -397,9 +409,7 @@ def _model_for(config: AssistantConfig) -> str:
     is_claude = model.lower().startswith("claude") or model.lower() in CLAUDE_MODELS
     if config.backend == "openai":
         if not model or is_claude:
-            from aiflow.ai.llm_settings import MODEL
-
-            return MODEL
+            return DEFAULT_OPENAI_MODEL
         return model
     return model if model and is_claude else "sonnet"
 
@@ -743,13 +753,7 @@ class OpenAIBackend:
 
     def _chat(self) -> dict[str, Any]:
         """One chat-completions call, normalised to a plain message dict."""
-        import openai
-
-        # Resolved per call, not per import: the settings panel can change both
-        # while this kernel is running.
-        client = openai.OpenAI(
-            api_key=get_api_key(), base_url=get_api_base().rstrip("/")
-        )
+        client = _openai_client()
         kwargs: dict[str, Any] = {
             "model": _model_for(self.config),
             "messages": self.messages,

@@ -52,7 +52,6 @@ classifiers = [
 ai = [
     "keyring",
     "openai",
-    "requests",
     "mcp>=2",
     "anyio",
 ]
