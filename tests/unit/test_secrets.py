@@ -126,6 +126,31 @@ def _assistant_openai_client(slot):
     return keys[0]
 
 
+def _assistant_openai_chat(slot):
+    """The key the assistant's OpenAI backend hands the client for a chat turn."""
+    openai = pytest.importorskip("openai")
+    keys = []
+
+    class _RecordingClient:
+        def __init__(self, api_key=None, **kwargs):
+            keys.append(api_key)
+            self.chat = self.completions = self
+
+        def create(self, **kwargs):
+            raise ConnectionError("not a real endpoint")
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(openai, "OpenAI", _RecordingClient)
+        from aiflow.ai.settings import AssistantConfig
+        from aiflow.ai.workflow_assistant import make_backend
+
+        backend = make_backend(
+            AssistantConfig(backend="openai"), ctx=None, workdir=pathlib.Path()
+        )
+        assert "not a real endpoint" in backend.generate("add two numbers").error
+    return keys[0]
+
+
 def _claude_cli_child_env(slot):
     """``ANTHROPIC_API_KEY`` as the ``claude`` child process sees it."""
     from aiflow.ai import claude_cli
@@ -204,6 +229,7 @@ CASES = [
     *_cases(_ai_get_anthropic_api_key, ANTHROPIC, "ai.settings.get_anthropic_api_key"),
 
     *_cases(_assistant_openai_client, OPENAI, "assistant-openai-client"),
+    *_cases(_assistant_openai_chat, OPENAI, "assistant-openai-chat"),
 
     *_cases(_claude_cli_child_env, ANTHROPIC, "claude_cli-child-env"),
 
