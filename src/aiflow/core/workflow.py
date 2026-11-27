@@ -85,7 +85,6 @@ class Workflow:
             "pull",
             "copy",
             "groups",
-            "get_node_groups",
             "add_node",
             "remove_node",
             "storage_enabled",
@@ -386,14 +385,6 @@ class Workflow:
     def groups(self) -> dict[str, "GroupNode"]:
         """Read-only copy of the group registry (both list- and factory-created)."""
         return dict(self._groups)
-
-    def get_node_groups(
-        self,
-        node: str | Node,
-    ) -> list["GroupNode"]:
-        """Return every GroupNode group containing *node*."""
-        label = node if isinstance(node, str) else node.label
-        return [g for g in self._groups.values() if label in g]
 
     # ================================================================== #
     #  Execution                                                           #

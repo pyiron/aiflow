@@ -13,7 +13,6 @@ from aiflow.core.settings import storage_paths
 
 # A module reference: its HDF5 classes load h5py on first use.
 from aiflow.core.storage import generic
-from aiflow.core.storage.generic import JSONGroup
 from aiflow.core.storage.reconstruction.util import (
     deserialize_obj,
     pickle_dump,
@@ -153,9 +152,3 @@ def load_outputs(output_path: pathlib.Path) -> dict | None:
                 return None
             outputs[k] = result
     return outputs
-
-
-def node_outputs_to_dict(node: Node) -> JSONGroup:
-    output = JSONGroup({})
-    output.update({k: v.value for k, v in node.outputs.items()})
-    return output

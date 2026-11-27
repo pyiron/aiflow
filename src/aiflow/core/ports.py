@@ -681,10 +681,6 @@ class Port:
         self.value = value
         return self
 
-    def set_input_value(self, value: Any) -> None:
-        """Direct assignment used by graph execution wiring."""
-        self.value = value
-
     def reset(self) -> "Port":
         """Reset to default and clear the *ready* flag."""
         self._value = self.default

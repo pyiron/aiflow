@@ -26,12 +26,6 @@ OptionalScalar = Optional[Scalar]  # noqa: UP045 - public alias, stays a typing.
 #: Type alias for 1D sequence data that can be a Python list or a numpy array.
 DataArray = Union[list, np.ndarray]  # noqa: UP007 - public alias, stays a typing.Union for node libraries
 
-#: Type alias for a scalar numeric value (int or float).
-DataNumber = Union[int, float]  # noqa: UP007 - public alias, stays a typing.Union for node libraries
-
-#: Type alias for an optional scalar numeric value.
-OptionalDataNumber = Optional[DataNumber]  # noqa: UP045 - public alias, stays a typing.Union for node libraries
-
 
 def empty_array() -> np.ndarray:
     """Return a new empty numpy array of dtype float64."""
@@ -49,11 +43,3 @@ def EmptyArrayField():
 def empty_list() -> list:
     """Return a new empty list."""
     return []
-
-
-def EmptyListField():
-    """
-    Convenience function for defining dataclass fields
-    with an empty list as the default value.
-    """
-    return field(default_factory=empty_list)

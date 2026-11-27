@@ -296,6 +296,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ReadJSON` and `WriteJSON`.
 
 ### Removed
+- Unused code: `Workflow.get_node_groups`, `GroupNode.get_input_port`,
+  `get_output_port` and `as_subgraph`, `Port.set_input_value`, `Node._get_value`,
+  `EmptyListField`, the `DataNumber` and `OptionalDataNumber` aliases (use
+  `Scalar` and `OptionalScalar`), `ValidationResult.complete` and `as_dict`,
+  `PostgreSQLInstanceDatabase.check_output_paths`, `node_outputs_to_dict` and
+  `PyironFlowWidget.update_graph_view`, plus unreachable branches and
+  helpers only tests used (#60).
 - Root-level status documents (`*_SUMMARY.md`, `*_FIX.md`, `*_COMPLETE.md`, ...),
   `pyiron_core/EXECUTOR_IMPLEMENTATION.md` and `pyiron_core/REMOTE_EXECUTION.md`.
 - Debug scripts and stray artefacts at the repository root.

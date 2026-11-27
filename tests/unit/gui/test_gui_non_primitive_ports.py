@@ -105,37 +105,6 @@ def test_is_primitive_type_literal():
     assert _is_primitive_type('Literal["a", "b", "c"]') is True
 
 
-def test_non_primitive_port_value_detection():
-    """
-    Test that _is_non_primitive_value correctly identifies non-primitive values.
-
-    Note: This function checks VALUES, not TYPES. None is considered non-primitive
-    because it's not a str/int/float/bool. The type-based logic is handled by
-    _is_primitive_type() instead.
-    """
-    from aiflow.core import NotData
-    from aiflow.gui.gui_utilities import _is_non_primitive_value
-
-    # NotData is a special marker, not primitive
-    assert _is_non_primitive_value(NotData) is False
-
-    # Primitive types should return False
-    assert _is_non_primitive_value("string") is False
-    assert _is_non_primitive_value(42) is False
-    assert _is_non_primitive_value(3.14) is False
-    assert _is_non_primitive_value(True) is False
-
-    # None is considered non-primitive (not in str/int/float/bool tuple)
-    # This is legacy behavior - type checking is done by _is_primitive_type() now
-    assert _is_non_primitive_value(None) is True
-
-    # Non-primitive types should return True
-    assert _is_non_primitive_value(CustomClass()) is True
-    assert _is_non_primitive_value([1, 2, 3]) is True
-    assert _is_non_primitive_value({"key": "value"}) is True
-    assert _is_non_primitive_value((1, 2, 3)) is True
-
-
 def test_non_primitive_default_is_rejected():
     """
     Port *defaults* must be JSON primitives so the GUI can render an editable

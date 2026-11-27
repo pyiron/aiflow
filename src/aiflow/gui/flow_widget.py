@@ -7471,15 +7471,6 @@ class PyironFlowWidget:
             self._push_app_state()
         return data
 
-    def update_graph_view(self, sleep_time=0.2):
-        if not hasattr(self, "_thread") or not self._thread.is_alive():
-            self._thread = kernel_thread(
-                self.update_gui,
-                kwargs={"export_data": True, "sleep_time": sleep_time},
-                daemon=False,
-            )
-            self._thread.start()
-
     # -----------------------------------------------------------------------
     # Add node
     # -----------------------------------------------------------------------

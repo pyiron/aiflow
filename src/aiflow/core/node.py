@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING, Any
 
 # Module references, not ``from .identity import get_hash``: both import this
 # module, so either may be imported first.
-from . import identity
 from .ports import (
     NotData,
     Port,
@@ -691,32 +690,6 @@ class Node:
     #  Value resolution (used by FunctionNode and executor)               #
     # ------------------------------------------------------------------ #
 
-    def _get_value(self, inp_port: Any, inp_type: Any) -> Any:
-        """Resolve the actual argument value for a port during execution."""
-        if isinstance(inp_port, Node):
-            val = (
-                inp_port.copy()
-                if inp_type == "Node"
-                else inp_port.outputs.data["value"][0]
-            )
-        elif isinstance(inp_port, Port):
-            val = inp_port.node if inp_type in ("Node", Node) else inp_port.value
-        elif hasattr(inp_port, "data"):
-            val = inp_port.data["node"][0]
-        else:
-            val = inp_port
-
-        if isinstance(val, Node):
-            try:
-                val._hash_parent = identity.get_hash(val)
-            except Exception as exc:
-                logging.warning(
-                    "Error hashing node %s: %s", getattr(val, "label", None), exc
-                )
-                val._hash_parent = None
-
-        return val
-
     # ------------------------------------------------------------------ #
     #  Copy / serialisation                                                #
     # ------------------------------------------------------------------ #
@@ -1096,15 +1069,6 @@ class GroupNode(Node):
         return {"incoming": self.incoming_edges, "outgoing": self.outgoing_edges}
 
     # ── Port access helpers ──────────────────────────────────────────── #
-
-    def get_input_port(self, name: str):
-        return self.inputs.ports.get(name)
-
-    def get_output_port(self, name: str):
-        return self.outputs.ports.get(name)
-
-    def as_subgraph(self):
-        return self.subgraph
 
     # ── Python data model ────────────────────────────────────────────── #
 
@@ -2577,10 +2541,6 @@ def as_function_node(output_label=None, *, isolate: bool = False):
         if final_output is None:
             raise ValueError(
                 "Could not infer output labels — specify output_label explicitly."
-            )
-
-            final_output: list[str] | str = (
-                inferred if inferred is not None else output_label
             )
 
         class FunctionNodeClass(FunctionNode):

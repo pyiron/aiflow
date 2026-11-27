@@ -93,12 +93,6 @@ class _NodesGUIResult(list):
 # ---------------------------------------------------------------------------
 
 
-def _is_non_primitive_value(value):
-    if value is NotData:
-        return False
-    return not isinstance(value, (str, int, float, bool))
-
-
 def _split_type_args(inner: str) -> list:
     """
     Split comma-separated type arguments respecting bracket nesting.
@@ -643,92 +637,6 @@ def _make_boundary_proxy_edges(
     return synthetic
 
 
-def _make_exposed_port_edges(
-    group_node: "GroupNode",
-    group_label: str,
-    base_id: int,
-) -> list[dict]:
-    """
-    Generate synthetic edges for EXPOSED boundary ports that connect via
-    ``_exposed_input_map`` / ``_exposed_output_map`` rather than real edges.
-
-    These arise when a GroupNode child has unconnected ports that were
-    exposed on the parent group surface.  When the child itself is an
-    expanded GroupNode, the parent's proxy must connect to the child's
-    proxy rather than directly to a child node port.
-
-    Input exposed:
-        parent::input::port[out] ──► child::input::port[in]
-
-    Output exposed:
-        child::output::port[out] ──► parent::output::port[in]
-    """
-    synthetic: list[dict] = []
-    eid = base_id
-
-    EXPOSED_STYLE = {
-        "strokeWidth": 1.5,
-        "stroke": "#6366f1",
-        "strokeDasharray": "5 3",
-        "opacity": 0.7,
-    }
-
-    try:
-        from aiflow.core import GroupNode as _GN
-    except Exception:
-        return synthetic
-
-    # Input exposed: parent proxy → child proxy
-    for gport_name, (child_label, child_port_name) in getattr(
-        group_node, "_exposed_input_map", {}
-    ).items():
-        child_node = group_node.subgraph.nodes.get(child_label)
-        if child_node is None:
-            continue
-        if not (isinstance(child_node, _GN) and getattr(child_node, "expanded", False)):
-            continue
-        if _is_portlist_boundary(group_node, gport_name):
-            continue
-        src_proxy = f"{group_label}::input::{gport_name}"
-        tgt_proxy = f"{child_label}::input::{child_port_name}"
-        synthetic.append(
-            {
-                "id": str(eid),
-                "source": src_proxy,
-                "sourceHandle": "out",
-                "target": tgt_proxy,
-                "targetHandle": "in",
-                "style": EXPOSED_STYLE,
-            }
-        )
-        eid += 1
-
-    # Output exposed: child proxy → parent proxy
-    for gport_name, (child_label, child_port_name) in getattr(
-        group_node, "_exposed_output_map", {}
-    ).items():
-        child_node = group_node.subgraph.nodes.get(child_label)
-        if child_node is None:
-            continue
-        if not (isinstance(child_node, _GN) and getattr(child_node, "expanded", False)):
-            continue
-        src_proxy = f"{child_label}::output::{child_port_name}"
-        tgt_proxy = f"{group_label}::output::{gport_name}"
-        synthetic.append(
-            {
-                "id": str(eid),
-                "source": src_proxy,
-                "sourceHandle": "out",
-                "target": tgt_proxy,
-                "targetHandle": "in",
-                "style": EXPOSED_STYLE,
-            }
-        )
-        eid += 1
-
-    return synthetic
-
-
 # ---------------------------------------------------------------------------
 # _collect_expanded_subgraph_nodes
 # ---------------------------------------------------------------------------
@@ -1209,10 +1117,6 @@ def _edges_to_gui(graph, remove_none=True, _log=None):
         _dbg(f"[_edges_to_gui]   proxy_edges({grp_label}): {len(proxy_edges)}")
         edges.extend(proxy_edges)
 
-        # NOTE: _make_exposed_port_edges is NOT called here.
-        # _make_boundary_proxy_edges handles expanded child GroupNodes by
-        # redirecting to their proxy nodes, making the exposed edge redundant.
-
         # ── Recurse into nested expanded groups ───────────────────────────────
         for child in grp_node.subgraph.nodes.values():
             if isinstance(child, _GN) and getattr(child, "expanded", False):
@@ -1613,9 +1517,6 @@ LINK_COLUMNS = (
     ("reasoning_path", "reasoning"),
 )
 
-# Kept for callers that only care about the artifact column.
-WORKFLOW_LINK_COLUMNS = ("workflow_path", "variant_path")
-
 # Above this many rows the table is rendered the plain way — building an anchor
 # per row is only worth it for result tables a human is going to click through.
 MAX_LINKED_ROWS = 200
@@ -1628,18 +1529,6 @@ def _link_columns(df) -> list:
     except Exception:
         return []
     return [(name, title) for name, title in LINK_COLUMNS if name in columns]
-
-
-def _workflow_link_column(df) -> str | None:
-    """Return the first WORKFLOW_LINK_COLUMNS entry present in *df*, else None."""
-    try:
-        columns = list(df.columns)
-    except Exception:
-        return None
-    for name in WORKFLOW_LINK_COLUMNS:
-        if name in columns:
-            return name
-    return None
 
 
 def _dataframe_html_with_links(obj) -> dict | None:

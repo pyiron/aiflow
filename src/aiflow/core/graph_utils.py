@@ -110,18 +110,6 @@ def expand_node(graph: "Graph", group_label: str):
         if not exists:
             graph.edges.append(edge)
 
-    # Re-add any hidden edges stored during grouping
-    for edge in getattr(group_node, "_hidden_edges", []):
-        exists = any(
-            e.source == edge.source
-            and e.sourceHandle == edge.sourceHandle
-            and e.target == edge.target
-            and e.targetHandle == edge.targetHandle
-            for e in graph.edges
-        )
-        if not exists:
-            graph.edges.append(edge)
-
 
 def collapse_node(graph: "Graph", group_label: str):
     """
