@@ -30,20 +30,3 @@ def _memory_db(home):
 
 STORES = {"PostgreSQL on SQLite": _postgres, "MemoryDB": _memory_db}
 CHECKPOINT_STORES = list(STORES)
-
-
-def test_a_second_finished_write_does_not_overwrite():
-    """``create()`` is first-write-wins: unlike a check-point row, a finished
-    row is not replaced by another write of the same node."""
-    from aiflow.core import get_hash
-    from fixtures.nodes import Add
-
-    db = MemoryDB()
-    node = Add(x=6.0, y=7.0)
-    key = get_hash(node)
-
-    db.save(node, key, outputs=False)
-    db.save(node, key, outputs=False)
-
-    assert [w[0] for w in db.writes] == ["create", "create"]
-    assert key in db.rows

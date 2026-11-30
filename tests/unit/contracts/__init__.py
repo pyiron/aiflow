@@ -13,6 +13,11 @@ need, such as ``numpy``) — nothing from the tests tree (``fixtures``,
 shipped ``aiflow.testing`` for the authors of node libraries and backends.  No
 ``test_*.py`` files live here: pytest collects a suite where it is run.
 
+The pattern: a consumer module does ``from contracts.<suite> import *`` and
+defines the implementations (``contracts/result_store.py`` takes a ``STORES``
+dict of factories and lists them in its docstring); the suite's
+``pytest_generate_tests`` parametrises its tests from the consumer's module.
+
 A suite counts as core in ``tests/unit/test_layout.py`` unless it declares
 another layer with a module-level ``LAYER = "<package>"``.
 """
