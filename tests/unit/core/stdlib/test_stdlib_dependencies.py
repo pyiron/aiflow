@@ -1,9 +1,9 @@
 """``aiflow.core`` and its standard library import without third-party extras.
 
-``aiflow.core`` depends on numpy, aiflow.database and executorlib only, and loads
-none of them just to be imported; pandas, keyring, the GUI, any node library and the
-database nodes are not needed at all.  The database nodes, in turn, never load
-the GUI.
+``aiflow.core`` needs only the base install (numpy, h5py, executorlib, …) and
+loads none of these just to be imported; pandas, keyring, any node library and
+the packages above core (``aiflow.database``, ``aiflow.ai``, ``aiflow.gui``)
+are not needed at all.  The database nodes, in turn, never load the GUI.
 """
 
 import os
@@ -20,10 +20,11 @@ HEAVY = (
     "numpy",
     "executorlib",
     "h5py",
+    "aiflow.database",
+    "aiflow.ai",
     "aiflow.gui",
     "pyiron_nodes",
     "aiflow_nodes",
-    "aiflow.database.nodes",
     "keyring",
 )
 CORE_AND_STDLIB = (
