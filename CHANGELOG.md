@@ -6,6 +6,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **A node can no longer be labelled `graph` in a `Workflow`.**  `wf.graph` is
+  the workflow's `Graph` now, like `wf.run` or `wf.copy`, so `wf.graph =
+  SomeNode()` raises `AttributeError`, and a saved workflow file containing
+  such a line no longer loads.  Rename the node (`wf.graph_1 = …`, and its
+  uses) in the file.
 - **One distribution, `aiflow`.** The four packages are now subpackages:
   `core` → `aiflow.core`, `pyiron_database` → `aiflow.database`,
   `pyiron_ai` → `aiflow.ai`, `pyironflow` → `aiflow.gui`.  Install with
@@ -257,6 +262,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **Core's API for the other packages.**  What `aiflow.database`,
+  `aiflow.gui` and `aiflow.ai` used to reach through private names is public:
+  `Node.run_info` (a `RunInfo`, exported from `aiflow.core`: start time,
+  execution time, user and the parent hash stored as `master_hash`),
+  `Node.source`, `Node.module_path`, `Node.copy(detached=True)` (a copy in no
+  graph), `Port.has_explicit_default`, `Port.restore(value, *,
+  explicit_default=True)` (puts back a stored value as it was, without
+  coercion), the `Graph.store` property, `Workflow.graph`,
+  `aiflow.core.graph_utils.find_node` and
+  `aiflow.core.identity.format_hash_diff`.  A node restored from the database
+  now carries its row's run metadata; running it again starts a new record,
+  without the parent hash.
 - **`aiflow.core.is_non_modal`.**  Whether an executor was built with
   `non_modal=True`, the counterpart of `mark_non_modal`, so a node library can
   ask without importing `aiflow.core.remote_cache`.
