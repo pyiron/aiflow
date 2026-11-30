@@ -48,8 +48,8 @@ One distribution, `aiflow` (`src/aiflow/`):
 
 | Subpackage | What |
 |---|---|
-| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
-| `database` | Result storage (HDF5/JSON/pickle, PostgreSQL instance database) |
+| `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
+| `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
 | `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
@@ -63,8 +63,8 @@ One distribution, `aiflow` (`src/aiflow/`):
 ## Invariants (enforced by tests or easy to break)
 
 - **The base install is everything `aiflow.core` needs, and stays headless:**
-  numpy, h5py (`aiflow.database`'s HDF5 storage, through which core stores
-  and hashes nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
+  numpy, h5py (core's HDF5 storage, through which it stores and hashes
+  nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The other subpackages have one extra each: `ai`, `database` (the
   PostgreSQL backend) and `gui` (which includes the other two); `all` is
   `gui`.  Test, lint and docs tooling is the `dev` dependency group, which
@@ -188,9 +188,15 @@ python -m pytest tests/unit/core/test_execution.py -v
   `. .venv/bin/activate && git push` or the workspace's `pixi run git push`.
 - Build test nodes from `tests/unit/fixtures/nodes.py` or the `toy_library`
   fixture, not from `aiflow_nodes`.
-- A package's tests import only that package and the ones below it:
-  `tests/unit/core` and `tests/unit/database` never import `aiflow.ai` or
-  `aiflow.gui` (`tests/unit/test_layout.py` enforces it).  Check a core rule
+- A contract that several implementations keep (every result store, every
+  assistant host) is a suite in `tests/unit/contracts`, written once and run
+  by each implementation's own tests; see its `__init__.py`.
+- A package imports only itself and the packages below it (core at the
+  bottom, database and ai on core, gui on all three), and so do its tests, at
+  any depth; no package imports another's `_private` names.  The table in
+  `tests/unit/test_layout.py` is the rule and enforces it.  Helpers in
+  `tests/unit/fixtures` count as core unless they declare
+  `LAYER = "<package>"` (e.g. `memory_db.py`).  Check a core rule
   through core's own API, not through what the GUI shows; a test of the GUI
   goes into `tests/unit/gui`, of the assistant into `tests/unit/ai`.  A rule
   that spans packages (every consumer of a secret, every writer of the config
