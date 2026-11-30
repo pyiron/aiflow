@@ -340,6 +340,31 @@ def test_a_restored_node_hashes_as_the_stored_one_and_keeps_its_run(tmp_path, ki
     assert restored.run_info.start_time is not None
 
 
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "unchanged"])
+def test_running_a_restored_node_again_starts_a_new_run_record(tmp_path, edited):
+    """What the row said describes the stored run.  Run again, edited in the
+    GUI or not, it is a new run: the parent the stored one had (a sweep's
+    Cells view) is not carried over; only a sweep links its own cells.  An
+    unchanged node has the stored node's hash, and a row is written once, so
+    the stored row, and its link, stay as they were."""
+    from fixtures.nodes import Add
+
+    db = MemoryDB(storage_path=tmp_path)
+    node = Add(x=1.0)
+    node.run()
+    node.run_info.parent_hash = "p" * 64
+    restored, _ = restore_node_from_database(db, store_node_in_database(db, node))
+
+    if edited:
+        restored.inputs["x"].value = 2.0
+    restored.run()
+
+    assert restored.run_info.parent_hash is None
+    assert restored.run_info.start_time > node.run_info.start_time
+    rerun = db.read(store_node_in_database(db, restored))
+    assert rerun.master_hash == (None if edited else "p" * 64)
+
+
 def test_a_port_an_older_row_left_out_comes_back_at_its_default(tmp_path):
     """Every port is stored today, but older rows left out the ones at their
     default.  Such a port comes back at its default and not explicit, so it

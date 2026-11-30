@@ -499,7 +499,9 @@ class Node:
         """The metadata of this node's most recent run, see :class:`RunInfo`.
 
         Each node has its own; a node built without ``__init__`` (a copy, an
-        unpickled node) gets an empty one on first access.
+        unpickled node) gets an empty one on first access.  :meth:`run`
+        starts a new one, so whatever links the run to another node
+        (``parent_hash``) is set after it starts.
         """
         info = self.__dict__.get("_run_info")
         if info is None:
@@ -575,12 +577,15 @@ class Node:
 
         # Status is also driven by Graph._execute_nodes() when this node runs
         # as part of a graph; setting it here covers standalone node.run().
-        self.run_info.start_time = datetime.now()
-        # Who ran it is known before it runs, and the two rows that most need
-        # saying so — a submission check-point and a failure — never reach the
-        # success path below.  ``execution_time`` genuinely cannot be set here;
-        # this one can.
-        self.run_info.user = getpass.getuser()
+        # A new run starts a new record: what an earlier run, or the row this
+        # node was restored from, said about it (its parent hash too) describes
+        # another run.  Who ran it is known before it runs, and the two rows
+        # that most need saying so — a submission check-point and a failure —
+        # never reach the success path below.  ``execution_time`` genuinely
+        # cannot be set here; this one can.
+        self.__dict__["_run_info"] = RunInfo(
+            start_time=datetime.now(), user=getpass.getuser()
+        )
         from .remote_cache import NodeSubmitted
 
         try:
