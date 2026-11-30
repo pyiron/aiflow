@@ -184,40 +184,25 @@ ENTRIES = {
 
 
 def _default(home):
-    return {}, None
+    return {}
 
 
 def _directory(home):
-    return {"store": FileStore(home / "results")}, None
+    return {"store": FileStore(home / "results")}
 
 
-def _database(home):
-    pytest.importorskip("sqlalchemy")
-    from aiflow.database import PostgreSQLInstanceDatabase
-
-    db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'off.sqlite'}")
-    db.init()
-    return {"store": db}, db
-
-
-@pytest.mark.parametrize(
-    "storage", [_default, _directory, _database], ids=["default", "path", "db"]
-)
+@pytest.mark.parametrize("storage", [_default, _directory], ids=["default", "path"])
 @pytest.mark.parametrize("entry", ENTRIES)
 def test_a_workflow_with_storage_off_saves_nothing(entry, storage):
     """Not its own ``store=True`` nodes, not the ones inside a GroupNode, and
-    not on a copy, which is what the GUI runs."""
+    not on a copy, which is what the GUI runs.  ``tests/unit/database`` runs
+    the same on a database."""
     home = pathlib.Path.home()
-    construct, db = storage(home)
 
-    sink = ENTRIES[entry](_stored_workflow(**construct))
+    sink = ENTRIES[entry](_stored_workflow(**storage(home)))
 
     assert sink.outputs.result.value == 5
     assert list(home.rglob("*.hdf5")) == []
-    if db is not None:
-        with db.engine.connect() as connection:
-            assert connection.execute(db.table.select()).first() is None
-        db.close()
 
 
 CALLS = []

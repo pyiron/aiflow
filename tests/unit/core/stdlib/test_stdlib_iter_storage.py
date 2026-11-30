@@ -1,7 +1,7 @@
 """Per-iteration content-addressed storage and the lazy `Branch` primitive.
 
-Exercises the real ``aiflow.core.sweep`` code path with an in-memory database double,
-so no Postgres backend is required.
+Exercises the real ``aiflow.core.sweep`` code path with an in-memory check-point store,
+so no database backend is required.
 """
 
 import pathlib
@@ -13,7 +13,7 @@ from aiflow.core import FileStore, as_function_node, get_hash
 from aiflow.core.graph import Graph
 from aiflow.core.stdlib.controls import Branch
 from aiflow.core.sweep import run_sweep
-from fixtures.memory_db import MemoryDB
+from fixtures.memory_store import MemoryStore
 
 EXEC = {"n": 0}
 
@@ -53,7 +53,7 @@ def test_store_false_is_legacy_path():
 def test_per_iteration_storage_and_restore():
     """store=True: each value → a separate row linked to the iter-node; re-run restores."""
     with tempfile.TemporaryDirectory() as tmp:
-        db = MemoryDB(tmp)
+        db = MemoryStore(tmp)
 
         EXEC["n"] = 0
         node = _with_db(Square(store=True), db)
@@ -91,7 +91,7 @@ def test_branch_unselected_side_never_executes():
 # ---------------------------------------------------------------------------
 
 
-class LockedDB(MemoryDB):
+class LockedDB(MemoryStore):
     """Like a real database handle: holds a lock, so it cannot be pickled."""
 
     def __init__(self, storage_path):
@@ -251,7 +251,7 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
     }[mode]
     with tempfile.TemporaryDirectory() as tmp:
         g = _sweep_graph(Square(store=True), executor)
-        g._store = MemoryDB(tmp)
+        g._store = MemoryStore(tmp)
         g.pull_node("Iter")
         assert g.nodes["Iter"].outputs.results.value == [1, 4, 9]
         cells = _cells(g._store)
@@ -271,7 +271,7 @@ def test_gui_like_run_stores_every_cell_linked_to_its_sweep(mode):
 def test_no_cells_are_stored_when_recording_is_off():
     with tempfile.TemporaryDirectory() as tmp:
         g = _sweep_graph(Square(store=True))
-        g._store = MemoryDB(tmp)
+        g._store = MemoryStore(tmp)
         g._recording_enabled = False
         g.pull_node("Iter")
         assert _cells(g._store) == []
@@ -281,11 +281,11 @@ def test_no_cells_are_stored_when_recording_is_off():
 def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted():
     with tempfile.TemporaryDirectory() as tmp:
         cache = str(pathlib.Path(tmp) / "cache")
-        db = MemoryDB(tmp)
+        db = MemoryStore(tmp)
         seen = {}
 
         def at_submit(key):  # the row must exist *before* the job does
-            row = db.read(key)
+            row = db.rows[key]
             seen[key] = (getattr(row, "status", None), row.executor, row.master_hash)
 
         ex = CacheExecutor(cache, on_submit=at_submit)
@@ -300,7 +300,7 @@ def test_queued_cells_are_checkpointed_keyed_on_their_hash_and_never_resubmitted
         assert len(ex.keys) == 3 and all(ex.keys)
         for key in ex.keys:
             assert seen[key] == ("Submitted", executor_hash, sweep_hash)
-            row = db.read(key)
+            row = db.rows[key]
             assert getattr(row, "status", None) != "Submitted"  # completed
             # ... and still leads to its executor, and so to its job.
             assert (row.executor, row.master_hash) == (executor_hash, sweep_hash)
@@ -364,7 +364,7 @@ def test_non_modal_sweep_returns_at_once_and_is_collected_next_run(monkeypatch):
     monkeypatch.setattr(rc, "wait_for_queue_id", lambda *a, **k: None)  # no scheduler
     with tempfile.TemporaryDirectory() as tmp:
         cache = str(pathlib.Path(tmp) / "cache")
-        db = MemoryDB(tmp)
+        db = MemoryStore(tmp)
         ex = CacheExecutor(cache)
         rc.mark_non_modal(ex)
         g = _sweep_graph(Square(store=True), ex)
