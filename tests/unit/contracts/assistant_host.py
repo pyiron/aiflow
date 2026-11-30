@@ -83,6 +83,7 @@ def build(host: AssistantHost) -> None:
     host.add_node(RANGE, "r")
     host.add_node(APPEND, "a")
     host.graph.nodes["r"].inputs.stop.value = 7
+    host.graph.nodes["a"].inputs.x.value = 0  # so that the graph can run
     host.graph.add_edge(Edge("r", "range", "a", "xs"))
 
 
@@ -305,7 +306,8 @@ def test_an_auto_approved_destructive_tool_does_not_ask(host):
     assert len(host.graph.nodes) == 0
 
 
-#: A call of every tool that changes the graph or its file, on ``build``'s graph.
+#: A call of every tool that changes or runs the graph, or writes its file, on
+#: ``build``'s graph.
 CHANGING_CALLS = {
     "add_node": {"node_path": RANGE, "label": "extra"},
     "add_edge": {
@@ -327,6 +329,8 @@ CHANGING_CALLS = {
     "apply_workflow_code": {"code": WORKFLOW_CODE},
     "save_workflow": {"name": "flow"},
     "load_workflow": {"name": "flow"},
+    "run_workflow": {},
+    "run_node": {"label": "a"},
 }
 
 

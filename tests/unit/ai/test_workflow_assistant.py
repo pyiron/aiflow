@@ -1334,9 +1334,13 @@ def test_a_session_builds_its_workflow_on_any_host(tmp_path, monkeypatch):
         tmp_path, backend="openai", use_tools=False
     )
 
+    attributes = set(vars(host))
+
     result = session.run("a grid and its sum")
 
     assert result.stage == "complete", said.text()
+    # The session keeps its state to itself; nothing is written onto the host.
+    assert set(vars(host)) == attributes
     assert session.ctx.host is host
     assert session.session_dir.is_dir()
     assert sorted(host.graph.nodes) == ["grid", "total"]
@@ -1368,10 +1372,12 @@ def test_a_claude_code_session_serves_the_host_s_tools_while_it_runs(
     monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
     host, session, said = _session_on_a_plain_host(tmp_path, backend="claude_code")
     host.add_node("aiflow.core.stdlib.utilities.Range", "before")
+    attributes = set(vars(host))
 
     result = session.run("a grid and its sum")
 
     assert result.stage == "complete", said.text()
+    assert set(vars(host)) == attributes
     assert "before" in seen["during"]
     # … and not once the run is over.
     after = call_over_bridge(
