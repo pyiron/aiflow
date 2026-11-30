@@ -21,7 +21,7 @@ import threading
 
 import pytest
 
-from aiflow.core import Workflow
+from aiflow.core import Graph, Workflow, as_function_node
 from aiflow.database.settings import DatabaseSettings
 from aiflow.gui.gui import PyironFlow
 from fixtures.nodes import Add, Mul
@@ -330,3 +330,53 @@ def test_a_worker_outliving_its_tab_writes_nowhere(gui):
 
     release.set()
     first._run_thread.join(30)
+
+
+# --------------------------------------------------------------------------- #
+#  A node that returns a graph                                                 #
+# --------------------------------------------------------------------------- #
+
+
+@as_function_node("graph")
+def UpstreamOf(workflow_name: str | None = None) -> Graph:
+    """Returns a graph the way ``aiflow.database.nodes.GetUpstreamGraph`` does:
+    ``workflow_name`` names the tab it belongs in."""
+    graph = Graph("returned")
+    graph.add_node(Mul(label="returned_mul"))
+    return graph
+
+
+@pytest.mark.parametrize(
+    "workflow_name, tab",
+    [("second", "second"), ("third", "new tab 'third'"), (None, "new tab None")],
+)
+def test_a_returned_graph_goes_to_the_tab_its_node_s_workflow_name_names(
+    gui, workflow_name, tab
+):
+    """Into the open tab of that name; into a new tab of that name if none is
+    open; into a new unnamed tab without one."""
+    first, second = gui.wf_widgets
+    opened = []
+    first._open_graph_in_new_tab = lambda graph, label=None: opened.append(
+        (label, list(graph.nodes))
+    )
+    first.graph.add_node(UpstreamOf(workflow_name=workflow_name, label="up"))
+
+    first._dispatch_node_command("run", "up")
+    first._run_thread.join(30)
+
+    if tab == "second":
+        assert opened == []
+        assert "returned_mul" in second.graph.nodes
+    else:
+        assert opened == [(workflow_name, ["returned_mul"])]
+        assert "returned_mul" not in second.graph.nodes
+
+
+def test_the_database_s_upstream_graph_node_has_the_input_the_gui_reads():
+    """The routing above keys on the ``workflow_name`` input of the node that
+    returned the graph; ``GetUpstreamGraph`` is the node that has one."""
+    pytest.importorskip("sqlalchemy")
+    from aiflow.database.nodes import GetUpstreamGraph
+
+    assert "workflow_name" in GetUpstreamGraph().inputs

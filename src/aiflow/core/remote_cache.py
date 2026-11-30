@@ -1122,7 +1122,7 @@ def record_submission(
         return None
 
     if master_hash is not None:
-        node._hash_parent = master_hash
+        node.run_info.parent_hash = master_hash
     try:
         store.mark_submitted(node, node_hash, executor_hash=executor_hash)
     except Exception:

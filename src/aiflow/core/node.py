@@ -434,6 +434,26 @@ class NodeStatus:
     CANCELLED = "Cancelled"
 
 
+@dataclass
+class RunInfo:
+    """What the result store records about a node's most recent run.
+
+    Set by :meth:`Node.run`, and put back when a run's result is collected
+    later (a queue job), so the stored row describes the run, not the
+    collection.
+    """
+
+    #: When the run started.
+    start_time: datetime | None = None
+    #: How long it took, in seconds.
+    execution_time: float | None = None
+    #: Who ran it.
+    user: str | None = None
+    #: Hash of the node this one was derived from (a sweep's template, the
+    #: previous run of a resubmitted job), stored as the row's ``master_hash``.
+    parent_hash: str | None = None
+
+
 # ---------------------------------------------------------------------------
 # Node
 # ---------------------------------------------------------------------------
@@ -454,13 +474,6 @@ class Node:
     #: Class-level so nodes built by ``__new__`` (``copy()``, unpickling) also
     #: have it without an ``__init__`` pass.
     last_run_status: str = NodeStatus.NOT_RUN
-    #: Run metadata recorded in the database row; set by :meth:`run`.
-    _start_time: datetime | None = None
-    _execution_time: float | None = None
-    _user: str | None = None
-    #: Hash of the node this one was derived from (a sweep's template, the
-    #: previous run of a resubmitted job), stored as the row's ``master_hash``.
-    _hash_parent: str | None = None
     #: Source code of the node definition, when it could be captured.
     _source: str | None = None
 
@@ -480,6 +493,36 @@ class Node:
         self.expanded: bool = False
         self.inputs = PortCollection(self)
         self.outputs = PortCollection(self)
+
+    @property
+    def run_info(self) -> RunInfo:
+        """The metadata of this node's most recent run, see :class:`RunInfo`.
+
+        Each node has its own; a node built without ``__init__`` (a copy, an
+        unpickled node) gets an empty one on first access.  :meth:`run`
+        starts a new one, so whatever links the run to another node
+        (``parent_hash``) is set after it starts.
+        """
+        info = self.__dict__.get("_run_info")
+        if info is None:
+            info = self.__dict__["_run_info"] = RunInfo()
+        return info
+
+    @property
+    def source(self) -> str | None:
+        """Source code of the node's definition, or ``None`` when it could not
+        be captured."""
+        return self._source
+
+    @property
+    def module_path(self) -> str:
+        """Dotted path of the node's definition (``module.name``), part of the
+        node's hash and its ``type`` in a saved workflow."""
+        return getattr(
+            self,
+            "_module_path",
+            f"{self.__class__.__module__}.{self.__class__.__name__}",
+        )
 
     # ------------------------------------------------------------------ #
     #  Port registration helpers                                           #
@@ -534,12 +577,15 @@ class Node:
 
         # Status is also driven by Graph._execute_nodes() when this node runs
         # as part of a graph; setting it here covers standalone node.run().
-        self._start_time = datetime.now()
-        # Who ran it is known before it runs, and the two rows that most need
-        # saying so — a submission check-point and a failure — never reach the
-        # success path below.  ``_execution_time`` genuinely cannot be set here;
-        # this one can.
-        self._user = getpass.getuser()
+        # A new run starts a new record: what an earlier run, or the row this
+        # node was restored from, said about it (its parent hash too) describes
+        # another run.  Who ran it is known before it runs, and the two rows
+        # that most need saying so — a submission check-point and a failure —
+        # never reach the success path below.  ``execution_time`` genuinely
+        # cannot be set here; this one can.
+        self.__dict__["_run_info"] = RunInfo(
+            start_time=datetime.now(), user=getpass.getuser()
+        )
         from .remote_cache import NodeSubmitted
 
         try:
@@ -555,7 +601,9 @@ class Node:
             raise
         self.last_run_status = NodeStatus.SUCCESS
         out = self._collect_outputs()
-        self._execution_time = (datetime.now() - self._start_time).total_seconds()
+        self.run_info.execution_time = (
+            datetime.now() - self.run_info.start_time
+        ).total_seconds()
 
         # Storage is now handled entirely by Graph.run() which has access
         # to the full graph needed for upstream hash resolution.
@@ -694,13 +742,18 @@ class Node:
     #  Copy / serialisation                                                #
     # ------------------------------------------------------------------ #
 
-    def copy(self) -> "Node":
-        """Deep-copy without graph association (for closure semantics)."""
+    def copy(self, *, detached: bool = False) -> "Node":
+        """Copy the node: its type, definition and current input values.
+
+        By default the copy sits in a copy of this node's graph, under the same
+        parent (for closure semantics).  With ``detached=True`` it belongs to no
+        graph and no parent, ready to be added to another graph.
+        """
         cls = self.__class__
         new_node: Node = cls.__new__(cls)
         new_node.label = self.label
-        new_node.parent = self.parent
-        new_node._graph = self._graph
+        new_node.parent = None if detached else self.parent
+        new_node._graph = None
         new_node.expanded = getattr(self, "expanded", False)
         for attr in ("func", "state", "_module_path"):
             if hasattr(self, attr):
@@ -713,7 +766,7 @@ class Node:
                 port.type,
                 port.default,
                 port.value,
-                has_explicit_default=port._has_explicit_default,
+                has_explicit_default=port.has_explicit_default,
             )
             new_node.inputs[name].ready = port.ready
 
@@ -724,24 +777,18 @@ class Node:
                 port.type,
                 port.default,
                 port.default,
-                has_explicit_default=port._has_explicit_default,
+                has_explicit_default=port.has_explicit_default,
             )
             new_node.outputs[name].ready = False
 
-        if self._graph is not None:
+        if self._graph is not None and not detached:
             new_node._graph = self._graph.copy()
             new_node._graph.nodes[self.label] = new_node
-        else:
-            new_node._graph = None
         return new_node
 
     def __getstate__(self) -> dict:
         return {
-            "type": getattr(
-                self,
-                "_module_path",
-                f"{self.__class__.__module__}.{self.__class__.__name__}",
-            ),
+            "type": self.module_path,
             "label": self.label,
             "parent": (
                 self.parent
@@ -819,7 +866,7 @@ def _serialise_port(port) -> dict:
         "type": type_hint,
         "value": value,  # always present, may be None
         "default": default,  # always present, may be None
-        "has_explicit_default": port._has_explicit_default,
+        "has_explicit_default": port.has_explicit_default,
         "ready": port.ready,
     }
     # A PortList is not a primitive, so the nulling above would erase the
@@ -1118,7 +1165,7 @@ class GroupNode(Node):
             alias,
             port_type=child_port.type,
             default=child_port.default,
-            has_explicit_default=child_port._has_explicit_default,
+            has_explicit_default=child_port.has_explicit_default,
         )
         p = self.inputs.ports[alias]
         p._value = child_port._value  # direct assignment — None preserved
@@ -1238,7 +1285,7 @@ class GroupNode(Node):
             port_type=child_port.type,
             default=child_port.default,
             value=child_port._value,
-            has_explicit_default=child_port._has_explicit_default,
+            has_explicit_default=child_port.has_explicit_default,
         )
         self.outputs.ports[alias].ready = child_port.ready
 
@@ -1533,7 +1580,7 @@ class GroupNode(Node):
         child_port = getattr(child_node, collection).ports.get(port_name)
         if child_port is None:
             return
-        if group_port.ready or group_port._has_explicit_default:
+        if group_port.ready or group_port.has_explicit_default:
             # Resolve Port-object chain references stored by add_edge() so the
             # child receives the concrete value, not a Port proxy.  Without
             # resolution the value serialised into _dynamic_inputs would be a

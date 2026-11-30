@@ -96,8 +96,13 @@ def _run_cell(node, cells: _CellStorage | None) -> Any:
     """
     if cells is None or not keeps_outputs(node, False):
         return node.run()
-    node._hash_parent = cells.parent_hash
-    run_cached(node, cells.store, node.run, is_terminal=False, record=cells.record)
+
+    def run():
+        # After ``node.run()``, which starts a new run record.
+        node.run()
+        node.run_info.parent_hash = cells.parent_hash
+
+    run_cached(node, cells.store, run, is_terminal=False, record=cells.record)
     return node._collect_outputs()
 
 
@@ -249,7 +254,7 @@ def _store_on_client(out, node, input_label, value, cells):
     from aiflow.core.node import set_node_outputs
 
     _set_sweep_inputs(node, input_label, value)
-    node._hash_parent = cells.parent_hash
+    node.run_info.parent_hash = cells.parent_hash
     run_cached(
         node,
         cells.store,

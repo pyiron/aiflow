@@ -7,7 +7,7 @@ from typing import Any
 
 from aiflow.core import Edge, Graph
 from aiflow.core.identity import (
-    _format_hash_diff,
+    format_hash_diff,
     get_hash,
     node_to_jsongroup,
 )
@@ -238,8 +238,8 @@ def store_node_in_database(
                 source = input.source()
                 if source is not None:
                     src_node = source[0]
-                elif isinstance(input._value, Node):
-                    src_node = input._value
+                elif isinstance(input.value, Node):
+                    src_node = input.value
                 else:
                     src_node = None
                 if src_node is not None and src_node not in connected_nodes:
@@ -311,10 +311,10 @@ def store_node_in_database(
                 stacklevel=2,
             )
             status = STATUS_OUTPUTS_SKIPPED
-    node_dict["node"]["master_hash"] = node._hash_parent
-    node_dict["node"]["start_time"] = node._start_time
-    node_dict["node"]["execution_time"] = node._execution_time
-    node_dict["node"]["user"] = node._user
+    node_dict["node"]["master_hash"] = node.run_info.parent_hash
+    node_dict["node"]["start_time"] = node.run_info.start_time
+    node_dict["node"]["execution_time"] = node.run_info.execution_time
+    node_dict["node"]["user"] = node.run_info.user
 
     # Collect reserved port values (e.g. store=True) so they survive graph
     # reconstruction.  These ports are intentionally excluded from the hash
@@ -360,10 +360,10 @@ def store_node_in_database(
         if _provenance_vals:
             defn_dict["resource_provenance"] = _provenance_vals
         definition = json.dumps(defn_dict, default=str)
-    elif getattr(node, "_source", None) and node_dict["node"]["module"] == "__main__":
+    elif node.source and node_dict["node"]["module"] == "__main__":
         # Node defined in a notebook cell: source code is the only way to
         # reconstruct it in a later session.
-        defn_dict = {"source": node._source, "qualname": node_dict["node"]["qualname"]}
+        defn_dict = {"source": node.source, "qualname": node_dict["node"]["qualname"]}
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
         if _provenance_vals:
@@ -402,7 +402,7 @@ def store_node_in_database(
         restored_node, _ = restore_node_from_database(db, node_hash)
         restored_hash = get_hash(restored_node)
         if restored_hash != node_hash:
-            diff = _format_hash_diff(
+            diff = format_hash_diff(
                 node, restored_node, label1="original", label2="restored"
             )
             raise ValueError(
@@ -555,6 +555,14 @@ def restore_node_from_database(
     # Register before recursing so diamond-shaped dependencies are handled.
     _seen[node_hash] = node
 
+    # The row describes the run that produced it; a restored node stored
+    # again (a collected queue job, a sweep cell) must not lose that.
+    info = node.run_info
+    info.start_time = getattr(db_result, "start_time", None)
+    info.execution_time = getattr(db_result, "cpu_time", None)
+    info.user = getattr(db_result, "user", None)
+    info.parent_hash = getattr(db_result, "master_hash", None)
+
     # Restore reserved port values (e.g. store=True) that were excluded from the
     # hash inputs but saved in the definition field.
     if getattr(db_result, "definition", None):
@@ -585,17 +593,11 @@ def restore_node_from_database(
                 # Use setattr since PortCollection doesn't support __setitem__
                 setattr(node.inputs, k, v)
             else:
-                # Deliberately not through the ``value`` setter: that coerces
-                # for the benefit of typed-in input, and a row holding 300 in a
-                # float port would come back as 300.0 and hash differently from
-                # the row it was read out of.  What was stored is what the hash
-                # was taken over, so it has to be restored byte-for-byte.
-                port._value = v
-            # Any input that was stored was included in the original hash (either
-            # because is_different=True or _has_explicit_default=True).  Marking it
-            # explicit here ensures the restored node's hash is computed identically.
-            if port is not None:
-                port._has_explicit_default = True
+                # Not through the ``value`` setter, which coerces: a row holding
+                # 300 in a float port would come back as 300.0 and hash
+                # differently from the row it was read out of.  A stored input
+                # was part of the stored hash, so ``restore`` marks it explicit.
+                port.restore(v)
 
     # The stored inputs are the COMPLETE description of what differs from
     # default; any port not present was excluded because value == default.
@@ -611,10 +613,9 @@ def restore_node_from_database(
     for pk, port in node.inputs.ports.items():
         if pk in restored_inputs or pk in _RESERVED:
             continue
-        if getattr(port, "_connected", False):
+        if port.connected:
             continue
-        port._value = port.default
-        port._has_explicit_default = False
+        port.restore(port.default, explicit_default=False)
 
     # Restore the executor branch. The executor port is excluded from
     # connected_inputs (reserved port), so it is not wired by the loop above.

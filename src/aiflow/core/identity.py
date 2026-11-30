@@ -1,8 +1,9 @@
 """Private: a node's identity, the hash of its definition and inputs.
 
-The hash keys cached results, provenance (``_hash_parent``), port identity at
+The hash keys cached results, provenance (``Node.run_info.parent_hash``), port identity at
 group boundaries (``_source_hash``), queue and recovery keys and sweep cells.
-Use :func:`aiflow.core.get_hash`; the rest of this module is private.
+Use :func:`aiflow.core.get_hash`, and :func:`format_hash_diff` to explain why
+two nodes hash differently; the rest of this module is private.
 """
 
 from __future__ import annotations
@@ -144,10 +145,11 @@ def get_hash_data(node: Node) -> dict:
     return json.loads(json.dumps(jg.data, sort_keys=True))
 
 
-def _format_hash_diff(
+def format_hash_diff(
     node1: Node, node2: Node, label1: str = "node1", label2: str = "node2"
 ) -> str:
-    """Return a multi-line string describing every hash-data key that differs."""
+    """A table of every hash-data key whose value differs between *node1* and
+    *node2*, with columns headed *label1* and *label2*."""
     d1 = get_hash_data(node1)
     d2 = get_hash_data(node2)
 
@@ -188,7 +190,7 @@ def diff_node_hashes(node1: Node, node2: Node) -> None:
     Highlights every key whose value differs between the two nodes so you can
     quickly identify the source of a hash mismatch.
     """
-    print(_format_hash_diff(node1, node2))
+    print(format_hash_diff(node1, node2))
 
 
 def _stable_id_for_unserializable(raw: Any) -> str:

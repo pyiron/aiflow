@@ -1,7 +1,7 @@
 """What a run records about itself: who ran it, when, and for how long.
 
-``store_node_in_database`` reads ``_start_time``, ``_execution_time`` and
-``_user`` straight off the node object, and the Database panel shows them as
+``store_node_in_database`` reads ``Node.run_info`` (start time, execution time
+and user) straight off the node object, and the Database panel shows them as
 the ``start_time``, ``cpu (s)`` and ``user`` columns.  A node that did not
 finish — one sent to a queue, one that raised — still gets a row, so the two
 attributes that *can* be known before the work is done have to be set before
@@ -16,7 +16,7 @@ import getpass
 
 import pytest
 
-from aiflow.core import Workflow
+from aiflow.core import RunInfo, Workflow
 from fixtures.nodes import Add
 
 
@@ -25,9 +25,11 @@ def test_a_successful_run_records_all_three():
     wf.a = Add(x=1, y=2)
     wf.run()
 
-    assert wf.a._user == getpass.getuser()
-    assert wf.a._start_time is not None
-    assert wf.a._execution_time >= 0
+    assert wf.a.run_info.user == getpass.getuser()
+    assert wf.a.run_info.start_time is not None
+    assert wf.a.run_info.execution_time >= 0
+    # Each node has its own: one that never ran records nothing.
+    assert Add(x=1, y=2).run_info == RunInfo()
 
 
 def test_the_user_is_recorded_even_when_the_node_raises():
@@ -42,8 +44,8 @@ def test_the_user_is_recorded_even_when_the_node_raises():
     with pytest.raises(RuntimeError):
         node.run()
 
-    assert node._user == getpass.getuser()
-    assert node._start_time is not None
+    assert node.run_info.user == getpass.getuser()
+    assert node.run_info.start_time is not None
 
 
 def test_the_user_is_recorded_before_a_submission_walks_away():
@@ -67,8 +69,8 @@ def test_the_user_is_recorded_before_a_submission_walks_away():
     with pytest.raises(NodeSubmitted):
         node.run()
 
-    assert node._user == getpass.getuser()
-    assert node._start_time is not None
+    assert node.run_info.user == getpass.getuser()
+    assert node.run_info.start_time is not None
 
 
 # --------------------------------------------------------------------------- #

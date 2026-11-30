@@ -162,7 +162,7 @@ def resolve_store(graph=None, override: ResultStore | None = None) -> ResultStor
     """
     if override is not None:
         return override
-    own = getattr(graph, "_store", None)
+    own = getattr(graph, "store", None)
     if own is not None:
         return own
     # Not at module level: remote_cache imports this module.

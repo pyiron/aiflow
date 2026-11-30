@@ -57,7 +57,7 @@ class TestAddPortListPort(unittest.TestCase):
     def setUp(self):
         self.wf = Workflow("wf")
         self.wf.j = JoinValues(items=["a", "b"])
-        self.widget = _make_widget(self.wf._graph)
+        self.widget = _make_widget(self.wf.graph)
 
     def test_appends_an_auto_named_port(self):
         _send(self.widget, "add_portlist_port:items", "j")
@@ -103,9 +103,9 @@ class TestAddPortListPort(unittest.TestCase):
         wf = Workflow("wf")
         wf.j = JoinValues(items=["a", "b"])
         wf.k = JoinValues(items=["c"], c=wf.j)
-        wf._graph.group_nodes(["j", "k"])
-        widget = _make_widget(wf._graph)
-        group = next(iter(wf._graph.nodes.values()))
+        wf.graph.group_nodes(["j", "k"])
+        widget = _make_widget(wf.graph)
+        group = next(iter(wf.graph.nodes.values()))
         inner = group.subgraph.nodes["j"]
 
         _send(widget, "add_portlist_port:items", "j")
@@ -123,7 +123,7 @@ class TestRemovePortListPort(unittest.TestCase):
         self.wf = Workflow("wf")
         self.wf.up = JoinValues(items={"x": 1})
         self.wf.j = JoinValues(items=["a", "b"], a=self.wf.up, b=2)
-        self.widget = _make_widget(self.wf._graph)
+        self.widget = _make_widget(self.wf.graph)
 
     def test_removes_the_port_and_the_label(self):
         _send(self.widget, "remove_portlist_port:b", "j")
@@ -135,13 +135,13 @@ class TestRemovePortListPort(unittest.TestCase):
         _send(self.widget, "remove_portlist_port:a", "j")
 
         self.assertFalse(
-            any(e.target == "j" and e.targetHandle == "a" for e in self.wf._graph.edges)
+            any(e.target == "j" and e.targetHandle == "a" for e in self.wf.graph.edges)
         )
 
     def test_refuses_to_remove_a_static_port(self):
         wf = Workflow("wf")
         wf.c = Combine(c="head")
-        widget = _make_widget(wf._graph)
+        widget = _make_widget(wf.graph)
 
         _send(widget, "remove_portlist_port:d", "c")
 
@@ -165,7 +165,7 @@ class TestRenamePort(unittest.TestCase):
         self.wf = Workflow("wf")
         self.wf.up = JoinValues(items={"x": 1})
         self.wf.j = JoinValues(items=["a", "b"], a=self.wf.up)
-        self.widget = _make_widget(self.wf._graph)
+        self.widget = _make_widget(self.wf.graph)
 
     def _rename(self, old: str, new: str) -> None:
         _send(
@@ -182,7 +182,7 @@ class TestRenamePort(unittest.TestCase):
     def test_rewrites_the_edge_handle(self):
         self._rename("a", "alpha")
 
-        handles = {e.targetHandle for e in self.wf._graph.edges if e.target == "j"}
+        handles = {e.targetHandle for e in self.wf.graph.edges if e.target == "j"}
         self.assertEqual(handles, {"alpha"})
 
     def test_carries_the_value_over(self):
@@ -290,7 +290,7 @@ class TestGuiData(unittest.TestCase):
         wf.j = JoinValues(items=["a", "b"], a=wf.up, b=2)
         wf.j.inputs.add_port_list_port("items")
 
-        self.assertEqual(validate_gui_consistency(wf._graph), [])
+        self.assertEqual(validate_gui_consistency(wf.graph), [])
 
 
 if __name__ == "__main__":

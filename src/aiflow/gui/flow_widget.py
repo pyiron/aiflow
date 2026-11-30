@@ -572,7 +572,7 @@ class PyironFlowWidget:
         if wf is None:
             self.graph = Graph("Workflow", store=db)
         elif isinstance(wf, Workflow):
-            self.graph = wf._graph.copy()
+            self.graph = wf.graph.copy()
         elif isinstance(wf, Graph):
             self.graph = wf.copy()
         elif isinstance(wf, str):
@@ -581,7 +581,7 @@ class PyironFlowWidget:
             raise ValueError("wf must be a Workflow or Graph object")
 
         if hasattr(self, "graph"):
-            self.graph._store = self._tab_store(self.graph._store)
+            self.graph.store = self._tab_store(self.graph.store)
             self._seed_recording(self.graph, main_widget)
 
         # ----------------------------------------------------------------
@@ -2339,29 +2339,29 @@ class PyironFlowWidget:
 
         start_time = getattr(previous, "start_time", None)
         if start_time is not None:
-            node._start_time = start_time
+            node.run_info.start_time = start_time
 
         # A sweep cell's link to the sweep that ran it lives only on the row:
-        # ``store_node_in_database`` reads it off ``_hash_parent``, which a node
+        # ``store_node_in_database`` reads it off ``run_info.parent_hash``, which a node
         # rebuilt from the database does not have — so without this, collecting
         # a cell would orphan it from its sweep's Cells view.
         master_hash = getattr(previous, "master_hash", None)
         if master_hash:
-            node._hash_parent = master_hash
+            node.run_info.parent_hash = master_hash
 
         user = getattr(previous, "user", None)
         if not user:
             import getpass
 
             user = getpass.getuser()
-        node._user = user
+        node.run_info.user = user
 
         # Left unset rather than guessed when the output file does not carry it:
         # submission-to-collection would be the only other number available, and
         # a job collected the next morning would read as fourteen hours of work.
         runtime = queue_runtime(cache_dir, node_hash)
         if runtime is not None:
-            node._execution_time = runtime
+            node.run_info.execution_time = runtime
 
     def _collect_into(self, node, graph, node_hash: str, cache_dir: str) -> bool:
         """Put a finished queue result into *node* and complete its row.
@@ -3000,7 +3000,7 @@ class PyironFlowWidget:
 
             self._add_log_entry("info", f"open_workflow_file: loading {path.name} …")
             graph = _load_workflow(path, force_module_reload=self._force_reload())
-            graph._store = self._tab_store(None)
+            graph.store = self._tab_store(None)
             self._seed_recording(graph)
             if not graph.label:
                 graph.label = path.parent.name
@@ -3639,9 +3639,9 @@ class PyironFlowWidget:
                 if payload in self.graph.nodes:
                     self._dispatch_node_command("source", payload)
                 else:
-                    from aiflow.core.graph_utils import _find_node_and_graph
+                    from aiflow.core.graph_utils import find_node
 
-                    found, _ = _find_node_and_graph(self.graph, payload)
+                    found, _ = find_node(self.graph, payload)
                     if found:
                         self._dispatch_node_command("source", payload)
                     else:
@@ -3803,9 +3803,9 @@ class PyironFlowWidget:
                 self._cmd_save_workflow_description(payload)
 
             else:
-                from aiflow.core.graph_utils import _find_node_and_graph
+                from aiflow.core.graph_utils import find_node
 
-                found_node, _ = _find_node_and_graph(self.graph, payload)
+                found_node, _ = find_node(self.graph, payload)
                 if found_node is not None:
                     self._dispatch_node_command(command, payload)
                 else:
@@ -3950,7 +3950,7 @@ class PyironFlowWidget:
             code, force_module_reload=self._force_reload()
         )
         new_graph.label = self.graph.label
-        new_graph._store = self._tab_store(self.graph._store)
+        new_graph.store = self._tab_store(self.graph.store)
         self._seed_recording(new_graph)
         self.graph = new_graph
         if self.main_widget is not None:
@@ -4464,7 +4464,7 @@ class PyironFlowWidget:
                 force_module_reload=self._force_reload(),
             )
             new_graph.label = self.graph.label
-            new_graph._store = self._tab_store(self.graph._store)
+            new_graph.store = self._tab_store(self.graph.store)
             self.graph = new_graph
             self._seed_recording(self.graph)
             if self.main_widget is not None:
@@ -4518,7 +4518,7 @@ class PyironFlowWidget:
             return str(e) or repr(e)
 
         reloaded.label = self.graph.label
-        reloaded._store = self._tab_store(self.graph._store)
+        reloaded.store = self._tab_store(self.graph.store)
         self.graph = reloaded
         if self.main_widget is not None:
             self.main_widget.graph = reloaded
@@ -5307,51 +5307,12 @@ class PyironFlowWidget:
 
     def _clone_node_for_paste(self, node: Node) -> Node:
         """Duplicate ``node`` (type, function/state, and current port
-        values) as a standalone ``Node`` not yet attached to any graph.
-
-        GroupNode already has a correct deep-copy in ``GroupNode.copy()``;
-        for plain nodes this mirrors ``Node.copy()`` but skips its graph
-        duplication, since the caller (paste) adds the clone into the
-        *existing* graph rather than a fresh one.
+        values) as a standalone ``Node`` not yet attached to any graph: the
+        caller (paste) adds the clone into the *existing* graph.
         """
         if isinstance(node, GroupNode):
             return node.copy(name=node.label)
-
-        from aiflow.core.ports import PortCollection
-
-        cls = node.__class__
-        clone = cls.__new__(cls)
-        clone.label = node.label
-        clone.parent = None
-        clone._graph = None
-        clone.expanded = getattr(node, "expanded", False)
-        for attr in ("func", "state", "_module_path"):
-            if hasattr(node, attr):
-                setattr(clone, attr, getattr(node, attr))
-
-        clone.inputs = PortCollection(clone)
-        for name, port in node.inputs.ports.items():
-            clone.inputs.add(
-                name,
-                port.type,
-                port.default,
-                port.value,
-                has_explicit_default=port._has_explicit_default,
-            )
-            clone.inputs[name].ready = port.ready
-
-        clone.outputs = PortCollection(clone)
-        for name, port in node.outputs.ports.items():
-            clone.outputs.add(
-                name,
-                port.type,
-                port.default,
-                port.default,
-                has_explicit_default=port._has_explicit_default,
-            )
-            clone.outputs[name].ready = False
-
-        return clone
+        return node.copy(detached=True)
 
     def _clipboard_owner(self):
         """The object that actually holds ``_clipboard_nodes`` /
@@ -5635,9 +5596,9 @@ class PyironFlowWidget:
     # -----------------------------------------------------------------------
 
     def _dispatch_node_command(self, command: str, node_name: str):
-        from aiflow.core.graph_utils import _find_node_and_graph
+        from aiflow.core.graph_utils import find_node
 
-        target_node, _ = _find_node_and_graph(self.graph, node_name)
+        target_node, _ = find_node(self.graph, node_name)
 
         if target_node is None:
             self._add_log_entry(
@@ -5654,9 +5615,7 @@ class PyironFlowWidget:
                     from aiflow.core.graph_to_workflow import group_node_definition_code
 
                     code = group_node_definition_code(node, group_label=node.label)
-                    module_path = getattr(node, "_module_path", None)
-                    if module_path:
-                        code = f"# {module_path}\n{code}"
+                    code = f"# {node.module_path}\n{code}"
                     self._add_log_entry(
                         "info",
                         f"Generated source for GroupNode '{node.label}'.",
@@ -5676,12 +5635,7 @@ class PyironFlowWidget:
                         )
                     lines += ["#", "# Child nodes:"]
                     for cl, cn in node.subgraph.nodes.items():
-                        mp = getattr(
-                            cn,
-                            "_module_path",
-                            f"{cn.__class__.__module__}.{cn.__class__.__name__}",
-                        )
-                        lines.append(f"#   {cl}  ({mp})")
+                        lines.append(f"#   {cl}  ({cn.module_path})")
                     lines += ["#", "# Internal edges:"]
                     for edge in node.subgraph.edges:
                         lines.append(
@@ -5694,7 +5648,7 @@ class PyironFlowWidget:
                         f"graph_to_workflow_code failed for '{node.label}': {e}",
                     )
             else:
-                code = f"# {node._module_path}\n{node._source}"
+                code = f"# {node.module_path}\n{node.source}"
 
             highlighted = pygments.highlight(
                 code,
@@ -5717,7 +5671,7 @@ class PyironFlowWidget:
                         "metadata": {
                             "source_node": node_name,
                             "is_group": isinstance(node, GroupNode),
-                            "module_path": getattr(node, "_module_path", ""),
+                            "module_path": node.module_path,
                         },
                     }
                 ]
@@ -5971,7 +5925,10 @@ class PyironFlowWidget:
         if isinstance(out, Graph):
             if self.main_widget:
                 main_gui = self.main_widget
-                target_workflow = getattr(out, "_target_workflow", None)
+                # A node that returns a graph and has a ``workflow_name``
+                # input (``GetUpstreamGraph``) names the tab to merge into.
+                name_port = node.inputs.ports.get("workflow_name")
+                target_workflow = None if name_port is None else name_port.value
 
                 if target_workflow is not None:
                     # Find an existing tab whose graph label matches the
@@ -6296,7 +6253,7 @@ class PyironFlowWidget:
         if p is not None:
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._store = self._tab_store(None)
+                self.graph.store = self._tab_store(None)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
@@ -6328,7 +6285,7 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph._store = self._tab_store(None)
+                self.graph.store = self._tab_store(None)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
@@ -6438,13 +6395,13 @@ class PyironFlowWidget:
     def _resolve_node(self, node_label: str, what: str):
         """Locate *node_label* and the Graph that directly owns it.
 
-        Uses ``_find_node_and_graph`` rather than ``self.graph.nodes.get`` so
+        Uses ``find_node`` rather than ``self.graph.nodes.get`` so
         nodes inside (possibly nested) groups are reachable — the reserved-port
         handler uses the plain lookup and therefore silently fails for those.
         """
-        from aiflow.core.graph_utils import _find_node_and_graph
+        from aiflow.core.graph_utils import find_node
 
-        node, host = _find_node_and_graph(self.graph, node_label)
+        node, host = find_node(self.graph, node_label)
         if node is None:
             self._add_log_entry("warning", f"{what}: node '{node_label}' not found")
         return node, host

@@ -123,7 +123,7 @@ class MemoryStore:
             status=status,
             output_path=output_path,
             executor=executor,
-            master_hash=node._hash_parent,
+            master_hash=node.run_info.parent_hash,
             inputs=inputs,
             **fields,
         )

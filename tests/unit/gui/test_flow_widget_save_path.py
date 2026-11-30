@@ -104,7 +104,7 @@ class TestCmdLoadWorkflow(unittest.TestCase):
 
         try:
             fake_graph = MagicMock()
-            fake_graph._store = None
+            fake_graph.store = None
             with patch(
                 "aiflow.gui.flow_widget._load_workflow",
                 return_value=fake_graph,
