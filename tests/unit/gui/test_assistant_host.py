@@ -1,14 +1,11 @@
-"""``PyironFlowWidget`` as an assistant host: today it is not one (#192)."""
+"""``PyironFlowWidget`` as an assistant host."""
 
 import pytest
 
 from contracts.assistant_host import *  # noqa: F403  (the suite, run on this host)
 from fixtures.extras import needs_gui
 
-pytestmark = [
-    needs_gui,
-    pytest.mark.xfail(strict=True, reason="#192"),
-]
+pytestmark = needs_gui
 
 
 @pytest.fixture

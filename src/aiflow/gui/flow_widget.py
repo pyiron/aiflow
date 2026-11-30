@@ -6217,14 +6217,25 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"setSaveRoot: {e}")
 
     def _cmd_save_flow(self):
-        # Default format: .py (human-readable workflow source code)
-        p = self._save_directory() / f"{self.graph.label}.py"
         try:
-            self.graph.save_as_code(p)
-            self._add_log_entry("info", f"Saved → {p}")
-            self._refresh_tree_data()
+            self._write_flow()
         except Exception as e:
             self._add_log_entry("error", f"Save failed: {e}")
+
+    def _write_flow(self) -> pathlib.Path:
+        """Save the graph as code (``.py``, human-readable) under its label in
+        :meth:`_save_directory`, and return the file."""
+        p = self._save_directory() / f"{self.graph.label}.py"
+        self.graph.save_as_code(p)
+        self._add_log_entry("info", f"Saved → {p}")
+        try:
+            self._refresh_tree_data()
+        except Exception as e:
+            # The file is written; a stale tree is no reason to report it lost.
+            self._add_log_entry(
+                "warning", f"Saved, but the file tree was not refreshed: {e}"
+            )
+        return p
 
     def _cmd_restore_flow(self):
         # Look for .py first (default), fall back to legacy .json.
@@ -6603,6 +6614,69 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("error", f"regenerate_code_with_options: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
+
+    # -----------------------------------------------------------------------
+    # The assistant's host: ``aiflow.ai.host.AssistantHost``
+    # -----------------------------------------------------------------------
+    # What the workflow assistant sees of this widget.  Each member is the
+    # command the GUI runs for the same action, so the assistant and the user
+    # edit the canvas the same way.
+
+    @property
+    def lock(self) -> threading.RLock:
+        """The command lock: the assistant's edits and the GUI's commands take
+        turns on the graph."""
+        return self._cmd_lock
+
+    @property
+    def is_running(self) -> bool:
+        """Whether a node run is executing on its worker thread."""
+        return self._run_active
+
+    @property
+    def workflow_dirs(self) -> list[pathlib.Path]:
+        """The workflow directory, then the extra ones from the settings."""
+        return [
+            pathlib.Path(self.workflow_path),
+            *map(pathlib.Path, self.extra_workflow_paths),
+        ]
+
+    def save_path(self, name: str) -> pathlib.Path:
+        """Where :meth:`save` writes *name*: the directory Save writes to (a
+        root picked by hand, else the one the workflow was loaded from, else
+        the workflow directory)."""
+        return self._save_directory() / f"{pathlib.Path(name).stem}.py"
+
+    def log(self, level: str, message: str) -> None:
+        self._add_log_entry(level, message)
+
+    def refresh(self) -> None:
+        self.update_gui()
+
+    def clear(self) -> None:
+        self._cmd_clear_flow()
+
+    def apply_workflow_code(self, code: str) -> None:
+        self._cmd_apply_workflow_code(code)
+
+    def save(self, name: str) -> pathlib.Path:
+        """Label the graph *name* (its stem) and save it, as Save does."""
+        previous = self.graph.label
+        self.graph.label = pathlib.Path(name).stem
+        try:
+            return self._write_flow()
+        except Exception:
+            self.graph.label = previous
+            raise
+
+    def load(self, name: str) -> None:
+        self._cmd_load_workflow(name)
+
+    def emit(self, role: str, text: str, **meta) -> None:
+        self._ai_emit(role, text, **meta)
+
+    def request_confirmation(self, request) -> None:
+        self._ai_request_confirmation(request)
 
     # -----------------------------------------------------------------------
     # AI assistant
