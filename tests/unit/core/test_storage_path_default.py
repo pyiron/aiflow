@@ -17,7 +17,9 @@ reload (#137, R5): the ``default, root changed`` configuration.  The code that
 writes the result creates the directory.
 
 A store given at ``run()`` overrides the constructor's, whether that is a
-directory or a database.
+directory or a check-point store.  The test runs on the module's ``STORAGES``:
+here the directories and an in-memory check-point store, in
+``tests/unit/database`` the PostgreSQL one.
 
 Excluded combinations: a store given at ``run()`` with a direct ``run_sweep``
 and a store's own ``save`` and ``lookup``, none of which takes one.
@@ -45,6 +47,7 @@ from aiflow.core import (
 )
 from aiflow.core.edge import Edge
 from aiflow.core.settings import save_section, storage_paths
+from fixtures.memory_store import MemoryStore
 
 #: The ``x`` of every ``Counted`` that actually executed.
 CALLS = []
@@ -79,12 +82,12 @@ class Storage:
     construct: dict
     #: Keyword arguments of ``run()``.
     run: dict
-    #: The directory; ``None`` for the database's or, without one, the
+    #: The directory; ``None`` for the check-point store's or, without one, the
     #: configured data directory, resolved when the test looks.
     directory: pathlib.Path | None = None
     db: object = None
     name: str = ""
-    #: A database the run's store overrides: it must get no rows.
+    #: A check-point store the run's store overrides: it must get no rows.
     overridden: object = None
 
     @property
@@ -115,12 +118,7 @@ def _default_store(home):
 
 
 def _database(home):
-    pytest.importorskip("sqlalchemy")
-    from aiflow.database import PostgreSQLInstanceDatabase
-
-    db = PostgreSQLInstanceDatabase(f"sqlite:///{home / 'x.sqlite'}")
-    db.init()
-    return db
+    return MemoryStore(home / "memory")
 
 
 def _db(home):
@@ -156,10 +154,10 @@ STORAGES = {
     "nothing": _default,
     "FileStore()": _default_store,
     "nothing, root changed": _default,
-    "PostgreSQL on SQLite": _db,
+    "in-memory CheckpointStore": _db,
     "run(store=) over FileStore": _at_run,
-    "run(store=FileStore) over PostgreSQL": _at_run_over_db,
-    "run(store=PostgreSQL) over FileStore": _db_at_run,
+    "run(store=FileStore) over in-memory CheckpointStore": _at_run_over_db,
+    "run(store=in-memory CheckpointStore) over FileStore": _db_at_run,
 }
 
 
@@ -367,9 +365,9 @@ UNCONFIGURED = {"run_sweep on a bare node"}
 DEFAULT = {"nothing", "nothing, root changed"}
 
 
-def _cases():
+def _cases(storages):
     for entry in ENTRIES:
-        for storage in STORAGES:
+        for storage in storages:
             if storage.startswith("run(store=") and entry in NO_RUN_STORE:
                 continue
             if entry in UNCONFIGURED and storage not in DEFAULT:
@@ -383,17 +381,24 @@ def stored_results():
     return set(pathlib.Path.home().rglob("*.hdf5"))
 
 
+def pytest_generate_tests(metafunc):
+    """Run :func:`test_a_result_is_restored_from_where_it_was_stored` on the
+    ``STORAGES`` of the module it is run from."""
+    if "storage" in metafunc.fixturenames:
+        cases = list(_cases(metafunc.module.STORAGES))
+        metafunc.parametrize("entry, storage", cases, indirect=["storage"])
+
+
 @pytest.fixture
 def storage(request):
-    storage = STORAGES[request.param](pathlib.Path.home())
+    storage = request.module.STORAGES[request.param](pathlib.Path.home())
     storage.name = request.param
     yield storage
     for db in (storage.db, storage.overridden):
-        if db is not None:
+        if hasattr(db, "close"):
             db.close()
 
 
-@pytest.mark.parametrize("entry, storage", list(_cases()), indirect=["storage"])
 def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     run, result, skipped, count = ENTRIES[entry]
     home = pathlib.Path.home()
@@ -419,8 +424,8 @@ def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     )
     if storage.db is not None:
         for path in stored:
-            row = storage.db.read(path.stem)
-            assert row is not None and pathlib.Path(row.output_path) == path, (
+            row = storage.db.record(path.stem)
+            assert row is not None and pathlib.Path(row["output_path"]) == path, (
                 f"no row points to {path}"
             )
 
@@ -429,46 +434,9 @@ def test_a_result_is_restored_from_where_it_was_stored(entry, storage):
     assert not set(skipped) & set(CALLS), f"recomputed {CALLS}"
     assert stored_results() == earlier | stored
     if storage.overridden is not None:
-        with storage.overridden.engine.connect() as connection:
-            table = storage.overridden.table
-            assert connection.execute(table.select()).first() is None
-
-
-@pytest.mark.parametrize(
-    "storage_path, subdirectory",
-    [(None, "{table}"), ("custom", "custom")],
-    ids=["table-name", "relative-storage-path"],
-)
-def test_a_database_stores_under_the_data_directory_configured_when_it_is_created(
-    storage_path, subdirectory, configured_storage_root, tmp_path
-):
-    pytest.importorskip("sqlalchemy")
-    from aiflow.database import PostgreSQLInstanceDatabase
-
-    def create(table):
-        # Creating it loads the driver without connecting: no server needed.
-        db = PostgreSQLInstanceDatabase(
-            "postgresql://me:secret@db/aiflow",
-            table_name=table,
-            storage_path=storage_path,
-        )
-        created.append(db)
-        return db.storage_path
-
-    created = []
-    try:
-        first = create("first")
-        save_section("core", {"root": str(tmp_path / "second_root")})
-        second = create("second")
-    finally:
-        for db in created:
-            db.close()
-
-    assert first == configured_storage_root.data / subdirectory.format(table="first")
-    assert second == storage_paths().data / subdirectory.format(table="second")
-    assert not first.exists() and not second.exists(), (
-        "created before anything was written into it"
-    )
+        assert [storage.overridden.record(path.stem) for path in stored] == [
+            None
+        ] * len(stored)
 
 
 def test_a_relative_executor_cache_directory_lies_under_the_current_data_directory(

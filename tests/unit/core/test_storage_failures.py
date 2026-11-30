@@ -7,7 +7,7 @@ exception attached.
 
 Each failure is real, not mocked: a storage directory nobody may write to, an
 output that cannot be pickled, a stored file that cannot be read, and a
-database whose ``read`` or ``create`` raises.  Each runs through every entry
+check-point store whose ``lookup`` or ``save`` raises.  Each runs through every entry
 point that consults storage: a plain ``Workflow.run()``,
 ``Graph.pull_node(logger=…)`` (the GUI's route, whose callback must hear of it
 too), ``Workflow.run(executor=…)``, and a sweep
@@ -25,7 +25,7 @@ import pytest
 from aiflow.core import FileStore, Workflow, as_function_node, get_hash
 from aiflow.core.node import set_reserved_port
 from aiflow.core.stdlib.controls import Map
-from fixtures.memory_db import MemoryDB
+from fixtures.memory_store import MemoryStore
 
 #: The node every case stores, and the label the warning has to name.
 LABEL = "stored_node"
@@ -59,8 +59,8 @@ def MakeUnpicklable(x: int = 0):
     return unpicklable
 
 
-class FailingDB(MemoryDB):
-    """An in-memory database whose ``read`` or ``create`` raises."""
+class FailingStore(MemoryStore):
+    """An in-memory store whose ``lookup`` or ``save`` raises."""
 
     def __init__(self, storage_path, fails: str):
         super().__init__(storage_path)
@@ -68,15 +68,19 @@ class FailingDB(MemoryDB):
 
     def _maybe_fail(self, method):
         if method == self.fails:
-            raise OSError(f"database {method} failed")
+            raise OSError(f"store {method} failed")
 
-    def create(self, node_data):
-        self._maybe_fail("create")
-        return super().create(node_data)
+    def lookup(self, key):
+        self._maybe_fail("lookup")
+        return super().lookup(key)
 
-    def read(self, hash):
-        self._maybe_fail("read")
-        return super().read(hash)
+    def exists(self, key):
+        self._maybe_fail("lookup")
+        return super().exists(key)
+
+    def save(self, node, key, **kwargs):
+        self._maybe_fail("save")
+        return super().save(node, key, **kwargs)
 
 
 # ── Failures: (workflow, node factory, check on a node's output, kind) ───────
@@ -108,13 +112,13 @@ def _unreadable_stored_file(tmp_path):
     return wf, Twice, lambda value: value == 6, "lookup"
 
 
-def _database_read_raises(tmp_path):
-    wf = Workflow("w", store=FailingDB(tmp_path, fails="read"))
+def _store_lookup_raises(tmp_path):
+    wf = Workflow("w", store=FailingStore(tmp_path, fails="lookup"))
     return wf, Twice, lambda value: value == 6, "lookup"
 
 
-def _database_create_raises(tmp_path):
-    wf = Workflow("w", store=FailingDB(tmp_path, fails="create"))
+def _store_save_raises(tmp_path):
+    wf = Workflow("w", store=FailingStore(tmp_path, fails="save"))
     return wf, Twice, lambda value: value == 6, "save"
 
 
@@ -122,8 +126,8 @@ FAILURES = [
     _unwritable_directory,
     _unpicklable_output,
     _unreadable_stored_file,
-    _database_read_raises,
-    _database_create_raises,
+    _store_lookup_raises,
+    _store_save_raises,
 ]
 
 

@@ -58,43 +58,6 @@ ALLOWED = {
         ),
     },
     #
-    # The result-store contract suite.
-    "#190": {
-        (
-            "tests/unit/core/stdlib/test_stdlib_iter_storage.py",
-            "fixtures.memory_db.MemoryDB",
-        ),
-        ("tests/unit/core/test_non_modal.py", "aiflow.database"),
-        ("tests/unit/core/test_non_modal.py", "fixtures.memory_db.MemoryDB"),
-        ("tests/unit/core/test_queue_failure.py", "aiflow.database"),
-        ("tests/unit/core/test_queue_failure.py", "fixtures.memory_db.MemoryDB"),
-        ("tests/unit/core/test_queue_watchdog.py", "aiflow.database"),
-        ("tests/unit/core/test_queue_watchdog.py", "fixtures.memory_db.MemoryDB"),
-        ("tests/unit/core/test_remote_recovery.py", "aiflow.database"),
-        ("tests/unit/core/test_remote_recovery.py", "fixtures.memory_db.MemoryDB"),
-        (
-            "tests/unit/core/test_remote_recovery.py",
-            "aiflow.database.instance_database.node.store_node_in_database",
-        ),
-        (
-            "tests/unit/core/test_result_store.py",
-            "aiflow.database.PostgreSQLInstanceDatabase",
-        ),
-        ("tests/unit/core/test_storage_failures.py", "fixtures.memory_db.MemoryDB"),
-        (
-            "tests/unit/core/test_storage_flag_persistence.py",
-            "aiflow.database.PostgreSQLInstanceDatabase",
-        ),
-        (
-            "tests/unit/core/test_storage_path_default.py",
-            "aiflow.database.PostgreSQLInstanceDatabase",
-        ),
-        (
-            "tests/unit/core/test_trim_to_needed.py",
-            "aiflow.database.PostgreSQLInstanceDatabase",
-        ),
-    },
-    #
     # The assistant on its own host.
     "#192": {
         ("tests/unit/ai/conftest.py", "aiflow.gui.flow_widget.PyironFlowWidget"),
@@ -240,6 +203,13 @@ def _violations():
         where = path.relative_to(REPO).as_posix()
         for name in _imported_names(path, package):
             target = _layer_of(name)
+            if (
+                UNIT / "contracts" in path.parents
+                and target is not None
+                and not name.startswith("aiflow.")
+            ):
+                yield where, name, "a contract suite must not import the tests tree"
+                continue
             if target is None or target == layer:
                 continue
             if target not in LAYERS[layer]:

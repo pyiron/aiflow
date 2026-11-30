@@ -30,7 +30,7 @@ import pytest
 from aiflow.core import Workflow, as_function_node, group_node
 from aiflow.core.remote_cache import NodeSubmitted, mark_non_modal
 from aiflow.core.result_store import STATUS_SUBMITTED
-from fixtures.memory_db import MemoryDB
+from fixtures.memory_store import MemoryStore
 
 
 @as_function_node("total")
@@ -158,7 +158,6 @@ def _write_result(cache_directory, cache_key, output):
 
 
 pytest.importorskip("executorlib.standalone.hdf")
-pytest.importorskip("aiflow.database")
 
 
 def test_an_executor_reports_whether_it_was_marked_non_modal():
@@ -182,7 +181,7 @@ def test_the_run_ends_with_the_node_in_the_queue(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("non_modal", store=MemoryDB())
+    wf = Workflow("non_modal", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -197,7 +196,7 @@ def test_the_run_returns_normally_and_names_the_job(cache):
     executor = FakeClusterExecutor(cache, queue_id=777)
     mark_non_modal(executor)
 
-    wf = Workflow("reported", store=MemoryDB())
+    wf = Workflow("reported", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -215,7 +214,7 @@ def test_only_the_nodes_that_need_the_result_are_skipped(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("branches", store=MemoryDB())
+    wf = Workflow("branches", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.after = Double(value=wf.slow.outputs.total)
     wf.elsewhere = Add(a=10, b=20)
@@ -250,7 +249,7 @@ def test_a_submitted_node_is_check_pointed_for_the_database_panel(cache, place):
     """Without the row, the one node worth finding again is the one lost:
     also inside a GroupNode, whose subgraph has no database of its own."""
 
-    db = MemoryDB()
+    db = MemoryStore()
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
@@ -284,7 +283,7 @@ def test_the_executor_is_released_without_cancelling_the_job(cache, run_executor
 
     # Two nodes share it, so it is released once, when the run is done with
     # it, also when a run-level executor runs the two side by side.
-    wf = Workflow("released", store=MemoryDB())
+    wf = Workflow("released", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.slower = Add(a=3, b=4, executor=executor)
 
@@ -298,7 +297,7 @@ def test_a_modal_run_leaves_the_executor_alone(cache):
     """Nothing to let go of: the run waited, and may run more nodes on it."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("modal", store=MemoryDB())
+    wf = Workflow("modal", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=InMemoryExecutor(cache))
 
     wf.run()
@@ -317,7 +316,7 @@ def test_a_second_run_collects_the_result_and_finishes_the_branch(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("collect", store=MemoryDB())
+    wf = Workflow("collect", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
     wf.after = Double(value=wf.slow.outputs.total)
 
@@ -336,7 +335,7 @@ def test_a_job_still_in_the_queue_is_not_submitted_twice(cache):
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("patience", store=MemoryDB())
+    wf = Workflow("patience", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -361,7 +360,7 @@ def test_a_job_the_scheduler_has_forgotten_is_reported_not_resubmitted(
     executor = FakeClusterExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("gone", store=MemoryDB())
+    wf = Workflow("gone", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run()
@@ -383,7 +382,7 @@ def test_an_executor_with_no_cache_directory_waits_instead(cache, caplog):
     executor = InMemoryExecutor(cache)
     mark_non_modal(executor)
 
-    wf = Workflow("in_memory", store=MemoryDB())
+    wf = Workflow("in_memory", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     with caplog.at_level("WARNING"):
@@ -403,7 +402,7 @@ def test_wait_false_makes_an_ordinary_executor_non_modal(cache):
     """``wf.run(wait=False)`` is the per-run form of the same decision."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("run_level", store=MemoryDB())
+    wf = Workflow("run_level", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run(wait=False)
@@ -416,7 +415,7 @@ def test_the_next_run_waits_again(cache):
     """The run-level flag belongs to the run, not to the executor."""
     executor = FakeClusterExecutor(cache)
 
-    wf = Workflow("back_to_modal", store=MemoryDB())
+    wf = Workflow("back_to_modal", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     wf.run(wait=False)

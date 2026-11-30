@@ -12,6 +12,9 @@ restored from the store instead of executed.  Two things are checked through
   workflow has its own store), and database rows without outputs: a
   check-point, and a finished node whose outputs could not be stored.  Such a
   row stands in for a *terminal* node only.
+
+The cases that need a store with rows run on ``database``, a fixture: here an
+in-memory check-point store, in ``tests/unit/database`` the PostgreSQL one.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import pytest
 
 from aiflow.core import FileStore, Workflow, as_function_node, group_node
 from aiflow.core.settings import storage_paths
+from fixtures.memory_store import MemoryStore
 from fixtures.nodes import Add
 
 #: The name of every node below that executed, in order.
@@ -93,9 +97,26 @@ def _directory():
     return {"store": FileStore(pathlib.Path.home() / "results")}
 
 
-def _on_database():
+def _on_database(database):
     # Every node gets a row here, also those without ``store=True``.
-    return {"store": _database()}
+    return {"store": database}
+
+
+@pytest.fixture
+def database():
+    """A check-point store, over a database's rows or not."""
+    return MemoryStore()
+
+
+@pytest.fixture
+def edit_row():
+    """``edit_row(store, key, **columns)`` changes columns of the store's row."""
+
+    def edit(store, key, **columns):
+        for name, value in columns.items():
+            setattr(store.rows[key], name, value)
+
+    return edit
 
 
 @pytest.mark.parametrize("storage", [_default, _directory, _on_database])
@@ -108,16 +129,16 @@ def _on_database():
         pytest.param(_shared_ancestor, ["a", "d"], id="shared ancestor kept"),
     ],
 )
-def test_a_second_run_executes_only_what_was_not_stored(build, executed, storage):
-    construct = storage()
+def test_a_second_run_executes_only_what_was_not_stored(
+    build, executed, storage, database
+):
+    construct = storage(database) if storage is _on_database else storage()
     _, first = _run(build, **construct)
     assert set(first) >= set(executed)
 
     _, second = _run(build, **construct)
 
     assert second == executed
-    if hasattr(construct.get("store"), "close"):
-        construct["store"].close()
 
 
 # ── Pruning agrees with restoring ────────────────────────────────────────────
@@ -135,16 +156,7 @@ def _source_and_stored(sink: bool, store: bool = True):
     return build
 
 
-def _database():
-    pytest.importorskip("sqlalchemy")
-    from aiflow.database import PostgreSQLInstanceDatabase
-
-    db = PostgreSQLInstanceDatabase(f"sqlite:///{pathlib.Path.home() / 'trim.sqlite'}")
-    db.init()
-    return db
-
-
-def _stored_elsewhere(build):
+def _stored_elsewhere(build, database, edit_row):
     """Stored in the data directory; the workflow looks in its own."""
     _run(build)
     assert list(storage_paths().data.glob("*.hdf5"))
@@ -154,34 +166,32 @@ def _stored_elsewhere(build):
 def _row(**columns):
     """Stored on a database, then the row loses its outputs."""
 
-    def state(build):
-        db = _database()
-        wf, _ = _run(build, store=db)
+    def state(build, database, edit_row):
+        wf, _ = _run(build, store=database)
         key = wf.stored._pre_exec_hash
-        pathlib.Path(db.read(key).output_path).unlink()
-        db.update(key, output_path=None, **columns)
-        return {"store": db}
+        pathlib.Path(database.record(key)["output_path"]).unlink()
+        edit_row(database, key, output_path=None, **columns)
+        return {"store": database}
 
     return state
 
 
-def _check_point(build):
+def _check_point(build, database, edit_row):
     from aiflow.core.result_store import STATUS_SUBMITTED
 
-    return _row(status=STATUS_SUBMITTED)(build)
+    return _row(status=STATUS_SUBMITTED)(build, database, edit_row)
 
 
-def _outputs_skipped(build):
+def _outputs_skipped(build, database, edit_row):
     from aiflow.core.result_store import STATUS_OUTPUTS_SKIPPED
 
-    return _row(status=STATUS_OUTPUTS_SKIPPED)(build)
+    return _row(status=STATUS_OUTPUTS_SKIPPED)(build, database, edit_row)
 
 
-def _recorded_only(build):
+def _recorded_only(build, database, edit_row):
     """Run on a database without ``store=True`` first: only recorded."""
-    db = _database()
-    _run(_source_and_stored(sink=False, store=False), store=db)
-    return {"store": db}
+    _run(_source_and_stored(sink=False, store=False), store=database)
+    return {"store": database}
 
 
 #: storage state -> how to set it up before the second run
@@ -196,9 +206,11 @@ STATES = {
 
 @pytest.mark.parametrize("sink", [True, False], ids=["feeds a sink", "terminal"])
 @pytest.mark.parametrize("state", STATES)
-def test_trimming_never_drops_the_inputs_of_a_node_that_then_runs(state, sink):
+def test_trimming_never_drops_the_inputs_of_a_node_that_then_runs(
+    state, sink, database, edit_row
+):
     build = _source_and_stored(sink)
-    construct = STATES[state](build)
+    construct = STATES[state](build, database, edit_row)
 
     wf, executed = _run(build, **construct)
 
@@ -211,15 +223,13 @@ def test_trimming_never_drops_the_inputs_of_a_node_that_then_runs(state, sink):
         assert wf.stored.outputs.y.value == 3.0
         # ... and its result is stored now, so the next run restores it.
         assert "stored" not in _run(build, **construct)[1]
-    if hasattr(construct.get("store"), "close"):
-        construct["store"].close()
 
 
-def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
+def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(database, recwarn):
     """How a row that stands in comes about: an unpicklable sink."""
     from aiflow.core.result_store import STATUS_OUTPUTS_SKIPPED
 
-    db = _database()
+    db = database
 
     def build(wf):
         source = _node(wf, "source", 1.0)
@@ -227,10 +237,9 @@ def test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once(recwarn):
 
     wf, executed = _run(build, store=db)
     assert executed == ["source", "plot"]
-    row = db.read(wf.plot._pre_exec_hash)
-    assert row.output_path is None and row.status == STATUS_OUTPUTS_SKIPPED
+    row = db.record(wf.plot._pre_exec_hash)
+    assert row["output_path"] is None and row["status"] == STATUS_OUTPUTS_SKIPPED
     assert _run(build, store=db)[1] == []
-    db.close()
 
 
 @group_node("figure")
@@ -241,10 +250,10 @@ def PlotGroup(x: float = 0.0):
     return inner.plot
 
 
-def test_a_node_feeding_a_group_output_is_not_terminal():
+def test_a_node_feeding_a_group_output_is_not_terminal(database):
     """Its outputs leave the subgraph, so a row stands in for it only as for a
     node with consumers: never.  The group's output must be produced."""
-    db = _database()
+    db = database
 
     def build(wf):
         wf.group = PlotGroup(x=1.0)
@@ -254,4 +263,3 @@ def test_a_node_feeding_a_group_output_is_not_terminal():
 
     assert executed == ["source", "plot"]
     assert isinstance(wf.group.outputs.figure.value, Unpicklable)
-    db.close()

@@ -28,10 +28,9 @@ from test_non_modal import Add  # noqa: E402 - sibling test module
 
 from aiflow.core import Workflow, watch_queue
 from aiflow.core.remote_cache import QueueJobFailed
-from fixtures.memory_db import MemoryDB
+from fixtures.memory_store import MemoryStore
 
 pytest.importorskip("executorlib.standalone.hdf")
-pytest.importorskip("aiflow.database")
 
 TIMEOUT = {
     "job_id": "4242",
@@ -162,7 +161,7 @@ def test_a_future_whose_job_dies_fails_with_the_post_mortem(cache, queue, caplog
 def test_a_run_waiting_on_a_dead_job_ends_with_its_error(cache, queue):
     executor = PollingClusterExecutor(cache)
     watch_queue(executor)
-    wf = Workflow("timeout", store=MemoryDB())
+    wf = Workflow("timeout", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     outcome = {}
@@ -189,7 +188,7 @@ def test_the_next_run_still_refuses_to_submit_over_the_dead_job(cache, queue):
     """The watchdog reports the death; it does not erase the record of it."""
     executor = PollingClusterExecutor(cache)
     watch_queue(executor)
-    wf = Workflow("timeout", store=MemoryDB())
+    wf = Workflow("timeout", store=MemoryStore())
     wf.slow = Add(a=1, b=2, executor=executor)
 
     runner = threading.Thread(target=lambda: _quietly(wf.run), daemon=True)

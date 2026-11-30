@@ -26,8 +26,7 @@ from aiflow.core.remote_cache import (
     recovery_hash,
 )
 from aiflow.core.result_store import STATUS_PENDING, STATUS_SUBMITTED
-from aiflow.database.instance_database.node import store_node_in_database
-from fixtures.memory_db import MemoryDB
+from fixtures.memory_store import MemoryStore
 
 
 @as_function_node("total")
@@ -110,7 +109,6 @@ def test_wiring_an_executor_does_not_change_the_cache_key():
     If this ever stops being true, a recovered run silently recomputes instead
     of collecting what the queue already produced.
     """
-    pytest.importorskip("aiflow.database")
     plain = Add(a=3, b=4)
     with_executor = Add(a=3, b=4, executor=FakeExecutorlibExecutor())
 
@@ -192,7 +190,7 @@ def test_no_database_means_no_checkpoint_and_no_error():
 
 
 def test_a_checkpoint_records_the_node_as_submitted():
-    db = MemoryDB()
+    db = MemoryStore()
     node = Add(a=1, b=1)
 
     written = record_submission(node, store=db)
@@ -203,18 +201,18 @@ def test_a_checkpoint_records_the_node_as_submitted():
 
 
 def test_a_checkpoint_is_recognised_as_outstanding():
-    pytest.importorskip("aiflow.database")
-    db = MemoryDB()
+    db = MemoryStore()
     node = Add()
     written = record_submission(node, store=db)
-    assert is_outstanding_submission(db.read(written))
+    assert is_outstanding_submission(db.rows[written])
 
 
 def test_a_finished_row_is_not_outstanding():
-    db = MemoryDB()
+    db = MemoryStore()
     node = Add()
-    written = store_node_in_database(db, node)
-    assert not is_outstanding_submission(db.read(written))
+    written = get_hash(node)
+    db.save(node, written, outputs=False)
+    assert not is_outstanding_submission(db.rows[written])
     assert not is_outstanding_submission(None)
 
 
@@ -226,20 +224,18 @@ def test_a_database_without_a_status_column_is_not_checkpointed():
     layer reads as "already ran, nothing to restore", so the next run would skip
     the node and hand NotData downstream.
     """
-    pytest.importorskip("aiflow.database")
 
-    class OldSchemaDB(MemoryDB):
+    class OldSchemaDB(MemoryStore):
         def has_column(self, name):
             return name != "status"
 
     db = OldSchemaDB()
     assert record_submission(Add(a=1, b=1), store=db) is None
-    assert db.writes == []
+    assert db.rows == {}
 
 
 def test_a_backend_that_does_not_advertise_its_columns_is_trusted():
-    pytest.importorskip("aiflow.database")
-    db = MemoryDB()  # no has_column at all
+    db = MemoryStore()  # no has_column at all
     assert record_submission(Add(a=1, b=1), store=db) is not None
 
 
@@ -251,26 +247,15 @@ def test_completion_overwrites_the_checkpoint_rather_than_being_dropped():
     and losing it would leave the node "submitted" forever with its results on
     disk and nothing pointing at them.
     """
-    db = MemoryDB()
+    db = MemoryStore()
     node = Add(a=6, b=7)
 
     written = record_submission(node, store=db)
     node.run()
-    store_node_in_database(db, node, node_hash=written)
+    db.save(node, written, outputs=False)
 
     assert len(db.rows) == 1
     assert db.rows[written].status is None
-    assert [w[0] for w in db.writes] == ["create", "update"]
-
-
-def test_a_second_finished_write_still_does_not_overwrite():
-    """Unchanged behaviour where there is no check-point involved."""
-    db = MemoryDB()
-    node = Add(a=6, b=7)
-    written = store_node_in_database(db, node)
-    store_node_in_database(db, node)
-    assert [w[0] for w in db.writes] == ["create", "create"]
-    assert written in db.rows
 
 
 # --------------------------------------------------------------------------
@@ -287,13 +272,12 @@ def test_an_outstanding_submission_does_not_skip_execution(tmp_path):
     downstream.  ``store=True`` because that is what puts the node on the DB
     restore path at all, and it is what a node you want to recover would have.
     """
-    pytest.importorskip("aiflow.database")
-    db = MemoryDB()
+    db = MemoryStore()
 
     wf = Workflow("resume", store=db)
     wf.add = Add(a=10, b=11, store=True)
     written = record_submission(wf.add, store=db)
-    assert is_outstanding_submission(db.read(written))
+    assert is_outstanding_submission(db.rows[written])
 
     wf.run()
 
@@ -303,13 +287,14 @@ def test_an_outstanding_submission_does_not_skip_execution(tmp_path):
 
 def test_a_metadata_only_row_still_skips_execution():
     """The behaviour the check-point marker had to be careful not to break."""
-    db = MemoryDB()
+    db = MemoryStore()
 
     node = Add(a=10, b=11)
     node.run()
-    node_hash = store_node_in_database(db, node)
+    node_hash = get_hash(node)
+    db.save(node, node_hash, outputs=False)
     assert db.rows[node_hash].output_path is None
-    assert not is_outstanding_submission(db.read(node_hash))
+    assert not is_outstanding_submission(db.rows[node_hash])
 
 
 # --------------------------------------------------------------------------
@@ -325,7 +310,7 @@ def test_a_metadata_only_row_does_not_starve_a_downstream_node(tmp_path):
     fails a long way from the cause.  Only a node nothing consumes may be
     skipped this way.
     """
-    db = MemoryDB()
+    db = MemoryStore()
 
     wf = Workflow("starved", store=db)
     wf.first = Add(a=2, b=3, store=True)
@@ -333,7 +318,8 @@ def test_a_metadata_only_row_does_not_starve_a_downstream_node(tmp_path):
 
     # A row for `first` that records the run but holds no outputs — what is
     # left behind when the output cannot be written to HDF5.
-    first_hash = store_node_in_database(db, wf.first)
+    first_hash = get_hash(wf.first)
+    db.save(wf.first, first_hash, outputs=False)
     assert db.rows[first_hash].output_path is None
 
     wf.run()
@@ -349,7 +335,7 @@ def test_upstream_rows_of_a_checkpoint_are_marked_pending():
     show — which skips them on the next run — and, because ``create()`` is
     first-write-wins, they could never be completed afterwards either.
     """
-    db = MemoryDB()
+    db = MemoryStore()
 
     wf = Workflow("pending")
     wf.first = Add(a=2, b=3)
@@ -372,7 +358,7 @@ def test_a_pending_upstream_row_is_completed_later_rather_than_dropped():
     later write hits ``on_conflict_do_nothing`` and its stored output is never
     recorded.
     """
-    db = MemoryDB()
+    db = MemoryStore()
 
     wf = Workflow("complete_pending")
     wf.first = Add(a=2, b=3)
@@ -383,10 +369,9 @@ def test_a_pending_upstream_row_is_completed_later_rather_than_dropped():
     assert db.rows[first_hash].status == STATUS_PENDING
 
     wf.first.run()
-    store_node_in_database(db, wf.first, node_hash=first_hash)
+    db.save(wf.first, first_hash, outputs=False)
 
     assert db.rows[first_hash].status is None
-    assert ("update", first_hash, None) in db.writes
 
 
 # --------------------------------------------------------------------------
@@ -464,10 +449,9 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
     Refusing to run because of one would strand the node for good, so a
     submission only counts as live while the queue or the cache says so.
     """
-    pytest.importorskip("aiflow.database")
     from aiflow.core.remote_cache import live_submission
 
-    db = MemoryDB()
+    db = MemoryStore()
     node = Add(a=1, b=1)
     record_submission(node, store=db)
     # No cache directory recorded, nothing on disk, no job.
@@ -476,10 +460,9 @@ def test_a_forgotten_job_does_not_block_a_re_run(tmp_path):
 
 def test_a_node_whose_result_is_already_in_the_cache_is_not_recomputed(tmp_path):
     """The whole point of A4: hours of queue time must not be thrown away."""
-    pytest.importorskip("aiflow.database")
     from aiflow.core.remote_cache import live_submission
 
-    db = MemoryDB()
+    db = MemoryStore()
     # In a workflow, because that is where the node finds its database — the
     # same way a graph rebuilt from the database would.
     wf = Workflow("live", store=db)
