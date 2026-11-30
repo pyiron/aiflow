@@ -373,9 +373,8 @@ def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
 @pytest.mark.slow
 @pytest.mark.parametrize("answer", ["decline", "stop"])
 def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
-    from types import SimpleNamespace
-
     from aiflow.ai.graph_tools import GraphToolContext
+    from aiflow.ai.headless import WorkflowHost
 
     def confirm(pending):
         if answer == "decline":
@@ -384,8 +383,10 @@ def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
             canvas.cancel_all()
 
     # A canvas the user brought, so putting a workflow on it needs approval.
-    widget = SimpleNamespace(graph=SimpleNamespace(nodes={"mine": object()}))
-    canvas = GraphToolContext(widget, confirm=confirm)
+    host = WorkflowHost()
+    host.add_node("aiflow.core.stdlib.utilities.Range", "mine")
+    mine = host.graph
+    canvas = GraphToolContext(host, confirm=confirm)
 
     result = run_assistant(
         "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas
@@ -393,7 +394,8 @@ def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
 
     assert result.stage == "complete"
     assert not result.applied
-    assert widget.graph.nodes == {"mine": widget.graph.nodes["mine"]}
+    assert host.graph is mine
+    assert list(host.graph.nodes) == ["mine"]
 
 
 class ToolCanvas:
@@ -1306,3 +1308,83 @@ def test_a_chat_whose_workdir_is_gone_is_not_an_error(ai_storage):
     )
 
     assert wa.conversation_entries()[0]["workflows"] == 0
+
+
+# --------------------------------------------------------------------------- #
+#  A whole session on a host without Jupyter                                   #
+# --------------------------------------------------------------------------- #
+
+
+def _session_on_a_plain_host(tmp_path, **config):
+    from aiflow.ai import AssistantSession, WorkflowHost
+
+    said = Recorder()
+    host = WorkflowHost(workflow_dir=tmp_path, emit=said)
+    config = AssistantConfig(verify="constructs", **config)
+    return host, AssistantSession(host, config), said
+
+
+def test_a_session_builds_its_workflow_on_any_host(tmp_path, monkeypatch):
+    """``AssistantSession`` needs nothing of its host beyond ``AssistantHost``:
+    on a ``WorkflowHost``, which has nothing else, the workflow still lands."""
+    monkeypatch.setattr(
+        wa, "make_backend", lambda *a, **k: ScriptedBackend(fixture("good.py"))
+    )
+    host, session, said = _session_on_a_plain_host(
+        tmp_path, backend="openai", use_tools=False
+    )
+
+    attributes = set(vars(host))
+
+    result = session.run("a grid and its sum")
+
+    assert result.stage == "complete", said.text()
+    # The session keeps its state to itself; nothing is written onto the host.
+    assert set(vars(host)) == attributes
+    assert session.ctx.host is host
+    assert session.session_dir.is_dir()
+    assert sorted(host.graph.nodes) == ["grid", "total"]
+    assert not any(extra.get("status") == "error" for _, _, extra in said.messages)
+
+
+def test_a_claude_code_session_serves_the_host_s_tools_while_it_runs(
+    tmp_path, monkeypatch
+):
+    from aiflow.ai import claude_cli
+    from aiflow.ai.claude_cli import ClaudeRun
+    from aiflow.ai.tool_bridge import call_over_bridge
+
+    seen = {}
+
+    def run_claude_code(prompt, workdir, **kwargs):
+        env = kwargs["env"]
+        seen["env"] = env
+        # The agent reaches the host's graph through the bridge …
+        seen["during"] = call_over_bridge(
+            "list_nodes",
+            {},
+            address=env["AIFLOW_TOOL_SOCKET"],
+            token=env["AIFLOW_TOOL_TOKEN"],
+        )
+        (pathlib.Path(workdir) / "workflow.py").write_text(fixture("good.py"))
+        return ClaudeRun(text="Done.", session_id="s-1")
+
+    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
+    host, session, said = _session_on_a_plain_host(tmp_path, backend="claude_code")
+    host.add_node("aiflow.core.stdlib.utilities.Range", "before")
+    attributes = set(vars(host))
+
+    result = session.run("a grid and its sum")
+
+    assert result.stage == "complete", said.text()
+    assert set(vars(host)) == attributes
+    assert "before" in seen["during"]
+    # … and not once the run is over.
+    after = call_over_bridge(
+        "list_nodes",
+        {},
+        address=seen["env"]["AIFLOW_TOOL_SOCKET"],
+        token=seen["env"]["AIFLOW_TOOL_TOKEN"],
+        connect_timeout=1,
+    )
+    assert after.startswith("Error: the aiflow canvas is not reachable"), after

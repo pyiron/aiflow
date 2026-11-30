@@ -553,8 +553,10 @@ class PyironFlowWidget:
         # --- AI assistant -------------------------------------------------
         self._ai_thread: threading.Thread | None = None
         self._ai_cancel: threading.Event | None = None
-        self._ai_ctx = None  # GraphToolContext of the running assistant
-        self._ai_bridge = None  # ToolBridge, when Claude Code has tools
+        #: The latest assistant run (an ``AssistantSession``), replaced only
+        #: when the next one starts: its tools answer the chat's confirmations,
+        #: and Stop releases them, whatever happened to the chat meanwhile.
+        self._ai_session = None
         #: Conversation file this chat is being written to, once it has one.
         #: Allocated on the first autosave and kept until the chat is cleared,
         #: so every run of one session updates one file instead of piling up.
@@ -563,8 +565,9 @@ class PyironFlowWidget:
         #: having made it up.  A name nobody chose can be tidied away when it
         #: is superseded; one the user typed is theirs to delete.
         self._ai_conversation_named: bool = False
-        #: Scratch directory of the most recent run, filed with the transcript.
-        self._ai_session_dir: str | None = None
+        #: Scratch directory filed with the chat on screen: its latest run's,
+        #: or the one a chat opened from the history ran in.
+        self._ai_filed_session_dir: str | None = None
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
@@ -3663,7 +3666,7 @@ class PyironFlowWidget:
                 self._ai_autosave()
                 self._ai_conversation = None
                 self._ai_conversation_named = False
-                self._ai_session_dir = None
+                self._ai_filed_session_dir = None
                 self._push_tab_trait("ai_data", json.dumps([]))
 
             elif command == "ai_send":
@@ -6217,14 +6220,25 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"setSaveRoot: {e}")
 
     def _cmd_save_flow(self):
-        # Default format: .py (human-readable workflow source code)
-        p = self._save_directory() / f"{self.graph.label}.py"
         try:
-            self.graph.save_as_code(p)
-            self._add_log_entry("info", f"Saved → {p}")
-            self._refresh_tree_data()
+            self._write_flow()
         except Exception as e:
             self._add_log_entry("error", f"Save failed: {e}")
+
+    def _write_flow(self) -> pathlib.Path:
+        """Save the graph as code (``.py``, human-readable) under its label in
+        :meth:`_save_directory`, and return the file."""
+        p = self._save_directory() / f"{self.graph.label}.py"
+        self.graph.save_as_code(p)
+        self._add_log_entry("info", f"Saved → {p}")
+        try:
+            self._refresh_tree_data()
+        except Exception as e:
+            # The file is written; a stale tree is no reason to report it lost.
+            self._add_log_entry(
+                "warning", f"Saved, but the file tree was not refreshed: {e}"
+            )
+        return p
 
     def _cmd_restore_flow(self):
         # Look for .py first (default), fall back to legacy .json.
@@ -6232,6 +6246,8 @@ class PyironFlowWidget:
         # extra_workflow_paths.  A picked root leads for the same reason it
         # does on Save: it is the directory the user pointed at.
         label = self.graph.label
+        # The tab keeps its store whatever workflow it shows.
+        previous_store = self.graph.store
         candidate_dirs: list[pathlib.Path] = []
         if self._save_root is not None:
             candidate_dirs.append(self._save_root)
@@ -6253,7 +6269,7 @@ class PyironFlowWidget:
         if p is not None:
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph.store = self._tab_store(None)
+                self.graph.store = self._tab_store(previous_store)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
@@ -6274,6 +6290,8 @@ class PyironFlowWidget:
         self.update_gui()
 
     def _cmd_load_workflow(self, filename: str):
+        # The tab keeps its store whatever workflow it shows.
+        previous_store = self.graph.store
         p = pathlib.Path(self.workflow_path) / filename
         if not p.is_file():
             # Try .py then .json when only the stem was supplied
@@ -6285,7 +6303,7 @@ class PyironFlowWidget:
         if p.is_file():
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph.store = self._tab_store(None)
+                self.graph.store = self._tab_store(previous_store)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
@@ -6520,7 +6538,9 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"migrate: {exc}")
 
     def _cmd_clear_flow(self):
-        self.graph = Graph(label=self.graph.label)
+        self.graph = Graph(
+            label=self.graph.label, store=self._tab_store(self.graph.store)
+        )
         self._loaded_from_path = None
         if self.main_widget:
             self.main_widget._broadcast_app_state()
@@ -6605,6 +6625,69 @@ class PyironFlowWidget:
             self._add_log_entry("error", traceback.format_exc()[:600])
 
     # -----------------------------------------------------------------------
+    # The assistant's host: ``aiflow.ai.host.AssistantHost``
+    # -----------------------------------------------------------------------
+    # What the workflow assistant sees of this widget.  Each member is the
+    # command the GUI runs for the same action, so the assistant and the user
+    # edit the canvas the same way.
+
+    @property
+    def lock(self) -> threading.RLock:
+        """The command lock: the assistant's edits and the GUI's commands take
+        turns on the graph."""
+        return self._cmd_lock
+
+    @property
+    def is_running(self) -> bool:
+        """Whether a node run is executing on its worker thread."""
+        return self._run_active
+
+    @property
+    def workflow_dirs(self) -> list[pathlib.Path]:
+        """The workflow directory, then the extra ones from the settings."""
+        return [
+            pathlib.Path(self.workflow_path),
+            *map(pathlib.Path, self.extra_workflow_paths),
+        ]
+
+    def save_path(self, name: str) -> pathlib.Path:
+        """Where :meth:`save` writes *name*: the directory Save writes to (a
+        root picked by hand, else the one the workflow was loaded from, else
+        the workflow directory)."""
+        return self._save_directory() / f"{pathlib.Path(name).stem}.py"
+
+    def log(self, level: str, message: str) -> None:
+        self._add_log_entry(level, message)
+
+    def refresh(self) -> None:
+        self.update_gui()
+
+    def clear(self) -> None:
+        self._cmd_clear_flow()
+
+    def apply_workflow_code(self, code: str) -> None:
+        self._cmd_apply_workflow_code(code)
+
+    def save(self, name: str) -> pathlib.Path:
+        """Label the graph *name* (its stem) and save it, as Save does."""
+        previous = self.graph.label
+        self.graph.label = pathlib.Path(name).stem
+        try:
+            return self._write_flow()
+        except Exception:
+            self.graph.label = previous
+            raise
+
+    def load(self, name: str) -> None:
+        self._cmd_load_workflow(name)
+
+    def emit(self, role: str, text: str, **meta) -> None:
+        self._ai_emit(role, text, **meta)
+
+    def request_confirmation(self, request) -> None:
+        self._ai_request_confirmation(request)
+
+    # -----------------------------------------------------------------------
     # AI assistant
     # -----------------------------------------------------------------------
 
@@ -6663,7 +6746,7 @@ class PyironFlowWidget:
         and the Stop button along with it.
         """
         from aiflow.ai.settings import AssistantConfig, load_config, save_config
-        from aiflow.ai.workflow_assistant import handle_ai_request
+        from aiflow.ai.workflow_assistant import AssistantSession
 
         if self._ai_thread is not None and self._ai_thread.is_alive():
             self._ai_emit(
@@ -6705,7 +6788,10 @@ class PyironFlowWidget:
         def work():
             built = False
             try:
-                result = handle_ai_request(self, str(prompt), config, cancel)
+                session = AssistantSession(self, config)
+                self._ai_session = session
+                self._ai_filed_session_dir = str(session.session_dir)
+                result = session.run(str(prompt), cancel)
                 built = result.stage == "complete"
                 self._add_log_entry(
                     "info",
@@ -6723,7 +6809,6 @@ class PyironFlowWidget:
                 # A call the agent left waiting for the user (it was killed, or
                 # crashed) must not run on a click after the run is over.
                 self._ai_release_confirmations()
-                self._ai_ctx = None
                 # Every run leaves the chat on disk, so the History tab has it
                 # even if the kernel never gets a clean shutdown.
                 self._ai_autosave()
@@ -6762,8 +6847,8 @@ class PyironFlowWidget:
             )
             return
         pending_id, approve = data.get("id", ""), bool(data.get("approve"))
-        ctx = self._ai_ctx
-        if ctx is None or not ctx.resolve(pending_id, approve):
+        session = self._ai_session
+        if session is None or not session.ctx.resolve(pending_id, approve):
             self._add_log_entry(
                 "warning", f"ai_confirm: nothing waiting on '{pending_id}'"
             )
@@ -6810,8 +6895,8 @@ class PyironFlowWidget:
         marked ``stopped`` so the buttons stop being live, including in the
         chat the History tab saves.
         """
-        if self._ai_ctx is not None:
-            self._ai_ctx.cancel_all()
+        if self._ai_session is not None:
+            self._ai_session.cancel_all()
         messages = self._ai_messages()
         waiting = [
             m
@@ -6995,7 +7080,7 @@ class PyironFlowWidget:
                 self._ai_conversation,
                 messages,
                 load_config(),
-                session_dir=self._ai_session_dir,
+                session_dir=self._ai_filed_session_dir,
                 title=self._ai_title(),
             )
             # conversation_name() may have changed the name; follow it, or the
@@ -7160,7 +7245,7 @@ class PyironFlowWidget:
                 name,
                 messages,
                 load_config(),
-                session_dir=self._ai_session_dir,
+                session_dir=self._ai_filed_session_dir,
                 title=self._ai_title(),
             )
         except Exception as e:
@@ -7241,7 +7326,7 @@ class PyironFlowWidget:
         # Opening a chat from the history adopts whatever name it has, which is
         # a name on disk already — not one this widget is free to tidy away.
         self._ai_conversation_named = True
-        self._ai_session_dir = payload_data.get("session_dir") or None
+        self._ai_filed_session_dir = payload_data.get("session_dir") or None
         self._push_ai_state(
             config=config.to_dict(),
             conversations=self._ai_conversations(),
@@ -7257,7 +7342,7 @@ class PyironFlowWidget:
         self._ai_autosave()
         self._ai_conversation = None
         self._ai_conversation_named = False
-        self._ai_session_dir = None
+        self._ai_filed_session_dir = None
         self._push_tab_trait("ai_data", "[]")
         self._cmd_ai_history()
 

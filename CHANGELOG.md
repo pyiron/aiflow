@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **The assistant runs on an `AssistantHost`, not on the widget.**
+  `GraphToolContext(widget, …)` is now `GraphToolContext(host, …)`, taking any
+  `aiflow.ai.AssistantHost`; `handle_ai_request(widget, prompt, config,
+  cancel)` is replaced by `AssistantSession(host, config).run(prompt, cancel)`,
+  and `save_would_overwrite(widget, name)` by `host.save_path(name).is_file()`.
+  None of these was in `aiflow.ai.__all__`; the GUI is updated with them.
 - **A node can no longer be labelled `graph` in a `Workflow`.**  `wf.graph` is
   the workflow's `Graph` now, like `wf.run` or `wf.copy`, so `wf.graph =
   SomeNode()` raises `AttributeError`, and a saved workflow file containing
@@ -262,6 +268,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The assistant without Jupyter.**  `aiflow.ai` exports `AssistantHost`,
+  the protocol of what the workflow assistant edits (a graph, where it is
+  saved and loaded, how the user is asked to confirm); `WorkflowHost`, a host
+  for a graph in a script or a service; and `AssistantSession(host,
+  config).run(prompt)`, which runs the assistant on any host.  The GUI's
+  widget is one such host.
 - **Core's API for the other packages.**  What `aiflow.database`,
   `aiflow.gui` and `aiflow.ai` used to reach through private names is public:
   `Node.run_info` (a `RunInfo`, exported from `aiflow.core`: start time,
