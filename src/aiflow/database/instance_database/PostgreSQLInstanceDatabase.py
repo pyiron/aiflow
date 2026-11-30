@@ -479,33 +479,3 @@ class PostgreSQLInstanceDatabase:
         from .node import checkpoint_node_in_database
 
         checkpoint_node_in_database(self, node, key, executor_hash=executor_hash)
-
-    def check_output_paths(self) -> list[dict]:
-        """Return one entry per row whose output_path is not NULL.
-
-        Each entry is a dict with keys ``hash``, ``qualname``, ``output_path``,
-        and ``exists`` (bool: whether the file is present on disk).
-        """
-        self._reset_timer()
-        stmt = (
-            self.table.select()
-            .where(self.table.c.output_path.isnot(None))
-            .with_only_columns(
-                self.table.c.hash,
-                self.table.c.qualname,
-                self.table.c.output_path,
-            )
-        )
-        results = []
-        with self.engine.connect() as conn:
-            for row in conn.execute(stmt):
-                p = pathlib.Path(row.output_path)
-                results.append(
-                    {
-                        "hash": row.hash,
-                        "qualname": row.qualname,
-                        "output_path": row.output_path,
-                        "exists": p.exists(),
-                    }
-                )
-        return results

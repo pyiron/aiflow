@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
@@ -139,20 +139,6 @@ class ValidationResult:
     #: Graph-quality metrics; -1 when not checked (e.g. executes tier was not reached).
     c1_violations: int = -1  # terminal nodes with more than one output port
     c2_violations: int = -1  # edges that skip at least one topological layer
-
-    @property
-    def complete(self) -> bool:
-        return self.stage == "complete"
-
-    def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
-
-def _stage_from_flags(*flags: bool) -> str:
-    for name, ok in zip(STAGES, flags):
-        if not ok:
-            return f"{name}_fail"
-    return "complete"
 
 
 def check_syntax(source: str) -> tuple[bool, str]:
