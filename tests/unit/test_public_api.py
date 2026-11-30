@@ -129,8 +129,11 @@ PUBLIC_API = {
         "ShowVariedInputs",
     ),
     "aiflow.ai": (
+        "AssistantHost",
+        "AssistantSession",
         "ENTRY_POINT_GROUP",
         "NodeLibrary",
+        "WorkflowHost",
         "registered_libraries",
     ),
 }

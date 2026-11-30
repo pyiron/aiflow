@@ -26,7 +26,8 @@ class WorkflowHost:
 
     Workflows are saved and loaded as code, in *workflow_dir*.  Messages go to
     the ``aiflow.ai.headless`` logger and destructive calls are declined, unless
-    *emit* and *request_confirmation* say otherwise.
+    *emit* and *request_confirmation* say otherwise.  A graph that replaces the
+    current one (cleared, loaded, built from code) keeps its ``store``.
 
     Parameters
     ----------
@@ -105,8 +106,13 @@ class WorkflowHost:
         except Exception as exc:
             self.log("error", f"add_node {node_path!r} failed: {exc}")
 
+    def _replace(self, graph: Graph) -> None:
+        """Make *graph* the one being edited, keeping the current store."""
+        graph.store = self._graph.store
+        self._graph = graph
+
     def clear(self) -> None:
-        self._graph = Graph(label=self._graph.label)
+        self._replace(Graph(label=self._graph.label))
 
     def apply_workflow_code(self, code: str) -> None:
         from aiflow.core.workflow_to_graph import workflow_code_to_graph
@@ -117,7 +123,7 @@ class WorkflowHost:
             self.log("error", f"applyWorkflowCode failed: {exc}")
             return
         new_graph.label = self._graph.label
-        self._graph = new_graph
+        self._replace(new_graph)
 
     # -- files ------------------------------------------------------------- #
 
@@ -155,7 +161,7 @@ class WorkflowHost:
         except Exception as exc:
             self.log("error", f"[load] failed for {path.name}: {exc}")
             return
-        self._graph = graph
+        self._replace(graph)
         self.log("info", f"[load] loaded: {path.name}")
 
     def roundtrip_workflow(self, path: Path) -> str:
@@ -169,7 +175,7 @@ class WorkflowHost:
         except Exception as exc:
             return str(exc) or repr(exc)
         reloaded.label = self.graph.label
-        self._graph = reloaded
+        self._replace(reloaded)
         return ""
 
     # -- conversation ------------------------------------------------------ #

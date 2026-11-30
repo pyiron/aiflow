@@ -41,27 +41,6 @@ DYNAMIC_IMPORTS = ("importorskip", "import_module", "__import__")
 #: The test helpers importable as top-level packages, see the module docstring.
 SHARED_TEST_PACKAGES = ("fixtures", "contracts")
 
-#: Today's violations, by the stage issue that removes them (plan #187).  An
-#: entry is ``(path relative to the repository, imported name)``.  The list may
-#: only shrink: an entry that no longer occurs fails
-#: :func:`test_the_allowlist_holds_only_violations_that_still_occur`.
-ALLOWED = {
-    # The assistant on its own host.
-    "#192": {
-        ("tests/unit/ai/conftest.py", "aiflow.gui.flow_widget.PyironFlowWidget"),
-        (
-            "tests/unit/ai/test_graph_tools.py",
-            "aiflow.gui.flow_widget.PyironFlowWidget",
-        ),
-        ("tests/unit/ai/test_graph_tools.py", "aiflow.gui.reactflow.ReactFlowWidget"),
-        (
-            "tests/unit/ai/test_tool_bridge.py",
-            "aiflow.gui.flow_widget.PyironFlowWidget",
-        ),
-        ("tests/unit/ai/test_tool_bridge.py", "aiflow.gui.reactflow.ReactFlowWidget"),
-    },
-}
-
 
 def _parse(path: pathlib.Path) -> ast.Module:
     """*path*'s syntax tree; empty for a file that is deliberately not valid
@@ -206,10 +185,6 @@ def _violations():
                 yield where, name, f"private name of aiflow.{target}"
 
 
-def _allowed() -> set[tuple[str, str]]:
-    return set().union(*ALLOWED.values())
-
-
 def test_the_check_reads_the_source_and_the_tests_of_every_package():
     """Without this, a path that no longer points at the tree would make the
     checks below pass by finding nothing to check."""
@@ -223,7 +198,7 @@ def test_a_package_and_its_tests_import_only_the_packages_below_it():
     found = sorted(
         (where, name, rule)
         for where, name, rule in _violations()
-        if "must not import" in rule and (where, name) not in _allowed()
+        if "must not import" in rule
     )
     assert found == []
 
@@ -232,11 +207,6 @@ def test_no_package_imports_a_private_name_of_another_package():
     found = sorted(
         (where, name)
         for where, name, rule in _violations()
-        if rule.startswith("private") and (where, name) not in _allowed()
+        if rule.startswith("private")
     )
     assert found == []
-
-
-def test_the_allowlist_holds_only_violations_that_still_occur():
-    occurring = {(where, name) for where, name, _ in _violations()}
-    assert sorted(_allowed() - occurring) == []

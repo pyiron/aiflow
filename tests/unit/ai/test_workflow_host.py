@@ -1,5 +1,7 @@
 """``WorkflowHost``, the assistant's host without Jupyter."""
 
+import threading
+
 import pytest
 
 from aiflow.ai.headless import WorkflowHost
@@ -8,7 +10,25 @@ from contracts.assistant_host import *  # noqa: F403  (the suite, run on this ho
 
 @pytest.fixture
 def make_host():
-    return lambda directory: WorkflowHost(workflow_dir=directory)
+    # The question stays open for the suite to answer.
+    return lambda directory: WorkflowHost(
+        workflow_dir=directory, request_confirmation=lambda request: None
+    )
+
+
+@pytest.fixture
+def start_run():
+    """Run the graph on a thread, as a script calling ``host.run()`` would."""
+    threads = []
+
+    def start(host, label):
+        thread = threading.Thread(target=host.run, daemon=True)
+        thread.start()
+        threads.append(thread)
+
+    yield start
+    for thread in threads:
+        thread.join(timeout=10)
 
 
 def test_is_running_only_while_a_run_is_in_progress(tmp_path):

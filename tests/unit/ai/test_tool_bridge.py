@@ -16,6 +16,7 @@ import threading
 import pytest
 
 from aiflow.ai.graph_tools import GraphToolContext
+from aiflow.ai.headless import WorkflowHost
 from aiflow.ai.tool_bridge import call_over_bridge, start_tool_bridge
 
 #: A node of the toy library (``tests/unit/fixtures/toy_nodes``).
@@ -24,15 +25,8 @@ BULK = "toy_nodes.structure.Bulk"
 
 @pytest.fixture
 def bridge(tmp_path, toy_library):
-    from aiflow.gui.flow_widget import PyironFlowWidget
-    from aiflow.gui.reactflow import ReactFlowWidget
-
-    widget = PyironFlowWidget(
-        workflow_path=str(tmp_path),
-        nodes_path=str(toy_library),
-        flow_widget=ReactFlowWidget(),
-    )
-    ctx = GraphToolContext(widget, auto_approve=True)
+    host = WorkflowHost(workflow_dir=tmp_path, nodes_path=str(toy_library))
+    ctx = GraphToolContext(host, auto_approve=True)
     running = start_tool_bridge(ctx, tmp_path)
     running.ctx = ctx  # for the tests to assert against
     try:
@@ -150,7 +144,7 @@ def test_a_call_waits_as_long_as_the_user_takes_to_approve_it(bridge, tmp_path):
         timer.daemon = True
         timer.start()
 
-    ctx = GraphToolContext(bridge.ctx.widget, confirm=approve_later)
+    ctx = GraphToolContext(bridge.ctx.host, confirm=approve_later)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
     asking = start_tool_bridge(ctx, tmp_path / "asking")
     try:

@@ -19,3 +19,9 @@ def make_host():
         )
 
     return make
+
+
+@pytest.fixture
+def start_run():
+    """Run a node as the Run button does."""
+    return lambda host, label: host._dispatch_node_command("run", label)

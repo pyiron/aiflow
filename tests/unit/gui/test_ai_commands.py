@@ -91,13 +91,13 @@ def test_a_request_runs_off_the_main_thread_and_reports_when_it_is_done(
     ran_on = {}
     release = threading.Event()
 
-    def fake(widget_, prompt, config, cancel):
+    def fake(session, prompt, cancel=None):
         ran_on["thread"] = threading.current_thread().name
         ran_on["prompt"] = prompt
         release.wait(5)
         return AssistantResult(stage="complete")
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "build me a workflow"}))
 
@@ -113,7 +113,7 @@ def test_a_request_runs_off_the_main_thread_and_reports_when_it_is_done(
 
 def test_the_prompt_is_echoed_into_the_chat_immediately(widget, monkeypatch):
     monkeypatch.setattr(
-        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="complete")
+        wa.AssistantSession, "run", lambda *a, **k: AssistantResult(stage="complete")
     )
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "hello"}))
@@ -126,12 +126,12 @@ def test_a_second_request_while_one_is_running_is_refused(widget, monkeypatch):
     release = threading.Event()
     started = threading.Event()
 
-    def fake(widget_, prompt, config, cancel):
+    def fake(session, prompt, cancel=None):
         started.set()
         release.wait(5)
         return AssistantResult()
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "first"}))
     assert started.wait(5)
@@ -144,7 +144,7 @@ def test_a_second_request_while_one_is_running_is_refused(widget, monkeypatch):
 
 def test_an_empty_request_is_ignored(widget, monkeypatch):
     called = []
-    monkeypatch.setattr(wa, "handle_ai_request", lambda *a, **k: called.append(1))
+    monkeypatch.setattr(wa.AssistantSession, "run", lambda *a, **k: called.append(1))
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "   "}))
 
@@ -155,9 +155,9 @@ def test_an_empty_request_is_ignored(widget, monkeypatch):
 def test_a_bare_string_payload_is_treated_as_the_prompt(widget, monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        wa,
-        "handle_ai_request",
-        lambda w, p, c, x: seen.setdefault("prompt", p) or AssistantResult(),
+        wa.AssistantSession,
+        "run",
+        lambda s, p, x=None: seen.setdefault("prompt", p) or AssistantResult(),
     )
 
     widget.dispatch_command("ai_request", "just some text")
@@ -169,7 +169,7 @@ def test_a_failing_assistant_is_reported_in_the_chat_not_raised(widget, monkeypa
     def boom(*a, **k):
         raise RuntimeError("no API key")
 
-    monkeypatch.setattr(wa, "handle_ai_request", boom)
+    monkeypatch.setattr(wa.AssistantSession, "run", boom)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
 
@@ -187,9 +187,9 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
 ):
     seen = {}
     monkeypatch.setattr(
-        wa,
-        "handle_ai_request",
-        lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
+        wa.AssistantSession,
+        "run",
+        lambda s, p, x=None: seen.setdefault("config", s.config) or AssistantResult(),
     )
     # "edit" only survives over something to edit — see the canvas tests below.
     widget.add_node("toy_nodes.structure.Bulk", "cu")
@@ -218,7 +218,7 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
 
 
 def test_the_options_are_remembered_for_the_next_request(widget, monkeypatch):
-    monkeypatch.setattr(wa, "handle_ai_request", lambda *a, **k: AssistantResult())
+    monkeypatch.setattr(wa.AssistantSession, "run", lambda *a, **k: AssistantResult())
 
     widget.dispatch_command(
         "ai_request", json.dumps({"prompt": "x", "verify": "constructs"})
@@ -280,9 +280,9 @@ def test_a_canvas_with_work_on_it_leaves_the_task_setting_alone(widget):
 def test_a_request_on_an_empty_canvas_runs_as_a_new_workflow(widget, monkeypatch):
     seen = {}
     monkeypatch.setattr(
-        wa,
-        "handle_ai_request",
-        lambda w, p, config, x: seen.setdefault("config", config) or AssistantResult(),
+        wa.AssistantSession,
+        "run",
+        lambda s, p, x=None: seen.setdefault("config", s.config) or AssistantResult(),
     )
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "edit"}))
@@ -292,11 +292,11 @@ def test_a_request_on_an_empty_canvas_runs_as_a_new_workflow(widget, monkeypatch
 
 
 def test_once_a_workflow_has_been_built_the_next_request_edits_it(widget, monkeypatch):
-    def fake(widget_, prompt, config, cancel):
-        widget_.add_node("toy_nodes.structure.Bulk", "al")
+    def fake(session, prompt, cancel=None):
+        session.host.add_node("toy_nodes.structure.Bulk", "al")
         return AssistantResult(stage="complete")
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "create"}))
 
@@ -307,7 +307,9 @@ def test_once_a_workflow_has_been_built_the_next_request_edits_it(widget, monkey
 
 def test_a_run_that_built_nothing_stays_on_new_workflow(widget, monkeypatch):
     monkeypatch.setattr(
-        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="executes_fail")
+        wa.AssistantSession,
+        "run",
+        lambda *a, **k: AssistantResult(stage="executes_fail"),
     )
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x", "mode": "create"}))
@@ -403,13 +405,13 @@ def test_stop_sets_the_cancel_event_the_assistant_watches(widget, monkeypatch):
     seen = {}
     stopped = threading.Event()
 
-    def fake(widget_, prompt, config, cancel):
+    def fake(session, prompt, cancel=None):
         seen["cancel"] = cancel
         cancel.wait(5)
         stopped.set()
         return AssistantResult(cancelled=True)
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
     assert wait_for(lambda: "cancel" in seen)
@@ -427,18 +429,16 @@ def test_stop_with_nothing_running_just_clears_the_state(widget):
 
 def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     """A confirmation waits for an answer, so Stop has to be one."""
-    from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
 
-    def fake(widget_, prompt, config, cancel):
-        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
-        widget_._ai_ctx = ctx
+    def fake(session, prompt, cancel=None):
+        ctx = session.ctx
         ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk", "label": "al"})
         outcome["result"] = ctx.call("clear_workflow", {})
         return AssistantResult()
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
     assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
@@ -465,13 +465,11 @@ def test_a_run_that_ends_releases_a_call_still_waiting_for_confirmation(
     When the agent dies (its time limit, a crash) the run ends, and a call it
     left waiting for the user must end with it rather than run on a late click.
     """
-    from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
 
-    def fake(widget_, prompt, config, cancel):
-        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
-        widget_._ai_ctx = ctx
+    def fake(session, prompt, cancel=None):
+        ctx = session.ctx
         ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk", "label": "al"})
 
         def agent_call():
@@ -482,7 +480,7 @@ def test_a_run_that_ends_releases_a_call_still_waiting_for_confirmation(
             time.sleep(0.01)
         return AssistantResult()  # the run is over; the call is still parked
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
 
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
 
@@ -504,17 +502,15 @@ def test_a_run_that_ends_releases_a_call_still_waiting_for_confirmation(
 
 def _confirming_widget(widget, monkeypatch, tool, args):
     """Start a run that immediately asks to run *tool*, and return its result box."""
-    from aiflow.ai.graph_tools import GraphToolContext
 
     outcome = {}
 
-    def fake(widget_, prompt, config, cancel):
-        ctx = GraphToolContext(widget_, confirm=widget_._ai_request_confirmation)
-        widget_._ai_ctx = ctx
+    def fake(session, prompt, cancel=None):
+        ctx = session.ctx
         outcome["result"] = ctx.call(tool, args)
         return AssistantResult()
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
     return outcome
 
@@ -577,7 +573,7 @@ def test_confirming_an_unknown_id_is_logged_not_raised(widget):
 #  The real entry point                                                        #
 # --------------------------------------------------------------------------- #
 #
-#  Everything above stubs handle_ai_request.  These two drive the real one with
+#  Everything above stubs AssistantSession.run.  These two drive the real one with
 #  only the LLM replaced, which is what catches the wiring it does on the way in
 #  — the session directory, the tool context, the bridge, the canvas update.
 
@@ -666,7 +662,9 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
     assert seen["kwargs"]["allowed_tools"] == "mcp__aiflow"
     assert "AIFLOW_TOOL_SOCKET" in seen["kwargs"]["env"]
     # … and it is taken down again when the run ends.
-    assert widget._ai_bridge is None
+    address = seen["kwargs"]["env"]["AIFLOW_TOOL_SOCKET"]
+    if address.startswith("/"):
+        assert not pathlib.Path(address).exists()
     assert "al" in widget.graph.nodes
     assert not any(m.get("status") == "error" for m in messages(widget))
 
@@ -719,8 +717,8 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
     """The command lock is what keeps the two threads out of each other's way."""
     from aiflow.ai.graph_tools import GraphToolContext
 
-    def fake(widget_, prompt, config, cancel):
-        ctx = GraphToolContext(widget_, auto_approve=True)
+    def fake(session, prompt, cancel=None):
+        ctx = GraphToolContext(session.host, auto_approve=True)
         for i in range(15):
             ctx.call(
                 "add_node",
@@ -728,7 +726,7 @@ def test_gui_commands_and_the_assistant_do_not_edit_the_graph_at_once(
             )
         return AssistantResult()
 
-    monkeypatch.setattr(wa, "handle_ai_request", fake)
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
     widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
 
     for _ in range(15):
@@ -852,7 +850,7 @@ WORKFLOW = (
 def finished_run(monkeypatch):
     """``ai_request`` that completes at once, so a run can be waited out."""
     monkeypatch.setattr(
-        wa, "handle_ai_request", lambda *a, **k: AssistantResult(stage="complete")
+        wa.AssistantSession, "run", lambda *a, **k: AssistantResult(stage="complete")
     )
 
     def run(widget, prompt: str):

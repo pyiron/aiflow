@@ -12,20 +12,40 @@ For the assistant, a host is the same whichever front end it is:
   unchanged; ``add_node`` makes a taken label unique.
 * ``add_node(path, label)`` adds a node of that type under that label.
 * ``lock`` can be taken again by the thread that holds it.
+* A graph that replaces the current one (``clear``, ``load``,
+  ``apply_workflow_code``, ``roundtrip_workflow``) keeps its ``store``.
+
+And the graph tools (``GraphToolContext``) behave the same on every host:
+
+* a tool call acts on ``graph``, also after ``apply_workflow_code`` or
+  ``load`` has rebound it;
+* ``save_workflow`` writes where ``save_path`` says, and asks for confirmation
+  only when that file exists;
+* a destructive tool asks ``request_confirmation`` unless auto-approved, and
+  runs only when approved;
+* every tool call holds ``lock``;
+* while ``is_running``, a tool that changes the graph refuses, and the reading
+  tools still answer.
 
 A host must be an ``AssistantHost``: every case fails for one that is not.  A
-new host adds a fixture ``make_host(directory) -> AssistantHost`` to the
-tests that run this suite (``from contracts.assistant_host import *``): a host
-whose workflow directory is *directory*.
+new host adds two fixtures to the tests that run this suite
+(``from contracts.assistant_host import *``):
 
-The graph-tool part of the contract (confirmation, locking, refusing mutations
-during a run) is added by the assistant's tests on top of this.
+* ``make_host(directory) -> AssistantHost``: a host whose workflow directory is
+  *directory*, with no node library, whose ``request_confirmation`` leaves the
+  question open for the test to answer;
+* ``start_run(host, label)``: start running the node *label* of ``host.graph``
+  in the background, the way the host runs a graph.
 """
 
 LAYER = "ai"
 
+import threading
+import time
+
 import pytest
 
+from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext
 from aiflow.ai.host import AssistantHost
 from aiflow.core import Edge
 
@@ -158,3 +178,173 @@ def test_a_failed_edit_leaves_the_graph_unchanged(host, attempt):
     attempt(host)
     assert host.graph is before
     assert describe(host.graph) == expected
+
+
+@pytest.mark.parametrize(
+    "replace",
+    [
+        lambda host, tmp: host.clear(),
+        lambda host, tmp: host.apply_workflow_code(WORKFLOW_CODE),
+        lambda host, tmp: host.load("flow"),
+        lambda host, tmp: host.roundtrip_workflow(tmp),
+    ],
+    ids=["clear", "apply_workflow_code", "load", "roundtrip_workflow"],
+)
+def test_a_replaced_graph_keeps_the_store(host, tmp_path_factory, replace):
+    from aiflow.core import FileStore
+
+    store = FileStore(tmp_path_factory.mktemp("store"))
+    build(host)
+    host.save("flow")
+    host.graph.store = store
+    before = host.graph
+
+    replace(host, tmp_path_factory.mktemp("scratch"))
+
+    assert host.graph is not before
+    assert host.graph.store is store
+
+
+# --------------------------------------------------------------------------- #
+#  The graph tools on the host                                                 #
+# --------------------------------------------------------------------------- #
+
+
+def tools(host: AssistantHost, **options) -> GraphToolContext:
+    """The tool context an assistant run builds for *host*."""
+    return GraphToolContext(host, confirm=host.request_confirmation, **options)
+
+
+def call_and_answer(ctx, name, args, approve):
+    """Call *name*, answering any question it asks with *approve*.
+
+    Returns the result and whether it asked.
+    """
+    result = []
+    worker = threading.Thread(target=lambda: result.append(ctx.call(name, args)))
+    worker.start()
+    asked = False
+    deadline = time.monotonic() + 10
+    while worker.is_alive() and time.monotonic() < deadline:
+        if ctx.pending:
+            asked = True
+            for pending_id in list(ctx.pending):
+                ctx.resolve(pending_id, approve)
+        time.sleep(0.01)
+    worker.join(timeout=10)
+    assert result, f"{name} neither returned nor asked"
+    return result[0], asked
+
+
+def load_saved(host):
+    host.add_node(RANGE, "saved")
+    host.save("flow")
+    host.clear()
+    host.load("flow")
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        lambda host: host.apply_workflow_code(WORKFLOW_CODE),
+        load_saved,
+    ],
+    ids=["apply_workflow_code", "load"],
+)
+def test_tool_calls_act_on_the_graph_the_host_has_now(host, rebind):
+    ctx = tools(host, auto_approve=True)
+    before = host.graph
+    rebind(host)
+    assert host.graph is not before
+
+    assert "Added" in ctx.call("add_node", {"node_path": APPEND, "label": "late"})
+    assert "late" in host.graph.nodes
+    assert "late" not in before.nodes
+    assert "late" in ctx.call("list_nodes", {})
+
+
+def test_save_workflow_writes_where_save_path_says_and_asks_only_to_overwrite(host):
+    ctx = tools(host)
+    host.add_node(RANGE, "r")
+    target = host.save_path("flow")
+    assert not target.exists()
+
+    first, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, True)
+    assert not asked, first
+    assert target.is_file()
+    assert host.graph.label == "flow"
+
+    again, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, False)
+    assert asked
+    assert again.startswith(NOT_RUN)
+
+
+@pytest.mark.parametrize("approve", [True, False], ids=["approved", "declined"])
+def test_a_destructive_tool_runs_only_once_the_host_s_user_approves(host, approve):
+    ctx = tools(host)
+    build(host)
+
+    result, asked = call_and_answer(ctx, "clear_workflow", {}, approve)
+
+    assert asked
+    assert (len(host.graph.nodes) == 0) is approve
+    assert result.startswith(NOT_RUN) is not approve
+
+
+def test_an_auto_approved_destructive_tool_does_not_ask(host):
+    ctx = tools(host, auto_approve=True)
+    build(host)
+
+    result, asked = call_and_answer(ctx, "clear_workflow", {}, False)
+
+    assert not asked, result
+    assert len(host.graph.nodes) == 0
+
+
+def test_a_tool_call_waits_for_the_host_s_lock(host):
+    ctx = tools(host, auto_approve=True)
+    done = threading.Event()
+
+    def add():
+        ctx.call("add_node", {"node_path": RANGE, "label": "r"})
+        done.set()
+
+    with host.lock:
+        worker = threading.Thread(target=add)
+        worker.start()
+        assert not done.wait(0.3), "the call ran while the host held its lock"
+    worker.join(timeout=10)
+    assert done.is_set()
+    assert "r" in host.graph.nodes
+
+
+def test_while_the_host_runs_only_the_reading_tools_answer(host, start_run):
+    ctx = tools(host, auto_approve=True)
+    host.add_node(RANGE, "busy")
+    entered, release = threading.Event(), threading.Event()
+    node = host.graph.nodes["busy"]
+    original = node.func
+
+    def blocking(**kwargs):
+        entered.set()
+        release.wait(30)
+        return original(**kwargs)
+
+    node.func = blocking
+    start_run(host, "busy")
+    try:
+        assert entered.wait(10), "the run never started"
+        assert host.is_running
+
+        refused = ctx.call("add_node", {"node_path": RANGE, "label": "r"})
+        assert refused.startswith("Error: a node run is in progress"), refused
+        assert "r" not in host.graph.nodes
+        assert "busy" in ctx.call("list_nodes", {})
+        assert not ctx.call("list_edges", {}).startswith("Error")
+    finally:
+        release.set()
+    deadline = time.monotonic() + 10
+    while host.is_running and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not host.is_running
+    assert "Added" in ctx.call("add_node", {"node_path": RANGE, "label": "r"})

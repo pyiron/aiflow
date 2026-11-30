@@ -13,13 +13,15 @@ Two things differ from the benchmark, both because there is a user present:
   complete, ``verify="constructs"`` stops before anything is executed — for
   workflows whose cost or side effects make an automatic trial run unwelcome.
 
-The module is GUI-agnostic: it takes a :class:`~aiflow.ai.graph_tools.GraphToolContext`
-and an ``emit`` callback, so it can be driven from a test with neither a widget
-nor an LLM.
+The module is GUI-agnostic: :class:`AssistantSession` runs it on any
+:class:`~aiflow.ai.host.AssistantHost` (the widget, or a headless
+:class:`~aiflow.ai.headless.WorkflowHost`), and :func:`run_assistant` takes a
+:class:`~aiflow.ai.graph_tools.GraphToolContext` and an ``emit`` callback, so it
+can be driven from a test with neither a widget nor an LLM.
 
 The assistant does not depend on any node library.  The one it composes from,
 if any, is a :class:`~aiflow.ai.node_library.NodeLibrary` resolved from the
-widget's ``nodes_path`` or an installed plugin; without one it writes every node
+host's ``nodes_path`` or an installed plugin; without one it writes every node
 itself.
 
 Prompts live here rather than next to any benchmark, so that changing what the
@@ -46,6 +48,7 @@ from aiflow.ai.claude_cli import (
     progress_listener,
 )
 from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext, openai_tool_schema
+from aiflow.ai.host import AssistantHost
 from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
 from aiflow.ai.settings import (
     DEFAULT_OPENAI_MODEL,
@@ -1148,115 +1151,132 @@ def _one_line(error: str, limit: int = 200) -> str:
 
 
 # --------------------------------------------------------------------------- #
-#  GUI entry point                                                             #
+#  Entry point for a host                                                      #
 # --------------------------------------------------------------------------- #
 
 
-def handle_ai_request(
-    widget,
-    prompt: str,
-    config: AssistantConfig | None = None,
-    cancel: threading.Event | None = None,
-) -> AssistantResult:
-    """Run the assistant for *widget* — the whole thing the GUI calls.
+class AssistantSession:
+    """One assistant run on *host*: what a front end calls.
 
-    Assembles the tool context, the session directory and the backend, then runs
-    the loop.  Called on a background thread by the widget, so anything raised
-    here would otherwise vanish silently; it is caught and reported in the chat.
+    Construction picks the run's scratch directory and builds the tool context
+    on the host, so the host can hold on to both — to answer the confirmations
+    the tools ask for (:attr:`ctx`), and to file the directory with the chat
+    (:attr:`session_dir`).  :meth:`run` then runs the assistant.
+
+    Parameters
+    ----------
+    host :
+        What the assistant edits, see :class:`~aiflow.ai.host.AssistantHost`.
+    config :
+        The run's settings; the stored ones when omitted.
     """
-    config = config or load_config()
-    emit = widget._ai_emit
 
-    session_dir = _session_dir()
-    # The widget files this with the transcript when it autosaves, which is what
-    # lets deleting a chat from the history panel take its scratch directory
-    # with it.  Here is the only place the path is known.
-    widget._ai_session_dir = str(session_dir)
-    ctx = GraphToolContext(
-        widget,
-        confirm=widget._ai_request_confirmation,
-        auto_apply_code=(config.mode == "edit"),
-        session_dir=session_dir,
-        verify=config.verify,
-    )
-    widget._ai_ctx = ctx
+    def __init__(self, host: AssistantHost, config: AssistantConfig | None = None):
+        self.host = host
+        self.config = config or load_config()
+        #: The run's scratch directory.
+        self.session_dir = _session_dir()
+        #: The tools the run acts through, asking ``host.request_confirmation``.
+        self.ctx = GraphToolContext(
+            host,
+            confirm=host.request_confirmation,
+            auto_apply_code=(self.config.mode == "edit"),
+            session_dir=self.session_dir,
+            verify=self.config.verify,
+        )
 
-    current_code = ""
-    if config.mode == "edit":
-        if not getattr(ctx.graph, "nodes", None):
-            emit(
-                "system",
-                "The canvas is empty — nothing to edit. Switching to 'create' mode.",
-                status="warn",
-            )
-            config = AssistantConfig(**{**config.to_dict(), "mode": "create"})
-            ctx.auto_apply_code = False
-        else:
-            current_code = ctx.call("get_workflow_code", {})
-            if current_code.startswith("Error"):
-                current_code = ""
+    def cancel_all(self) -> None:
+        """Release every question the run is waiting on, unanswered, and ask
+        nothing more (see :meth:`GraphToolContext.cancel_all`)."""
+        self.ctx.cancel_all()
 
-    mcp_config = None
-    env = None
-    if config.backend == "claude_code" and config.use_tools:
+    def run(
+        self, prompt: str, cancel: threading.Event | None = None
+    ) -> AssistantResult:
+        """Run the assistant on *prompt*; *cancel* stops it at the next turn.
+
+        Called on a background thread by a front end, so anything raised here
+        would otherwise vanish silently; it is caught and reported in the chat.
+        """
+        host, ctx, session_dir = self.host, self.ctx, self.session_dir
+        config = self.config
+        emit = host.emit
+
+        current_code = ""
+        if config.mode == "edit":
+            if not getattr(ctx.graph, "nodes", None):
+                emit(
+                    "system",
+                    "The canvas is empty — nothing to edit. Switching to 'create' mode.",
+                    status="warn",
+                )
+                config = AssistantConfig(**{**config.to_dict(), "mode": "create"})
+                ctx.auto_apply_code = False
+            else:
+                current_code = ctx.call("get_workflow_code", {})
+                if current_code.startswith("Error"):
+                    current_code = ""
+
+        bridge = None
+        mcp_config = None
+        env = None
+        if config.backend == "claude_code" and config.use_tools:
+            try:
+                from aiflow.ai.tool_bridge import start_tool_bridge
+
+                bridge = start_tool_bridge(ctx, session_dir)
+                mcp_config, env = bridge.mcp_config, bridge.env
+            except Exception as exc:
+                emit(
+                    "system",
+                    f"Graph tools are unavailable to Claude Code this run ({exc}); "
+                    "it will work through generated code only.",
+                    status="warn",
+                )
+
+        if config.backend == "claude_code":
+            # A key stored in the keyring (from the settings panel) is invisible
+            # to the CLI subprocess unless it is handed over explicitly.
+            # agent_env() decides that, and the benchmark asks it the same
+            # question, so the two authenticate by one rule.  It returns None
+            # when there is nothing to add, including when os.environ already
+            # carries the key.
+            extra = agent_env()
+            if extra:
+                env = {**(env or {}), **extra}
+
         try:
-            from aiflow.ai.tool_bridge import start_tool_bridge
-
-            bridge = start_tool_bridge(ctx, session_dir)
-            widget._ai_bridge = bridge
-            mcp_config, env = bridge.mcp_config, bridge.env
+            backend = make_backend(
+                config,
+                ctx=ctx,
+                workdir=session_dir,
+                current_code=current_code,
+                emit=emit,
+                mcp_config=mcp_config,
+                env=env,
+                cancel=cancel,
+                library=resolve_library(host.nodes_path),
+            )
+            return run_assistant(
+                prompt,
+                config,
+                backend,
+                ctx=ctx,
+                emit=emit,
+                cancel=cancel,
+                session_dir=session_dir,
+            )
         except Exception as exc:
+            host.log("error", f"[AI] {traceback.format_exc()[:2000]}")
             emit(
                 "system",
-                f"Graph tools are unavailable to Claude Code this run ({exc}); "
-                "it will work through generated code only.",
-                status="warn",
+                f"The assistant failed: {type(exc).__name__}: {exc}",
+                status="error",
             )
-
-    if config.backend == "claude_code":
-        # A key stored in the keyring (from the settings panel) is invisible to
-        # the CLI subprocess unless it is handed over explicitly.  agent_env()
-        # decides that, and the benchmark asks it the same question, so the two
-        # authenticate by one rule.  It returns None when there is nothing to
-        # add, including when os.environ already carries the key.
-        extra = agent_env()
-        if extra:
-            env = {**(env or {}), **extra}
-
-    try:
-        backend = make_backend(
-            config,
-            ctx=ctx,
-            workdir=session_dir,
-            current_code=current_code,
-            emit=emit,
-            mcp_config=mcp_config,
-            env=env,
-            cancel=cancel,
-            library=resolve_library(getattr(widget, "nodes_path", None)),
-        )
-        return run_assistant(
-            prompt,
-            config,
-            backend,
-            ctx=ctx,
-            emit=emit,
-            cancel=cancel,
-            session_dir=session_dir,
-        )
-    except Exception as exc:
-        widget._add_log_entry("error", f"[AI] {traceback.format_exc()[:2000]}")
-        emit(
-            "system",
-            f"The assistant failed: {type(exc).__name__}: {exc}",
-            status="error",
-        )
-        return AssistantResult(stage="error", error=str(exc))
-    finally:
-        bridge = getattr(widget, "_ai_bridge", None)
-        if bridge is not None:
-            bridge.stop()
-            widget._ai_bridge = None
+            return AssistantResult(stage="error", error=str(exc))
+        finally:
+            if bridge is not None:
+                bridge.stop()
 
 
 def _ai_storage() -> Path:

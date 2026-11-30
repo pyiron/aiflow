@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from aiflow.ai.host import AssistantHost
 from aiflow.ai.node_library import NodeLibrary, resolve_library
 
 #: What the library tools answer when no node library is configured.
@@ -278,7 +279,7 @@ TOOLS_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in TOOL_SPECS}
 
 #: Tools that only look at the canvas.  Everything else either mutates the graph
 #: or executes it, and is refused while a node run is in flight — a run owns
-#: ``widget.graph`` on its worker thread for its whole duration.
+#: ``host.graph`` on its worker thread for its whole duration.
 #:
 #: Listed as the *allowed* set rather than the blocked one so a tool added later
 #: is refused by default: a new reader is a one-line addition here, whereas a new
@@ -344,18 +345,17 @@ def _render_outputs(outputs: dict) -> str:
 
 
 class GraphToolContext:
-    """Binds :data:`TOOL_SPECS` to one live ``PyironFlowWidget``.
+    """Binds :data:`TOOL_SPECS` to one :class:`~aiflow.ai.host.AssistantHost`.
 
-    The assistant runs on a background thread while the GUI keeps dispatching
-    commands on the kernel's main thread, so every mutating call takes the
-    widget's ``_cmd_lock`` — the same lock ``dispatch_command`` holds.  Without
-    it a user drag and an assistant ``add_edge`` could interleave inside the
-    graph's bookkeeping.
+    The assistant runs on a background thread while the host keeps working on
+    its own (the GUI dispatching commands on the kernel's main thread), so
+    every call takes the host's ``lock``.  Without it a user drag and an
+    assistant ``add_edge`` could interleave inside the graph's bookkeeping.
     """
 
     def __init__(
         self,
-        widget,
+        host: AssistantHost,
         confirm: Callable[[PendingConfirmation], None] | None = None,
         auto_approve: bool = False,
         auto_apply_code: bool = False,
@@ -366,12 +366,12 @@ class GraphToolContext:
         """
         Parameters
         ----------
-        widget :
-            The ``PyironFlowWidget`` whose graph the tools act on.
+        host :
+            The host whose graph the tools act on.
         confirm :
             Called with a :class:`PendingConfirmation` when a destructive tool
             wants to run; it must eventually set ``approved`` and the event.
-            The widget passes a callback that posts a ``confirm`` chat message.
+            An assistant run passes ``host.request_confirmation``.
         auto_approve :
             Skip confirmation entirely.  Used by tests and by headless callers
             that have no chat to ask in.
@@ -390,10 +390,10 @@ class GraphToolContext:
             exactly when the user asked for it to be run.
         library :
             The node library ``search_node_library`` and
-            ``create_node_in_library`` work on.  Resolved from the widget's
+            ``create_node_in_library`` work on.  Resolved from the host's
             ``nodes_path`` (or an installed plugin) when not given.
         """
-        self.widget = widget
+        self.host = host
         self._library = library
         self._confirm = confirm
         self.auto_approve = auto_approve
@@ -411,7 +411,7 @@ class GraphToolContext:
         #: Set by :meth:`cancel_all`; a stopped run asks the user nothing more.
         self.stopped = False
         self._n_calls = 0
-        self._lock = getattr(widget, "_cmd_lock", None) or threading.RLock()
+        self._lock = host.lock
 
     # -- helpers ----------------------------------------------------------- #
 
@@ -420,32 +420,23 @@ class GraphToolContext:
         """The node library the library tools act on, or ``None``."""
         if self._library is not None:
             return self._library
-        return resolve_library(getattr(self.widget, "nodes_path", None))
+        return resolve_library(self.host.nodes_path)
 
     @property
     def graph(self):
-        # Read through the widget every time: applying code or loading a file
-        # rebinds widget.graph to a brand-new Graph object.
-        return self.widget.graph
-
-    @property
-    def _run_active(self) -> bool:
-        """True while the widget is executing a graph on its run thread.
-
-        ``getattr``: this context is also built against stub widgets in tests,
-        and against older widgets that predate the run thread.
-        """
-        return bool(getattr(self.widget, "_run_active", False))
+        # Read through the host every time: applying code or loading a file
+        # rebinds host.graph to a brand-new Graph object.
+        return self.host.graph
 
     def _log(self, level: str, message: str) -> None:
         try:
-            self.widget._add_log_entry(level, message)
+            self.host.log(level, message)
         except Exception:
             pass
 
     def _refresh(self) -> None:
         try:
-            self.widget.update_gui()
+            self.host.refresh()
         except Exception:
             self._log("warning", "[ai] canvas refresh failed after a tool call")
 
@@ -478,15 +469,12 @@ class GraphToolContext:
         repair turn instead of in front of the user the next time they open the
         file.
         """
-        widget_roundtrip = getattr(self.widget, "roundtrip_workflow", None)
-        if widget_roundtrip is None:
-            return ""
         with tempfile.TemporaryDirectory(prefix="aiflow_roundtrip_") as tmp:
             # Scratch, not the session directory: what is stored here is the
             # graph's own rendering of the workflow, not the source the loop
             # validates and the repair prompt edits, and the two must not be
             # confused for each other.
-            return widget_roundtrip(tmp)
+            return self.host.roundtrip_workflow(Path(tmp))
 
     # -- dispatch ---------------------------------------------------------- #
 
@@ -508,7 +496,7 @@ class GraphToolContext:
             known = ", ".join(sorted(TOOLS_BY_NAME))
             return f"Error: no tool named {name!r}. Available tools: {known}."
 
-        if name not in READ_ONLY_TOOLS and self._run_active:
+        if name not in READ_ONLY_TOOLS and self.host.is_running:
             return (
                 f"Error: a node run is in progress, so {name} cannot run — it "
                 "would edit the graph the run is executing. Tell the user to "
@@ -551,7 +539,8 @@ class GraphToolContext:
         then it is its own work it would be overwriting.
         """
         if spec.name == "save_workflow":
-            return save_would_overwrite(self.widget, str(args.get("name", "")))
+            # A first save is harmless; only replacing a file puts work at risk.
+            return self.host.save_path(str(args.get("name", ""))).is_file()
         if spec.name == "apply_workflow_code":
             if self.auto_apply_code or self.canvas_written:
                 return False
@@ -633,11 +622,7 @@ class GraphToolContext:
             return "The canvas is empty."
         lines = []
         for label, node in nodes.items():
-            cls = getattr(
-                node,
-                "_module_path",
-                f"{node.__class__.__module__}.{node.__class__.__name__}",
-            )
+            cls = node.module_path
             inputs = []
             for pname, port in node.inputs.ports.items():
                 value = getattr(port, "value", None)
@@ -717,7 +702,7 @@ class GraphToolContext:
 
     def _tool_list_saved_workflows(self) -> str:
         names: list[str] = []
-        for directory in self._workflow_dirs():
+        for directory in self.host.workflow_dirs:
             if not directory.is_dir():
                 continue
             for path in sorted(directory.glob("*.py")) + sorted(
@@ -743,7 +728,7 @@ class GraphToolContext:
 
     def _tool_add_node(self, node_path: str, label: str) -> str:
         before = set(self.graph.nodes)
-        self.widget.add_node(node_path, label)
+        self.host.add_node(node_path, label)
         added = set(self.graph.nodes) - before
         self._refresh()
         if not added:
@@ -831,14 +816,14 @@ class GraphToolContext:
         return f"Removed {source}/{source_port} > {target}/{target_port}."
 
     def _tool_clear_workflow(self) -> str:
-        self.widget._cmd_clear_flow()
+        self.host.clear()
         return "The canvas is now empty."
 
     def _tool_apply_workflow_code(self, code: str) -> str:
         before = self.graph
-        self.widget._cmd_apply_workflow_code(code)
-        if self.widget.graph is before:
-            # _cmd_apply_workflow_code swallows its exception and logs it, so an
+        self.host.apply_workflow_code(code)
+        if self.host.graph is before:
+            # The host logs why code did not build and keeps the graph, so an
             # unchanged graph object is how a parse failure shows up here.
             return (
                 "Error: the code could not be turned into a graph. Check the "
@@ -923,18 +908,11 @@ class GraphToolContext:
         )
 
     def _tool_save_workflow(self, name: str) -> str:
-        stem = Path(name).stem
-        previous = self.graph.label
-        self.graph.label = stem
-        try:
-            self.widget._cmd_save_flow()
-        except Exception:
-            self.graph.label = previous
-            raise
-        return f"Saved as '{stem}'."
+        self.host.save(name)
+        return f"Saved as '{Path(name).stem}'."
 
     def _tool_load_workflow(self, name: str) -> str:
-        self.widget._cmd_load_workflow(name)
+        self.host.load(name)
         return (
             f"Loaded '{name}': {len(self.graph.nodes)} nodes, "
             f"{len(self.graph.edges)} connections."
@@ -945,22 +923,3 @@ class GraphToolContext:
     def _labels_hint(self) -> str:
         labels = ", ".join(self.graph.nodes) or "(none)"
         return f"Nodes on the canvas: {labels}."
-
-    def _workflow_dirs(self) -> list[Path]:
-        dirs = [Path(getattr(self.widget, "workflow_path", "."))]
-        dirs += [Path(p) for p in getattr(self.widget, "extra_workflow_paths", [])]
-        return dirs
-
-
-def save_would_overwrite(widget, name: str) -> bool:
-    """``True`` when ``save_workflow(name)`` would replace an existing file.
-
-    A first save is harmless, so the widget only asks for confirmation when
-    something is actually at risk.
-    """
-    stem = Path(name).stem
-    directory = Path(getattr(widget, "workflow_path", "."))
-    loaded_from = getattr(widget, "_loaded_from_path", None)
-    if loaded_from is not None:
-        directory = Path(loaded_from).parent
-    return (directory / f"{stem}.py").is_file()

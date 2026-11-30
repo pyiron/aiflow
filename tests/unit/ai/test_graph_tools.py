@@ -1,7 +1,8 @@
 """The tool registry the workflow assistant acts through.
 
-Everything here runs against a real ``PyironFlowWidget`` on an in-memory graph —
-no LLM, no network.  What is being checked is that a model calling these tools
+Everything here runs against a real ``WorkflowHost`` on an in-memory graph — no
+LLM, no network.  What every host must do for the tools (confirmation, locking,
+refusing edits during a run) is ``tests/unit/contracts/assistant_host.py``.  What is being checked is that a model calling these tools
 by name can build a working workflow, that a wrong call gets a message it can
 recover from, and that a destructive call cannot slip past the user.
 """
@@ -12,6 +13,7 @@ import pytest
 
 from aiflow.ai import graph_tools as gt
 from aiflow.ai.graph_tools import TOOL_SPECS, TOOLS_BY_NAME, GraphToolContext
+from aiflow.ai.headless import WorkflowHost
 
 #: Nodes of the toy library (``tests/unit/fixtures/toy_nodes``).
 BULK = "toy_nodes.structure.Bulk"
@@ -38,21 +40,14 @@ RUNTIME_ERROR_CODE = (
 
 
 @pytest.fixture
-def widget(tmp_path, toy_library):
-    from aiflow.gui.flow_widget import PyironFlowWidget
-    from aiflow.gui.reactflow import ReactFlowWidget
-
-    return PyironFlowWidget(
-        workflow_path=str(tmp_path),
-        nodes_path=str(toy_library),
-        flow_widget=ReactFlowWidget(),
-    )
+def host(tmp_path, toy_library):
+    return WorkflowHost(workflow_dir=tmp_path, nodes_path=str(toy_library))
 
 
 @pytest.fixture
-def ctx(widget):
+def ctx(host):
     """A context that approves destructive calls without asking."""
-    return GraphToolContext(widget, auto_approve=True)
+    return GraphToolContext(host, auto_approve=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -60,8 +55,8 @@ def ctx(widget):
 # --------------------------------------------------------------------------- #
 
 
-def test_every_spec_has_a_handler_and_a_schema(widget):
-    ctx = GraphToolContext(widget)
+def test_every_spec_has_a_handler_and_a_schema(host):
+    ctx = GraphToolContext(host)
     for spec in TOOL_SPECS:
         assert hasattr(ctx, f"_tool_{spec.name}"), f"{spec.name} has no handler"
         assert spec.parameters["type"] == "object"
@@ -283,14 +278,14 @@ def test_apply_workflow_code_reports_a_parse_failure_without_touching_the_canvas
 # --------------------------------------------------------------------------- #
 
 
-def test_applying_code_leaves_it_where_the_validation_loop_looks(widget, tmp_path):
+def test_applying_code_leaves_it_where_the_validation_loop_looks(host, tmp_path):
     """Delivering through the tool must not be a way round the ladder.
 
     ``apply_workflow_code`` puts a workflow on the canvas without anything
     having built or run it, so the source is kept for the assistant loop and
     mirrored into the ``workflow.py`` the repair turn is told to fix.
     """
-    ctx = GraphToolContext(widget, auto_approve=True, session_dir=tmp_path)
+    ctx = GraphToolContext(host, auto_approve=True, session_dir=tmp_path)
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
@@ -331,13 +326,8 @@ def test_state_beside_the_nodes_is_caught_when_the_workflow_is_stored(ctx):
     assert list(ctx.graph.nodes) == ["s"]
 
 
-def test_a_widget_that_cannot_store_is_not_treated_as_a_failure():
-    """Stub widgets have no round trip; that is not the workflow's fault."""
-    assert GraphToolContext(object(), auto_approve=True).roundtrip_canvas() == ""
-
-
-def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(widget, tmp_path):
-    ctx = GraphToolContext(widget, auto_approve=True, session_dir=tmp_path)
+def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(host, tmp_path):
+    ctx = GraphToolContext(host, auto_approve=True, session_dir=tmp_path)
 
     ctx.call("apply_workflow_code", {"code": "this is not a workflow at all"})
 
@@ -356,16 +346,11 @@ def test_search_node_library_finds_a_node_by_name(ctx):
 
 def test_without_a_node_library_the_library_tools_say_so(tmp_path, monkeypatch):
     """No library is a supported setup, not an error to recover from."""
-    from aiflow.gui.flow_widget import PyironFlowWidget
-    from aiflow.gui.reactflow import ReactFlowWidget
-
     monkeypatch.setattr(gt, "resolve_library", lambda nodes_path=None: None)
-    widget = PyironFlowWidget(
-        workflow_path=str(tmp_path),
-        nodes_path=str(tmp_path / "no_such_library"),
-        flow_widget=ReactFlowWidget(),
+    host = WorkflowHost(
+        workflow_dir=tmp_path, nodes_path=str(tmp_path / "no_such_library")
     )
-    ctx = GraphToolContext(widget, auto_approve=True)
+    ctx = GraphToolContext(host, auto_approve=True)
 
     assert "no node library is configured" in ctx.call(
         "search_node_library", {"query": "Bulk"}
@@ -385,10 +370,10 @@ NEW_NODE = (
 
 
 def test_a_node_written_to_the_library_is_found_straight_away(
-    widget, toy_library, tmp_path
+    host, toy_library, tmp_path
 ):
     session = tmp_path / "session"
-    ctx = GraphToolContext(widget, auto_approve=True, session_dir=session)
+    ctx = GraphToolContext(host, auto_approve=True, session_dir=session)
     assert "No node matches" in ctx.call("search_node_library", {"query": "Volume"})
 
     out = ctx.call(
@@ -412,11 +397,11 @@ def test_a_node_cannot_be_written_outside_the_library(ctx, toy_library):
     assert not (toy_library.parent / "escape.py").exists()
 
 
-def test_a_read_only_library_is_not_written_to(widget, toy_library):
+def test_a_read_only_library_is_not_written_to(host, toy_library):
     from aiflow.ai.node_library import NodeLibrary
 
     library = NodeLibrary(name="toy_nodes", root=toy_library, writable=False)
-    ctx = GraphToolContext(widget, auto_approve=True, library=library)
+    ctx = GraphToolContext(host, auto_approve=True, library=library)
 
     out = ctx.call("create_node_in_library", {"module": "extra", "code": NEW_NODE})
 
@@ -448,9 +433,9 @@ def test_validate_workflow_reports_the_tier_that_failed(ctx):
 
 
 @pytest.mark.slow
-def test_a_self_check_with_no_depth_given_goes_as_deep_as_the_user_asked(widget):
+def test_a_self_check_with_no_depth_given_goes_as_deep_as_the_user_asked(host):
     """The model omitting ``stop_after`` must not quietly downgrade "Run it"."""
-    ctx = GraphToolContext(widget, auto_approve=True, verify="executes")
+    ctx = GraphToolContext(host, auto_approve=True, verify="executes")
 
     out = ctx.call("validate_workflow", {"code": RUNTIME_ERROR_CODE})
 
@@ -466,7 +451,7 @@ def test_a_self_check_with_no_depth_given_goes_as_deep_as_the_user_asked(widget)
 # --------------------------------------------------------------------------- #
 
 
-def test_a_destructive_call_waits_for_approval_and_then_runs(widget):
+def test_a_destructive_call_waits_for_approval_and_then_runs(host):
     answered = threading.Event()
 
     def approve(pending):
@@ -477,7 +462,7 @@ def test_a_destructive_call_waits_for_approval_and_then_runs(widget):
 
         threading.Thread(target=respond, daemon=True).start()
 
-    ctx = GraphToolContext(widget, confirm=approve)
+    ctx = GraphToolContext(host, confirm=approve)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     answered.set()
@@ -487,8 +472,8 @@ def test_a_destructive_call_waits_for_approval_and_then_runs(widget):
     assert "al" not in ctx.graph.nodes
 
 
-def test_a_declined_call_leaves_the_graph_alone(widget):
-    ctx = GraphToolContext(widget, confirm=lambda p: ctx.resolve(p.id, False))
+def test_a_declined_call_leaves_the_graph_alone(host):
+    ctx = GraphToolContext(host, confirm=lambda p: ctx.resolve(p.id, False))
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     out = ctx.call("delete_node", {"label": "al"})
@@ -521,10 +506,10 @@ def _stop(ctx, pending):
     ids=["declined", "stopped", "no-one-to-ask"],
 )
 def test_a_call_that_was_not_approved_says_why_and_changes_nothing(
-    widget, answer, reason
+    host, answer, reason
 ):
     confirm = None if answer is None else (lambda pending: answer(ctx, pending))
-    ctx = GraphToolContext(widget, confirm=confirm)
+    ctx = GraphToolContext(host, confirm=confirm)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     result: list[str] = []
@@ -540,9 +525,9 @@ def test_a_call_that_was_not_approved_says_why_and_changes_nothing(
     assert "al" in ctx.graph.nodes
 
 
-def test_a_stopped_run_asks_nothing_more(widget):
+def test_a_stopped_run_asks_nothing_more(host):
     asked = []
-    ctx = GraphToolContext(widget, confirm=asked.append)
+    ctx = GraphToolContext(host, confirm=asked.append)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
     ctx.cancel_all()
 
@@ -557,9 +542,9 @@ def test_a_stopped_run_asks_nothing_more(widget):
     assert "al" in ctx.graph.nodes
 
 
-def test_a_safe_call_never_asks(widget):
+def test_a_safe_call_never_asks(host):
     asked = []
-    ctx = GraphToolContext(widget, confirm=asked.append)
+    ctx = GraphToolContext(host, confirm=asked.append)
 
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
     ctx.call("list_nodes", {})
@@ -569,14 +554,14 @@ def test_a_safe_call_never_asks(widget):
 
 
 @pytest.mark.slow
-def test_saving_a_new_name_is_not_destructive_but_overwriting_is(widget, tmp_path):
+def test_saving_a_new_name_is_not_destructive_but_overwriting_is(host, tmp_path):
     asked = []
 
     def confirm(pending):
         asked.append(pending.tool)
         ctx.resolve(pending.id, True)
 
-    ctx = GraphToolContext(widget, confirm=confirm)
+    ctx = GraphToolContext(host, confirm=confirm)
     ctx.call("add_node", {"node_path": BULK, "label": "al"})
 
     ctx.call("save_workflow", {"name": "demo"})
@@ -587,7 +572,7 @@ def test_saving_a_new_name_is_not_destructive_but_overwriting_is(widget, tmp_pat
     assert asked == ["save_workflow"]  # second time it would overwrite
 
 
-def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
+def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(host):
     """A fresh "build me a workflow" run should not end in a pointless prompt."""
     asked = []
 
@@ -595,7 +580,7 @@ def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
         asked.append(pending.tool)
         ctx.resolve(pending.id, True)
 
-    ctx = GraphToolContext(widget, confirm=confirm)
+    ctx = GraphToolContext(host, confirm=confirm)
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
     assert asked == []
@@ -607,20 +592,20 @@ def test_applying_to_an_empty_canvas_is_not_worth_interrupting_for(widget):
     assert asked == []
 
 
-def test_replacing_a_canvas_the_user_brought_does_ask(widget):
+def test_replacing_a_canvas_the_user_brought_does_ask(host):
     asked = []
 
     def confirm(pending):
         asked.append(pending.tool)
         ctx.resolve(pending.id, True)
 
-    ctx = GraphToolContext(widget, confirm=confirm)
-    widget.add_node(BULK, "cu")  # already there when the run started
+    ctx = GraphToolContext(host, confirm=confirm)
+    host.add_node(BULK, "cu")  # already there when the run started
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
     assert asked == ["apply_workflow_code"]
 
 
-def test_resolve_ignores_an_unknown_id(widget):
-    assert GraphToolContext(widget).resolve("no-such-id", True) is False
+def test_resolve_ignores_an_unknown_id(host):
+    assert GraphToolContext(host).resolve("no-such-id", True) is False
