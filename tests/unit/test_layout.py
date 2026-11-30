@@ -35,6 +35,9 @@ LAYERS = {
     "gui": ("core", "database", "ai"),
 }
 
+#: The functions that import the module whose name they are given.
+DYNAMIC_IMPORTS = ("importorskip", "import_module", "__import__")
+
 #: The test helpers importable as top-level packages, see the module docstring.
 SHARED_TEST_PACKAGES = ("fixtures", "contracts")
 
@@ -43,6 +46,7 @@ SHARED_TEST_PACKAGES = ("fixtures", "contracts")
 #: only shrink: an entry that no longer occurs fails
 #: :func:`test_the_allowlist_holds_only_violations_that_still_occur`.
 ALLOWED = {
+    # The core API for sibling packages.
     "#189": {
         (
             "src/aiflow/database/instance_database/node.py",
@@ -53,14 +57,20 @@ ALLOWED = {
             "aiflow.core.graph_utils._find_node_and_graph",
         ),
     },
+    #
+    # The result-store contract suite.
     "#190": {
         (
             "tests/unit/core/stdlib/test_stdlib_iter_storage.py",
             "fixtures.memory_db.MemoryDB",
         ),
+        ("tests/unit/core/test_non_modal.py", "aiflow.database"),
         ("tests/unit/core/test_non_modal.py", "fixtures.memory_db.MemoryDB"),
+        ("tests/unit/core/test_queue_failure.py", "aiflow.database"),
         ("tests/unit/core/test_queue_failure.py", "fixtures.memory_db.MemoryDB"),
+        ("tests/unit/core/test_queue_watchdog.py", "aiflow.database"),
         ("tests/unit/core/test_queue_watchdog.py", "fixtures.memory_db.MemoryDB"),
+        ("tests/unit/core/test_remote_recovery.py", "aiflow.database"),
         ("tests/unit/core/test_remote_recovery.py", "fixtures.memory_db.MemoryDB"),
         (
             "tests/unit/core/test_remote_recovery.py",
@@ -84,6 +94,8 @@ ALLOWED = {
             "aiflow.database.PostgreSQLInstanceDatabase",
         ),
     },
+    #
+    # The assistant on its own host.
     "#192": {
         ("tests/unit/ai/conftest.py", "aiflow.gui.flow_widget.PyironFlowWidget"),
         (
@@ -144,7 +156,9 @@ def _imported_names(path: pathlib.Path, package: str) -> set[str]:
     """One absolute name per name *path* imports, at any depth.
 
     ``import a.b`` gives ``a.b``; ``from a import b`` gives ``a.b``; relative
-    imports are resolved against *package*, the dotted package of *path*.
+    imports are resolved against *package*, the dotted package of *path*.  A
+    module named by a string literal to :data:`DYNAMIC_IMPORTS`
+    (``pytest.importorskip("aiflow.database")``) is imported too.
     """
     names = set()
     for node in ast.walk(_parse(path)):
@@ -158,6 +172,15 @@ def _imported_names(path: pathlib.Path, package: str) -> set[str]:
             else:
                 module = node.module
             names.update(f"{module}.{alias.name}" for alias in node.names)
+        elif (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "attr", getattr(node.func, "id", None))
+            in DYNAMIC_IMPORTS
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and isinstance(node.args[0].value, str)
+        ):
+            names.add(node.args[0].value)
     return names
 
 
