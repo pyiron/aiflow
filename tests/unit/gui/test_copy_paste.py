@@ -10,6 +10,8 @@ import json
 
 import pytest
 
+from aiflow.core import get_hash
+
 
 @pytest.fixture
 def widget(chain_widget):
@@ -85,6 +87,44 @@ def test_paste_after_copy_creates_a_clone_with_a_deduplicated_label(widget):
 
     assert "a" in widget.graph.nodes  # original still there
     assert "a_1" in widget.graph.nodes  # clone got a fresh label
+
+
+INLINE = """
+from aiflow.core import Workflow, as_function_node
+
+@as_function_node
+def Inline(x: float = 1.0) -> float:
+    y = x * 2
+    return y
+
+wf = Workflow("w")
+wf.inline = Inline(x=3.0)
+"""
+
+
+@pytest.mark.parametrize("label", ["a", "at_default", "inline"])
+def test_a_pasted_node_is_the_node_that_was_copied(widget, label):
+    """Same type, definition and inputs, so the same hash — also for a port
+    left at its declared default (in the hash because it is declared), and
+    for a node defined in a workflow file, whose module path is not its
+    class's."""
+    from aiflow.core.workflow_to_graph import workflow_code_to_graph
+    from fixtures.nodes import Add
+
+    if label == "inline":
+        widget.graph.add_node(workflow_code_to_graph(INLINE).nodes["inline"])
+    elif label == "at_default":
+        node = Add(x=1)
+        node.label = label
+        widget.graph.add_node(node)
+    original = widget.graph.nodes[label]
+
+    widget.dispatch_command("copyNodes", clipboard_payload(label))
+    widget.dispatch_command("pasteNodes", clipboard_payload(label))
+
+    clone = widget.graph.nodes[f"{label}_1"]
+    assert clone.module_path == original.module_path
+    assert get_hash(clone) == get_hash(original)
 
 
 def test_paste_logs_a_friendly_message(widget):

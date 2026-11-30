@@ -20,6 +20,8 @@ The three code paths that were fixed:
    the port is not marked as connected.
 """
 
+import pytest
+
 from aiflow.core import Workflow
 from aiflow.core.identity import (
     get_hash,
@@ -295,6 +297,65 @@ def test_round_trip_hash_reference_in_inputs_column(tmp_path):
     assert "x" in db_data.connected_inputs, (
         f"'x' must be in connected_inputs, got {db_data.connected_inputs}"
     )
+
+
+def _int_in_float_port():
+    """What a run leaves in a ``float`` port fed an ``int`` by the node
+    upstream.  The ``value`` setter would coerce it, and ``Port.restore`` is
+    what is under test, so the value is put in place directly."""
+    from fixtures.nodes import Add
+
+    node = Add(y=0.5)
+    node.inputs["x"]._value = 300
+    return node
+
+
+def _restorable_nodes():
+    from fixtures.nodes import Add, AddGroup
+
+    return {
+        "defaults": Add,
+        "explicit-values": lambda: Add(x=1.5, y=2.5),
+        "value-equal-to-default": lambda: Add(x=0.0),
+        "int-in-float-port": _int_in_float_port,
+        "group-node": lambda: AddGroup(x=2.0),
+    }
+
+
+@pytest.mark.parametrize("kind", list(_restorable_nodes()))
+def test_a_restored_node_hashes_as_the_stored_one_and_keeps_its_run(tmp_path, kind):
+    """A node rebuilt from its row is the node that was stored: same hash, and
+    the same run metadata, so storing it again (a collected queue job, a sweep
+    cell) does not rewrite its row as a different run."""
+    db = MemoryDB(storage_path=tmp_path)
+    node = _restorable_nodes()[kind]()
+    node.run()
+    node.run_info.parent_hash = "p" * 64
+
+    node_hash = store_node_in_database(db, node)
+    restored, _ = restore_node_from_database(db, node_hash)
+
+    assert get_hash(restored) == node_hash
+    assert restored.run_info == node.run_info
+    assert restored.run_info.start_time is not None
+
+
+def test_a_port_an_older_row_left_out_comes_back_at_its_default(tmp_path):
+    """Every port is stored today, but older rows left out the ones at their
+    default.  Such a port comes back at its default and not explicit, so it
+    stays out of the restored hash as it was out of the stored one, rather
+    than holding the ``NotData`` a fresh node starts with."""
+    from fixtures.nodes import Need
+
+    db = MemoryDB(storage_path=tmp_path)
+    node_hash = store_node_in_database(db, Need())
+    db.update(node_hash, inputs={})
+
+    restored, _ = restore_node_from_database(db, node_hash)
+
+    port = restored.inputs["x"]
+    assert port.value == port.default
+    assert not port.has_explicit_default
 
 
 # ---------------------------------------------------------------------------

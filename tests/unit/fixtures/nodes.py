@@ -46,6 +46,13 @@ def EnergyTable(scale: float = 1.0, store=False):
     return table
 
 
+@as_function_node
+def Need(x: float) -> float:
+    """An input without a declared default."""
+    y = x
+    return y
+
+
 # ── String / bool / int nodes (used for pickle type-preservation tests) ───────
 
 
