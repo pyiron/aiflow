@@ -51,6 +51,7 @@ PUBLIC_API = {
         "get_node_from_path",
         "group_node",
         "is_cancelled",
+        "is_non_modal",
         "job_report",
         "mark_non_modal",
         "rename_node_type",
