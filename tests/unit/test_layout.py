@@ -171,11 +171,12 @@ def _shared_module(name: str) -> pathlib.Path | None:
     else:
         return None
     # ``from fixtures.nodes import Add`` names ``fixtures.nodes.Add``: the
-    # longest prefix that is a file is the module.
+    # longest prefix that is a module or a package is what is imported.
     for end in range(len(parts), 1, -1):
-        path = UNIT.joinpath(*parts[:end]).with_suffix(".py")
-        if path.is_file():
-            return path
+        module = UNIT.joinpath(*parts[:end])
+        for path in (module.with_suffix(".py"), module / "__init__.py"):
+            if path.is_file():
+                return path
     return None
 
 
@@ -216,6 +217,13 @@ def _violations():
 
 def _allowed() -> set[tuple[str, str]]:
     return set().union(*ALLOWED.values())
+
+
+def test_the_check_reads_the_source_and_the_tests_of_every_package():
+    """Without this, a path that no longer points at the tree would make the
+    checks below pass by finding nothing to check."""
+    checked = {(SRC in path.parents, layer) for path, layer, _ in _modules()}
+    assert checked >= {(where, layer) for where in (True, False) for layer in LAYERS}
 
 
 def test_a_package_and_its_tests_import_only_the_packages_below_it():
