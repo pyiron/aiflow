@@ -356,10 +356,9 @@ class Graph:
     #: Storage switch; ``None`` means the workflow expresses no preference and
     #: the configured default applies.
     _recording_enabled: bool | None = None
-    #: The store a run of this graph uses unless the run is given one; see
-    #: :func:`~aiflow.core.result_store.resolve_store`.  A graph rebuilt by
-    #: ``__setstate__`` has none of its own.
-    _store = None
+    #: Backs :attr:`store`.  A graph rebuilt by ``__setstate__`` has none of
+    #: its own.
+    _store: ResultStore | None = None
     #: Subgraph nodes that feed a group output port and so must run even when
     #: they look like dead ends — see ``GroupNode._output_source_labels``.
     _required_labels: frozenset[str] = frozenset()
@@ -398,6 +397,17 @@ class Graph:
     # ------------------------------------------------------------------
     # Properties
     # ------------------------------------------------------------------
+
+    @property
+    def store(self) -> ResultStore | None:
+        """The store a run of this graph uses unless the run is given one;
+        ``None`` for the configured default, see
+        :func:`~aiflow.core.result_store.resolve_store`."""
+        return self._store
+
+    @store.setter
+    def store(self, store: ResultStore | None) -> None:
+        self._store = store
 
     @property
     def edges_df(self):
@@ -1804,7 +1814,7 @@ class Graph:
 
     def copy(self):
         new_graph = Graph(
-            force_module_reload=self.force_module_reload, store=self._store
+            force_module_reload=self.force_module_reload, store=self.store
         )
         new_graph._recording_enabled = self._recording_enabled
         new_graph.label = self.label
@@ -3439,7 +3449,7 @@ class Graph:
             state = json.load(f)
         graph = cls(force_module_reload=force_module_reload)
         graph.__setstate__(state)
-        graph._store = store
+        graph.store = store
         return graph
 
     def save_as_code(
@@ -3484,7 +3494,7 @@ class Graph:
 
         code = Path(path).read_text(encoding="utf-8")
         graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
-        graph._store = store
+        graph.store = store
         return graph
 
 

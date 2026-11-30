@@ -84,6 +84,7 @@ class Workflow:
             "run",
             "pull",
             "copy",
+            "graph",
             "groups",
             "add_node",
             "remove_node",
@@ -102,6 +103,11 @@ class Workflow:
         super().__setattr__("_groups", {})
         super().__setattr__("_protected_names", set(self._PROTECTED))
         self.name = name
+
+    @property
+    def graph(self) -> Graph:
+        """The :class:`Graph` this workflow builds: its nodes and edges."""
+        return self._graph
 
     @property
     def description(self) -> str:

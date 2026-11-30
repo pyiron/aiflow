@@ -308,4 +308,4 @@ def test_collecting_a_cell_keeps_its_link_to_the_sweep(widget, db):
     )
     node = Add()
     widget._carry_over_provenance(node, "c" * 64, cache_dir="")
-    assert node._hash_parent == "s" * 64
+    assert node.run_info.parent_hash == "s" * 64

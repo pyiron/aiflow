@@ -2,8 +2,9 @@
 
 Only these packages are public; every deeper module (``aiflow.core.node``,
 ``aiflow.core.sweep``, ``aiflow.core.remote_cache``, ``aiflow.gui``, …) is
-private, whatever its names look like.  Node libraries and ``evals/`` import
-only from here.
+private, whatever its names look like, except for the members in
+:data:`CORE_API_FOR_SIBLINGS`.  Node libraries and ``evals/`` import only from
+here.
 
 The lists below pin the public API.  Removing or renaming a listed name breaks
 consumers, so it takes a deliberate edit of this file **and** an entry under
@@ -39,6 +40,7 @@ PUBLIC_API = {
         "QueueJobDied",
         "QueueJobFailed",
         "ResultStore",
+        "RunInfo",
         "Workflow",
         "as_function_node",
         "as_inp_dataclass_node",
@@ -146,9 +148,40 @@ def test_public_package_lists_exactly_the_pinned_names_and_each_resolves(package
     assert unresolved == []
 
 
+def _resolve(owner):
+    """``"package"`` or ``"package:Class"``."""
+    module, _, cls = owner.partition(":")
+    found = importlib.import_module(module)
+    return getattr(found, cls) if cls else found
+
+
+#: What aiflow's other packages (database, gui, ai) use of core beyond
+#: :data:`PUBLIC_API`: members of its classes, and two functions of deeper
+#: modules.  Renaming one breaks a sibling package, so they are pinned too;
+#: anything else of core that starts with ``_`` is core's own.
+CORE_API_FOR_SIBLINGS = {
+    "aiflow.core:Node": ("run_info", "source", "module_path", "copy"),
+    "aiflow.core:Port": ("has_explicit_default", "restore"),
+    "aiflow.core:Graph": ("store",),
+    "aiflow.core:Workflow": ("graph",),
+    "aiflow.core.graph_utils": ("find_node",),
+    "aiflow.core.identity": ("format_hash_diff",),
+}
+
+
+@pytest.mark.parametrize(
+    "owner, name",
+    [(owner, name) for owner, names in CORE_API_FOR_SIBLINGS.items() for name in names],
+)
+def test_core_offers_its_sibling_packages_the_pinned_members(owner, name):
+    assert hasattr(_resolve(owner), name)
+
+
 #: Names removed from the public API, by where they were: none may come back
 #: as an alias.  ``get_hash`` is ``aiflow.core``'s; storing and restoring go
-#: through a ``ResultStore``.
+#: through a ``ResultStore``.  The private names core's sibling packages used
+#: before :data:`CORE_API_FOR_SIBLINGS` are gone too, so none can be reached
+#: for again.
 REMOVED = {
     "aiflow.database": (
         "STATUS_INCOMPLETE",
@@ -160,14 +193,10 @@ REMOVED = {
         "store_node_outputs",
     ),
     "aiflow.core:Workflow": ("db", "storage_path"),
+    "aiflow.core:Node": ("_start_time", "_execution_time", "_user", "_hash_parent"),
+    "aiflow.core.graph_utils": ("_find_node_and_graph",),
+    "aiflow.core.identity": ("_format_hash_diff",),
 }
-
-
-def _resolve(owner):
-    """``"package"`` or ``"package:Class"``."""
-    module, _, cls = owner.partition(":")
-    found = importlib.import_module(module)
-    return getattr(found, cls) if cls else found
 
 
 @pytest.mark.parametrize(

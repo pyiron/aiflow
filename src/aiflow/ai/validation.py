@@ -450,7 +450,7 @@ def extract_named_results_aiflow(wf, names) -> dict[str, Any]:
     """
     found: dict[str, Any] = {}
     try:
-        nodes = wf._graph.nodes
+        nodes = wf.graph.nodes
     except Exception:
         return found
 
@@ -522,8 +522,8 @@ def _validate_child(
     result["stage"] = "executes_fail"
     result["wf_name"] = wf.name
     try:
-        result["n_nodes"] = len(wf._graph.nodes)
-        result["n_edges"] = len(wf._graph.edges)
+        result["n_nodes"] = len(wf.graph.nodes)
+        result["n_edges"] = len(wf.graph.edges)
     except Exception:
         pass
     result["c1_violations"] = count_c1_violations(wf)
@@ -614,7 +614,7 @@ def count_c1_violations(wf) -> int:
     Returns -1 on any graph-access error.
     """
     try:
-        graph = wf._graph
+        graph = wf.graph
         sources = {e.source for e in graph.edges}
         violations = 0
         for label, node in graph.nodes.items():
@@ -658,10 +658,10 @@ def count_c2_violations(wf) -> int:
     than one layer apart.  Returns -1 on any graph-access error.
     """
     try:
-        layers = _topological_layers(wf._graph)
+        layers = _topological_layers(wf.graph)
         return sum(
             1
-            for e in wf._graph.edges
+            for e in wf.graph.edges
             if layers.get(e.target, 0) - layers.get(e.source, 0) > 1
         )
     except Exception:

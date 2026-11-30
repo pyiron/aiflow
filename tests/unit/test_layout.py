@@ -46,18 +46,6 @@ SHARED_TEST_PACKAGES = ("fixtures", "contracts")
 #: only shrink: an entry that no longer occurs fails
 #: :func:`test_the_allowlist_holds_only_violations_that_still_occur`.
 ALLOWED = {
-    # The core API for sibling packages.
-    "#189": {
-        (
-            "src/aiflow/database/instance_database/node.py",
-            "aiflow.core.identity._format_hash_diff",
-        ),
-        (
-            "src/aiflow/gui/flow_widget.py",
-            "aiflow.core.graph_utils._find_node_and_graph",
-        ),
-    },
-    #
     # The assistant on its own host.
     "#192": {
         ("tests/unit/ai/conftest.py", "aiflow.gui.flow_widget.PyironFlowWidget"),

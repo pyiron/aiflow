@@ -6,16 +6,16 @@ from typing import TYPE_CHECKING, Optional, Tuple
 
 if TYPE_CHECKING:
     from .graph import Graph
-from .node import GroupNode
+from .node import GroupNode, Node
 
 
-def _find_node_and_graph(
+def find_node(
     graph: "Graph",
     node_label: str,
-) -> Tuple[Optional["GroupNode"], Optional["Graph"]]:
+) -> Tuple[Optional["Node"], Optional["Graph"]]:
     """
-    Search for a node by label in the top-level graph and recursively
-    inside all expanded GroupNode subgraphs.
+    Search for a node by label in *graph* and, recursively, in the subgraphs
+    of all its GroupNodes, collapsed or expanded.
 
     Returns
     -------
@@ -35,7 +35,7 @@ def _find_node_and_graph(
             if result_node is not None:
                 return result_node, n.subgraph
             # Recurse deeper
-            result_node, result_graph = _find_node_and_graph(n.subgraph, node_label)
+            result_node, result_graph = find_node(n.subgraph, node_label)
             if result_node is not None:
                 return result_node, result_graph
 
@@ -66,7 +66,7 @@ def expand_node(graph: "Graph", group_label: str):
         Refusing here keeps a confusing canvas from becoming a broken one.
     """
     # Find the GroupNode at any nesting level
-    group_node, _host = _find_node_and_graph(graph, group_label)
+    group_node, _host = find_node(graph, group_label)
 
     if group_node is None:
         raise ValueError(f"Group node '{group_label}' not found in graph")
@@ -118,7 +118,7 @@ def collapse_node(graph: "Graph", group_label: str):
     Removes children from the TOP-LEVEL graph. Recursively collapses any
     expanded nested GroupNodes first so no grandchildren are left orphaned.
     """
-    group_node, _host = _find_node_and_graph(graph, group_label)
+    group_node, _host = find_node(graph, group_label)
 
     if group_node is None:
         raise ValueError(f"Group node '{group_label}' not found in graph")

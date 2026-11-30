@@ -96,14 +96,14 @@ def wf():
 
 class TestGroupPortListGui:
     def test_gui_data_hides_the_declaration(self, wf):
-        wf._graph.add_port_list_port("g", "inputs_list")
+        wf.graph.add_port_list_port("g", "inputs_list")
         data = gui_data(wf.g)
         assert data.target_labels == ["a", "b", "inputs_list_1"]
         assert data.portlist_names == ["inputs_list"]
         assert data.target_portlist == ["inputs_list"] * 3
 
     def test_expanding_proxies_the_children_but_not_the_declaration(self, wf):
-        g = wf._graph
+        g = wf.graph
         g.add_port_list_port("g", "inputs_list")
         g.expand("g")
         ids = [n["id"] for n in _nodes_to_gui(g)]
@@ -112,7 +112,7 @@ class TestGroupPortListGui:
             assert f"g::input::{child}" in ids
 
     def test_a_mutated_group_stays_gui_consistent(self, wf):
-        g = wf._graph
+        g = wf.graph
         g.add_port_list_port("g", "inputs_list")
         g.rename_port("g", "a", "alpha")
         g.remove_port_list_port("g", "inputs_list_1")

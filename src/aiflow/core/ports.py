@@ -682,6 +682,25 @@ class Port:
         self.value = value
         return self
 
+    @property
+    def has_explicit_default(self) -> bool:
+        """``True`` when the port's default was declared (including ``None``)
+        and so counts towards the node's hash, see :attr:`default`."""
+        return self._has_explicit_default
+
+    def restore(self, value: Any, *, explicit_default: bool = True) -> None:
+        """Put back a value read from storage, exactly as it was stored.
+
+        Unlike the :attr:`value` setter this neither coerces nor type-checks:
+        an ``int`` stored in a ``float`` port must come back as that ``int``,
+        or the restored node would hash differently from the stored one.
+        *explicit_default* sets :attr:`has_explicit_default`: a stored input
+        was part of the stored hash, so it is explicit unless the caller is
+        resetting the port to its default.  :attr:`ready` is left as it is.
+        """
+        self._value = value
+        self._has_explicit_default = explicit_default
+
     def reset(self) -> "Port":
         """Reset to default and clear the *ready* flag."""
         self._value = self.default

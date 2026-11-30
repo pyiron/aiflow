@@ -460,7 +460,7 @@ class PyironFlow:
         self.db = db
         for widget in self.wf_widgets:
             widget.db = db
-            widget.graph._store = db
+            widget.graph.store = db
 
     def update_settings(
         self,

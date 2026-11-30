@@ -504,7 +504,6 @@ def GetUpstreamGraph(db, node_id: int, group: bool = False, workflow_name: str =
     # Set a meaningful label for the graph
     if workflow_name is not None:
         graph.label = workflow_name
-        graph._target_workflow = workflow_name
     elif graph.label is None or graph.label == "":
         graph.label = f"Upstream_{node_id}"
 
