@@ -144,6 +144,7 @@ def case(request):
 @pytest.fixture
 def checkpoint_case(request):
     case = _case(request)
+    assert isinstance(case.store, CheckpointStore)
     yield case
     if hasattr(case.store, "close"):
         case.store.close()
@@ -269,3 +270,40 @@ def test_a_checkpoint_is_not_a_result(checkpoint_case):
         _assert_agree(store, k)
     assert store.record(key)["status"] == STATUS_SUBMITTED
     assert store.record(upstream)["status"] == STATUS_PENDING
+
+
+def _checkpointed():
+    """``second`` (with ``first`` upstream) in a workflow that has run."""
+    wf = Workflow("checkpointed")
+    wf.first = Add(x=1.0, y=1.0)
+    wf.second = Add(x=wf.first, y=1.0)
+    wf.run()
+    return wf.first, wf.second
+
+
+def test_a_save_completes_a_checkpoint(checkpoint_case):
+    store = checkpoint_case.store
+    first, second = _checkpointed()
+    key, upstream = get_hash(second), get_hash(first)
+    store.mark_submitted(second, key)
+
+    store.save(second, key, outputs=True)
+    store.save(first, upstream, outputs=True)
+
+    for k in (key, upstream):
+        assert store.lookup(k) is not None
+        assert store.record(k)["status"] is None
+        assert pathlib.Path(store.record(k)["output_path"]).name == f"{k}.hdf5"
+
+
+def test_a_finished_record_is_not_overwritten_by_another_save(checkpoint_case):
+    store = checkpoint_case.store
+    node = _ran("float")
+    key = get_hash(node)
+    store.save(node, key, outputs=True)
+    finished = store.record(key)
+
+    store.save(node, key, outputs=False)
+
+    assert store.record(key) == finished
+    assert store.lookup(key) is not None

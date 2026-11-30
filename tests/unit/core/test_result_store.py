@@ -52,6 +52,10 @@ STORES = {
 CHECKPOINT_STORES = ["in-memory CheckpointStore"]
 
 
+def test_the_in_memory_store_is_a_checkpoint_store():
+    assert isinstance(MemoryStore(), CheckpointStore)
+
+
 def test_a_file_store_is_not_a_checkpoint_store():
     """File-based check-pointing is out of scope (brief #161)."""
     assert not isinstance(FileStore(), CheckpointStore)

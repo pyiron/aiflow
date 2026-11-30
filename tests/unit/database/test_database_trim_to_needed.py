@@ -7,7 +7,12 @@ over SQLite (skipped without SQLAlchemy).
 
 import pytest
 
-from tests.unit.core.test_trim_to_needed import *  # noqa: F403
+from tests.unit.core.test_trim_to_needed import (  # noqa: F401 - collected here
+    test_a_node_feeding_a_group_output_is_not_terminal,
+    test_a_second_run_executes_only_what_was_not_stored,
+    test_a_terminal_node_whose_outputs_cannot_be_stored_runs_once,
+    test_trimming_never_drops_the_inputs_of_a_node_that_then_runs,
+)
 
 
 @pytest.fixture
