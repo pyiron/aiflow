@@ -8,6 +8,8 @@ For the assistant, a host is the same whichever front end it is:
 * ``workflow_dirs[0]`` is where a graph that was not loaded saves.
 * ``apply_workflow_code(code)`` rebinds ``graph`` to the graph the code builds.
 * ``clear()`` empties the graph.
+* A failed ``add_node``, ``apply_workflow_code`` or ``load`` leaves the graph
+  unchanged; ``add_node`` makes a taken label unique.
 * ``add_node(path, label)`` adds a node of that type under that label.
 * ``lock`` can be taken again by the thread that holds it.
 
@@ -98,8 +100,9 @@ def test_apply_workflow_code_rebinds_the_graph(host):
 
 def test_an_unsaved_graph_saves_into_the_first_workflow_directory(host, tmp_path):
     assert host.workflow_dirs[0] == tmp_path
-    build(host)
+    host.add_node(RANGE, "r")
     assert host.save_path("flow").parent == tmp_path
+    assert host.save("flow").parent == tmp_path
     assert host.save_path("flow.py") == host.save_path("flow")
 
 
@@ -122,20 +125,36 @@ def test_save_writes_to_save_path_and_load_reads_it_back(host):
 
 
 def test_the_lock_is_reentrant(host):
-    with host.lock, host.lock:
-        pass
+    # A plain lock would block here: time out instead of hanging the suite.
+    assert host.lock.acquire(timeout=5)
+    try:
+        reacquired = host.lock.acquire(timeout=1)
+        if reacquired:
+            host.lock.release()
+        assert reacquired
+    finally:
+        host.lock.release()
 
 
-def test_a_workflow_loaded_from_a_directory_saves_back_into_it(new_host, tmp_path):
-    first = tmp_path / "first"
-    second = tmp_path / "second"
-    first.mkdir()
-    second.mkdir()
-    host = new_host(first)
+def test_add_node_makes_a_taken_label_unique(host):
+    host.add_node(RANGE, "r")
+    host.add_node(RANGE, "r")
+    assert len(host.graph.nodes) == 2
+
+
+@pytest.mark.parametrize(
+    "attempt",
+    [
+        lambda host: host.add_node("no_such_module.Nothing", "x"),
+        lambda host: host.apply_workflow_code("this is not python ("),
+        lambda host: host.load("no_such_workflow"),
+    ],
+    ids=["add_node", "apply_workflow_code", "load"],
+)
+def test_a_failed_edit_leaves_the_graph_unchanged(host, attempt):
     build(host)
-    host.save("flow")
-    (second / "flow.py").write_text((first / "flow.py").read_text())
-    (first / "flow.py").unlink()
-    other = new_host(second)
-    other.load("flow")
-    assert other.save_path("flow").parent == second
+    before = host.graph
+    expected = describe(before)
+    attempt(host)
+    assert host.graph is before
+    assert describe(host.graph) == expected

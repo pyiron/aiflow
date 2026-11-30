@@ -60,8 +60,6 @@ class WorkflowHost:
         self._request_confirmation = request_confirmation
         self._lock = threading.RLock()
         self._running = False
-        #: The file the graph was loaded from: saving puts it back beside it.
-        self._loaded_from: Path | None = None
 
     # -- state ------------------------------------------------------------- #
 
@@ -109,7 +107,6 @@ class WorkflowHost:
 
     def clear(self) -> None:
         self._graph = Graph(label=self._graph.label)
-        self._loaded_from = None
 
     def apply_workflow_code(self, code: str) -> None:
         from aiflow.core.workflow_to_graph import workflow_code_to_graph
@@ -125,10 +122,7 @@ class WorkflowHost:
     # -- files ------------------------------------------------------------- #
 
     def save_path(self, name: str) -> Path:
-        directory = (
-            self._loaded_from.parent if self._loaded_from else self._workflow_dirs[0]
-        )
-        return directory / f"{Path(name).stem}.py"
+        return self._workflow_dirs[0] / f"{Path(name).stem}.py"
 
     def save(self, name: str) -> Path:
         path = self.save_path(name)
@@ -162,7 +156,6 @@ class WorkflowHost:
             self.log("error", f"[load] failed for {path.name}: {exc}")
             return
         self._graph = graph
-        self._loaded_from = path
         self.log("info", f"[load] loaded: {path.name}")
 
     def roundtrip_workflow(self, path: Path) -> str:

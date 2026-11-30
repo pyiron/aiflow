@@ -39,3 +39,23 @@ def test_destructive_calls_are_declined_unless_the_host_is_given_a_handler(tmp_p
     WorkflowHost(workflow_dir=tmp_path).request_confirmation(request)
     assert request.event.is_set()
     assert not request.approved
+
+    asked = []
+    host = WorkflowHost(workflow_dir=tmp_path, request_confirmation=asked.append)
+    request = PendingConfirmation(id="2", tool="clear_workflow", args={})
+    host.request_confirmation(request)
+    assert asked == [request]
+    assert not request.event.is_set()
+
+
+def test_messages_go_to_the_given_handler_else_to_the_log(tmp_path, caplog):
+    said = []
+    host = WorkflowHost(
+        workflow_dir=tmp_path, emit=lambda role, text, **meta: said.append((role, meta))
+    )
+    host.emit("tool", "hi", tool="add_node")
+    assert said == [("tool", {"tool": "add_node"})]
+
+    caplog.set_level("INFO")
+    WorkflowHost(workflow_dir=tmp_path).emit("assistant", "hello")
+    assert "hello" in caplog.text
