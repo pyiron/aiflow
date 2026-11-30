@@ -217,13 +217,13 @@ def resolve_cache_directory(cache_directory: str) -> str:
     the same anchoring, or it lands on a path relative to wherever the kernel
     happens to have been started.
 
-    An absolute path is honoured as given.
+    A leading ``~`` is the home directory; an absolute path is honoured as given.
     """
-    import pathlib
+    from aiflow.core.paths import expand_user_path
 
     if not cache_directory:
         return ""
-    path = pathlib.Path(cache_directory)
+    path = expand_user_path(cache_directory)
     if path.is_absolute():
         return str(path)
     from aiflow.core.settings import storage_paths

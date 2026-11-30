@@ -25,6 +25,8 @@ import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
+from aiflow.core.paths import expand_user_path
+
 try:
     import fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -142,7 +144,7 @@ def storage_paths() -> StoragePaths:
     def resolve(key: str, default: Path) -> Path:
         value = section.get(key)
         if isinstance(value, str) and value.strip():
-            return Path(value).expanduser()
+            return expand_user_path(value)
         return default
 
     root = resolve("root", Path.home() / "pyiron_core_data")

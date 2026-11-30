@@ -411,6 +411,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **`~` is expanded in every path you supply.**  `SlurmExecutor(cache_directory=
+  "~/cache")` put its cache in a directory literally named `~` under the data
+  storage, and the same went for `FluxClusterExecutor`, the file nodes
+  (`ReadText`, `WriteText`, `ReadJSON`, `WriteJSON`), `Workflow` and `Graph`
+  `save`/`load`/`save_as_code`/`load_from_code`, `pysqa_config_directory`, the
+  `cwd` of `SlurmAdvancedSettings`, `store_node_outputs(storage_path=…)` and the
+  paths given to `PyironFlow`.  Inputs are still stored and hashed as typed, so
+  cached results keep their hash.
 - `storage_path` given as a `str` no longer turns caching off (#104).
 - `Workflow.run(executor=…)`, `run(store_path=…)`, `run(global_store=True)`
   and `run(verbose=True)` store where they restore from: the run's `db`,
