@@ -195,10 +195,11 @@ python -m pytest tests/unit/core/test_execution.py -v
   bottom, database and ai on core, gui on all three), and so do its tests, at
   any depth; no package imports another's `_private` names.  The table in
   `tests/unit/test_layout.py` is the rule and enforces it.  Helpers in
-  `tests/unit/fixtures` count as core unless they declare
-  `LAYER = "<package>"` (e.g. `memory_db.py`).  Check a core rule
-  through core's own API, not through what the GUI shows; a test of the GUI
-  goes into `tests/unit/gui`, of the assistant into `tests/unit/ai`.  A rule
+  `tests/unit/fixtures` and suites in `tests/unit/contracts` count as core
+  unless they declare `LAYER = "<package>"` (e.g. `memory_db.py`).  Check a
+  core rule through core's own API, not through what the GUI shows; a test of
+  the GUI goes into `tests/unit/gui`, of the assistant into `tests/unit/ai`.
+  A rule
   that spans packages (every consumer of a secret, every writer of the config
   file) is tested directly in `tests/unit`, where the cases of a package whose
   extra is missing skip (`@needs_gui` from `tests/unit/fixtures/extras.py`).

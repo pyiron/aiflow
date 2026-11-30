@@ -27,6 +27,8 @@ HEAVY = (
     "aiflow_nodes",
     "keyring",
 )
+#: The packages above core.
+ABOVE_CORE = ("aiflow.database", "aiflow.ai", "aiflow.gui")
 CORE_AND_STDLIB = (
     "aiflow.core",
     "aiflow.core.settings",
@@ -37,6 +39,18 @@ CORE_AND_STDLIB = (
     "aiflow.core.stdlib.utilities",
     "aiflow.core.stdlib.files",
 )
+
+
+def _every_core_module() -> tuple[str, ...]:
+    import aiflow.core
+
+    root = pathlib.Path(aiflow.core.__file__).parent
+    return tuple(
+        ".".join(
+            ("aiflow", "core", *p.relative_to(root).with_suffix("").parts)
+        ).removesuffix(".__init__")
+        for p in sorted(root.rglob("*.py"))
+    )
 
 
 def _python(*args, cwd=None):
@@ -57,6 +71,12 @@ def _python(*args, cwd=None):
     "imported, forbidden",
     [
         pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
+        pytest.param(  # what the static check in test_layout.py reads, run
+            _every_core_module(),
+            ABOVE_CORE,
+            id="every-core-module",
+            marks=pytest.mark.slow,
+        ),
         pytest.param(  # loads sqlalchemy and h5py: ~1 s
             ("aiflow.database.nodes",),
             ("aiflow.gui", "pyiron_nodes", "aiflow_nodes"),

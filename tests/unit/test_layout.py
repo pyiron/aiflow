@@ -138,18 +138,21 @@ def _declared_layer(path: pathlib.Path) -> str | None:
 def _modules():
     """Every checked module: ``(path, its layer, its dotted package)``.
 
-    The dotted package resolves relative imports; test directories have none
-    that matter, so theirs is only a placeholder.
+    The dotted package resolves relative imports.
     """
+
+    def dotted(path, root, *prefix):
+        return ".".join((*prefix, *path.parent.relative_to(root).parts))
+
     for package in LAYERS:
         for path in sorted((SRC / package).rglob("*.py")):
-            dotted = ".".join(("aiflow", *path.parent.relative_to(SRC).parts))
-            yield path, package, dotted
+            yield path, package, dotted(path, SRC, "aiflow")
         for path in sorted((UNIT / package).rglob("*.py")):
-            yield path, package, f"tests.unit.{package}"
+            yield path, package, dotted(path, UNIT, "tests", "unit")
     for shared in SHARED_TEST_PACKAGES:
         for path in sorted((UNIT / shared).rglob("*.py")):
-            yield path, _declared_layer(path) or "core", f"tests.unit.{shared}"
+            layer = _declared_layer(path) or "core"
+            yield path, layer, dotted(path, UNIT, "tests", "unit")
 
 
 def _imported_names(path: pathlib.Path, package: str) -> set[str]:
@@ -209,6 +212,11 @@ def _layer_of(name: str) -> str | None:
     parts = name.split(".")
     if parts[0] == "aiflow" and len(parts) > 1 and parts[1] in LAYERS:
         return parts[1]
+    # Another package's tests: ``from tests.unit.gui.conftest import …``.
+    for prefix in (["tests", "unit"], ["tests"]):
+        rest = parts[len(prefix) :]
+        if parts[: len(prefix)] == prefix and rest and rest[0] in LAYERS:
+            return rest[0]
     shared = _shared_module(name)
     if shared is not None:
         return _declared_layer(shared) or "core"
