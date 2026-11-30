@@ -131,7 +131,9 @@ def _declared_layer(path: pathlib.Path) -> str | None:
             and [getattr(t, "id", None) for t in node.targets] == ["LAYER"]
             and isinstance(node.value, ast.Constant)
         ):
-            return node.value.value
+            layer = node.value.value
+            assert layer in LAYERS, f"{path}: LAYER = {layer!r} is not in LAYERS"
+            return layer
     return None
 
 
@@ -253,8 +255,10 @@ def _allowed() -> set[tuple[str, str]]:
 def test_the_check_reads_the_source_and_the_tests_of_every_package():
     """Without this, a path that no longer points at the tree would make the
     checks below pass by finding nothing to check."""
+    modules = [path for path, _, _ in _modules()]
     checked = {(SRC in path.parents, layer) for path, layer, _ in _modules()}
     assert checked >= {(where, layer) for where in (True, False) for layer in LAYERS}
+    assert any(UNIT / "fixtures" in path.parents for path in modules)
 
 
 def test_a_package_and_its_tests_import_only_the_packages_below_it():

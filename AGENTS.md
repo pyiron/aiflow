@@ -199,10 +199,10 @@ python -m pytest tests/unit/core/test_execution.py -v
   unless they declare `LAYER = "<package>"` (e.g. `memory_db.py`).  Check a
   core rule through core's own API, not through what the GUI shows; a test of
   the GUI goes into `tests/unit/gui`, of the assistant into `tests/unit/ai`.
-  A rule
-  that spans packages (every consumer of a secret, every writer of the config
-  file) is tested directly in `tests/unit`, where the cases of a package whose
-  extra is missing skip (`@needs_gui` from `tests/unit/fixtures/extras.py`).
+  A rule that spans packages (every consumer of a secret, every writer of the
+  config file) is tested directly in `tests/unit`, where the cases of a
+  package whose extra is missing skip (`@needs_gui` from
+  `tests/unit/fixtures/extras.py`).
 - Everything but `tests/unit/ai` and `tests/unit/gui` passes on the base
   install (`pip install -e . --group test`; CI's `base-install` job).  A
   database case that needs the PostgreSQL backend skips without it:
