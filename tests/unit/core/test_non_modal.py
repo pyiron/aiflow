@@ -161,6 +161,17 @@ pytest.importorskip("executorlib.standalone.hdf")
 pytest.importorskip("aiflow.database")
 
 
+def test_an_executor_reports_whether_it_was_marked_non_modal():
+    """A node library can ask an executor, through the public API, whether a
+    run will wait for it."""
+    from aiflow.core import is_non_modal
+
+    executor = FakeClusterExecutor(None)
+    assert not is_non_modal(executor)
+    mark_non_modal(executor)
+    assert is_non_modal(executor)
+
+
 # --------------------------------------------------------------------------
 # What the run does instead of waiting
 # --------------------------------------------------------------------------

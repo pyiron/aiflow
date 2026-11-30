@@ -257,6 +257,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **`aiflow.core.is_non_modal`.**  Whether an executor was built with
+  `non_modal=True`, the counterpart of `mark_non_modal`, so a node library can
+  ask without importing `aiflow.core.remote_cache`.
 - **`aiflow.core.get_hash`.**  A node's hash, which keys cached results,
   provenance and queue recovery, now lives in core.
 - **Result stores in `aiflow.core`.**  `ResultStore` (`lookup`, `exists`,
