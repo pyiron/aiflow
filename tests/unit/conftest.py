@@ -47,7 +47,8 @@ def _isolated_settings(tmp_path_factory, monkeypatch):
     found through ``~`` are the test's own, and so are the storage paths, which
     default to a directory under it; the keyring is one that stores nothing; and
     credential variables are unset.  Defined first so that it runs before the
-    other autouse fixtures, one of which imports ``aiflow.gui``.
+    other autouse fixtures, including those of the package directories, such as
+    the one in ``gui/conftest.py`` that imports ``aiflow.gui``.
     """
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
@@ -129,25 +130,6 @@ def _close_widgets():
     ipywidgets = sys.modules.get("ipywidgets")
     if ipywidgets is not None:
         ipywidgets.Widget.close_all()
-
-
-@pytest.fixture(autouse=True)
-def _no_gui_update_delay(monkeypatch):
-    """Skip the 0.2 s pause ``update_gui`` takes before every canvas push.
-
-    The pause is for the live frontend; in a test it only adds up, and it
-    sits behind almost every widget command.
-    """
-    try:
-        from aiflow.gui.flow_widget import PyironFlowWidget
-    except ImportError:
-        return
-    update_gui = PyironFlowWidget.update_gui
-
-    def without_delay(self, *args, sleep_time=0.2, **kwargs):
-        return update_gui(self, *args, sleep_time=0, **kwargs)
-
-    monkeypatch.setattr(PyironFlowWidget, "update_gui", without_delay)
 
 
 class _EntryPoint:

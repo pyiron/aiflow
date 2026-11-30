@@ -375,8 +375,9 @@ def _item_type_to_str(item_type: Any) -> str | None:
     prefix — ``_resolve_type`` resolves ``"Literal['a', 'b']"`` but not
     ``"typing.Literal['a', 'b']"``.
 
-    Near-duplicates ``type_to_str`` in ``aiflow.gui.gui_utilities``, which
-    cannot be reused here: ``core`` must not import the GUI package.
+    The result is a spec :func:`_coerce_item_type` reads back, for saved
+    graphs and exported code; it is not the display string the GUI shows
+    (``aiflow.gui.gui_utilities.type_to_str``).
     """
     if item_type is None:
         return None

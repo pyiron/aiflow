@@ -140,3 +140,20 @@ def chain_widget(tmp_path):
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_gui_update_delay(monkeypatch):
+    """Skip the 0.2 s pause ``update_gui`` takes before every canvas push.
+
+    The pause is for the live frontend; in a test it only adds up, and it
+    sits behind almost every widget command.
+    """
+    from aiflow.gui.flow_widget import PyironFlowWidget
+
+    update_gui = PyironFlowWidget.update_gui
+
+    def without_delay(self, *args, sleep_time=0.2, **kwargs):
+        return update_gui(self, *args, sleep_time=0, **kwargs)
+
+    monkeypatch.setattr(PyironFlowWidget, "update_gui", without_delay)

@@ -14,6 +14,9 @@ import pathlib
 
 from aiflow.database import PostgreSQLInstanceDatabase
 
+#: A database test helper: core tests may not use it (``tests/unit/test_layout.py``).
+LAYER = "database"
+
 
 class MemoryDB(PostgreSQLInstanceDatabase):
     def __new__(cls, *args, **kwargs):

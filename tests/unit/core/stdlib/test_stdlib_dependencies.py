@@ -1,9 +1,9 @@
 """``aiflow.core`` and its standard library import without third-party extras.
 
-``aiflow.core`` depends on numpy, aiflow.database and executorlib only, and loads
-none of them just to be imported; pandas, keyring, the GUI, any node library and the
-database nodes are not needed at all.  The database nodes, in turn, never load
-the GUI.
+``aiflow.core`` needs only the base install (numpy, h5py, executorlib, …) and
+loads none of these just to be imported; pandas, keyring, any node library and
+the packages above core (``aiflow.database``, ``aiflow.ai``, ``aiflow.gui``)
+are not needed at all.  The database nodes, in turn, never load the GUI.
 """
 
 import os
@@ -20,12 +20,15 @@ HEAVY = (
     "numpy",
     "executorlib",
     "h5py",
+    "aiflow.database",
+    "aiflow.ai",
     "aiflow.gui",
     "pyiron_nodes",
     "aiflow_nodes",
-    "aiflow.database.nodes",
     "keyring",
 )
+#: The packages above core.
+ABOVE_CORE = ("aiflow.database", "aiflow.ai", "aiflow.gui")
 CORE_AND_STDLIB = (
     "aiflow.core",
     "aiflow.core.settings",
@@ -36,6 +39,18 @@ CORE_AND_STDLIB = (
     "aiflow.core.stdlib.utilities",
     "aiflow.core.stdlib.files",
 )
+
+
+def _every_core_module() -> tuple[str, ...]:
+    import aiflow.core
+
+    root = pathlib.Path(aiflow.core.__file__).parent
+    return tuple(
+        ".".join(
+            ("aiflow", "core", *p.relative_to(root).with_suffix("").parts)
+        ).removesuffix(".__init__")
+        for p in sorted(root.rglob("*.py"))
+    )
 
 
 def _python(*args, cwd=None):
@@ -56,6 +71,12 @@ def _python(*args, cwd=None):
     "imported, forbidden",
     [
         pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
+        pytest.param(  # what the static check in test_layout.py reads, run
+            _every_core_module(),
+            ABOVE_CORE,
+            id="every-core-module",
+            marks=pytest.mark.slow,
+        ),
         pytest.param(  # loads sqlalchemy and h5py: ~1 s
             ("aiflow.database.nodes",),
             ("aiflow.gui", "pyiron_nodes", "aiflow_nodes"),

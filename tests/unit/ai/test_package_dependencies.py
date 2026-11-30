@@ -1,12 +1,12 @@
-"""Subpackages depend only downward: ``gui → ai, database → core``.
+"""Importing ``aiflow.ai`` or ``aiflow.database`` loads no package beside or above it.
 
-``aiflow.ai`` and ``aiflow.database`` must work without the GUI extra, so
-neither may import ``aiflow.gui``, not even lazily inside a function.  The
-modules are discovered by walking the packages, so a new module is covered
-without touching this file.
+Both must work without the GUI extra, and neither needs the other: they build
+on ``aiflow.core`` only.  Which package may import which is
+checked by reading the source in ``tests/unit/test_layout.py``; this checks
+what importing them actually loads.  The modules are discovered by walking the
+packages, so a new module is covered without touching this file.
 """
 
-import ast
 import os
 import pathlib
 import subprocess
@@ -18,9 +18,11 @@ import aiflow
 
 SOURCE = pathlib.Path(aiflow.__file__).resolve().parent
 
-#: The packages that must not depend on the GUI.
-BELOW_GUI = ("ai", "database")
-FORBIDDEN = "aiflow.gui"
+#: Each package below the GUI, and the packages importing it must not load.
+FORBIDDEN = {
+    "ai": ("aiflow.gui", "aiflow.database"),
+    "database": ("aiflow.gui", "aiflow.ai"),
+}
 
 
 def _module_name(path: pathlib.Path) -> str:
@@ -28,60 +30,26 @@ def _module_name(path: pathlib.Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-FILES = sorted(
-    path for package in BELOW_GUI for path in (SOURCE / package).rglob("*.py")
-)
-MODULES = [_module_name(path) for path in FILES]
-
-
-def _imported_modules(path: pathlib.Path):
-    """Every module an ``import`` statement in *path* names, made absolute."""
-    package = _module_name(path)
-    if path.name != "__init__.py":
-        package = package.rpartition(".")[0]
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            yield from (alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.rsplit(".", node.level - 1)[0]
-                module = f"{base}.{node.module}" if node.module else base
-            else:
-                module = node.module
-            # ``from aiflow import gui`` names the subpackage as an alias.
-            yield module
-            yield from (f"{module}.{alias.name}" for alias in node.names)
-
-
-def test_no_import_statement_names_aiflow_gui():
-    """Also catches what the check below cannot see, such as an import inside
-    a function that only runs on some code path."""
-    offenders = [
-        f"{path.relative_to(SOURCE)}: {module}"
-        for path in FILES
-        for module in _imported_modules(path)
-        if module == FORBIDDEN or module.startswith(FORBIDDEN + ".")
-    ]
-    assert offenders == []
-
-
 @pytest.mark.slow
-def test_importing_ai_and_database_does_not_load_aiflow_gui():
+@pytest.mark.parametrize("package", FORBIDDEN)
+def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
     """Checked in a fresh interpreter, so nothing this session loaded leaks in.
 
-    A module whose import fails because an optional third-party package is
-    missing (an extra that is not installed) is skipped; a missing ``aiflow``
-    module is never a reason to skip.
+    Every module of *package* is imported.  A module whose import fails because
+    an optional third-party package is missing (an extra that is not installed)
+    is skipped; a missing ``aiflow`` module is never a reason to skip.
     """
+    modules = [_module_name(p) for p in sorted((SOURCE / package).rglob("*.py"))]
+    assert modules, f"no modules found under {SOURCE / package}"
     code = (
         "import importlib, sys\n"
-        f"for name in {MODULES!r}:\n"
+        f"for name in {modules!r}:\n"
         "    try:\n"
         "        importlib.import_module(name)\n"
         "    except ModuleNotFoundError as e:\n"
         "        if (e.name or '').split('.')[0] in ('', 'aiflow'):\n"
         "            raise\n"
-        f"print(sorted(m for m in sys.modules if m.startswith({FORBIDDEN!r})))\n"
+        f"print([m for m in {FORBIDDEN[package]!r} if m in sys.modules])\n"
     )
     pythonpath = os.pathsep.join(
         filter(None, [str(SOURCE.parent), os.environ.get("PYTHONPATH")])
