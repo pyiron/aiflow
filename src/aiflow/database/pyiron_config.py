@@ -2,6 +2,8 @@ import configparser
 import pathlib
 from typing import TYPE_CHECKING
 
+from aiflow.core.paths import expand_user_path
+
 from .instance_database.PostgreSQLInstanceDatabase import PostgreSQLInstanceDatabase
 
 if TYPE_CHECKING:
@@ -25,7 +27,7 @@ def load_pyiron_db(
     show_tables:
         When True, print all table names in the database before returning.
     """
-    config_path = pathlib.Path(config_path).expanduser()
+    config_path = expand_user_path(config_path)
     if not config_path.is_file():
         raise FileNotFoundError(f"pyiron config not found: {config_path}")
 

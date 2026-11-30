@@ -1579,10 +1579,6 @@ class TestRecordingIsPerGraph(unittest.TestCase):
         gui._broadcast_app_state.assert_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 def test_paths_given_to_the_gui_expand_the_home_directory(tmp_path, monkeypatch):
     """``~`` in ``workflow_path``, ``nodes_path`` and ``extra_workflow_paths``,
     given in code or saved by the settings panel, is the home directory."""
@@ -1615,3 +1611,7 @@ def test_paths_given_to_the_gui_expand_the_home_directory(tmp_path, monkeypatch)
     assert pathlib.Path(gui.nodes_path) == home / "nodes2"
     assert [pathlib.Path(p) for p in gui.extra_workflow_paths] == [home / "more2"]
     assert not (home / "~").exists() and not (tmp_path / "~").exists()
+
+
+if __name__ == "__main__":
+    unittest.main()

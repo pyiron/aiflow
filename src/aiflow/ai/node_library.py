@@ -29,6 +29,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from aiflow.core.paths import expand_user_path
+
 #: Entry-point group under which node-library plugins register themselves.
 ENTRY_POINT_GROUP = "aiflow.node_libraries"
 
@@ -132,7 +134,7 @@ def resolve_library(nodes_path: str | Path | None = None) -> NodeLibrary | None:
     """
     libraries = registered_libraries()
     if nodes_path:
-        root = Path(nodes_path).expanduser()
+        root = expand_user_path(nodes_path)
         if root.is_dir():
             root = root.resolve()
             for library in libraries:

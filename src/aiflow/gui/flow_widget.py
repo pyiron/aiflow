@@ -37,6 +37,7 @@ from aiflow.core import (
     get_node_from_path,
     secrets,
 )
+from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.reactflow import ReactFlowWidget
@@ -2955,7 +2956,7 @@ class PyironFlowWidget:
         a graph, a from-scratch ``solution.py`` only has source to show.
         """
         try:
-            path = pathlib.Path(path_str.strip()).expanduser()
+            path = expand_user_path(path_str.strip())
             try:
                 path = path.resolve()
             except OSError:
@@ -3011,7 +3012,7 @@ class PyironFlowWidget:
         except Exception as e:
             self._add_log_entry("warning", f"open_workflow_file: {e}")
             try:
-                self._show_file_source(pathlib.Path(path_str.strip()).expanduser())
+                self._show_file_source(expand_user_path(path_str.strip()))
             except Exception as inner:
                 self._add_log_entry("error", f"open_workflow_file: {inner}")
 
@@ -4167,7 +4168,7 @@ class PyironFlowWidget:
             field = str(request.get("field", ""))
             raw = str(request.get("path", "") or "")
 
-            target = pathlib.Path(raw).expanduser() if raw else pathlib.Path.home()
+            target = expand_user_path(raw) if raw else pathlib.Path.home()
             error = ""
             if not target.exists():
                 error = f"{target} does not exist"
@@ -6194,7 +6195,7 @@ class PyironFlowWidget:
                 if payload.strip().startswith("{")
                 else {"path": payload}
             )
-            target = pathlib.Path(str(opts.get("path", "")).strip()).expanduser()
+            target = expand_user_path(str(opts.get("path", "")).strip())
             if not target.is_dir():
                 self._add_log_entry(
                     "error", f"setSaveRoot: '{target}' is not a directory"

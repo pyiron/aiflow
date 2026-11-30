@@ -18,7 +18,7 @@ import pathlib
 
 import pytest
 
-from aiflow.core import Graph, Workflow
+from aiflow.core import Graph, Workflow, get_hash
 from aiflow.core.remote_cache import resolve_cache_directory
 from aiflow.core.settings import storage_paths
 from aiflow.core.stdlib import executors as ex
@@ -99,6 +99,13 @@ def test_executor_settings_expand_the_home_directory(
     assert pathlib.Path(recorded(fake_cluster_executors)) == home / "cache_x"
 
 
+def test_a_relative_cache_directory_is_still_anchored_and_an_absolute_one_kept(home):
+    anchored = storage_paths().data / "executorlib_cache" / "cache"
+
+    assert pathlib.Path(resolve_cache_directory("./cache")) == anchored
+    assert resolve_cache_directory("/abs/cache") == "/abs/cache"
+
+
 def test_a_cache_directory_in_the_home_directory_is_not_anchored_under_the_storage(
     home,
 ):
@@ -116,8 +123,13 @@ def test_a_cache_directory_in_the_home_directory_is_not_anchored_under_the_stora
     ids=["text", "json"],
 )
 def test_file_nodes_expand_the_home_directory(home, write, read):
-    write("~/out.dat").run()
+    node = write("~/out.dat")
+    typed_hash = get_hash(node)
+    node.run()
 
+    # the input stays as typed, so the node hash (the cache key) is unchanged
+    assert node.inputs.path.value == "~/out.dat"
+    assert get_hash(node) == typed_hash
     assert (home / "out.dat").exists()
     assert read("~/out.dat").run() == read(str(home / "out.dat")).run()
     no_literal_tilde_directory(home, pathlib.Path.cwd())
@@ -132,7 +144,7 @@ def test_workflow_save_and_load_expand_the_home_directory(home, fmt):
     wf.save(f"~/w.{suffix}", format=fmt)
 
     assert (home / f"w.{suffix}").exists()
-    Workflow.load(f"~/w.{suffix}")
+    assert list(Workflow.load(f"~/w.{suffix}")._graph.nodes) == ["a"]
     no_literal_tilde_directory(home, pathlib.Path.cwd())
 
 
@@ -143,7 +155,7 @@ def test_graph_save_and_load_expand_the_home_directory(home):
     wf._graph.save("~/g.json")
 
     assert (home / "g.json").exists()
-    Graph.load("~/g.json")
+    assert list(Graph.load("~/g.json").nodes) == ["a"]
     no_literal_tilde_directory(home, pathlib.Path.cwd())
 
 
@@ -154,7 +166,7 @@ def test_graph_save_as_code_and_load_from_code_expand_the_home_directory(home):
     wf._graph.save_as_code("~/g.py")
 
     assert (home / "g.py").exists()
-    Graph.load_from_code("~/g.py")
+    assert list(Graph.load_from_code("~/g.py").nodes) == ["a"]
     no_literal_tilde_directory(home, pathlib.Path.cwd())
 
 
