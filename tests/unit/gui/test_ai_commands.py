@@ -457,6 +457,47 @@ def test_stop_releases_a_tool_waiting_for_confirmation(widget, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    "command, payload",
+    [
+        ("clearAI", ""),
+        ("ai_new_conversation", ""),
+        ("ai_load_conversation", "older"),
+    ],
+)
+def test_stop_still_releases_a_tool_after_the_chat_changed(
+    widget, monkeypatch, command, payload
+):
+    """Clearing, starting or opening a chat does not end the run, so Stop must
+    still reach the question it is waiting on."""
+    wa.save_conversation("older", [{"role": "user", "content": "before"}])
+    outcome = {}
+
+    def fake(session, prompt, cancel=None):
+        outcome["session"] = session
+        ctx = session.ctx
+        ctx.call("add_node", {"node_path": "toy_nodes.structure.Bulk", "label": "al"})
+        outcome["result"] = ctx.call("clear_workflow", {})
+        return AssistantResult()
+
+    monkeypatch.setattr(wa.AssistantSession, "run", fake)
+
+    widget.dispatch_command("ai_request", json.dumps({"prompt": "x"}))
+    try:
+        assert wait_for(lambda: any(m["role"] == "confirm" for m in messages(widget)))
+
+        widget.dispatch_command(command, payload)
+        widget.dispatch_command("ai_stop", "")
+
+        assert wait_for(lambda: "result" in outcome, timeout=5)
+        assert "the run was stopped" in outcome["result"]
+        assert "al" in widget.graph.nodes
+    finally:
+        # A run Stop did not reach would wait for its answer forever.
+        if "session" in outcome:
+            outcome["session"].cancel_all()
+
+
 def test_a_run_that_ends_releases_a_call_still_waiting_for_confirmation(
     widget, monkeypatch
 ):
@@ -662,9 +703,17 @@ def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
     assert seen["kwargs"]["allowed_tools"] == "mcp__aiflow"
     assert "AIFLOW_TOOL_SOCKET" in seen["kwargs"]["env"]
     # … and it is taken down again when the run ends.
-    address = seen["kwargs"]["env"]["AIFLOW_TOOL_SOCKET"]
-    if address.startswith("/"):
-        assert not pathlib.Path(address).exists()
+    from aiflow.ai.tool_bridge import call_over_bridge
+
+    env = seen["kwargs"]["env"]
+    after = call_over_bridge(
+        "list_nodes",
+        {},
+        address=env["AIFLOW_TOOL_SOCKET"],
+        token=env["AIFLOW_TOOL_TOKEN"],
+        connect_timeout=1,
+    )
+    assert after.startswith("Error: the aiflow canvas is not reachable"), after
     assert "al" in widget.graph.nodes
     assert not any(m.get("status") == "error" for m in messages(widget))
 

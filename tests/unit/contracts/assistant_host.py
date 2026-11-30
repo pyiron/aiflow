@@ -274,9 +274,13 @@ def test_save_workflow_writes_where_save_path_says_and_asks_only_to_overwrite(ho
     assert target.is_file()
     assert host.graph.label == "flow"
 
+    host.add_node(APPEND, "a")
     again, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, False)
     assert asked
     assert again.startswith(NOT_RUN)
+    # Declined, so the file still holds the first save.
+    host.load("flow")
+    assert list(host.graph.nodes) == ["r"]
 
 
 @pytest.mark.parametrize("approve", [True, False], ids=["approved", "declined"])
@@ -301,21 +305,47 @@ def test_an_auto_approved_destructive_tool_does_not_ask(host):
     assert len(host.graph.nodes) == 0
 
 
-def test_a_tool_call_waits_for_the_host_s_lock(host):
-    ctx = tools(host, auto_approve=True)
-    done = threading.Event()
+#: A call of every tool that changes the graph or its file, on ``build``'s graph.
+CHANGING_CALLS = {
+    "add_node": {"node_path": RANGE, "label": "extra"},
+    "add_edge": {
+        "source": "r",
+        "source_port": "range",
+        "target": "a",
+        "target_port": "x",
+    },
+    "set_node_input": {"label": "r", "port": "stop", "value": "9"},
+    "rename_node": {"old_label": "a", "new_label": "b"},
+    "delete_node": {"label": "a"},
+    "delete_edge": {
+        "source": "r",
+        "source_port": "range",
+        "target": "a",
+        "target_port": "xs",
+    },
+    "clear_workflow": {},
+    "apply_workflow_code": {"code": WORKFLOW_CODE},
+    "save_workflow": {"name": "flow"},
+    "load_workflow": {"name": "flow"},
+}
 
-    def add():
-        ctx.call("add_node", {"node_path": RANGE, "label": "r"})
-        done.set()
+
+@pytest.mark.parametrize("name", CHANGING_CALLS)
+def test_a_tool_call_waits_for_the_host_s_lock(host, name):
+    build(host)
+    host.save("flow")
+    ctx = tools(host, auto_approve=True)
+    result = []
 
     with host.lock:
-        worker = threading.Thread(target=add)
+        worker = threading.Thread(
+            target=lambda: result.append(ctx.call(name, CHANGING_CALLS[name]))
+        )
         worker.start()
-        assert not done.wait(0.3), "the call ran while the host held its lock"
+        worker.join(0.2)
+        assert not result, f"{name} ran while the host held its lock"
     worker.join(timeout=10)
-    assert done.is_set()
-    assert "r" in host.graph.nodes
+    assert result and not result[0].startswith("Error"), result
 
 
 def test_while_the_host_runs_only_the_reading_tools_answer(host, start_run):

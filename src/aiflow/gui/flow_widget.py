@@ -553,9 +553,9 @@ class PyironFlowWidget:
         # --- AI assistant -------------------------------------------------
         self._ai_thread: threading.Thread | None = None
         self._ai_cancel: threading.Event | None = None
-        #: The latest assistant run (an ``AssistantSession``), until the chat
-        #: is cleared or another one opened: its tools answer the chat's
-        #: confirmations, and its scratch directory is filed with the chat.
+        #: The latest assistant run (an ``AssistantSession``), replaced only
+        #: when the next one starts: its tools answer the chat's confirmations,
+        #: and Stop releases them, whatever happened to the chat meanwhile.
         self._ai_session = None
         #: Conversation file this chat is being written to, once it has one.
         #: Allocated on the first autosave and kept until the chat is cleared,
@@ -565,9 +565,9 @@ class PyironFlowWidget:
         #: having made it up.  A name nobody chose can be tidied away when it
         #: is superseded; one the user typed is theirs to delete.
         self._ai_conversation_named: bool = False
-        #: Scratch directory of a chat opened from the history, filed with it
-        #: again until a run of its own replaces it.
-        self._ai_opened_session_dir: str | None = None
+        #: Scratch directory filed with the chat on screen: its latest run's,
+        #: or the one a chat opened from the history ran in.
+        self._ai_filed_session_dir: str | None = None
         if flow_widget is None:
             raise ValueError("flow_widget must be provided — pass the shared instance.")
         self.flow_widget = flow_widget
@@ -3666,8 +3666,7 @@ class PyironFlowWidget:
                 self._ai_autosave()
                 self._ai_conversation = None
                 self._ai_conversation_named = False
-                self._ai_session = None
-                self._ai_opened_session_dir = None
+                self._ai_filed_session_dir = None
                 self._push_tab_trait("ai_data", json.dumps([]))
 
             elif command == "ai_send":
@@ -6247,6 +6246,8 @@ class PyironFlowWidget:
         # extra_workflow_paths.  A picked root leads for the same reason it
         # does on Save: it is the directory the user pointed at.
         label = self.graph.label
+        # The tab keeps its store whatever workflow it shows.
+        previous_store = self.graph.store
         candidate_dirs: list[pathlib.Path] = []
         if self._save_root is not None:
             candidate_dirs.append(self._save_root)
@@ -6268,7 +6269,7 @@ class PyironFlowWidget:
         if p is not None:
             try:
                 self.graph = _load_workflow(p, force_module_reload=self._force_reload())
-                self.graph.store = self._tab_store(None)
+                self.graph.store = self._tab_store(previous_store)
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
@@ -6789,7 +6790,7 @@ class PyironFlowWidget:
             try:
                 session = AssistantSession(self, config)
                 self._ai_session = session
-                self._ai_opened_session_dir = None
+                self._ai_filed_session_dir = str(session.session_dir)
                 result = session.run(str(prompt), cancel)
                 built = result.stage == "complete"
                 self._add_log_entry(
@@ -7050,14 +7051,6 @@ class PyironFlowWidget:
                 return " ".join(str(message.get("content", "")).split())[:120]
         return ""
 
-    def _ai_filed_session_dir(self) -> str | None:
-        """The scratch directory filed with the chat: the latest run's, else
-        the one the chat opened from the history ran in."""
-        session = getattr(self, "_ai_session", None)
-        if session is not None:
-            return str(session.session_dir)
-        return getattr(self, "_ai_opened_session_dir", None)
-
     def _ai_autosave(self) -> None:
         """Keep the current chat on disk, under the file it already has.
 
@@ -7087,7 +7080,7 @@ class PyironFlowWidget:
                 self._ai_conversation,
                 messages,
                 load_config(),
-                session_dir=self._ai_filed_session_dir(),
+                session_dir=self._ai_filed_session_dir,
                 title=self._ai_title(),
             )
             # conversation_name() may have changed the name; follow it, or the
@@ -7252,7 +7245,7 @@ class PyironFlowWidget:
                 name,
                 messages,
                 load_config(),
-                session_dir=self._ai_filed_session_dir(),
+                session_dir=self._ai_filed_session_dir,
                 title=self._ai_title(),
             )
         except Exception as e:
@@ -7333,8 +7326,7 @@ class PyironFlowWidget:
         # Opening a chat from the history adopts whatever name it has, which is
         # a name on disk already — not one this widget is free to tidy away.
         self._ai_conversation_named = True
-        self._ai_session = None
-        self._ai_opened_session_dir = payload_data.get("session_dir") or None
+        self._ai_filed_session_dir = payload_data.get("session_dir") or None
         self._push_ai_state(
             config=config.to_dict(),
             conversations=self._ai_conversations(),
@@ -7350,8 +7342,7 @@ class PyironFlowWidget:
         self._ai_autosave()
         self._ai_conversation = None
         self._ai_conversation_named = False
-        self._ai_session = None
-        self._ai_opened_session_dir = None
+        self._ai_filed_session_dir = None
         self._push_tab_trait("ai_data", "[]")
         self._cmd_ai_history()
 

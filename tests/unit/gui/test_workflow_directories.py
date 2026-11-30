@@ -323,3 +323,43 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
         )
 
     assert widget._save_root == sub.resolve()
+
+
+# --------------------------------------------------------------------------- #
+#  The assistant saves where Save does                                         #
+# --------------------------------------------------------------------------- #
+
+
+def _pick_extra_root(widget, extra):
+    widget.dispatch_command("setSaveRoot", json.dumps({"path": str(extra)}))
+
+
+def _load_from_extra_root(widget, extra):
+    widget.graph.save_as_code(extra / "elsewhere.py")
+    widget.dispatch_command("loadWorkflow", str(extra / "elsewhere.py"))
+
+
+@pytest.mark.parametrize(
+    "point_save_at_extra",
+    [_pick_extra_root, _load_from_extra_root],
+    ids=["picked-save-root", "loaded-from-there"],
+)
+def test_the_assistant_saves_where_save_does_and_asks_before_overwriting_there(
+    widget, point_save_at_extra
+):
+    """``save_path`` is where Save writes, so the assistant's overwrite question
+    is about the file it would really replace."""
+    from aiflow.ai.graph_tools import GraphToolContext
+    from contracts.assistant_host import call_and_answer
+
+    wf_root, extra, _ = _roots(widget)
+    point_save_at_extra(widget, extra)
+
+    assert widget.save_path("flow").parent.resolve() == extra.resolve()
+    written = widget.save("flow")
+    assert written == widget.save_path("flow")
+    assert not (wf_root / "flow.py").exists()
+
+    ctx = GraphToolContext(widget, confirm=widget.request_confirmation)
+    result, asked = call_and_answer(ctx, "save_workflow", {"name": "flow"}, False)
+    assert asked, result

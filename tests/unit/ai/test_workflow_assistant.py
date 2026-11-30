@@ -1308,3 +1308,77 @@ def test_a_chat_whose_workdir_is_gone_is_not_an_error(ai_storage):
     )
 
     assert wa.conversation_entries()[0]["workflows"] == 0
+
+
+# --------------------------------------------------------------------------- #
+#  A whole session on a host without Jupyter                                   #
+# --------------------------------------------------------------------------- #
+
+
+def _session_on_a_plain_host(tmp_path, **config):
+    from aiflow.ai import AssistantSession, WorkflowHost
+
+    said = Recorder()
+    host = WorkflowHost(workflow_dir=tmp_path, emit=said)
+    config = AssistantConfig(verify="constructs", **config)
+    return host, AssistantSession(host, config), said
+
+
+def test_a_session_builds_its_workflow_on_any_host(tmp_path, monkeypatch):
+    """``AssistantSession`` needs nothing of its host beyond ``AssistantHost``:
+    on a ``WorkflowHost``, which has nothing else, the workflow still lands."""
+    monkeypatch.setattr(
+        wa, "make_backend", lambda *a, **k: ScriptedBackend(fixture("good.py"))
+    )
+    host, session, said = _session_on_a_plain_host(
+        tmp_path, backend="openai", use_tools=False
+    )
+
+    result = session.run("a grid and its sum")
+
+    assert result.stage == "complete", said.text()
+    assert session.ctx.host is host
+    assert session.session_dir.is_dir()
+    assert sorted(host.graph.nodes) == ["grid", "total"]
+    assert not any(extra.get("status") == "error" for _, _, extra in said.messages)
+
+
+def test_a_claude_code_session_serves_the_host_s_tools_while_it_runs(
+    tmp_path, monkeypatch
+):
+    from aiflow.ai import claude_cli
+    from aiflow.ai.claude_cli import ClaudeRun
+    from aiflow.ai.tool_bridge import call_over_bridge
+
+    seen = {}
+
+    def run_claude_code(prompt, workdir, **kwargs):
+        env = kwargs["env"]
+        seen["env"] = env
+        # The agent reaches the host's graph through the bridge …
+        seen["during"] = call_over_bridge(
+            "list_nodes",
+            {},
+            address=env["AIFLOW_TOOL_SOCKET"],
+            token=env["AIFLOW_TOOL_TOKEN"],
+        )
+        (pathlib.Path(workdir) / "workflow.py").write_text(fixture("good.py"))
+        return ClaudeRun(text="Done.", session_id="s-1")
+
+    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
+    host, session, said = _session_on_a_plain_host(tmp_path, backend="claude_code")
+    host.add_node("aiflow.core.stdlib.utilities.Range", "before")
+
+    result = session.run("a grid and its sum")
+
+    assert result.stage == "complete", said.text()
+    assert "before" in seen["during"]
+    # … and not once the run is over.
+    after = call_over_bridge(
+        "list_nodes",
+        {},
+        address=seen["env"]["AIFLOW_TOOL_SOCKET"],
+        token=seen["env"]["AIFLOW_TOOL_TOKEN"],
+        connect_timeout=1,
+    )
+    assert after.startswith("Error: the aiflow canvas is not reachable"), after

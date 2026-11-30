@@ -1,10 +1,11 @@
 """The tool registry the workflow assistant acts through.
 
 Everything here runs against a real ``WorkflowHost`` on an in-memory graph — no
-LLM, no network.  What every host must do for the tools (confirmation, locking,
-refusing edits during a run) is ``tests/unit/contracts/assistant_host.py``.  What is being checked is that a model calling these tools
-by name can build a working workflow, that a wrong call gets a message it can
-recover from, and that a destructive call cannot slip past the user.
+LLM, no network.  What is being checked is that a model calling these tools by
+name can build a working workflow, that a wrong call gets a message it can
+recover from, and that a destructive call cannot slip past the user.  What
+every host must do for the tools (confirmation, locking, refusing edits during
+a run) is ``tests/unit/contracts/assistant_host.py``.
 """
 
 import threading
