@@ -1,12 +1,11 @@
-"""Subpackages depend only downward: ``gui → ai, database → core``.
+"""Importing ``aiflow.ai`` or ``aiflow.database`` loads no ``aiflow.gui`` module.
 
-``aiflow.ai`` and ``aiflow.database`` must work without the GUI extra, so
-neither may import ``aiflow.gui``, not even lazily inside a function.  The
-modules are discovered by walking the packages, so a new module is covered
-without touching this file.
+Both must work without the GUI extra.  Which package may import which is
+checked by reading the source in ``tests/unit/test_layout.py``; this checks
+what importing them actually loads.  The modules are discovered by walking the
+packages, so a new module is covered without touching this file.
 """
 
-import ast
 import os
 import pathlib
 import subprocess
@@ -32,37 +31,6 @@ FILES = sorted(
     path for package in BELOW_GUI for path in (SOURCE / package).rglob("*.py")
 )
 MODULES = [_module_name(path) for path in FILES]
-
-
-def _imported_modules(path: pathlib.Path):
-    """Every module an ``import`` statement in *path* names, made absolute."""
-    package = _module_name(path)
-    if path.name != "__init__.py":
-        package = package.rpartition(".")[0]
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            yield from (alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom):
-            if node.level:
-                base = package.rsplit(".", node.level - 1)[0]
-                module = f"{base}.{node.module}" if node.module else base
-            else:
-                module = node.module
-            # ``from aiflow import gui`` names the subpackage as an alias.
-            yield module
-            yield from (f"{module}.{alias.name}" for alias in node.names)
-
-
-def test_no_import_statement_names_aiflow_gui():
-    """Also catches what the check below cannot see, such as an import inside
-    a function that only runs on some code path."""
-    offenders = [
-        f"{path.relative_to(SOURCE)}: {module}"
-        for path in FILES
-        for module in _imported_modules(path)
-        if module == FORBIDDEN or module.startswith(FORBIDDEN + ".")
-    ]
-    assert offenders == []
 
 
 @pytest.mark.slow
