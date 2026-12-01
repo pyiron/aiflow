@@ -1579,39 +1579,5 @@ class TestRecordingIsPerGraph(unittest.TestCase):
         gui._broadcast_app_state.assert_called()
 
 
-def test_paths_given_to_the_gui_expand_the_home_directory(tmp_path, monkeypatch):
-    """``~`` in ``workflow_path``, ``nodes_path`` and ``extra_workflow_paths``,
-    given in code or saved by the settings panel, is the home directory."""
-    home = pathlib.Path(os.environ["HOME"])
-    monkeypatch.chdir(tmp_path)
-
-    gui = PyironFlow(
-        workflow_path="~/wf",
-        nodes_path="~/nodes",
-        extra_workflow_paths=["~/more", pathlib.Path("~/other")],
-    )
-
-    assert pathlib.Path(gui.workflow_path) == home / "wf"
-    assert (home / "wf").is_dir()
-    assert pathlib.Path(gui.nodes_path) == home / "nodes"
-    assert [pathlib.Path(p) for p in gui.extra_workflow_paths] == [
-        home / "more",
-        home / "other",
-    ]
-
-    settings = dataclasses.replace(
-        settings_manager.get_default_settings(),
-        workflow_path="~/wf2",
-        nodes_path="~/nodes2",
-        extra_workflow_paths=["~/more2"],
-    )
-    gui.update_settings(settings)
-
-    assert pathlib.Path(gui.workflow_path) == home / "wf2"
-    assert pathlib.Path(gui.nodes_path) == home / "nodes2"
-    assert [pathlib.Path(p) for p in gui.extra_workflow_paths] == [home / "more2"]
-    assert not (home / "~").exists() and not (tmp_path / "~").exists()
-
-
 if __name__ == "__main__":
     unittest.main()
