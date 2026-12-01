@@ -34,9 +34,9 @@ Remove imports and helpers your own change made unused, but only *mention*
 pre-existing dead code.
 
 **Goal-driven execution.**  Turn a task into a check you can run.  For a bug,
-first write a test for the rule the bug violates, written so it would also
-catch the same class of bug through other code paths; confirm it fails for the
-right reason, then make it pass.  For a feature, write tests for its behaviour
+first find every place the rule applies (a throwaway probe is the right tool),
+then write a test for the rule the bug violates, at the one place that enforces
+it; confirm it fails for the right reason, then make it pass.  For a feature, write tests for its behaviour
 first.  For multi-step work, state a short plan with a verification step per
 item.  Before finishing, review your diff: is any part of it a special case a
 reviewer would ask you to generalise?  "Done" means the relevant tests and
@@ -216,9 +216,9 @@ python -m pytest tests/unit/core/test_execution.py -v
 - Name a test by the rule it protects
   (`test_port_types_accept_optional_and_pipe_unions`), not by the bug or issue
   that prompted it.
-- When a rule applies across a range of inputs, parametrize over them (all
-  executors, all storage backends, `Optional[X]` and `X | None`) or extend a
-  corpus.
+- When a rule applies across a range of inputs and no single place enforces
+  it, parametrize over them (all executors, all storage backends,
+  `Optional[X]` and `X | None`) or extend a corpus.
 
 ### What earns a new test
 
@@ -229,17 +229,23 @@ Before adding one:
 - **Extend first.**  Name the existing test that should have caught the bug
   and say why it didn't; extend it, or add a corpus entry, rather than a new
   test function.  "No new test; extended `test_x`" is a valid outcome.
-- **Protect the rule, not the patch.**  The test exercises what a user does
-  and sees, and covers every entry point the rule applies to.  Example: a fix
-  that expands `~` in one path argument gets a test parametrized over all
-  user-supplied paths (cache directory, storage path, queue config) that runs
-  a node and checks where files land, not an assertion that one helper
-  returns `$HOME/x`.  Writing that test is how you find the same bug elsewhere.
+- **Protect the rule, not the patch.**  Where a rule is enforced in one place,
+  test that place's contract: its cases, not its callers.  Example: a fix that
+  expands `~` in user-supplied paths routes every one through a single
+  helper; the helper's test covers `~`, `str` and `Path` inputs and paths it
+  must leave alone, so it is where a later change (say, expanding `$VAR`)
+  lands.  Don't add a test per caller: it shows a call was made, not that the
+  next path argument makes it.  Find the callers with a throwaway probe that
+  runs each entry point under a fake `HOME`, and run it again after the fix;
+  commit a per-caller test only for an entry point with logic of its own.
+  Where no single place can enforce the rule, test through the public API over
+  every input it spans.
 - **Catch variants.**  The test must also fail for a plausible other way of
   getting it wrong (a mutation of the fix), not only for the pre-fix code.
 - **Anti-patterns:** tests that restate the implementation or a stdlib call;
-  tests of one internal helper whose result the user never sees; tests that
-  mock away the part that broke.
+  tests of an internal helper that doesn't enforce a rule, whose result the
+  user never sees; tests per caller of a helper that already has a contract
+  test; tests that mock away the part that broke.
 
 Spend effort where large bugs live: invariant, property-based and corpus
 tests (round trips, hashing, migration, storage backends) and a few real
