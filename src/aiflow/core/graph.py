@@ -33,6 +33,7 @@ from .node import (
     _serialise_port,
     get_node_from_path,
 )
+from .paths import expand_user_path
 from .ports import NotData, PortList, get_port_list, is_port_list_port
 from .remote_cache import (
     NodeSubmitted,
@@ -3437,7 +3438,7 @@ class Graph:
                 return str(obj)
             raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
 
-        with open(path, "w", encoding="utf-8") as f:
+        with open(expand_user_path(path), "w", encoding="utf-8") as f:
             json.dump(self.__getstate__(), f, indent=2, default=_json_converter)
 
     @classmethod
@@ -3445,7 +3446,7 @@ class Graph:
         cls, path: str, force_module_reload: bool | None = None, store=None
     ) -> "Graph":
         """Load a graph from the JSON file at *path*; runs use *store*."""
-        with open(path, "r", encoding="utf-8") as f:
+        with open(expand_user_path(path), "r", encoding="utf-8") as f:
             state = json.load(f)
         graph = cls(force_module_reload=force_module_reload)
         graph.__setstate__(state)
@@ -3459,11 +3460,9 @@ class Graph:
         inline_local_nodes: bool = True,
     ):
         """Write this graph as a .py workflow source file at *path*."""
-        from pathlib import Path
-
         from .graph_to_workflow import graph_to_workflow_code
 
-        p = Path(path)
+        p = expand_user_path(path)
         code = graph_to_workflow_code(
             self,
             workflow_name=self.label,
@@ -3488,11 +3487,9 @@ class Graph:
     ) -> "Graph":
         """Load a Graph from a .py workflow source file at *path*; runs use
         *store*."""
-        from pathlib import Path
-
         from .workflow_to_graph import workflow_code_to_graph
 
-        code = Path(path).read_text(encoding="utf-8")
+        code = expand_user_path(path).read_text(encoding="utf-8")
         graph = workflow_code_to_graph(code, force_module_reload=force_module_reload)
         graph.store = store
         return graph

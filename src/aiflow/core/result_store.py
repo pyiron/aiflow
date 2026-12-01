@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from aiflow.core.identity import get_hash
+from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
 from aiflow.core.storage.outputs import load_outputs, store_node_outputs
 
@@ -116,7 +117,7 @@ class FileStore:
     """
 
     def __init__(self, path: str | os.PathLike | None = None):
-        self._path = None if path is None else Path(path).expanduser()
+        self._path = None if path is None else expand_user_path(path)
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self._path!r})"

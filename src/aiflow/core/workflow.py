@@ -38,6 +38,7 @@ from typing import Any
 
 from .graph import Edge, Graph
 from .node import GroupNode, Node, Port, _is_plain_node_type
+from .paths import expand_user_path
 from .ports import NotData
 from .result_store import ResultStore
 
@@ -531,7 +532,7 @@ class Workflow:
         """
         from pathlib import Path
 
-        p = Path(path) if path is not None else Path(".")
+        p = expand_user_path(path) if path is not None else Path(".")
         if format == "code":
             if p.is_dir() or not p.suffix:
                 p = p / f"{self._graph.label}.py"
@@ -564,11 +565,10 @@ class Workflow:
         -------
         Workflow
         """
-        from pathlib import Path
 
         from .graph import Graph
 
-        p = Path(path)
+        p = expand_user_path(path)
         if format is None:
             format = "code" if p.suffix == ".py" else "json"
 

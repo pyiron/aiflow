@@ -17,6 +17,7 @@ import ipywidgets as ipyw
 from IPython.display import display
 
 from aiflow.core import Graph
+from aiflow.core.paths import expand_user_path
 from aiflow.gui.gui_config import GUILayout, load_layout
 from aiflow.gui.reactflow import ReactFlowWidget
 
@@ -32,6 +33,12 @@ def _given_or_saved(given, saved):
     """An argument of :class:`PyironFlow` given as anything but ``None`` wins
     over the saved setting, including ``False``."""
     return saved if given is None else given
+
+
+def _expanded(path):
+    """*path* with ``~`` expanded, as the type it was given as; ``None`` and
+    ``""`` (no path) stay."""
+    return type(path)(expand_user_path(path)) if path else path
 
 
 def _connect(settings: DatabaseSettings):
@@ -72,17 +79,24 @@ class PyironFlow:
         # Every argument with a saved counterpart: given wins, None uses the
         # saved setting.
         self._settings = load_settings()
-        workflow_path = _given_or_saved(workflow_path, self._settings.workflow_path)
+        workflow_path = _expanded(
+            _given_or_saved(workflow_path, self._settings.workflow_path)
+        )
         gui_layout = _given_or_saved(gui_layout, load_layout())
 
         if not os.path.exists(workflow_path):
             os.makedirs(workflow_path)
 
         self.workflow_path = workflow_path
-        self.nodes_path = _given_or_saved(nodes_path, self._settings.nodes_path)
-        self.extra_workflow_paths = list(
-            _given_or_saved(extra_workflow_paths, self._settings.extra_workflow_paths)
+        self.nodes_path = _expanded(
+            _given_or_saved(nodes_path, self._settings.nodes_path)
         )
+        self.extra_workflow_paths = [
+            _expanded(p)
+            for p in _given_or_saved(
+                extra_workflow_paths, self._settings.extra_workflow_paths
+            )
+        ]
         self.node_store_path = node_store_path
         # A db passed in code wins.  Otherwise the saved database settings are
         # honoured, so a user who configured a connection in the settings panel
@@ -481,9 +495,11 @@ class PyironFlow:
         """
         self.debug = settings.debug
         self.force_module_reload = settings.force_module_reload
-        self.workflow_path = settings.workflow_path
-        self.nodes_path = settings.nodes_path
-        self.extra_workflow_paths = list(settings.extra_workflow_paths)
+        self.workflow_path = _expanded(settings.workflow_path)
+        self.nodes_path = _expanded(settings.nodes_path)
+        self.extra_workflow_paths = [
+            _expanded(p) for p in settings.extra_workflow_paths
+        ]
         self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
         # node_catalog_client reads the saved URL on every call, so the new

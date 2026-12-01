@@ -11,18 +11,18 @@ from aiflow.core import as_function_node
 @as_function_node
 def ReadText(path: str, encoding: str = "utf-8"):
     """The contents of the text file at ``path``."""
-    import pathlib
+    from aiflow.core.paths import expand_user_path
 
-    text = pathlib.Path(path).read_text(encoding=encoding)
+    text = expand_user_path(path).read_text(encoding=encoding)
     return text
 
 
 @as_function_node
 def WriteText(text: str, path: str, encoding: str = "utf-8"):
     """Write ``text`` to the file at ``path``, replacing it; returns ``path``."""
-    import pathlib
+    from aiflow.core.paths import expand_user_path
 
-    pathlib.Path(path).write_text(text, encoding=encoding)
+    expand_user_path(path).write_text(text, encoding=encoding)
     return path
 
 
@@ -30,9 +30,10 @@ def WriteText(text: str, path: str, encoding: str = "utf-8"):
 def ReadJSON(path: str):
     """The JSON document in the file at ``path``, as Python objects."""
     import json
-    import pathlib
 
-    data = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    from aiflow.core.paths import expand_user_path
+
+    data = json.loads(expand_user_path(path).read_text(encoding="utf-8"))
     return data
 
 
@@ -40,7 +41,8 @@ def ReadJSON(path: str):
 def WriteJSON(data, path: str, indent: int = 2):
     """Write ``data`` as JSON to the file at ``path``, replacing it; returns ``path``."""
     import json
-    import pathlib
 
-    pathlib.Path(path).write_text(json.dumps(data, indent=indent), encoding="utf-8")
+    from aiflow.core.paths import expand_user_path
+
+    expand_user_path(path).write_text(json.dumps(data, indent=indent), encoding="utf-8")
     return path

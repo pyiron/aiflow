@@ -8,6 +8,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from aiflow.core.identity import get_hash
+from aiflow.core.paths import expand_user_path
 from aiflow.core.ports import NotData
 from aiflow.core.settings import storage_paths
 
@@ -72,8 +73,8 @@ def store_node_outputs(
         node_hash = get_hash(node)
     if storage_path is None:
         storage_path = storage_paths().data
-    elif isinstance(storage_path, str):
-        storage_path = pathlib.Path(storage_path)
+    else:
+        storage_path = expand_user_path(storage_path)
 
     output_path = storage_path / f"{node_hash}.hdf5"
 

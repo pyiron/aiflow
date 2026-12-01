@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from aiflow.core import settings as settings_file
+from aiflow.core.paths import expand_user_path
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiflow.database.settings import DatabaseSettings
@@ -192,7 +193,7 @@ def validate_settings(
     # Each extra workflow root gets its own warning — a list of five paths with
     # one typo should say which one is wrong.
     for extra in settings.extra_workflow_paths:
-        ep = pathlib.Path(extra).expanduser()
+        ep = expand_user_path(extra)
         if not ep.exists():
             warnings_list.append(f"extra workflow path does not exist: {extra}")
         elif not ep.is_dir():

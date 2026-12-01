@@ -275,6 +275,10 @@ def SlurmExecutor(
     """
     from executorlib import SlurmClusterExecutor
 
+    from aiflow.core.paths import expand_user_path
+
+    if pysqa_config_directory:
+        pysqa_config_directory = str(expand_user_path(pysqa_config_directory))
     if advanced is None:
         advanced = SlurmAdvancedSettings().run()
 
@@ -303,7 +307,7 @@ def SlurmExecutor(
     ):
         resource_dict["submission_template"] = ""
     if advanced.cwd is not None:
-        resource_dict["cwd"] = advanced.cwd
+        resource_dict["cwd"] = str(expand_user_path(advanced.cwd))
     if memory_max is not None:
         resource_dict["memory_max"] = memory_max
     if advanced.openmpi_oversubscribe:
