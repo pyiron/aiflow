@@ -354,12 +354,12 @@ def store_node_in_database(
 
     definition = None
     if isinstance(node, GroupNode):
-        defn_dict = node.__getstate__()
+        defn_dict = node.to_dict()
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
         if _provenance_vals:
             defn_dict["resource_provenance"] = _provenance_vals
-        definition = json.dumps(defn_dict, default=str)
+        definition = json.dumps(defn_dict)
     elif node.source and node_dict["node"]["module"] == "__main__":
         # Node defined in a notebook cell: source code is the only way to
         # reconstruct it in a later session.
@@ -527,15 +527,9 @@ def restore_node_from_database(
                 )
         elif "subgraph" in defn:
             # GroupNode: bypass WorkflowGroupFactory.__call__ (which rejects
-            # the 'label' kwarg) and reconstruct directly from stored state.
-            # __setstate__ is called below once the node is in the graph.
-            try:
-                node = object.__new__(GroupNode)
-            except Exception as e:
-                raise RuntimeError(
-                    f"Failed to allocate GroupNode skeleton for "
-                    f"'{db_result.qualname}': {type(e).__name__}: {e}"
-                ) from e
+            # the 'label' kwarg) and reconstruct directly from the stored
+            # document.
+            node = GroupNode.from_dict(defn)
 
     if node is None:
         node = recreate_node(
@@ -544,11 +538,6 @@ def restore_node_from_database(
             version=db_result.version,
             init_args={"label": db_result.qualname},
         )
-
-    # Restore full GroupNode structure (subgraph, ports, boundaries) from
-    # the JSON definition stored at write time via GroupNode.__getstate__().
-    if isinstance(node, GroupNode) and getattr(db_result, "definition", None):
-        node.__setstate__(json.loads(db_result.definition))
 
     parent.add_node(node)
 

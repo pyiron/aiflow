@@ -413,47 +413,6 @@ class TestPickleEdgeCases:
         node.__setstate__(state)
         assert node.label == "test"
 
-    def test_workflowgroup_new_then_setstate(self):
-        """
-        WorkflowGroup created via __new__ + __setstate__ must have subgraph.
-        This is exactly the path pickle takes.
-        """
-        wg = AddGroup(x=5.0, y=3.0)
-        state = wg.__getstate__()
-        restored = object.__new__(WorkflowGroup)
-        restored.__setstate__(state)
-        assert hasattr(restored, "subgraph")
-        assert hasattr(restored, "inputs")
-        assert hasattr(restored, "outputs")
-
-    def test_getstate_contains_required_keys(self):
-        wg = AddGroup(x=5.0, y=3.0)
-        state = wg.__getstate__()
-        for key in (
-            "type",
-            "label",
-            "parent",
-            "expanded",
-            "input_ports",
-            "output_ports",
-            "input_boundaries",
-            "output_boundaries",
-            "exposed_input_map",
-            "exposed_output_map",
-            "input_aliases",
-            "output_aliases",
-            "subgraph",
-        ):
-            assert key in state, f"Missing key '{key}' in __getstate__ output"
-
-    def test_getstate_subgraph_is_serialisable(self):
-        wg = AddGroup(x=5.0, y=3.0)
-        state = wg.__getstate__()
-        # subgraph state must itself be a dict (from Graph.__getstate__)
-        assert isinstance(state["subgraph"], dict)
-        assert "nodes" in state["subgraph"]
-        assert "edges" in state["subgraph"]
-
     def test_pickle_protocol_2(self):
         """Older pickle protocol should also work."""
         wg = AddGroup(x=5.0, y=3.0)

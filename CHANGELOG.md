@@ -6,6 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **The graph save format is one versioned document, written and read in one
+  place.**  `Graph.to_dict()` / `Graph.from_dict()` and `GroupNode.to_dict()` /
+  `GroupNode.from_dict()` replace `__getstate__` / `__setstate__` as the way to
+  save a graph or group (`Graph.save` / `Graph.load` and the instance database
+  use them; `aiflow.core.graph_format` holds the code).  Groups are written
+  nested, the document carries `format` and `version`, and the flat form and
+  every legacy reader (`WorkflowGroup`, `group_input_ports`, old-format files and
+  database rows) are gone: a `.json` graph or a stored group definition written
+  by an earlier version raises a `ValueError` naming the version.  Re-create it
+  from the workflow's `.py` source.  Lists and dicts of primitives are now
+  written (they used to vanish); a value JSON cannot hold (an array, an object)
+  is listed under `"omitted"`, `Graph.save` refuses to write it, and a node type
+  that cannot be imported on load warns instead of silently becoming a plain
+  node.  A graph loaded from its `.json` file now hashes like the graph that
+  was saved (the children of groups, and nodes holding a list, used to differ).
+  `_serialise_port` and `_restore_port_from_dict` moved into
+  `aiflow.core.graph_format`.  Pickle is unchanged in this release.
 - **The assistant runs on an `AssistantHost`, not on the widget.**
   `GraphToolContext(widget, …)` is now `GraphToolContext(host, …)`, taking any
   `aiflow.ai.AssistantHost`; `handle_ai_request(widget, prompt, config,

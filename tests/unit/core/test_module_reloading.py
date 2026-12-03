@@ -62,11 +62,7 @@ class TestGraphForceModuleReload:
     def test_serialization_preserves_setting(self):
         """Test that force_module_reload is preserved during serialization."""
         graph = Graph("test", force_module_reload=True)
-        state = graph.__getstate__()
-
-        # Create new graph from state
-        new_graph = Graph.__new__(Graph)
-        new_graph.__setstate__(state)
+        new_graph = Graph.from_dict(graph.to_dict())
 
         assert new_graph.force_module_reload is True
 

@@ -18,6 +18,7 @@ Covers:
 
 from __future__ import annotations
 
+import json
 import pickle
 
 import pytest
@@ -213,8 +214,7 @@ class TestGroupPortListPersistence:
         wf.g.inputs["inputs_list_1"].value = 9
         g.rename_port("g", "a", "alpha")
 
-        restored = Graph("restored")
-        restored.__setstate__(g.__getstate__())
+        restored = Graph.from_dict(json.loads(json.dumps(g.to_dict())))
         node = restored.nodes["g"]
         assert _surface(node) == ["inputs_list", "alpha", "b", "inputs_list_1"]
         assert _inner(node) == ["items", "alpha", "b", "inputs_list_1"]
@@ -225,8 +225,7 @@ class TestGroupPortListPersistence:
         g.add_port_list_port("g", "inputs_list")
         g.remove_port_list_port("g", "inputs_list_1")
 
-        restored = Graph("restored")
-        restored.__setstate__(g.__getstate__())
+        restored = Graph.from_dict(json.loads(json.dumps(g.to_dict())))
         assert _surface(restored.nodes["g"]) == ["inputs_list", "a", "b"]
 
     def test_decorator_style_code_round_trip(self, wf):

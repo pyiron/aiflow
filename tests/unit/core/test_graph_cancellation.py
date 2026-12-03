@@ -10,11 +10,12 @@ What is asserted here is what the user sees after pressing Stop: finished work
 kept, nothing half-marked, and no exception that looks like a failure.
 """
 
+import pickle
 import threading
 
 import pytest
 
-from aiflow.core import Graph, GraphCancelled, NodeStatus, Workflow
+from aiflow.core import GraphCancelled, NodeStatus, Workflow
 from fixtures.nodes import Add, Mul
 
 # --------------------------------------------------------------------------- #
@@ -262,11 +263,12 @@ def test_the_event_is_never_copied_or_serialised(chain):
     chain._graph._cancel = threading.Event()
 
     assert chain._graph.copy()._cancel is None
-    assert "_cancel" not in chain._graph.__getstate__()
+    assert "_cancel" not in chain._graph.to_dict()
+    assert getattr(pickle.loads(pickle.dumps(chain._graph)), "_cancel", None) is None
 
 
 def test_a_graph_restored_from_a_pickle_still_runs():
-    """``__setstate__`` bypasses ``__init__``, so ``_cancel`` may be absent.
+    """Unpickling bypasses ``__init__``, so ``_cancel`` may be absent.
 
     The cancel check reads it through ``getattr`` for exactly this case; without
     that, unpickling a graph and running it raises ``AttributeError``.
@@ -275,8 +277,7 @@ def test_a_graph_restored_from_a_pickle_still_runs():
     wf.a = Add(x=1, y=2)
     graph = wf._graph
 
-    restored = Graph.__new__(Graph)
-    restored.__setstate__(graph.__getstate__())
+    restored = pickle.loads(pickle.dumps(graph))
 
     assert not hasattr(restored, "_cancel")
     restored.run()  # must not raise

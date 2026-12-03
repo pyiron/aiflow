@@ -103,12 +103,12 @@ def test_the_round_trip_is_stable():
 
 
 def test_json_state_carries_the_flag():
-    state = _graph(False).__getstate__()
+    state = _graph(False).to_dict()
     assert state["recording_enabled"] is False
 
 
 def test_json_state_omits_it_when_no_preference_was_expressed():
-    assert "recording_enabled" not in _graph().__getstate__()
+    assert "recording_enabled" not in _graph().to_dict()
 
 
 def test_json_round_trip(tmp_path):

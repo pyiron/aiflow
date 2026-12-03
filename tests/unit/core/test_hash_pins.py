@@ -5,8 +5,7 @@ were recorded while that source was read from ``Port.connections``; deriving
 it from the graph's edges must give the same hashes for graphs that were never
 grouped or ungrouped, because a changed hash silently orphans cached results.
 
-The ``loaded`` hashes of some group children and of ``eval`` differ from the
-in-memory ones.  That predates the edge-derived source and is pinned as found.
+A graph loaded from its JSON file hashes like the graph that was saved.
 
 Hashes are 16-character prefixes.  If a change to the hash is intended,
 re-record them and note it in the changelog.
@@ -49,7 +48,7 @@ PINNED = {
         },
         "loaded": {
             "grp": "8a7a2ff66e5d963c",
-            "grp/add": "026a432b15a5f568",
+            "grp/add": "328cc594c7de9b4d",
             "tail": "26efccb5cef68a2a",
         },
     },
@@ -66,8 +65,8 @@ PINNED = {
         },
         "loaded": {
             "grp": "d0d45fab903d45b7",
-            "grp/add": "68a9fed41a26cce7",
-            "grp/mul": "46d5d7c1f3f394a3",
+            "grp/add": "5911c2dc964fb9ac",
+            "grp/mul": "7d98817e9a7ca4a1",
         },
     },
     "higher_order": {
@@ -81,7 +80,7 @@ PINNED = {
         },
         "loaded": {
             "calc": "5d09a5a8104ec7f7",
-            "eval": "8560fb0b491c01d8",
+            "eval": "8fd17c2b55d3d6d6",
         },
     },
 }

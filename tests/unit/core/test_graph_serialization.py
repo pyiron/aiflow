@@ -1,6 +1,13 @@
+import json
+
+import numpy as np
+import pytest
+
+from aiflow.core import Workflow, get_hash
 from aiflow.core.edge import Edge
 from aiflow.core.graph import Graph
 from aiflow.core.node import GroupNode, Node
+from fixtures.nodes import Add, AddGroup, Echo, NestedEchoGroup
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -316,3 +323,118 @@ def test_save_and_load(tmp_path):
     # ------------------------------------------------------------------
     valid, errors = loaded_g.validate()
     assert valid, errors
+
+
+# ---------------------------------------------------------------------------
+# The save format: one writer, one reader, versioned, never silently lossy
+# ---------------------------------------------------------------------------
+
+
+def _plain():
+    wf = Workflow("w")
+    wf.a = Add(x=1.0, y=2.0)
+    wf.b = Add(x=wf.a, y=3.0)
+    return wf.graph
+
+
+def _group():
+    wf = Workflow("w")
+    wf.g = AddGroup(x=1.0, y=2.0)
+    return wf.graph
+
+
+def _nested():
+    wf = Workflow("w")
+    wf.g = NestedEchoGroup(k=2.0)
+    return wf.graph
+
+
+def _group_nodes():
+    graph = Graph()
+    node = Add(x=1.0, y=2.0)
+    node.label = "N"
+    graph.add_node(node)
+    graph.group_nodes(["N"], group_name="G")
+    return graph
+
+
+SHAPES = {
+    "plain": _plain,
+    "group": _group,
+    "nested": _nested,
+    "group_nodes": _group_nodes,
+}
+
+
+def _hashes(graph):
+    return {label: get_hash(node) for label, node in graph.nodes.items()}
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+class TestSaveFormat:
+    def test_round_trip_is_stable_and_keeps_hashes(self, shape):
+        """Writing, reading and writing again gives the same document, and every
+        node keeps its hash."""
+        graph = SHAPES[shape]()
+        doc = graph.to_dict()
+        restored = Graph.from_dict(json.loads(json.dumps(doc)))
+        assert restored.to_dict() == doc
+        assert _hashes(restored) == _hashes(graph)
+
+    def test_document_is_json_native_and_versioned(self, shape):
+        """The document dumps with no converter and says which format it is."""
+        doc = SHAPES[shape]().to_dict()
+        assert json.loads(json.dumps(doc)) == doc
+        assert doc["format"] == "aiflow.graph"
+        assert isinstance(doc["version"], int)
+
+    def test_a_document_of_another_version_is_refused(self, shape):
+        """An unsupported or missing version raises and names it, never loads."""
+        doc = SHAPES[shape]().to_dict()
+        for bad in (
+            {**doc, "version": doc["version"] + 1},
+            {k: v for k, v in doc.items() if k != "version"},
+        ):
+            with pytest.raises(ValueError, match="version"):
+                Graph.from_dict(bad)
+
+    def test_a_group_round_trips_on_its_own(self, shape):
+        """A group is saved by itself too (the database stores it so)."""
+        for node in SHAPES[shape]().nodes.values():
+            if isinstance(node, GroupNode):
+                doc = json.loads(json.dumps(node.to_dict()))
+                restored = GroupNode.from_dict(doc)
+                assert restored.to_dict() == doc
+                assert get_hash(restored) == get_hash(node)
+
+
+def test_a_value_the_format_cannot_write_is_not_dropped_silently():
+    """An array input is listed as omitted, restored as the default; ``Graph.save`` refuses
+    rather than write a file that lacks it."""
+    wf = Workflow("w")
+    wf.a = Echo()
+    wf.graph.nodes["a"].inputs["value"].value = np.arange(3)
+    doc = wf.graph.to_dict()
+    assert doc["nodes"]["a"]["omitted"] == ["value"]
+    assert Graph.from_dict(doc).nodes["a"].inputs["value"].value is None
+    with pytest.raises(ValueError, match="a.value"):
+        wf.graph.save("never-written.json")
+
+
+@pytest.mark.parametrize("value", [[1, 2, 3], {"a": [1.5, None]}])
+def test_lists_and_dicts_of_primitives_are_written(value):
+    """JSON can hold them, so the format must (they used to vanish silently)."""
+    wf = Workflow("w")
+    wf.a = Echo()
+    wf.graph.nodes["a"].inputs["value"].value = value
+    restored = Graph.from_dict(json.loads(json.dumps(wf.graph.to_dict())))
+    assert restored.nodes["a"].inputs["value"].value == value
+
+
+def test_a_node_type_that_cannot_be_imported_loads_as_a_placeholder_and_warns():
+    """The graph still opens, and says which type it could not import."""
+    doc = _plain().to_dict()
+    doc["nodes"]["a"]["type"] = "no_such_module.Gone"
+    with pytest.warns(UserWarning, match="no_such_module.Gone"):
+        restored = Graph.from_dict(doc)
+    assert type(restored.nodes["a"]) is Node

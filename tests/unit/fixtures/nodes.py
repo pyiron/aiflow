@@ -178,3 +178,70 @@ def BroadcastGroup(x: float = 0.0):
     wf.scaled = Mul(x=x, y=2.0)
     wf.combined = Add(x=wf.shifted, y=wf.scaled)
     return wf.combined
+
+
+# ── Nodes and groups carrying a non-primitive input ──────────────────────────
+
+
+class Token:
+    """A plain user object: picklable, compared by value."""
+
+    def __init__(self, n):
+        self.n = n
+
+    def __eq__(self, other):
+        return isinstance(other, Token) and other.n == self.n
+
+    __hash__ = None
+
+
+def make_value(kind: str):
+    """One value of each kind that a port can carry, by name."""
+    import numpy as np
+
+    return {
+        "ndarray": lambda: np.arange(5),
+        "list": lambda: [1, 2, 3],
+        "dict": lambda: {"a": 1},
+        "tuple": lambda: (1, 2),
+        "np_int": lambda: np.int64(7),
+        "object": lambda: Token(4),
+        "primitive": lambda: 3,
+    }[kind]()
+
+
+def same_value(a, b) -> bool:
+    import numpy as np
+
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, np.ndarray):
+        return bool(np.array_equal(a, b))
+    return bool(a == b)
+
+
+@as_function_node("echoed")
+def Echo(value: object = None, k: float = 0.0):
+    echoed = value
+    return echoed
+
+
+@group_node("echoed")
+def EchoGroup(value: object = None, k: float = 0.0):
+    wf = Workflow("inner")
+    wf.echo = Echo(value=value, k=k)
+    return wf.echo
+
+
+@group_node("echoed")
+def BakedEchoGroup(kind: str = "ndarray", k: float = 0.0):
+    wf = Workflow("inner")
+    wf.echo = Echo(value=make_value(kind), k=k)
+    return wf.echo
+
+
+@group_node("echoed")
+def NestedEchoGroup(k: float = 0.0):
+    wf = Workflow("outer")
+    wf.inner = EchoGroup(k=k)
+    return wf.inner

@@ -835,133 +835,6 @@ def _reconstruct_group_node() -> "GroupNode":
     return object.__new__(GroupNode)
 
 
-def _serialise_port(port) -> dict:
-    """
-    Convert a Port to a JSON/pickle-safe dict.
-
-    Always includes 'value' and 'default' keys even when None so that
-    _restore_port_from_dict can distinguish 'explicitly set to None'
-    from 'key absent'.
-    """
-    type_hint = port.type
-    if type_hint is not None and not isinstance(type_hint, str):
-        if isinstance(type_hint, type):
-            try:
-                type_hint = f"{type_hint.__module__}.{type_hint.__qualname__}"
-            except AttributeError:
-                type_hint = str(type_hint)
-        else:
-            # A subscripted typing construct is not a class, and its
-            # __qualname__ is the bare name — "Optional" for Optional[str] —
-            # so going through it would silently drop the argument and bring
-            # the port back as an unrenderable non-primitive.  str() keeps it.
-            type_hint = str(type_hint)
-    value = port._value
-    if not isinstance(value, (str, int, float, bool, type(None))):
-        value = None
-    default = port.default
-    if not isinstance(default, (str, int, float, bool, type(None))):
-        default = None
-    out = {
-        "type": type_hint,
-        "value": value,  # always present, may be None
-        "default": default,  # always present, may be None
-        "has_explicit_default": port.has_explicit_default,
-        "ready": port.ready,
-    }
-    # A PortList is not a primitive, so the nulling above would erase the
-    # declaration; carry it separately.
-    port_list = get_port_list(port)
-    if port_list is not None:
-        out["portlist"] = port_list.to_dict()
-    if getattr(port, "_portlist_parent", None):
-        out["portlist_parent"] = port._portlist_parent
-    return out
-
-
-def _repair_unsubscripted_port_types(node) -> None:
-    """Give back type arguments that an older save dropped.
-
-    ``_serialise_port`` used to write every hint through ``__qualname__``,
-    which collapses ``Optional[str]`` to the bare special form
-    ``typing.Optional``.  A port carrying that reads as non-primitive, so the
-    GUI shows no field to type into — and rows written before the fix still
-    hold it.  The factory signature has the real annotation, so take it there.
-    """
-    import typing as _typing
-
-    special = getattr(_typing, "_SpecialForm", ())
-    damaged = [
-        name
-        for name, port in node.inputs.ports.items()
-        if isinstance(port.type, special)
-    ]
-    if not damaged:
-        return
-    try:
-        factory = getattr(
-            importlib.import_module(node._factory_module), node._factory_name
-        )
-        hints = _typing.get_type_hints(getattr(factory, "_fn", factory))
-    except Exception:
-        return
-    for name in damaged:
-        if name in hints:
-            node.inputs.ports[name].type = hints[name]
-
-
-def _restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
-    import importlib as _importlib
-
-    type_hint = pdata.get("type")
-    if isinstance(type_hint, str):
-        try:
-            module_path, _, cls_name = type_hint.rpartition(".")
-            if module_path:
-                mod = _importlib.import_module(module_path)
-                type_hint = getattr(mod, cls_name, type_hint)
-        except Exception:
-            pass
-    if isinstance(type_hint, str):
-        # Still a string: either a subscripted generic, which no attribute
-        # lookup can produce, or a name that did not import.  _resolve_type
-        # evaluates the former and hands the latter straight back.
-        from .ports import _resolve_type
-
-        type_hint = _resolve_type(type_hint)
-
-    if port_name not in collection.ports:
-        # Add port WITHOUT value — Port.__init__ loses None
-        collection.add(
-            port_name,
-            port_type=type_hint,
-            default=pdata.get("default"),
-            has_explicit_default=pdata.get("has_explicit_default", False),
-            # value intentionally omitted
-        )
-
-    p = collection.ports[port_name]
-
-    # Set all fields directly — bypasses Port.__init__ None-fallback
-    if "value" in pdata:
-        p._value = pdata["value"]  # None preserved
-    if "default" in pdata:
-        p.default = pdata["default"]
-    p.ready = pdata.get("ready", False)
-    p._has_explicit_default = pdata.get("has_explicit_default", False)
-    if type_hint is not None:
-        p.type = type_hint
-
-    if "portlist" in pdata:
-        p.type = PortList
-        p._value = PortList.from_dict(pdata["portlist"])
-        p.default = p._value.copy()
-        p.ready = True
-        p._has_explicit_default = True
-    if pdata.get("portlist_parent"):
-        p._portlist_parent = pdata["portlist_parent"]
-
-
 class GroupNode(Node):
     """Node wrapping an executable subgraph with boundary port propagation.
 
@@ -1780,152 +1653,42 @@ class GroupNode(Node):
     #  Pickle support                                                      #
     # ------------------------------------------------------------------ #
 
+    def to_dict(self) -> dict:
+        """The group as a JSON-native, versioned document: the save format.
+
+        See :mod:`aiflow.core.graph_format`.  The subgraph is nested in it.
+        """
+        from .graph_format import group_to_dict
+
+        return group_to_dict(self)
+
+    @classmethod
+    def from_dict(cls, doc: dict) -> "GroupNode":
+        """Rebuild a group from :meth:`to_dict`'s document.
+
+        Raises :class:`ValueError` for a document of another format or version.
+        """
+        from .graph_format import group_from_dict
+
+        return group_from_dict(cls, doc)
+
+    # Pickle still goes through the save format until it has a transport of its
+    # own; the parent label is the one thing it carries that the format does not.
+    # Do not add to these three.
     def __getstate__(self) -> dict:
+        parent = self.parent
         return {
-            "type": self._module_path,
-            "label": self.label,
-            "parent": (
-                self.parent
-                if isinstance(self.parent, str)
-                else getattr(self.parent, "label", None)
-                if self.parent
-                else None
-            ),
-            "expanded": getattr(self, "expanded", False),
-            # Group surface ports
-            "input_ports": {
-                name: _serialise_port(port) for name, port in self.inputs.ports.items()
-            },
-            "output_ports": {
-                name: _serialise_port(port) for name, port in self.outputs.ports.items()
-            },
-            # Boundary metadata
-            "input_boundaries": {
-                gport: bp.to_dict() for gport, bp in self._input_boundaries.items()
-            },
-            "output_boundaries": {
-                gport: bp.to_dict() for gport, bp in self._output_boundaries.items()
-            },
-            "exposed_input_map": {
-                k: list(v) for k, v in self._exposed_input_map.items()
-            },
-            "exposed_output_map": {
-                k: list(v) for k, v in self._exposed_output_map.items()
-            },
-            "extra_exposed_input_map": {
-                k: [list(pair) for pair in vs]
-                for k, vs in self._extra_exposed_input_map.items()
-            },
-            # Registry aliases
-            "input_aliases": {
-                alias: (port.node.label, port.label)
-                for alias, port in self.input_aliases._aliases.items()
-                if port.node is not None
-            },
-            "output_aliases": {
-                alias: (port.node.label, port.label)
-                for alias, port in self.output_aliases._aliases.items()
-                if port.node is not None
-            },
-            # Factory metadata
-            "factory_name": self._factory_name,
-            "factory_module": self._factory_module,
-            "factory_nested": self._factory_nested,
-            "factory_source": self._factory_source,
-            "factory_version": self._factory_version,
-            "factory_inputs": self._factory_inputs,
-            # Nested subgraph
-            "subgraph": self.subgraph.__getstate__(),
+            **self.to_dict(),
+            "parent": parent
+            if isinstance(parent, str)
+            else getattr(parent, "label", None),
         }
 
     def __setstate__(self, state: dict) -> None:
-        from .graph import BoundaryPort
-        from .graph import Graph as _Graph
+        from .graph_format import load_group_into
 
-        has_new_format = "subgraph" in state
-
-        if has_new_format:
-            subgraph = _Graph()
-            subgraph.__setstate__(state["subgraph"])
-        else:
-            # Old format: subgraph shell — Graph.__setstate__ Pass 2 populates it
-            subgraph = _Graph()
-
-        # __init__ sets up registries, factory attrs, _module_path, boundary
-        # dicts, and calls node.parent = label for all subgraph children.
-        GroupNode.__init__(self, label=state["label"], subgraph=subgraph)
-
-        # __init__ computes _module_path from self.__class__, which is the base
-        # GroupNode class (e.g. "aiflow.core.node.GroupNode") when restored via
-        # object.__new__(GroupNode).  Overwrite with the original path recorded
-        # at construction time (e.g. "__main__.LammpsMiniimze") so that
-        # node_to_jsongroup produces the correct qualname/module and the hash
-        # matches the one computed from the live node.
-        if "type" in state:
-            self._module_path = state["type"]
-
+        load_group_into(self, state)
         self.parent = state.get("parent")
-        self.expanded = state.get("expanded", False)
-
-        # Boundary metadata
-        self._input_boundaries = {
-            gport: BoundaryPort.from_dict(d)
-            for gport, d in state.get("input_boundaries", {}).items()
-        }
-        self._output_boundaries = {
-            gport: BoundaryPort.from_dict(d)
-            for gport, d in state.get("output_boundaries", {}).items()
-        }
-        self._exposed_input_map = {
-            k: tuple(v) for k, v in state.get("exposed_input_map", {}).items()
-        }
-        self._exposed_output_map = {
-            k: tuple(v) for k, v in state.get("exposed_output_map", {}).items()
-        }
-        self._extra_exposed_input_map = {
-            k: [tuple(pair) for pair in vs]
-            for k, vs in state.get("extra_exposed_input_map", {}).items()
-        }
-
-        # Group surface ports — handle both key naming conventions
-        # "input_ports"       → new format (GroupNode.__getstate__)
-        # "group_input_ports" → legacy format (old Graph.__getstate__)
-        input_ports_key = (
-            "input_ports" if "input_ports" in state else "group_input_ports"
-        )
-        output_ports_key = (
-            "output_ports" if "output_ports" in state else "group_output_ports"
-        )
-        for port_name, pdata in state.get(input_ports_key, {}).items():
-            _restore_port_from_dict(self.inputs, port_name, pdata)
-        for port_name, pdata in state.get(output_ports_key, {}).items():
-            _restore_port_from_dict(self.outputs, port_name, pdata)
-
-        # Registry aliases — only restorable from new format
-        if has_new_format:
-            for alias, (node_lbl, port_lbl) in state.get("input_aliases", {}).items():
-                child_node = subgraph.nodes.get(node_lbl)
-                if child_node is not None:
-                    child_port = child_node.inputs.ports.get(port_lbl)
-                    if child_port is not None:
-                        self.input_aliases._aliases[alias] = child_port
-
-            for alias, (node_lbl, port_lbl) in state.get("output_aliases", {}).items():
-                child_node = subgraph.nodes.get(node_lbl)
-                if child_node is not None:
-                    child_port = child_node.outputs.ports.get(port_lbl)
-                    if child_port is not None:
-                        self.output_aliases._aliases[alias] = child_port
-
-        # Factory metadata
-        self._factory_name = state.get("factory_name")
-        self._factory_module = state.get("factory_module")
-        self._factory_nested = state.get("factory_nested", False)
-        self._factory_source = state.get("factory_source")
-        self._factory_version = state.get("factory_version")
-        self._factory_inputs = state.get("factory_inputs", {})
-
-        _repair_unsubscripted_port_types(self)
 
     def __reduce__(self):
         return (_reconstruct_group_node, (), self.__getstate__())
@@ -2467,7 +2230,6 @@ def _reconstruct_original_dataclass_instance(module_path: str, field_values: dic
     the original dataclass class is no longer directly importable.  We retrieve
     it via DataclassInputNode._original_dataclass.
     """
-    import importlib
 
     module_name, _, class_name = module_path.rpartition(".")
     module = importlib.import_module(module_name)
