@@ -721,10 +721,7 @@ class TestPickle:
 
 class TestGraphSerialisation:
     def _roundtrip(self, wf: Workflow) -> Graph:
-        state = wf._graph.__getstate__()
-        g = Graph.__new__(Graph)
-        g.__setstate__(json.loads(json.dumps(state)))
-        return g
+        return Graph.from_dict(json.loads(json.dumps(wf._graph.to_dict())))
 
     def test_labels_and_values_survive(self):
         wf = Workflow("wf")
@@ -755,13 +752,13 @@ class TestGraphSerialisation:
 
         assert any(e.target == "down" and e.targetHandle == "a" for e in g.edges)
 
-    def test_legacy_edge_targeting_the_declaration_is_migrated(self):
+    def test_a_document_wiring_the_declaration_is_refused(self):
         wf = Workflow("wf")
         wf.up = JoinValues(items={"x": 1})
         wf.down = JoinValues(items=["a"])
-        state = json.loads(json.dumps(wf._graph.__getstate__()))
+        state = json.loads(json.dumps(wf._graph.to_dict()))
 
-        # Simulate a legacy / hand-edited file wiring the declaration itself.
+        # A hand-edited document wiring the declaration itself.
         state["edges"].append(
             {
                 "source": "up",
@@ -771,15 +768,8 @@ class TestGraphSerialisation:
             }
         )
 
-        g = Graph.__new__(Graph)
-        with pytest.warns(UserWarning, match="PortList declaration"):
-            g.__setstate__(state)
-
-        handles = {e.targetHandle for e in g.edges if e.target == "down"}
-        assert "items" not in handles
-        assert handles  # redirected to a fresh child, not dropped
-        # ... and that child exists, as a child of the list.
-        assert handles <= set(_children(g.nodes["down"]))
+        with pytest.raises(ValueError, match="PortList declaration"):
+            Graph.from_dict(state)
 
 
 class TestItemTypeSurvivesEveryRoundTrip:
@@ -808,8 +798,7 @@ class TestItemTypeSurvivesEveryRoundTrip:
         assert self._types(pickle.loads(pickle.dumps(wf.total))) == [int] * 3
 
     def test_json_state(self, wf):
-        g = Graph.__new__(Graph)
-        g.__setstate__(json.loads(json.dumps(wf._graph.__getstate__())))
+        g = Graph.from_dict(json.loads(json.dumps(wf._graph.to_dict())))
 
         assert self._types(g.nodes["total"]) == [int] * 3
         assert g.run()["total"] == {"result": 6}

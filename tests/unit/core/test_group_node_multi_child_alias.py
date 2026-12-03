@@ -100,7 +100,7 @@ class TestGroupNodeMultiChildAlias(unittest.TestCase):
     # ------------------------------------------------------------------
 
     def test_serialization_roundtrip(self):
-        """__getstate__ / __setstate__ must preserve _extra_exposed_input_map.
+        """A pickled graph must preserve _extra_exposed_input_map.
 
         Follows the same pattern as the existing test_pickle.py suite: pickle
         the underlying Graph (not the Workflow wrapper) and call graph.run().

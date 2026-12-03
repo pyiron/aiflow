@@ -52,7 +52,7 @@ class NodeData:
     cpu_time: float | None = None  # in seconds
     executor: str | None = None  # server info including number of cores
     user: str | None = None
-    # Full serialised structure for GroupNodes (JSON of __getstate__())
+    # Full serialised structure for GroupNodes (JSON of GroupNode.to_dict())
     definition: str | None = None
     # True when this node has no downstream consumers in the executed graph
     # (i.e. it is a leaf/sink node such as a plot or summary table).
@@ -196,9 +196,7 @@ class PostgreSQLInstanceDatabase:
                 "executor", String, nullable=True
             ),  # server info including number of cores
             Column("user", String, nullable=True),
-            Column(
-                "definition", Text, nullable=True
-            ),  # JSON of GroupNode.__getstate__()
+            Column("definition", Text, nullable=True),  # JSON of GroupNode.to_dict()
             Column("is_terminal", Boolean, nullable=True, default=False),
             # NULL means "finished" — see aiflow.core.result_store.STATUS_SUBMITTED.
             # init() migrates this onto an existing table automatically.

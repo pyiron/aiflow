@@ -6,6 +6,7 @@ status ring and header badge on the GUI canvas, so what is asserted here is
 exactly what a user sees light up while a workflow runs.
 """
 
+import pickle
 import threading
 
 import pytest
@@ -205,7 +206,7 @@ def test_the_callback_is_never_copied_or_serialised(chain):
     chain._graph._status_cb = lambda label, status: None
 
     assert chain._graph.copy()._status_cb is None
-    assert "_status_cb" not in chain._graph.__getstate__()
+    assert getattr(pickle.loads(pickle.dumps(chain._graph)), "_status_cb", None) is None
 
 
 # --------------------------------------------------------------------------- #

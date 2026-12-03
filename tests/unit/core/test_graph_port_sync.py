@@ -1,6 +1,6 @@
 """
 Unit tests for the port synchronization logic added to ``Graph.add_edge``,
-``Graph.delete_edge`` and ``Graph.__setstate__``.
+``Graph.delete_edge`` and ``Graph.from_dict``.
 
 These tests verify that:
 1. Adding an edge updates the target input port to reference the source

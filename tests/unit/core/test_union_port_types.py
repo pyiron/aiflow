@@ -8,11 +8,12 @@ is a ``typing.Union`` on every version: only ``|`` between classes builds a
 ``typing`` spelling, so every test runs with both.
 """
 
+import json
 from typing import Literal, Optional, Union, get_args
 
 import pytest
 
-from aiflow.core.node import Node, _restore_port_from_dict, _serialise_port
+from aiflow.core.node import GroupNode
 from aiflow.core.ports import _type_check, is_union
 
 OPTIONAL_INT = [
@@ -51,12 +52,9 @@ def test_type_check_union(tp):
 
 @pytest.mark.parametrize("tp", OPTIONAL_INT)
 def test_port_type_survives_serialisation(tp):
-    source = Node("source")
+    source = GroupNode("source")
     source.inputs.add("x", port_type=tp)
-    restored = Node("restored")
-    _restore_port_from_dict(
-        restored.inputs, "x", _serialise_port(source.inputs.ports["x"])
-    )
+    restored = GroupNode.from_dict(json.loads(json.dumps(source.to_dict())))
     port_type = restored.inputs.ports["x"].type
     assert is_union(port_type)
     assert set(get_args(port_type)) == {int, type(None)}
