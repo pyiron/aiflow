@@ -156,7 +156,7 @@ git -C ../worktrees/aiflow-<branch> branch --unset-upstream  # a bare `git push`
   `pixi run` finds its `pixi.toml` upwards from `worktrees/` as well;
   otherwise use the clone's venv (`<clone>/.venv/bin/python -m pytest …`),
   since the worktree has no `.venv/`.
-- **pytest tests the worktree's code** (`pythonpath = src`); everything else
+- **pytest tests the worktree's code** (`pythonpath = src evals/src`); everything else
   imports the clone the environment's editable install points at.  Run
   scripts, notebooks and the `aiflow.__file__` check above with
   `PYTHONPATH=src`, and add aiflow_nodes' worktree when the work spans both
@@ -177,9 +177,10 @@ python -m pytest tests/unit/core/test_execution.py -v
 - Bare `pytest` collects the directories in `testpaths` of `pytest.ini`;
   CI and the pre-push hook name none themselves, so a new test directory
   needs no other change.  `testpaths` is `tests` (~1,830 tests, ~40 s,
-  ~15 s without `slow`) and `docs`, whose ```` ```python ```` blocks are
-  tests (see "Docs").  `evals/tests` is not run until its tests are
-  rearranged; run it by hand with `python -m pytest evals/tests`.
+  ~15 s without `slow`), `docs`, whose ```` ```python ```` blocks are
+  tests (see "Docs"), and `evals/tests` (~230 tests, ~10 s without
+  `slow`).  `pythonpath` puts `src` and `evals/src` first, so the tests
+  import this checkout's `aiflow` and `aiflow_evals`, also from a worktree.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the same tests
   without them; `git push --no-verify` skips it once.  Markers must be
