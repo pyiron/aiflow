@@ -297,6 +297,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **A harness interface for the workflow assistant.**  `aiflow.ai.harness`
+  defines how the assistant talks to an agent, whatever the agent is: a
+  `Harness` opens a `Session` under a `Policy` (the workspace it may write,
+  the roots it may read, whether it may execute code) and `HarnessSettings`;
+  each `Session.send` returns a `Turn` of neutral `Event`s and `Usage`.
+  `Policy.check` is the one place that decides file access.  Harnesses are
+  found through the new `aiflow.harnesses` entry point group
+  (`available_harnesses()`, `get_harness(name)`).  Nothing uses it yet.
 - **The assistant without Jupyter.**  `aiflow.ai` exports `AssistantHost`,
   the protocol of what the workflow assistant edits (a graph, where it is
   saved and loaded, how the user is asked to confirm); `WorkflowHost`, a host
