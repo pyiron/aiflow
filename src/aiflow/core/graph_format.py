@@ -501,13 +501,14 @@ def _fill_graph(graph, body: dict) -> None:
 
 def _node_registry(graph) -> dict[str, Node]:
     """Every node of *graph* and of the groups below it, by label: an edge of
-    one level may name a node inside a group."""
-    registry: dict[str, Node] = {}
+    one level may name a node inside a group.  A node of this level wins over
+    a node of a group below it that has the same label."""
+    registry: dict[str, Node] = dict(graph.nodes)
 
     def register(node: Node) -> None:
-        registry[node.label] = node
         if isinstance(node, GroupNode):
             for child in node.subgraph.nodes.values():
+                registry.setdefault(child.label, child)
                 register(child)
 
     for node in graph.nodes.values():

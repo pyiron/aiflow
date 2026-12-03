@@ -1464,7 +1464,26 @@ class GroupNode(Node):
         state["parent"] = None
         if name:
             state["label"] = name
-        return reconstruct_group(state)
+        new = reconstruct_group(state)
+        # A node class whose ports are built in __init__ but which defines no
+        # __reduce__ comes back from the copy empty (Node.__setstate__ can only
+        # restore port *values*).  Fail here, with an actionable message, rather
+        # than hand back a corrupt group that breaks later, at execute() time.
+        for lbl, original in self.subgraph.nodes.items():
+            lost_in = set(original.inputs.ports) - set(
+                new.subgraph.nodes[lbl].inputs.ports
+            )
+            lost_out = set(original.outputs.ports) - set(
+                new.subgraph.nodes[lbl].outputs.ports
+            )
+            if lost_in or lost_out:
+                raise RuntimeError(
+                    f"Copying group '{self.label}': node '{lbl}' "
+                    f"({type(original).__name__}) lost ports during the copy "
+                    f"(inputs={sorted(lost_in)}, outputs={sorted(lost_out)}). "
+                    f"Its class needs a __reduce__ that rebuilds its ports."
+                )
+        return new
 
     # ------------------------------------------------------------------ #
     #  Save format, transport and copy                                      #

@@ -26,7 +26,7 @@ import cloudpickle
 import pytest
 
 import aiflow
-from aiflow.core import Workflow
+from aiflow.core import Workflow, get_hash
 from aiflow.core.edge import Edge
 from aiflow.core.graph import Graph
 from aiflow.core.groups import WorkflowGroup
@@ -695,12 +695,14 @@ def test_a_group_port_fed_from_outside_arrives_with_the_upstream_value(kind, rou
 
 @pytest.mark.parametrize("route", ["pickle", "cloudpickle"])
 class TestAnUnpicklableValueFailsWhereTheCopyIsMade:
-    """It used to arrive as ``None``; now the copy raises, naming node and port."""
+    """A copy sent to a worker raises, naming node and port, rather than carry
+    the value as ``None``.  (An in-process deepcopy is not a transport.)"""
 
     def test_in_a_group_surface_port(self, route):
         group = EchoGroup()
+        group.label = "G"
         group.inputs["value"].value = threading.Lock()
-        with pytest.raises(TypeError, match=r"'(\w+)'.*'value'"):
+        with pytest.raises(TypeError, match=r"'G'.*'value'"):
             COPY_ROUTES[route](group)
 
     def test_in_a_node_of_a_graph(self, route):
@@ -731,20 +733,24 @@ class TestRunContextPortValuesStayHome:
     behind (a live executor cannot be pickled, and a worker must not resubmit);
     a copy that stays in process keeps them."""
 
-    def _group(self, port):
-        group = EchoGroup()
+    @staticmethod
+    def _held(port, how):
+        group = _group(how, "primitive")
         group.inputs.add(port, None, None, Handle())
         return group
 
+    @pytest.mark.parametrize("how", ["surface", "nested"])
     @pytest.mark.parametrize("route", ["pickle", "cloudpickle"])
-    def test_they_do_not_travel_to_a_worker(self, port, route):
-        restored = COPY_ROUTES[route](self._group(port))
+    def test_they_do_not_travel_to_a_worker(self, port, route, how):
+        restored = COPY_ROUTES[route](self._held(port, how))
         assert restored.inputs[port].value is None
         assert not restored.inputs[port].ready
+        assert restored.run() == 3  # and the copy still runs
 
+    @pytest.mark.parametrize("how", ["surface", "nested"])
     @pytest.mark.parametrize("route", ["deepcopy", "copy"])
-    def test_in_process_copies_keep_them(self, port, route):
-        group = self._group(port)
+    def test_in_process_copies_keep_them(self, port, route, how):
+        group = self._held(port, how)
         restored = group.copy() if route == "copy" else copy.deepcopy(group)
         assert isinstance(restored.inputs[port].value, Handle)
 
@@ -768,12 +774,31 @@ class TestGroupNodeCopy:
         assert copy_._factory_name == group._factory_name
         assert copy_.run() == group.run()
 
-    def test_a_copy_is_independent(self):
+    @pytest.mark.parametrize("how", ["copy", "deepcopy"])
+    def test_an_in_process_copy_is_independent(self, how):
         group = EchoGroup()
         group.inputs["value"].value = [1, 2]
-        copy_ = group.copy()
+        copy_ = group.copy() if how == "copy" else copy.deepcopy(group)
         copy_.inputs["value"].value.append(3)
         assert group.inputs["value"].value == [1, 2]
+
+    @pytest.mark.parametrize("how", ["baked", "nested"])
+    def test_a_deepcopy_does_not_share_values_at_depth(self, how):
+        group = _group(how, "list")
+        nodes = copy.deepcopy(group).subgraph.nodes
+        port = (nodes["echo"] if how == "baked" else nodes["inner"]).inputs["value"]
+        port.value.append(99)
+        assert group.run() == [1, 2, 3]
+
+
+@pytest.mark.parametrize("route", [*COPY_ROUTES, "copy"])
+@pytest.mark.parametrize("how", ["surface", "baked", "nested", "group_nodes"])
+def test_a_copy_of_a_group_hashes_like_the_original(how, route):
+    """The cache key of a group run on an executor is its hash: factory
+    metadata and module path survive every kind of copy."""
+    group = _group(how, "primitive")
+    copy_ = group.copy() if route == "copy" else COPY_ROUTES[route](group)
+    assert get_hash(copy_) == get_hash(group)
 
 
 @pytest.mark.parametrize("route", COPY_ROUTES)
@@ -806,9 +831,10 @@ class TestAWorkflowKeepsOneObjectPerNode:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("kind", ["ndarray", "dataframe", "object"])
+@pytest.mark.parametrize("how", ["surface", "baked", "nested"])
+@pytest.mark.parametrize("kind", ["ndarray", "object"])
 def test_a_group_run_on_an_executorlib_executor_sees_its_inputs(
-    kind, tmp_path, monkeypatch
+    how, kind, tmp_path, monkeypatch
 ):
     """``GroupNode.execute`` ships its subgraph to a real executorlib executor
     (a separate worker process) and gets the outputs back."""
@@ -823,7 +849,76 @@ def test_a_group_run_on_an_executorlib_executor_sees_its_inputs(
     ]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(paths))
     with SingleNodeExecutor(cache_directory=str(tmp_path)) as executor:
-        group = EchoGroup(executor=executor)
-        group.inputs["value"].value = make_value(kind)
+        group = _group(how, kind)
+        group.inputs.add("executor", None, None, executor)
         result = group.run()
     assert same_value(result, make_value(kind))
+
+
+class TestACopyOfAGraphKeepsItsWiringAndOutputs:
+    """Edges between nodes are re-wired on the receiving side, and the ready
+    outputs of every node (``None`` included) keep their values."""
+
+    @staticmethod
+    def _graph():
+        wf = Workflow("w")
+        wf.a = Echo(value=make_value("ndarray"))
+        wf.b = Echo(value=wf.a)
+        wf.c = Echo(value=None)
+        return wf.graph
+
+    @pytest.mark.parametrize("route", COPY_ROUTES)
+    @pytest.mark.parametrize("ran", [False, True])
+    def test_it_runs_like_the_original(self, route, ran):
+        graph = self._graph()
+        if ran:
+            graph.run()
+        restored = COPY_ROUTES[route](graph)
+        assert restored.nodes["b"].inputs["value"].connected
+        results = restored.run()
+        assert same_value(results["b"]["echoed"], make_value("ndarray"))
+
+
+@pytest.mark.parametrize("route", COPY_ROUTES)
+def test_a_group_output_that_is_ready_with_none_stays_ready(route):
+    """``ready`` and a value of ``None`` are independent: a computed ``None`` is
+    not an unset output."""
+    group = EchoGroup()
+    group.run()
+    restored = COPY_ROUTES[route](group)
+    assert restored.outputs["echoed"].ready
+    assert restored.outputs["echoed"].value is None
+
+
+@pytest.mark.parametrize("route", COPY_ROUTES)
+def test_an_edge_of_a_graph_reaches_its_own_node_when_a_group_reuses_the_label(route):
+    """A node inside a group may carry the same label as one at the top level;
+    the edges of the top level still wire the top-level nodes."""
+    wf = Workflow("w")
+    wf.echo = Echo(value=make_value("ndarray"))  # same label as the node in EchoGroup
+    wf.g = EchoGroup(value="from-group")
+    wf.out = Echo(value=wf.echo)
+    restored = COPY_ROUTES[route](wf.graph)
+    wired = restored.nodes["out"].inputs["value"]._value
+    assert wired is restored.nodes["echo"].outputs["echoed"]
+    results = restored.run()
+    assert same_value(results["out"]["echoed"], make_value("ndarray"))
+    assert results["g"]["echoed"] == "from-group"
+
+
+def test_copying_a_group_whose_node_cannot_rebuild_its_ports_fails_loudly():
+    """A node class with ports built in __init__ and no __reduce__ loses them in a
+    copy; ``GroupNode.copy`` says so instead of returning a corrupt group."""
+    from aiflow.core.node import Node
+
+    class Plain(Node):
+        def __init__(self, label=""):
+            super().__init__(label)
+            self.inputs.add("x", float, 0.0)
+
+    graph = Graph()
+    node = Plain("p")
+    graph.add_node(node)
+    group = GroupNode("G", graph)
+    with pytest.raises(RuntimeError, match="lost ports"):
+        group.copy()

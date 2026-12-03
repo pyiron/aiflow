@@ -66,7 +66,7 @@ def _port_state(
     if for_worker:
         if name in _RUN_CONTEXT_PORTS:
             value, ready = port.default, False
-        elif name not in RESERVED_PORTS:
+        elif name not in RESERVED_PORTS and not isinstance(value, Node):
             _check_picklable(owner, name, value)
     state: dict[str, Any] = {
         "type": port.type,
@@ -91,7 +91,8 @@ def graph_state(graph, *, for_worker: bool) -> dict[str, Any]:
             if isinstance(node, GroupNode):
                 continue  # checks its own surface ports
             for name, port in node.inputs.ports.items():
-                if port.connected or name in RESERVED_PORTS:
+                # A pushed copy of a group's surface value is checked there.
+                if port.connected or port._injected or name in RESERVED_PORTS:
                     continue
                 if not isinstance(port._value, (Port, Node)):
                     _check_picklable(label, name, port._value)
