@@ -250,3 +250,31 @@ def NestedEchoGroup(k: float = 0.0):
     wf = Workflow("outer")
     wf.inner = EchoGroup(k=k)
     return wf.inner
+
+
+# ── Nodes whose default is a primitive that other values compare equal to ────
+
+
+@as_function_node("value")
+def ZeroDefault(x: object = 0):
+    value = x
+    return value
+
+
+@as_function_node("value")
+def FloatZeroDefault(x: object = 0.0):
+    value = x
+    return value
+
+
+@as_function_node("value")
+def ContainerDefaults(items: object = [0], mapping: object = {"a": 1}):  # noqa: B006
+    value = (items, mapping)
+    return value
+
+
+@group_node("value")
+def ZeroDefaultGroup(x: object = 0):
+    wf = Workflow("inner")
+    wf.n = ZeroDefault(x=x)
+    return wf.n

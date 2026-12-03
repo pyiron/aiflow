@@ -802,11 +802,15 @@ def _node_args(
         # Reserved ports (store/executor/debug) that exist on the node are
         # always emitted so they are recreated on load — even when the value
         # equals the default.  Regular ports skip default-valued literals.
+        from .node import _differs_from_default
+
         value = port.value
         if port_name not in RESERVED_PORTS:
             if value is None or value is NotData:
                 continue
-            if port.default is not None and value == port.default:
+            if port.default is not None and not _differs_from_default(
+                value, port.default
+            ):
                 continue
         else:
             if value is NotData:
@@ -1305,6 +1309,8 @@ def _group_node_instantiation_line(
     emitted: Set[str] = set()
 
     def _maybe_add(gport: str) -> None:
+        from .node import _differs_from_default
+
         if gport in emitted:
             return
         emitted.add(gport)
@@ -1363,7 +1369,7 @@ def _group_node_instantiation_line(
             val is not None
             and val is not NotData
             and not isinstance(val, (Port, Node))
-            and val != gport_obj.default
+            and _differs_from_default(val, gport_obj.default)
         ):
             call_args.append(f"{gport}={_format_literal(val)}")
 
