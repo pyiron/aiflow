@@ -198,9 +198,11 @@ class Token:
 def make_value(kind: str):
     """One value of each kind that a port can carry, by name."""
     import numpy as np
+    import pandas as pd
 
     return {
         "ndarray": lambda: np.arange(5),
+        "dataframe": lambda: pd.DataFrame({"a": [1, 2]}),
         "list": lambda: [1, 2, 3],
         "dict": lambda: {"a": 1},
         "tuple": lambda: (1, 2),
@@ -212,9 +214,12 @@ def make_value(kind: str):
 
 def same_value(a, b) -> bool:
     import numpy as np
+    import pandas as pd
 
     if type(a) is not type(b):
         return False
+    if isinstance(a, pd.DataFrame):
+        return a.equals(b)
     if isinstance(a, np.ndarray):
         return bool(np.array_equal(a, b))
     return bool(a == b)

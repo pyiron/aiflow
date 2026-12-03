@@ -38,6 +38,7 @@ from .ports import (
     declared_port_list,
     get_port_list,
     is_port_list_port,
+    resolve_port_value,
 )
 
 if TYPE_CHECKING:
@@ -830,11 +831,6 @@ class Node:
 # ---------------------------------------------------------------------------
 
 
-def _reconstruct_group_node() -> "GroupNode":
-    """Pickle reconstruction helper for GroupNode — returns uninitialised shell."""
-    return object.__new__(GroupNode)
-
-
 class GroupNode(Node):
     """Node wrapping an executable subgraph with boundary port propagation.
 
@@ -1228,22 +1224,6 @@ class GroupNode(Node):
             # inner FunctionNode whose function signature declares them.
             inject_executor_resource_kwargs(self, external_executor)
 
-            # Capture: static schema (structure + edges + primitive defaults)
-            # and dynamic runtime state (boundary-injected non-primitive values).
-            _graph_state = self.subgraph.__getstate__()
-            _dynamic_inputs = {
-                _label: {
-                    _name: _port._value
-                    for _name, _port in _node.inputs.ports.items()
-                    if getattr(_port, "_injected", False)
-                }
-                for _label, _node in self.subgraph.nodes.items()
-                if any(
-                    getattr(_p, "_injected", False)
-                    for _p in _node.inputs.ports.values()
-                )
-            }
-
             # Define the runner as a local function so cloudpickle serialises
             # it by value (bytecode), not by reference.  A module-level
             # function would be pickled as "aiflow.core.node._execute_subgraph_remotely"
@@ -1251,31 +1231,18 @@ class GroupNode(Node):
             # (which may not have this function yet).
             _required_labels = frozenset(self._output_source_labels())
 
-            def _subgraph_runner(g_state, d_inputs):
-                from aiflow.core.graph import Graph as _Graph
+            def _subgraph_runner(subgraph):
                 from aiflow.core.ports import NotData as _NotData
 
-                _graph = _Graph()
-                _graph.__setstate__(g_state)
-                _graph._required_labels = _required_labels
-                for _nl, _pvs in d_inputs.items():
-                    _n = _graph.nodes.get(_nl)
-                    if _n is None:
-                        continue
-                    for _pn, _pv in _pvs.items():
-                        _p = _n.inputs.ports.get(_pn)
-                        if _p is not None:
-                            _p._value = _pv
-                            _p.ready = True
-                            _p._injected = True
-                _graph.run()
+                subgraph._required_labels = _required_labels
+                subgraph.run()
                 return {
                     _nl: {
                         _pn: _p._value
                         for _pn, _p in _n.outputs.ports.items()
                         if _p._value is not _NotData
                     }
-                    for _nl, _n in _graph.nodes.items()
+                    for _nl, _n in subgraph.nodes.items()
                 }
 
             # Submit the entire subgraph as one remote job.  Arguments go as
@@ -1289,7 +1256,7 @@ class GroupNode(Node):
                 self,
                 external_executor,
                 _subgraph_runner,
-                {"g_state": _graph_state, "d_inputs": _dynamic_inputs},
+                {"subgraph": self.subgraph},
                 label=self.label,
             )
 
@@ -1454,17 +1421,7 @@ class GroupNode(Node):
         if child_port is None:
             return
         if group_port.ready or group_port.has_explicit_default:
-            # Resolve Port-object chain references stored by add_edge() so the
-            # child receives the concrete value, not a Port proxy.  Without
-            # resolution the value serialised into _dynamic_inputs would be a
-            # Port object rather than the actual data, causing failures on
-            # remote workers (e.g. SLURM via Map).
-            val = group_port._value
-            depth = 0
-            while isinstance(val, Port) and depth < 100:
-                val = val._value
-                depth += 1
-            child_port._value = val
+            child_port._value = resolve_port_value(group_port)
             child_port.ready = group_port.ready
             child_port._connected = False
             child_port._injected = True
@@ -1491,10 +1448,8 @@ class GroupNode(Node):
         """
         Create an independent copy of this group for use in another workflow.
 
-        Copies all child nodes and edges, rebinds named aliases
-        (``input_aliases`` / ``output_aliases``) and auto-exposed boundary
-        ports to the fresh internal nodes.  Factory metadata is NOT preserved
-        on the copy — the result is a plain ``GroupNode``.
+        The copy is what a deep copy is (every value, the factory metadata and
+        the hash are kept), under a new label if one is given.
 
         Parameters
         ----------
@@ -1503,154 +1458,35 @@ class GroupNode(Node):
         """
         import copy as _copy
 
-        from .graph import Graph as _Graph
+        from .transport import group_state, reconstruct_group
 
-        wg_name = name or self.label
-        new_graph = _Graph(label=wg_name)
-        node_map: dict[str, "Node"] = {}
-
+        state = _copy.deepcopy(group_state(self, for_worker=False))
+        state["parent"] = None
+        if name:
+            state["label"] = name
+        new = reconstruct_group(state)
+        # A node class whose ports are built in __init__ but which defines no
+        # __reduce__ comes back from the copy empty (Node.__setstate__ can only
+        # restore port *values*).  Fail here, with an actionable message, rather
+        # than hand back a corrupt group that breaks later, at execute() time.
         for lbl, original in self.subgraph.nodes.items():
-            new_node = _copy.deepcopy(original)
-            # A node class whose ports are built in __init__ but which defines
-            # no __reduce__ comes back from deepcopy empty (Node.__setstate__
-            # can only restore port *values*, not port *structure*).  Fail here
-            # with an actionable message rather than handing back a corrupt
-            # group that only breaks later, at execute() time.
-            lost_in = set(original.inputs.ports) - set(new_node.inputs.ports)
-            lost_out = set(original.outputs.ports) - set(new_node.outputs.ports)
+            lost_in = set(original.inputs.ports) - set(
+                new.subgraph.nodes[lbl].inputs.ports
+            )
+            lost_out = set(original.outputs.ports) - set(
+                new.subgraph.nodes[lbl].outputs.ports
+            )
             if lost_in or lost_out:
                 raise RuntimeError(
                     f"Copying group '{self.label}': node '{lbl}' "
-                    f"({type(original).__name__}) lost ports during deepcopy "
+                    f"({type(original).__name__}) lost ports during the copy "
                     f"(inputs={sorted(lost_in)}, outputs={sorted(lost_out)}). "
                     f"Its class needs a __reduce__ that rebuilds its ports."
                 )
-            new_node.label = lbl
-            new_node._workflow = None
-            new_node.inputs.node = new_node
-            new_node.outputs.node = new_node
-            for port in new_node.inputs.ports.values():
-                port.node = new_node
-            for port in new_node.outputs.ports.values():
-                port.node = new_node
-            new_graph.add_node(new_node)
-            node_map[lbl] = new_node
-
-        for edge in self.subgraph.edges:
-            new_graph.add_edge(_copy.deepcopy(edge))
-
-        wg = GroupNode(label=wg_name, subgraph=new_graph)
-
-        # Re-bind named input aliases (handle both boundary and child ports)
-        for alias, original_port in self.input_aliases:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            if original_port.node is self:
-                # Boundary port — resolve back to internal node/port
-                internal = self._exposed_input_map.get(port_lbl)
-                if internal is None:
-                    bp = self._input_boundaries.get(port_lbl)
-                    if bp is not None:
-                        internal = (bp.internal_node_label, bp.internal_port_name)
-                if internal is not None:
-                    node_lbl, port_lbl = internal
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].inputs.ports:
-                wg._bind_input_alias(alias, node_map[node_lbl].inputs.ports[port_lbl])
-            else:
-                import logging
-
-                logging.warning(
-                    "copy: could not rebind input alias '%s' → %s/%s",
-                    alias,
-                    node_lbl,
-                    port_lbl,
-                )
-
-        # Re-bind named output aliases (same dual-lookup pattern)
-        for alias, original_port in self.output_aliases:
-            node_lbl = original_port.node.label
-            port_lbl = original_port.label
-            if original_port.node is self:
-                internal = self._exposed_output_map.get(port_lbl)
-                if internal is None:
-                    bp = self._output_boundaries.get(port_lbl)
-                    if bp is not None:
-                        internal = (bp.internal_node_label, bp.internal_port_name)
-                if internal is not None:
-                    node_lbl, port_lbl = internal
-            if node_lbl in node_map and port_lbl in node_map[node_lbl].outputs.ports:
-                wg._bind_output_alias(alias, node_map[node_lbl].outputs.ports[port_lbl])
-            else:
-                import logging
-
-                logging.warning(
-                    "copy: could not rebind output alias '%s' → %s/%s",
-                    alias,
-                    node_lbl,
-                    port_lbl,
-                )
-
-        # Copy auto-exposed boundary input ports
-        for gport, bp in self._input_boundaries.items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].inputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        for gport, (nl, pl) in self._exposed_input_map.items():
-            if nl in node_map:
-                port = node_map[nl].inputs.ports.get(pl)
-                if port and gport not in wg.inputs.ports:
-                    wg._bind_input_alias(gport, port)
-
-        for gport, extras in self._extra_exposed_input_map.items():
-            wg._extra_exposed_input_map[gport] = [
-                (nl, pl) for nl, pl in extras if nl in node_map
-            ]
-
-        # Copy auto-exposed boundary output ports
-        for gport, bp in self._output_boundaries.items():
-            if bp.internal_node_label in node_map:
-                port = node_map[bp.internal_node_label].outputs.ports.get(
-                    bp.internal_port_name
-                )
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        for gport, (nl, pl) in self._exposed_output_map.items():
-            if nl in node_map:
-                port = node_map[nl].outputs.ports.get(pl)
-                if port and gport not in wg.outputs.ports:
-                    wg._bind_output_alias(gport, port)
-
-        # Transfer the current surface port values from the original to the copy.
-        # _bind_input_alias above populates boundary ports from the child ports,
-        # which hold NotData for externally-wired inputs (cleared by
-        # _clear_sentinels in the @group_node factory). Override with the live
-        # surface values so the copy can execute standalone — e.g. on a SLURM
-        # worker dispatched by Map.
-        for gport_name, orig_port in self.inputs.ports.items():
-            copy_port = wg.inputs.ports.get(gport_name)
-            if copy_port is not None and orig_port._value is not NotData:
-                copy_port._value = orig_port._value
-                copy_port.ready = orig_port.ready
-
-        import logging
-
-        logging.info(
-            "GroupNode '%s' copied → '%s' (%d nodes, %d inputs, %d outputs)",
-            self.label,
-            wg_name,
-            len(node_map),
-            len(wg.inputs),
-            len(wg.outputs),
-        )
-        return wg
+        return new
 
     # ------------------------------------------------------------------ #
-    #  Pickle support                                                      #
+    #  Save format, transport and copy                                      #
     # ------------------------------------------------------------------ #
 
     def to_dict(self) -> dict:
@@ -1672,26 +1508,23 @@ class GroupNode(Node):
 
         return group_from_dict(cls, doc)
 
-    # Pickle still goes through the save format until it has a transport of its
-    # own; the parent label is the one thing it carries that the format does not.
-    # Do not add to these three.
-    def __getstate__(self) -> dict:
-        parent = self.parent
-        return {
-            **self.to_dict(),
-            "parent": parent
-            if isinstance(parent, str)
-            else getattr(parent, "label", None),
-        }
-
-    def __setstate__(self, state: dict) -> None:
-        from .graph_format import load_group_into
-
-        load_group_into(self, state)
-        self.parent = state.get("parent")
-
+    # Transport and in-process copy: see aiflow.core.transport.  A copy sent to a
+    # worker leaves the values of the ``store`` and ``executor`` ports behind;
+    # an in-process copy keeps them.
     def __reduce__(self):
-        return (_reconstruct_group_node, (), self.__getstate__())
+        from .transport import group_state, reconstruct_group
+
+        return (reconstruct_group, (group_state(self, for_worker=True),))
+
+    def __deepcopy__(self, memo):
+        import copy
+
+        from .transport import group_state, reconstruct_group
+
+        state = copy.deepcopy(group_state(self, for_worker=False), memo)
+        new = reconstruct_group(state)
+        memo[id(self)] = new
+        return new
 
     def __repr__(self) -> str:
         members = ", ".join(self.node_labels)

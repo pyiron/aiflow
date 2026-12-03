@@ -31,7 +31,7 @@ from .node import (
     _is_plain_node_type,
 )
 from .paths import expand_user_path
-from .ports import NotData, get_port_list, is_port_list_port
+from .ports import NotData, get_port_list, is_port_list_port, resolve_port_value
 from .remote_cache import (
     NodeSubmitted,
     QueueJobFailed,
@@ -296,12 +296,11 @@ class NodesDict(dict):
 class Graph:
     """Container for nodes and edges with grouping capabilities."""
 
-    # Class-level defaults: graphs rebuilt by ``__setstate__`` skip ``__init__``.
+    # Class-level defaults.
     #: Storage switch; ``None`` means the workflow expresses no preference and
     #: the configured default applies.
     _recording_enabled: bool | None = None
-    #: Backs :attr:`store`.  A graph rebuilt by ``__setstate__`` has none of
-    #: its own.
+    #: Backs :attr:`store`.  A copy sent to a worker has none of its own.
     _store: ResultStore | None = None
     #: Subgraph nodes that feed a group output port and so must run even when
     #: they look like dead ends — see ``GroupNode._output_source_labels``.
@@ -330,7 +329,7 @@ class Graph:
         # Optional ``callback(label, status)`` invoked on every node state
         # transition during a run.  Installed for the duration of a run by
         # run()/pull()/pull_node(); the GUI uses it to light up the canvas
-        # live.  Never persisted — see __getstate__.
+        # live.  Never persisted or copied — see ``__reduce__``.
         self._status_cb = None
 
         # Optional ``threading.Event`` a caller can set to stop the run at the
@@ -2171,18 +2170,7 @@ class Graph:
         Any
             The actual value, with all Port-object indirections removed.
         """
-        val = port._value
-        depth = 0
-        max_depth = 100
-        while isinstance(val, Port):
-            depth += 1
-            if depth > max_depth:
-                raise RuntimeError(
-                    f"Circular Port reference detected after {max_depth} "
-                    f"dereferences on port '{port.label}'"
-                )
-            val = val._value
-        return val
+        return resolve_port_value(port)
 
     def _is_terminal(self, label: str, labels: set[str]) -> bool:
         """Whether nothing among *labels*, nor a group output port, consumes
@@ -2480,9 +2468,9 @@ class Graph:
             # nothing behind it.  The node executing when the event was set is
             # already finished by the time we get here — cancellation is
             # cooperative, since Python cannot interrupt a call in progress.
-            # getattr, not attribute access: __setstate__ rebuilds a Graph
-            # without going through __init__, so the field may be absent — the
-            # same reason _set_status reads _status_cb this way.
+            # getattr, not attribute access: the field may be absent on a
+            # graph built without __init__ — the same reason _set_status reads
+            # _status_cb this way.
             _cancel = getattr(self, "_cancel", None)
             pending = [n for n in level if n.label not in _blocked]
             if pending and _cancel is not None and _cancel.is_set():
@@ -3022,15 +3010,22 @@ class Graph:
 
         return graph_from_dict(cls, doc)
 
-    # Pickle still goes through the save format until it has a transport of its
-    # own.  Do not add to these two.
-    def __getstate__(self) -> dict:
-        return self.to_dict()
+    # Transport and in-process copy: see aiflow.core.transport.  Run-context state
+    # (store, cancel event, status callback) never travels.
+    def __reduce__(self):
+        from .transport import graph_state, reconstruct_graph
 
-    def __setstate__(self, state: dict):
-        from .graph_format import load_graph_into
+        return (reconstruct_graph, (graph_state(self, for_worker=True),))
 
-        load_graph_into(self, state)
+    def __deepcopy__(self, memo):
+        import copy
+
+        from .transport import graph_state, reconstruct_graph
+
+        state = copy.deepcopy(graph_state(self, for_worker=False), memo)
+        new = reconstruct_graph(state)
+        memo[id(self)] = new
+        return new
 
     # ------------------------------------------------------------------
     # Persistence

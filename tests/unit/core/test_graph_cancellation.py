@@ -267,18 +267,14 @@ def test_the_event_is_never_copied_or_serialised(chain):
 
 
 def test_a_graph_restored_from_a_pickle_still_runs():
-    """Unpickling bypasses ``__init__``, so ``_cancel`` may be absent.
-
-    The cancel check reads it through ``getattr`` for exactly this case; without
-    that, unpickling a graph and running it raises ``AttributeError``.
-    """
+    """A graph rebuilt from a pickle has no cancel event of its own, and runs."""
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)
     graph = wf._graph
 
     restored = pickle.loads(pickle.dumps(graph))
 
-    assert not hasattr(restored, "_cancel")
+    assert getattr(restored, "_cancel", None) is None
     restored.run()  # must not raise
     assert restored.nodes["a"].last_run_status == NodeStatus.SUCCESS
 
