@@ -946,6 +946,10 @@ EQUAL_TO_THE_DEFAULT = {
     "list_of_float": (ContainerDefaults, "items", [0.0]),
     "dict_of_bool": (ContainerDefaults, "mapping", {"a": True}),
     "dict_of_float": (ContainerDefaults, "mapping", {"a": 1.0}),
+    "nested_list_of_bool": (ContainerDefaults, "nested", [[False]]),
+    "tuple_holding_dict_of_float": (ContainerDefaults, "pair", ({"a": 1.0},)),
+    # ``==`` against the default raises for this one: it differs, and must copy.
+    "multi_element_array": (ZeroDefault, "x", np.array([0, 1])),
 }
 
 

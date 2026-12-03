@@ -268,8 +268,13 @@ def FloatZeroDefault(x: object = 0.0):
 
 
 @as_function_node("value")
-def ContainerDefaults(items: object = [0], mapping: object = {"a": 1}):  # noqa: B006
-    value = (items, mapping)
+def ContainerDefaults(
+    items: object = [0],  # noqa: B006
+    mapping: object = {"a": 1},  # noqa: B006
+    nested: object = [[0]],  # noqa: B006
+    pair: object = ({"a": 1},),
+):
+    value = (items, mapping, nested, pair)
     return value
 
 
