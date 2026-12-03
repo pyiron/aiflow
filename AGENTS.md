@@ -159,8 +159,9 @@ git -C ../worktrees/aiflow-<branch> branch --unset-upstream  # a bare `git push`
 - **pytest tests the worktree's code** (`pythonpath = src evals/src`); everything else
   imports the clone the environment's editable install points at.  Run
   scripts, notebooks and the `aiflow.__file__` check above with
-  `PYTHONPATH=src`, and add aiflow_nodes' worktree when the work spans both
-  repositories: `PYTHONPATH=src:../aiflow_nodes-<branch>/src`.
+  `PYTHONPATH=src` (`PYTHONPATH=src:evals/src` for evals code), and add
+  aiflow_nodes' worktree when the work spans both repositories:
+  `PYTHONPATH=src:../aiflow_nodes-<branch>/src`.
 - **Gitignored files are missing**: the local environment note (copy
   `CLAUDE.local.md` / `AGENTS.local.md` from the clone) and the built GUI
   widget, which the Python tests don't need.
