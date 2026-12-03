@@ -157,6 +157,11 @@ class FakeHarness:
         return session
 
 
+def broken_harness() -> FakeHarness:
+    """A harness factory that fails when called, as one with a missing extra may."""
+    raise ImportError("an optional dependency is not installed")
+
+
 class FakeDriver:
     """Runs the harness contract suite on :class:`FakeHarness`."""
 

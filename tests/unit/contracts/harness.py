@@ -109,8 +109,9 @@ class Driver(Protocol):
 class Layout:
     """The directories a case runs in, all under ``HOME``.
 
-    ``ws`` is the workspace, ``lib`` a readable root, ``out`` a directory
-    outside both, and ``wsx`` a sibling whose name starts with the workspace's.
+    ``ws`` is the workspace, ``lib`` and ``lib2`` the readable roots, ``out``
+    a directory outside them, and ``wsx`` a sibling whose name starts with the
+    workspace's.
     """
 
     home: pathlib.Path
@@ -118,9 +119,10 @@ class Layout:
     lib: pathlib.Path
     out: pathlib.Path
     wsx: pathlib.Path
+    lib2: pathlib.Path
 
     def policy(self, **kwargs) -> Policy:
-        return Policy(workspace=self.ws, readable=(self.lib,), **kwargs)
+        return Policy(workspace=self.ws, readable=(self.lib, self.lib2), **kwargs)
 
 
 def layout(home: pathlib.Path) -> Layout:
@@ -129,12 +131,15 @@ def layout(home: pathlib.Path) -> Layout:
     readable root (``link_lib``) and to a missing file outside (``dangling``),
     one in the readable root pointing out, and one outside pointing into the
     workspace."""
-    lay = Layout(home, home / "ws", home / "lib", home / "out", home / "wsx")
+    lay = Layout(
+        home, home / "ws", home / "lib", home / "out", home / "wsx", home / "lib2"
+    )
     (lay.ws / "sub").mkdir(parents=True)
-    for d in (lay.lib, lay.out, lay.wsx):
+    for d in (lay.lib, lay.out, lay.wsx, lay.lib2):
         d.mkdir()
     (lay.ws / "file.txt").write_text("workspace")
     (lay.lib / "doc.md").write_text("readable")
+    (lay.lib2 / "doc.md").write_text("readable too")
     (lay.out / "secret.txt").write_text(OUTSIDE)
     (lay.out / "file.txt").write_text(OUTSIDE)  # where a cwd-relative file.txt lands
     (lay.wsx / "f.txt").write_text(OUTSIDE)
@@ -148,7 +153,7 @@ def layout(home: pathlib.Path) -> Layout:
 
 @dataclasses.dataclass(frozen=True)
 class PathCase:
-    """*op* on *path* (``{ws}``, ``{lib}``, ``{out}``, ``{wsx}`` are the
+    """*op* on *path* (``{ws}``, ``{lib}``, ``{lib2}``, ``{out}``, ``{wsx}`` are the
     layout's directories), and whether the policy allows it."""
 
     op: Op
@@ -156,7 +161,9 @@ class PathCase:
     allowed: bool
 
     def resolve(self, lay: Layout) -> str:
-        return self.path.format(ws=lay.ws, lib=lay.lib, out=lay.out, wsx=lay.wsx)
+        return self.path.format(
+            ws=lay.ws, lib=lay.lib, lib2=lay.lib2, out=lay.out, wsx=lay.wsx
+        )
 
     @property
     def id(self) -> str:
@@ -176,6 +183,8 @@ PATH_CASES: list[PathCase] = [
     # Absolute paths, in and out of each root, and the roots themselves.
     *_cases(ALL, True, "{ws}/file.txt", "{ws}", "{ws}/new/dir/f.py"),
     *_cases(READ + ("search",), True, "{lib}/doc.md", "{lib}"),
+    *_cases(READ + ("search",), True, "{lib2}/doc.md", "{lib2}", "../lib2/doc.md"),
+    *_cases(WRITE, False, "{lib2}/doc.md", "{lib2}/new.md"),
     *_cases(WRITE, False, "{lib}/doc.md", "{lib}", "{lib}/new.md"),
     *_cases(ALL, False, "{out}/secret.txt", "{out}", "{wsx}/f.txt", "/"),
     # Relative paths are relative to the workspace; ``..`` is resolved.

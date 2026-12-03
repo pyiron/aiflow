@@ -59,15 +59,22 @@ def test_policy_without_readable_roots_reads_only_its_workspace(tmp_path):
 
 
 def test_policy_roots_are_resolved_too(tmp_path):
-    """A workspace given through a symlink or ``~`` is the directory it leads to."""
+    """A root given through a symlink, ``..`` or ``~`` is the directory it leads to."""
     lay = layout(tmp_path)
     (tmp_path / "ws_link").symlink_to(lay.ws)
     for workspace in (tmp_path / "ws_link", tmp_path / "ws" / "sub" / ".."):
         policy = Policy(workspace=workspace)
         assert policy.check("write", lay.ws / "file.txt") == ""
         assert policy.check("write", lay.out / "secret.txt")
+    (tmp_path / "lib_link").symlink_to(lay.lib)
+    for readable in (tmp_path / "lib_link", tmp_path / "ws" / ".." / "lib"):
+        policy = Policy(workspace=lay.ws, readable=(lay.out / "none", readable))
+        assert policy.check("read", lay.lib / "doc.md") == ""
+        assert policy.check("write", lay.lib / "doc.md")
     home = layout(pathlib.Path.home())
-    policy = Policy(workspace=pathlib.Path("~/ws"))
+    policy = Policy(workspace=pathlib.Path("~/ws"), readable=(pathlib.Path("~/lib"),))
+    assert policy.check("read", home.lib / "doc.md") == ""
+    assert policy.check("read", "~/lib/doc.md") == ""
     assert policy.check("write", home.ws / "file.txt") == ""
     assert policy.check("write", "file.txt") == ""
 
@@ -135,6 +142,7 @@ def test_lookup_offers_every_harness_that_loads(entry_points, caplog):
             "fake": "fixtures.fake_harness:FakeHarness",
             "missing_extra": "aiflow_no_such_package.harness:Harness",
             "missing_name": "fixtures.fake_harness:NoSuchHarness",
+            "broken_factory": "fixtures.fake_harness:broken_harness",
         }
     )
     with caplog.at_level(logging.DEBUG, logger="aiflow.ai.harness"):
@@ -145,6 +153,7 @@ def test_lookup_offers_every_harness_that_loads(entry_points, caplog):
     logged = {r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG}
     assert any("missing_extra" in m for m in logged)
     assert any("missing_name" in m for m in logged)
+    assert any("broken_factory" in m for m in logged)
 
 
 def test_get_harness_names_the_available_ones(entry_points):
