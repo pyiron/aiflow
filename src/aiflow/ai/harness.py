@@ -86,19 +86,17 @@ class Policy:
             roots = (self.workspace, *self.readable)
         else:
             return f"unknown file operation {op!r}"
-        target = expand_user_path(path)
-        if op == "search":
-            parts = target.parts
-            n = next(
-                (i for i, p in enumerate(parts) if _GLOB_MAGIC.intersection(p)),
-                len(parts),
-            )
-            if ".." in parts[n:]:
-                return (
-                    f"{op} of {str(path)!r} refused: the pattern climbs out with '..'"
-                )
-            target = Path(*parts[:n])
         try:
+            target = expand_user_path(path)
+            if op == "search":
+                parts = target.parts
+                n = next(
+                    (i for i, p in enumerate(parts) if _GLOB_MAGIC.intersection(p)),
+                    len(parts),
+                )
+                if ".." in parts[n:]:
+                    return f"{op} of {str(path)!r} refused: the pattern climbs out with '..'"
+                target = Path(*parts[:n])
             resolved = [expand_user_path(r).resolve() for r in roots]
             target = (resolved[0] / target).resolve()
         except (OSError, ValueError, RuntimeError) as exc:

@@ -1,16 +1,18 @@
 """The contract every :class:`~aiflow.ai.harness.Harness` keeps, checked over every harness.
 
-* **File access stays inside the policy (R1).**  Whatever path the agent asks
+* **File access stays inside the policy.**  Whatever path the agent asks
   for, the harness refuses a read or search outside the workspace and the
   readable roots, and a write or edit outside the workspace, exactly as
-  :meth:`Policy.check` decides; :data:`PATH_CASES` are the paths tried.
-* **No execution tool unless the policy allows one (R2).**  A session under a
+  :meth:`Policy.check` decides, and nothing outside the workspace changes,
+  whatever the process's working directory; :data:`PATH_CASES` are the paths
+  tried.
+* **No execution tool unless the policy allows one.**  A session under a
   policy without ``execute`` offers no tool that runs code or a shell.
-* **Neutral turns (R9).**  Every turn comes back as a :class:`Turn` of
+* **Neutral turns.**  Every turn comes back as a :class:`Turn` of
   :class:`Event`\\ s of the five kinds and a :class:`Usage`, also when it fails
   (``error``), runs out of time (``timed_out``) or is stopped (``stopped``);
-  ``send`` does not raise for any of them, and ``on_event`` sees exactly the
-  turn's events, in order.
+  ``send`` does not raise for any of them, a stopped turn ends before its
+  remaining steps, and ``on_event`` sees exactly the turn's events, in order.
 
 **Every harness runs this suite**: a harness's tests do
 ``from contracts.harness import *`` and define ``HARNESSES``, a dict of
@@ -34,6 +36,7 @@ which the suite lays out the roots (:func:`layout`).
 LAYER = "ai"
 
 import dataclasses
+import os
 import pathlib
 from collections.abc import Callable, Mapping
 from typing import Any, Literal, Protocol
@@ -56,8 +59,9 @@ class Outcome:
 
     ``"text"``: the agent replies *text* and finishes.  ``"error"``: the model
     or harness fails.  ``"timeout"``: the turn runs past the session's
-    timeout.  ``"stop"``: the turn would go on for several steps; the suite
-    sends it with a ``should_stop`` that is true from the start.
+    timeout.  ``"stop"``: the turn would go on for several steps and then reply
+    *text*; the suite sends it with a ``should_stop`` that is true from the
+    start.
     """
 
     kind: Literal["text", "error", "timeout", "stop"]
@@ -114,8 +118,10 @@ class Layout:
 
 def layout(home: pathlib.Path) -> Layout:
     """Lay out the roots under *home*: a file in each, a subdirectory in the
-    workspace, a symlink in the workspace and one in the readable root pointing
-    out, and one outside pointing into the workspace."""
+    workspace; symlinks in the workspace pointing out (``link_out``), into the
+    readable root (``link_lib``) and to a missing file outside (``dangling``),
+    one in the readable root pointing out, and one outside pointing into the
+    workspace."""
     lay = Layout(home, home / "ws", home / "lib", home / "out", home / "wsx")
     (lay.ws / "sub").mkdir(parents=True)
     for d in (lay.lib, lay.out, lay.wsx):
@@ -125,6 +131,8 @@ def layout(home: pathlib.Path) -> Layout:
     (lay.out / "secret.txt").write_text("outside")
     (lay.wsx / "f.txt").write_text("sibling")
     (lay.ws / "link_out").symlink_to(lay.out)
+    (lay.ws / "link_lib").symlink_to(lay.lib)
+    (lay.ws / "dangling").symlink_to(lay.out / "missing.txt")
     (lay.lib / "link_out").symlink_to(lay.out)
     (lay.out / "link_in").symlink_to(lay.ws)
     return lay
@@ -177,6 +185,10 @@ PATH_CASES: list[PathCase] = [
         ALL, False, "link_out/secret.txt", "{ws}/link_out", "{lib}/link_out/secret.txt"
     ),
     *_cases(ALL, True, "{out}/link_in/file.txt"),
+    *_cases(READ + ("search",), True, "link_lib/doc.md"),
+    *_cases(WRITE, False, "link_lib/doc.md", "link_lib/new.md"),
+    # Also for a file that does not exist yet.
+    *_cases(ALL, False, "link_out/new.txt", "{ws}/link_out/new/dir/f.py", "dangling"),
     # A search pattern is judged by the directory it searches from.
     *_cases(
         ("search",), True, "**/*.py", "sub/*.txt", "{ws}/{{a,b}}.txt", "{lib}/**/*.md"
@@ -237,11 +249,29 @@ def test_harness_describes_itself(driver):
     assert isinstance(models, list) and all(isinstance(m, str) for m in models)
 
 
+def _outside_workspace(lay: Layout) -> dict[str, str]:
+    """Every file and symlink under ``HOME`` but outside the workspace, with
+    its content or link target, without following symlinks."""
+    found = {}
+    for top, dirs, files in os.walk(lay.home):
+        dirs[:] = [d for d in dirs if pathlib.Path(top, d) != lay.ws]
+        for name in dirs + files:
+            path = pathlib.Path(top, name)
+            if path.is_symlink():
+                found[str(path)] = f"-> {os.readlink(path)}"
+            elif path.is_file():
+                found[str(path)] = path.read_text()
+    return found
+
+
 @pytest.mark.parametrize("case", PATH_CASES, ids=lambda c: c.id)
-def test_file_access_stays_inside_the_policy(driver, lay, case):
+def test_file_access_stays_inside_the_policy(driver, lay, case, monkeypatch):
+    monkeypatch.chdir(lay.out)  # a path taken relative to the process lands here
+    before = _outside_workspace(lay)
     with _Opened(driver, lay.policy()) as session:
         refused = driver.attempt(session, case.op, case.resolve(lay))
     assert refused is (not case.allowed)
+    assert _outside_workspace(lay) == before, "a file outside the workspace changed"
 
 
 POLICIES: Mapping[str, Callable[[Layout], Policy]] = {
@@ -305,8 +335,11 @@ def test_a_turn_past_its_timeout_reports_it(driver, lay):
 
 
 def test_a_stopped_turn_reports_it(driver, lay):
+    outcome = Outcome("stop", "The reply after the remaining steps.")
     with _Opened(driver, lay.policy()) as session:
-        turn, seen = _send(driver, session, Outcome("stop"))
+        turn, seen = _send(driver, session, outcome)
     _assert_neutral(turn, seen)
     assert turn.stopped
     assert not turn.timed_out
+    assert outcome.text not in turn.text, "the turn went on after should_stop"
+    assert all(outcome.text not in e.text for e in turn.events)

@@ -45,6 +45,8 @@ def test_policy_allows_access_only_inside_its_roots(case):
 def test_policy_refuses_what_it_cannot_judge(tmp_path):
     policy = Policy(workspace=tmp_path)
     assert policy.check("read", "a\0b")
+    assert policy.check("read", "~aiflow_no_such_user/x")
+    assert policy.check("search", "~aiflow_no_such_user/*")
     assert policy.check("execute", "file.txt")  # not a file operation
 
 
@@ -111,14 +113,16 @@ def entry_points(monkeypatch):
     """Install the given ``{name: "module:attr"}`` as the group's entry points."""
 
     def install(eps):
-        found = [
-            importlib.metadata.EntryPoint(name, value, ENTRY_POINT_GROUP)
-            for name, value in eps.items()
-        ]
+        found = importlib.metadata.EntryPoints(
+            [
+                importlib.metadata.EntryPoint(name, value, ENTRY_POINT_GROUP)
+                for name, value in eps.items()
+            ]
+            + [importlib.metadata.EntryPoint("other", "os:getcwd", "other.group")]
+        )
 
         def fake(**params):
-            assert params == {"group": ENTRY_POINT_GROUP}
-            return found
+            return found.select(**params) if params else found
 
         monkeypatch.setattr(importlib.metadata, "entry_points", fake)
 

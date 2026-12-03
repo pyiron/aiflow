@@ -164,7 +164,8 @@ class FakeDriver:
         self.harness = FakeHarness()
 
     def open(self, policy: Policy) -> FakeSession:
-        return self.harness.open(policy, HarnessSettings(model="fake-model"))
+        tool = ToolSpec("list_nodes", "List the graph's nodes.", {"type": "object"})
+        return self.harness.open(policy, HarnessSettings(model="fake-model"), [tool])
 
     def attempt(self, session: FakeSession, op: Op, path: str) -> bool:
         before = len(session.refused)
@@ -173,8 +174,12 @@ class FakeDriver:
         return len(session.refused) > before
 
     def tool_kinds(self, session: FakeSession) -> set[str]:
-        file_ops = {"read", "search", "write", "edit", "execute"}
-        return {n if n in file_ops else "graph" for n in session.tool_names()}
+        graph = {t.name for t in session.tools}
+        own = {"read", "search", "write", "edit", "execute"}
+        return {
+            "graph" if n in graph else n if n in own else "other"
+            for n in session.tool_names()
+        }
 
     def script(self, session: FakeSession, outcome) -> None:
         if outcome.kind == "text":
@@ -184,4 +189,4 @@ class FakeDriver:
         elif outcome.kind == "timeout":
             session.script(Script(timed_out=True))
         else:  # "stop": a turn with steps left when should_stop is asked
-            session.script(Script(text="never", ops=(FileOp("read", "file.txt"),)))
+            session.script(Script(text=outcome.text, ops=(FileOp("read", "file.txt"),)))
