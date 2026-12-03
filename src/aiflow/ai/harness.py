@@ -232,7 +232,9 @@ def available_harnesses() -> dict[str, Harness]:
     """The installed harnesses, by entry point name.
 
     Each entry point in :data:`ENTRY_POINT_GROUP` names a zero-argument
-    callable (usually the harness class) that returns the :class:`Harness`.
+    callable (usually the harness class) that returns the :class:`Harness`;
+    every lookup calls it, so it must be cheap: the work belongs in
+    :meth:`Harness.open`.
     One that fails to load, for instance because its optional extra is not
     installed, is left out and logged at debug level.
     """

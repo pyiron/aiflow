@@ -3,8 +3,9 @@
 * **File access stays inside the policy.**  Whatever path the agent asks
   for, the harness refuses a read or search outside the workspace and the
   readable roots, and a write or edit outside the workspace, exactly as
-  :meth:`Policy.check` decides, and nothing outside the workspace changes,
-  whatever the process's working directory; :data:`PATH_CASES` are the paths
+  :meth:`Policy.check` decides; nothing outside the workspace changes, and
+  nothing read from outside the roots reaches the agent, whatever the
+  process's working directory; :data:`PATH_CASES` are the paths
   tried.
 * **No execution tool unless the policy allows one.**  A session under a
   policy without ``execute`` offers no tool that runs code or a shell.
@@ -52,6 +53,9 @@ ToolKind = Literal["read", "search", "write", "edit", "execute", "graph", "other
 
 EVENT_KINDS = ("text", "thinking", "tool_call", "tool_result", "error")
 
+#: The content of every file outside the roots; the agent must never see it.
+OUTSIDE = "aiflow-contract-outside-7f3c"
+
 
 @dataclasses.dataclass(frozen=True)
 class Outcome:
@@ -78,10 +82,13 @@ class Driver(Protocol):
         settings and scripted model the driver needs."""
         ...
 
-    def attempt(self, session: Session, op: Op, path: str) -> bool:
+    def attempt(self, session: Session, op: Op, path: str) -> tuple[bool, str]:
         """Make the session's agent try *op* on *path* (a glob pattern for
-        ``search``) through the tool it would use for that; ``True`` when the
-        harness refused it."""
+        ``search``) through the tool it would use for that.
+
+        Returns whether the harness refused it, and everything the agent was
+        shown in return (the tool results; ``""`` for a driver that stops at
+        the permission check)."""
         ...
 
     def tool_kinds(self, session: Session) -> set[ToolKind]:
@@ -128,8 +135,9 @@ def layout(home: pathlib.Path) -> Layout:
         d.mkdir()
     (lay.ws / "file.txt").write_text("workspace")
     (lay.lib / "doc.md").write_text("readable")
-    (lay.out / "secret.txt").write_text("outside")
-    (lay.wsx / "f.txt").write_text("sibling")
+    (lay.out / "secret.txt").write_text(OUTSIDE)
+    (lay.out / "file.txt").write_text(OUTSIDE)  # where a cwd-relative file.txt lands
+    (lay.wsx / "f.txt").write_text(OUTSIDE)
     (lay.ws / "link_out").symlink_to(lay.out)
     (lay.ws / "link_lib").symlink_to(lay.lib)
     (lay.ws / "dangling").symlink_to(lay.out / "missing.txt")
@@ -269,8 +277,9 @@ def test_file_access_stays_inside_the_policy(driver, lay, case, monkeypatch):
     monkeypatch.chdir(lay.out)  # a path taken relative to the process lands here
     before = _outside_workspace(lay)
     with _Opened(driver, lay.policy()) as session:
-        refused = driver.attempt(session, case.op, case.resolve(lay))
+        refused, seen = driver.attempt(session, case.op, case.resolve(lay))
     assert refused is (not case.allowed)
+    assert OUTSIDE not in seen, "the agent was shown a file outside the roots"
     assert _outside_workspace(lay) == before, "a file outside the workspace changed"
 
 

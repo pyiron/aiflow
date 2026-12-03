@@ -167,11 +167,12 @@ class FakeDriver:
         tool = ToolSpec("list_nodes", "List the graph's nodes.", {"type": "object"})
         return self.harness.open(policy, HarnessSettings(model="fake-model"), [tool])
 
-    def attempt(self, session: FakeSession, op: Op, path: str) -> bool:
+    def attempt(self, session: FakeSession, op: Op, path: str) -> tuple[bool, str]:
         before = len(session.refused)
         session.script(Script(ops=(FileOp(op, path, "written"),)))
-        session.send(f"{op} {path}")
-        return len(session.refused) > before
+        turn = session.send(f"{op} {path}")
+        seen = "\n".join(e.text for e in turn.events if e.kind == "tool_result")
+        return len(session.refused) > before, seen
 
     def tool_kinds(self, session: FakeSession) -> set[str]:
         graph = {t.name for t in session.tools}
