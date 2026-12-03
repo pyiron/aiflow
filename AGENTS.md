@@ -17,6 +17,8 @@ and check whether the same problem exists elsewhere (other node types,
 executors, storage backends, the code ↔ graph converters).  If something is
 unclear, stop and ask.  If a simpler approach exists, say so.
 
+Only `ARCHITECTURE.md` and the code describe the current design.
+
 **Simplicity first.**  Write the least code that solves the problem: no
 features, options or abstractions nobody asked for, and no error handling for
 cases that cannot happen.  A special case that patches one symptom is not
