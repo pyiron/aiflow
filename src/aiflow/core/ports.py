@@ -859,6 +859,28 @@ class Port:
 # ---------------------------------------------------------------------------
 
 
+def resolve_port_value(port: Port) -> Any:
+    """The value *port* holds, with every Port reference followed.
+
+    ``Graph.add_edge`` stores the *source Port* in a connected target's
+    ``_value`` so the GUI can show connectivity; whoever needs the data itself
+    (a run wiring its inputs, a group pushing its surface values into its
+    children, a copy sent to a worker) resolves it here, and nowhere else.
+    """
+    val = port._value
+    depth = 0
+    max_depth = 100
+    while isinstance(val, Port):
+        depth += 1
+        if depth > max_depth:
+            raise RuntimeError(
+                f"Circular Port reference detected after {max_depth} "
+                f"dereferences on port '{port.label}'"
+            )
+        val = val._value
+    return val
+
+
 class PortCollection:
     """Ordered container for :class:`Port` objects.
 

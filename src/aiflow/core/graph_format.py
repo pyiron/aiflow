@@ -266,30 +266,17 @@ def _node_entry(node: Node) -> dict:
     return entry
 
 
-def _group_entry(node: GroupNode) -> dict:
-    omitted: list[str] = []
-    input_ports = {}
-    for name, port in node.inputs.ports.items():
-        doc, lost = serialise_port(port)
-        input_ports[name] = doc
-        if lost and name not in RESERVED_PORTS:
-            omitted.append(name)
-    output_ports = {
-        name: serialise_port(port)[0] for name, port in node.outputs.ports.items()
-    }
-    factory_inputs = {}
-    for name, value in node._factory_inputs.items():
-        if _writable(value):
-            factory_inputs[name] = value
-        else:
-            omitted.append(f"factory_inputs.{name}")
+def group_structure(node: GroupNode) -> dict:
+    """What a group is besides its ports, values and subgraph: type, label,
+    boundaries, exposed maps, aliases and factory metadata.
 
-    entry = {
+    JSON-native.  The save format and the transport state both start here, so
+    the two cannot disagree on which parts of a group there are.
+    """
+    return {
         "type": node._module_path,
         "label": node.label,
         "expanded": getattr(node, "expanded", False),
-        "input_ports": input_ports,
-        "output_ports": output_ports,
         "input_boundaries": {
             gport: bp.to_dict() for gport, bp in node._input_boundaries.items()
         },
@@ -317,6 +304,31 @@ def _group_entry(node: GroupNode) -> dict:
         "factory_nested": node._factory_nested,
         "factory_source": node._factory_source,
         "factory_version": node._factory_version,
+    }
+
+
+def _group_entry(node: GroupNode) -> dict:
+    omitted: list[str] = []
+    input_ports = {}
+    for name, port in node.inputs.ports.items():
+        doc, lost = serialise_port(port)
+        input_ports[name] = doc
+        if lost and name not in RESERVED_PORTS:
+            omitted.append(name)
+    output_ports = {
+        name: serialise_port(port)[0] for name, port in node.outputs.ports.items()
+    }
+    factory_inputs = {}
+    for name, value in node._factory_inputs.items():
+        if _writable(value):
+            factory_inputs[name] = value
+        else:
+            omitted.append(f"factory_inputs.{name}")
+
+    entry = {
+        **group_structure(node),
+        "input_ports": input_ports,
+        "output_ports": output_ports,
         "factory_inputs": factory_inputs,
         "subgraph": _graph_body(node.subgraph),
     }
@@ -451,23 +463,13 @@ def _fill_graph(graph, body: dict) -> None:
     graph.nodes = NodesDict()
     graph.edges = EdgeCollection()
 
-    # Every node of this level and of the groups below, by label: an edge of this
-    # level may name a node inside a group.
-    registry: dict[str, Node] = {}
-
-    def register(node: Node) -> None:
-        registry[node.label] = node
-        if isinstance(node, GroupNode):
-            for child in node.subgraph.nodes.values():
-                register(child)
-
     for label, entry in body.get("nodes", {}).items():
         node = _make_node(graph, label, entry)
         node.parent = None
         node._graph = graph
         graph.nodes[label] = node
-        register(node)
 
+    registry = _node_registry(graph)
     edges = body.get("edges", [])
     # Make sure every port an edge names exists.
     for e in edges:
@@ -494,7 +496,29 @@ def _fill_graph(graph, body: dict) -> None:
             )
         )
 
-    # Synchronise port values with their source ports.
+    wire_edges(graph)
+
+
+def _node_registry(graph) -> dict[str, Node]:
+    """Every node of *graph* and of the groups below it, by label: an edge of
+    one level may name a node inside a group."""
+    registry: dict[str, Node] = {}
+
+    def register(node: Node) -> None:
+        registry[node.label] = node
+        if isinstance(node, GroupNode):
+            for child in node.subgraph.nodes.values():
+                register(child)
+
+    for node in graph.nodes.values():
+        register(node)
+    return registry
+
+
+def wire_edges(graph) -> None:
+    """Make every edge's target port reflect its source: ``_value`` the source
+    Port (the source Node for a ``self`` edge), ``ready`` and ``_connected``."""
+    registry = _node_registry(graph)
     for edge in graph.edges:
         src_node = registry.get(edge.source)
         tgt_node = registry.get(edge.target)
@@ -515,10 +539,17 @@ def _fill_graph(graph, body: dict) -> None:
 
 
 def _fill_group(node: GroupNode, entry: dict) -> None:
-    from .graph import BoundaryPort, Graph
+    from .graph import Graph
 
     subgraph = Graph()
     _fill_graph(subgraph, entry["subgraph"])
+    restore_group(node, entry, subgraph)
+
+
+def restore_group(node: GroupNode, entry: dict, subgraph) -> None:
+    """Put *node* together from :func:`group_structure`, its port dicts
+    (:func:`restore_port_from_dict`'s shape), ``factory_inputs`` and *subgraph*."""
+    from .graph import BoundaryPort
 
     # __init__ sets up registries, factory attrs, _module_path and the boundary
     # dicts, and calls node.parent = label for all subgraph children.

@@ -22,7 +22,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   node.  A graph loaded from its `.json` file now hashes like the graph that
   was saved (the children of groups, and nodes holding a list, used to differ).
   `_serialise_port` and `_restore_port_from_dict` moved into
-  `aiflow.core.graph_format`.  Pickle is unchanged in this release.
+  `aiflow.core.graph_format`.
+- **Graphs and groups travel through `__reduce__`, not through the save
+  format.**  `Graph.__getstate__` / `__setstate__` and `GroupNode.__getstate__` /
+  `__setstate__` are gone (`aiflow.core.transport` holds the one state routine),
+  `GroupNode.execute` hands the subgraph itself to its executor and the
+  `_dynamic_inputs` side channel is deleted.  Pickles of groups and graphs and
+  executorlib cache files written by an earlier version do not load.  A value
+  that cannot be pickled now raises `TypeError` naming the node and the port
+  when a graph or group is sent to a worker, instead of arriving as `None`.
+  The values of a group's `store` and `executor` ports stay behind on the way to
+  a worker (`debug` travels); a copy that stays in process keeps them.
+  `GroupNode.copy` is now a deep copy under a new label: it keeps the factory
+  metadata and the hash, as it did not before.
 - **The assistant runs on an `AssistantHost`, not on the widget.**
   `GraphToolContext(widget, …)` is now `GraphToolContext(host, …)`, taking any
   `aiflow.ai.AssistantHost`; `handle_ai_request(widget, prompt, config,
@@ -428,6 +440,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A group, a graph or a `Workflow` sent to a worker or deep-copied keeps every
+  value** (arrays, DataFrames, lists, objects), on the surface of a group, in
+  its body and at any depth, and a computed group keeps its outputs.  They used
+  to arrive as `None` while the outputs still reported `ready`; a group used as
+  the template of a sweep on a process pool ran on `None`.  After a pickle or
+  deep copy of a `Workflow`, `wf.<label>` is the graph's node (#78); one
+  Port-reference resolver, `resolve_port_value`, serves a run, a group and a
+  copy (#56); `GroupNode.copy` is built on the same state (#57).
 - **`~` is expanded in every path you supply.**  `SlurmExecutor(cache_directory=
   "~/cache")` put its cache in a directory literally named `~` under the data
   storage, and the same went for `FluxClusterExecutor`, the file nodes
