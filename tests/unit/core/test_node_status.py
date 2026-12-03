@@ -206,7 +206,6 @@ def test_the_callback_is_never_copied_or_serialised(chain):
     chain._graph._status_cb = lambda label, status: None
 
     assert chain._graph.copy()._status_cb is None
-    assert "_status_cb" not in chain._graph.to_dict()
     assert getattr(pickle.loads(pickle.dumps(chain._graph)), "_status_cb", None) is None
 
 

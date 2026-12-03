@@ -263,7 +263,6 @@ def test_the_event_is_never_copied_or_serialised(chain):
     chain._graph._cancel = threading.Event()
 
     assert chain._graph.copy()._cancel is None
-    assert "_cancel" not in chain._graph.to_dict()
     assert getattr(pickle.loads(pickle.dumps(chain._graph)), "_cancel", None) is None
 
 

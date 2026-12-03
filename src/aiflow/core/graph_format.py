@@ -134,7 +134,7 @@ def serialise_port(port: Port) -> tuple[dict, bool]:
         out["value"] = None
         out["default"] = None
         out["ready"] = port.ready
-        lost = False
+        lost = False  # the declaration is carried, not a lost value
     if getattr(port, "_portlist_parent", None):
         out["portlist_parent"] = port._portlist_parent
     return out, lost
@@ -172,7 +172,8 @@ def restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
 
     # Set all fields directly: bypasses Port.__init__'s None fallback.
     if "value" in pdata:
-        p._value = pdata["value"]
+        # NotData is compared by identity elsewhere; JSON hands back a copy.
+        p._value = NotData if _is_unset(pdata["value"]) else pdata["value"]
     if "default" in pdata:
         p.default = pdata["default"]
     p.ready = pdata.get("ready", False)
@@ -185,7 +186,6 @@ def restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
         p._value = PortList.from_dict(pdata["portlist"])
         p.default = p._value.copy()
         p.ready = True
-        p._has_explicit_default = True
     if pdata.get("portlist_parent"):
         p._portlist_parent = pdata["portlist_parent"]
 
