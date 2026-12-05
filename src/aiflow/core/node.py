@@ -39,6 +39,7 @@ from .ports import (
     get_port_list,
     is_port_list_port,
     resolve_port_value,
+    values_equal,
 )
 
 if TYPE_CHECKING:
@@ -410,10 +411,7 @@ def _same_value(a: Any, b: Any) -> bool:
         return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b))
     if isinstance(a, dict):
         return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
-    try:
-        return bool(a == b)
-    except (ValueError, TypeError):
-        return False
+    return values_equal(a, b)
 
 
 # ---------------------------------------------------------------------------

@@ -391,6 +391,23 @@ def _item_type_to_str(item_type: Any) -> str | None:
     return text[len("typing.") :] if text.startswith("typing.") else text
 
 
+def values_equal(a: Any, b: Any) -> bool:
+    """Whether two user values are equal; never raises.
+
+    ``True`` for the same object, otherwise ``bool(a == b)``.  A comparison that
+    has no truth value (a numpy array of several elements, a DataFrame, any
+    ``__eq__`` returning something that raises in a boolean context) counts as
+    "not known to be equal": ``False``.  Use this wherever a port value, a
+    default or a factory argument is compared; a bare ``==`` raises for them.
+    """
+    if a is b:
+        return True
+    try:
+        return bool(a == b)
+    except (ValueError, TypeError):
+        return False
+
+
 def is_union(tp: Any) -> bool:
     """True for ``Union[...]`` / ``Optional[...]`` and for ``X | Y``.
 

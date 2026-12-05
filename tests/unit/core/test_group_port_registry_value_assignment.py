@@ -2,10 +2,12 @@
 Test that GroupPortRegistry supports value assignment for WorkflowGroup inputs.
 """
 
+import numpy as np
 import pytest
 
 from aiflow.core import Workflow, as_function_node
 from aiflow.core.groups import group_node
+from fixtures.nodes import Ambiguous, HoldGroup
 
 
 class TestGroupPortRegistryValueAssignment:
@@ -256,3 +258,13 @@ class TestGroupPortRegistryValueAssignment:
             del wf.group2.input_aliases._aliases[alias]
 
         assert wf.group2.input_aliases.keys() == []
+
+
+@pytest.mark.parametrize("make", [lambda: np.arange(5), Ambiguous, lambda: 3])
+def test_a_group_can_be_built_with_a_value_that_has_no_truth_value(make):
+    """Building a group from a factory argument never takes the truth value of
+    a comparison of user values; the value reaches the inner node."""
+    value = make()
+    group = HoldGroup(obj=value)
+    assert group.inputs["obj"].value is value
+    assert group.run() is value

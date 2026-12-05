@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+import pytest
+
 from aiflow.core import PortList, Workflow
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.ports import get_port_list
@@ -29,6 +32,7 @@ from fixtures.nodes import (
     AddGroup,
     BroadcastGroup,
     Combine,
+    HoldNumber,
     JoinValues,
     Mul,
     MulAddGroup,
@@ -1145,3 +1149,12 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@pytest.mark.parametrize("value", [np.arange(3), np.zeros((2, 2)), 5])
+def test_code_export_does_not_take_the_truth_value_of_an_input(value):
+    """Exporting a node whose input is an array does not raise: the export
+    decides whether an input is its default without a bare comparison."""
+    wf = Workflow("w")
+    wf.n = HoldNumber(x=value)
+    assert "HoldNumber" in graph_to_workflow_code(wf.graph)

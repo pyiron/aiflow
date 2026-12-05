@@ -23,7 +23,13 @@ from functools import wraps
 from typing import Any
 
 from .node import GroupNode, Node, Port
-from .ports import NotData, PortList, declared_port_list, get_port_list
+from .ports import (
+    NotData,
+    PortList,
+    declared_port_list,
+    get_port_list,
+    values_equal,
+)
 
 __all__ = [
     "GroupPortRegistry",
@@ -459,11 +465,8 @@ class WorkflowGroupFactory:
             if alias in RESERVED_PORTS:
                 continue
             if getattr(port, "_has_explicit_default", False):
-                try:
-                    if port._value == port.default:
-                        port._has_explicit_default = False
-                except Exception:
-                    pass
+                if values_equal(port._value, port.default):
+                    port._has_explicit_default = False
 
         return wg
 
@@ -504,7 +507,7 @@ class WorkflowGroupFactory:
 
             for node in local_wf._graph.nodes.values():
                 port = node.inputs.ports.get(alias)
-                if port is not None and port._value == value:
+                if port is not None and values_equal(port._value, value):
                     if matched is None:
                         matched = port
                     else:
@@ -568,12 +571,8 @@ class WorkflowGroupFactory:
             return None
         for node in graph.nodes.values():
             for port in node.inputs.ports.values():
-                try:
-                    if port._value == value:
-                        return port
-                except Exception:
-                    if port._value is value:
-                        return port
+                if values_equal(port._value, value):
+                    return port
         return None
 
     # ================================================================== #
