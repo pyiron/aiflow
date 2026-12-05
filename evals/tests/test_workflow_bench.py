@@ -45,6 +45,7 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_scratch_ladder_passes_a_clean_solution():
     result = wb.validate_workflow_file(
         FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
@@ -61,6 +62,7 @@ def test_scratch_ladder_passes_a_clean_solution():
     assert result.measured["barrier_eV"] == pytest.approx(0.5838, abs=1e-3)
 
 
+@pytest.mark.slow
 def test_scratch_constructs_tier_requires_a_callable_main():
     result = wb.validate_workflow_file(
         FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
@@ -84,6 +86,7 @@ def test_scratch_constructs_tier_rejects_the_framework_statically():
     assert not result.stdout_tail
 
 
+@pytest.mark.slow
 def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
     result = wb.validate_workflow_file(
         FIXTURES / "scratch_nondeterministic.py",
@@ -180,6 +183,7 @@ def test_easy_atomistic_tier_survived_the_addition():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 @needs_library
 def test_mirror_keeps_the_library(tmp_path):
     mirror = wb.build_node_library_mirror(dest=tmp_path)
@@ -190,6 +194,7 @@ def test_mirror_keeps_the_library(tmp_path):
     assert not list(mirror.rglob("__pycache__"))
 
 
+@pytest.mark.slow
 @needs_library
 def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     # `benchmark.py` is aiflow_nodes' copy of the benchmark's own nodes.  Left
@@ -211,6 +216,7 @@ def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     )
 
 
+@pytest.mark.slow
 @needs_library
 def test_only_the_contaminated_case_reads_the_reference_workflows(
     tmp_path, monkeypatch
@@ -260,6 +266,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     return lib
 
 
+@pytest.mark.slow
 @needs_library
 def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
     index = wb.build_node_index(wb.NODE_LIBRARY_ROOT)
@@ -331,6 +338,7 @@ def test_count_node_reuse_survives_broken_source():
     assert wb.count_node_reuse("def f(:") == (0, 0)
 
 
+@pytest.mark.slow
 def test_count_node_reuse_on_the_good_fixture():
     # The fixture is self-contained: both of its nodes are defined in the file.
     reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
@@ -806,6 +814,7 @@ def test_the_arm_comparison_compares_token_cost_too():
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.slow
 def test_the_report_finds_the_manifest_from_a_task_directory(tmp_path):
     run = tmp_path / "bench_runs"
     (run / "aiflow" / "a_task").mkdir(parents=True)
@@ -1112,6 +1121,7 @@ def _scripted_agent(monkeypatch, module, scripted_sources, tmp_path, arm="aiflow
     return attempts
 
 
+@pytest.mark.slow
 def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
@@ -1136,6 +1146,7 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, monkeypatch, tm
     assert out.cost_usd == pytest.approx(0.1)
 
 
+@pytest.mark.slow
 def test_the_outcome_says_where_to_look_for_the_evidence(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1234,6 +1245,7 @@ def test_a_task_that_produced_no_file_still_has_a_transcript(
     )
 
 
+@pytest.mark.slow
 def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1258,6 +1270,7 @@ def test_a_run_without_saved_chats_leaves_the_reasoning_link_empty(
     assert out.task_dir, "the scratch directory is recorded either way"
 
 
+@pytest.mark.slow
 def test_workflow_agent_counts_the_repair_that_fixed_it(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1287,6 +1300,7 @@ def test_workflow_agent_counts_the_repair_that_fixed_it(
     assert out.num_turns == 4
 
 
+@pytest.mark.slow
 def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_path):
     broken = (FIXTURES / "runtime_error.py").read_text()
     _scripted_agent(monkeypatch, bench_nodes, [broken], tmp_path)
@@ -1308,6 +1322,7 @@ def test_workflow_agent_stops_at_the_repair_cap(bench_nodes, monkeypatch, tmp_pa
     assert out.constructs_ok and not out.executes_ok
 
 
+@pytest.mark.slow
 def test_a_quiet_agent_run_asks_for_no_event_stream(bench_nodes, monkeypatch, tmp_path):
     """``verbose=False`` must keep ``run_claude_code`` off its streaming path."""
     seen = []
@@ -1329,6 +1344,7 @@ def test_a_quiet_agent_run_asks_for_no_event_stream(bench_nodes, monkeypatch, tm
     assert seen and all(cb is None for cb in seen)
 
 
+@pytest.mark.slow
 def test_a_verbose_agent_run_narrates_the_tools_it_reaches_for(
     bench_nodes, monkeypatch, tmp_path, capsys
 ):
@@ -1457,6 +1473,7 @@ def test_the_not_a_result_banner_stays_quiet_on_real_results(bench_nodes, rows):
     assert bench_nodes.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
 
 
+@pytest.mark.slow
 def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1490,6 +1507,7 @@ def test_generation_retries_once_when_the_agent_runs_out_of_wall_clock(
     assert out.gen_seconds == pytest.approx(1830.0), "both attempts are charged"
 
 
+@pytest.mark.slow
 def test_both_arms_get_the_same_ceilings(bench_nodes, monkeypatch, tmp_path):
     """An asymmetric ceiling measures the harness, not the framework."""
     good = (FIXTURES / "good.py").read_text()
@@ -1522,6 +1540,7 @@ def test_both_arms_get_the_same_ceilings(bench_nodes, monkeypatch, tmp_path):
         assert kwargs["max_budget_usd"] == wb.AGENT_BUDGET_USD == 4.0
 
 
+@pytest.mark.slow
 @needs_library
 def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     bench_nodes, monkeypatch, tmp_path
@@ -1557,6 +1576,7 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     assert potentials[0].parent == indexes[0].parent
 
 
+@pytest.mark.slow
 def test_a_single_node_workflow_is_not_counted_as_composition(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1619,6 +1639,7 @@ def test_count_edit_measures_the_diff_not_the_length():
     assert wb.count_edit(before, "x\ny\nz\n") == 6
 
 
+@pytest.mark.slow
 def test_the_follow_up_edit_is_measured_in_both_arms(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1656,6 +1677,7 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
     assert "palladium" in prompts[-1], "the follow-up prompt states the change"
 
 
+@pytest.mark.slow
 def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
     task = wb.TASK_SPECS["atomistic_hard"][0].prompt
@@ -1676,6 +1698,7 @@ def test_the_follow_up_can_be_switched_off(bench_nodes, monkeypatch, tmp_path):
     assert not out.variant_attempted and out.variant_diff_loc == 0
 
 
+@pytest.mark.slow
 def test_a_task_that_never_passed_gets_no_follow_up(bench_nodes, monkeypatch, tmp_path):
     """The follow-up asks "now change it"; there has to be an *it*."""
     broken = (FIXTURES / "runtime_error.py").read_text()
@@ -1729,6 +1752,7 @@ def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
     )
 
 
+@pytest.mark.slow
 def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "scratch_good.py").read_text()
     _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path, arm="scratch")
@@ -1754,6 +1778,7 @@ def test_workflow_agent_runs_the_scratch_arm(bench_nodes, monkeypatch, tmp_path)
     assert (out.n_reused_nodes, out.n_new_nodes) == (0, 0)
 
 
+@pytest.mark.slow
 def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp_path):
     banned = (FIXTURES / "scratch_uses_aiflow.py").read_text()
     good = (FIXTURES / "scratch_good.py").read_text()
@@ -1777,6 +1802,7 @@ def test_workflow_agent_repairs_a_scratch_solution(bench_nodes, monkeypatch, tmp
     assert out.repair_cycles == 1
 
 
+@pytest.mark.slow
 def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -1806,6 +1832,7 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     assert seen and seen[0] == wb.spec_of(task).timeout_s > 30
 
 
+@pytest.mark.slow
 def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(monkeypatch, bench_nodes, [good], tmp_path)
@@ -1821,6 +1848,7 @@ def test_scored_flag_follows_the_task(bench_nodes, monkeypatch, tmp_path):
     assert not node.outputs.result.value.scored
 
 
+@pytest.mark.slow
 @needs_library
 def test_node_library_mirror_node_hands_over_a_mirror(bench_nodes):
     node = bench_nodes.NodeLibraryMirror(allow_reference_workflows=False)
@@ -2073,6 +2101,7 @@ def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
         assert ("mirror", f"agent_{arm}", "lib_dir") in wiring
 
 
+@pytest.mark.slow
 @needs_library
 def test_the_group_node_sweeps_both_arms(bench_nodes, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
@@ -2152,6 +2181,7 @@ def test_bench_settings_warns_when_the_cli_is_missing(bench_nodes, monkeypatch, 
     assert wb.CLAUDE_BIN_ENV in capsys.readouterr().out
 
 
+@pytest.mark.slow
 def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2218,6 +2248,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
     assert (run_dir / "results_aggregated.csv").is_file()
 
 
+@pytest.mark.slow
 def test_run_benchmark_suite_honours_a_single_arm_selection(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2279,6 +2310,7 @@ def test_task_list_node_drops_blank_slots(bench_nodes):
     assert node.outputs.tasks.value == ["first", "third"]
 
 
+@pytest.mark.slow
 def test_report_and_plot_nodes_consume_the_results_frame(bench_nodes):
     df = _synthetic_results()
 
@@ -2298,6 +2330,7 @@ def test_report_and_plot_nodes_consume_the_results_frame(bench_nodes):
     assert len(figure.axes) == 2
 
 
+@pytest.mark.slow
 def test_both_nodes_survive_a_repair_budget_that_never_arrived(bench_nodes):
     """The budget port can come back None from a restored group run."""
     df = _synthetic_results()
@@ -2311,6 +2344,7 @@ def test_both_nodes_survive_a_repair_budget_that_never_arrived(bench_nodes):
     assert len(plot.outputs.figure.value.axes) == 2
 
 
+@pytest.mark.slow
 def test_plot_gains_the_comparison_panel_only_with_two_arms(bench_nodes):
     plot = bench_nodes.PlotBenchmark(df=_two_arm_results(), max_repairs=3)
     plot.run()
@@ -2727,6 +2761,7 @@ def _agent(bench_nodes, tmp_path, model="sonnet", **kwargs):
     )
 
 
+@pytest.mark.slow
 def test_a_finished_task_is_reused_instead_of_paid_for_again(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2744,6 +2779,7 @@ def test_a_finished_task_is_reused_instead_of_paid_for_again(
     assert second.outputs.result.value == first.outputs.result.value
 
 
+@pytest.mark.slow
 def test_resume_off_measures_the_configuration_again(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2756,6 +2792,7 @@ def test_resume_off_measures_the_configuration_again(
     assert attempts["n"] == 2
 
 
+@pytest.mark.slow
 def test_a_result_from_another_model_is_not_resumed_in_the_same_directory(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2776,6 +2813,7 @@ def test_a_result_from_another_model_is_not_resumed_in_the_same_directory(
     assert other.outputs.result.value.model == "opus"
 
 
+@pytest.mark.slow
 def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2801,6 +2839,7 @@ def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     assert "wreckage" not in (stale_dir / "workflow.py").read_text()
 
 
+@pytest.mark.slow
 def test_growing_the_repeats_only_pays_for_the_new_repetitions(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2840,6 +2879,7 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
     assert first.outputs.run_dir.value == second.outputs.run_dir.value
 
 
+@pytest.mark.slow
 def test_a_different_model_cannot_land_on_an_existing_runs_directory(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -2890,6 +2930,7 @@ def _is_figure(value):
     return type(value).__name__ == "Figure"
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize(
     "frame",
     [
@@ -2919,12 +2960,14 @@ def test_a_frame_with_no_cost_columns_explains_itself(bench_nodes):
     assert not any(ax.patches for ax in cost.axes)
 
 
+@pytest.mark.slow
 def test_the_headline_figure_keeps_its_panel_count(bench_nodes):
     """Four canvases wire `wf.figure`, and its shape is the back-compat surface."""
     assert len(_figures(bench_nodes, _synthetic_results())["figure"].axes) == 2
     assert len(_figures(bench_nodes, _two_arm_results())["figure"].axes) == 3
 
 
+@pytest.mark.slow
 def test_the_repair_curve_carries_its_confidence_interval(bench_nodes):
     """The band is the reason to repeat a run, so the curve has to show it."""
     figure = _figures(bench_nodes, _two_arm_results())["figure"]
@@ -2934,6 +2977,7 @@ def test_the_repair_curve_carries_its_confidence_interval(bench_nodes):
     assert "repair budget" in middle.get_title()
 
 
+@pytest.mark.slow
 def test_reliability_says_when_one_repetition_cannot_support_an_interval(
     bench_nodes,
 ):
@@ -2956,6 +3000,7 @@ def test_reliability_says_when_one_repetition_cannot_support_an_interval(
     assert "Wilson" in note and "3 repetitions" in note
 
 
+@pytest.mark.slow
 def test_the_arm_colours_follow_the_arm_and_not_its_position(bench_nodes):
     """A reader who learned "aiflow is blue" has to keep being right.
 
@@ -3027,6 +3072,7 @@ def _summarize(bench_nodes, df, tmp_path, **kwargs):
     return node
 
 
+@pytest.mark.slow
 def test_the_summary_places_the_figures_the_agent_asked_for(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3045,6 +3091,7 @@ def test_the_summary_places_the_figures_the_agent_asked_for(
     assert "Aiflow wins." in report
 
 
+@pytest.mark.slow
 def test_a_figure_the_agent_forgot_is_still_shown(bench_nodes, monkeypatch, tmp_path):
     """A computed figure that is silently dropped is one the reader assumes
     does not exist."""
@@ -3058,6 +3105,7 @@ def test_a_figure_the_agent_forgot_is_still_shown(bench_nodes, monkeypatch, tmp_
     assert report.count("data:image/png;base64,") == len(FIGURE_PORTS)
 
 
+@pytest.mark.slow
 def test_a_summary_without_a_heading_is_given_one(bench_nodes, monkeypatch, tmp_path):
     """The panel decides a string is markdown from its first characters."""
     _summary_agent(monkeypatch, bench_nodes, "Just prose, no heading at all.\n")
@@ -3068,6 +3116,7 @@ def test_a_summary_without_a_heading_is_given_one(bench_nodes, monkeypatch, tmp_
     assert report.startswith("# Benchmark summary")
 
 
+@pytest.mark.slow
 def test_the_summary_is_written_beside_the_results(bench_nodes, monkeypatch, tmp_path):
     _summary_agent(monkeypatch, bench_nodes, "# S\n\n{{figure:cost}}\n")
 
@@ -3087,6 +3136,7 @@ def test_the_summary_is_written_beside_the_results(bench_nodes, monkeypatch, tmp
     assert "base64" in (tmp_path / "summary.html").read_text()
 
 
+@pytest.mark.slow
 def test_the_agent_is_given_numbers_and_never_the_images(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3193,6 +3243,7 @@ def _agent_that_then_varies(monkeypatch, bench_nodes, good):
     return turns
 
 
+@pytest.mark.slow
 def test_the_graded_workflow_is_not_the_one_the_variant_edited(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3224,6 +3275,7 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
     assert "# edit" in varied, "the variant file must hold the follow-up edit"
 
 
+@pytest.mark.slow
 def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3255,6 +3307,7 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     assert len(paths) == 3 and all(paths)
 
 
+@pytest.mark.slow
 def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3277,6 +3330,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     assert out.variant_path == "" and out.optimized_path == ""
 
 
+@pytest.mark.slow
 def test_the_results_table_links_both_the_solution_and_the_variant():
     """Both files have to be reachable, or one of them is effectively lost."""
     from aiflow.gui import gui_utilities as gu
@@ -3393,6 +3447,7 @@ class _RecordingExecutor:
         self._pool.shutdown(*args, **kwargs)
 
 
+@pytest.mark.slow
 def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3421,6 +3476,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
     assert wired.shutdowns == 0, "a borrowed executor must be left open"
 
 
+@pytest.mark.slow
 def test_every_task_of_every_repetition_is_submitted_at_once(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3494,6 +3550,7 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
     ]
 
 
+@pytest.mark.slow
 def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
     """Without task_executor the benchmark falls back to ThreadPoolExecutor.
 
@@ -3541,6 +3598,7 @@ def test_no_executor_wired_uses_thread_pool(bench_nodes, monkeypatch, tmp_path):
     ) in (0, 1), "result row has unexpected shape"
 
 
+@pytest.mark.slow
 def test_the_mirror_lands_inside_workdir_not_tmp(bench_nodes, monkeypatch, tmp_path):
     """Mirror must be on shared NFS, not node-local /tmp, for Slurm jobs to read it.
 
@@ -3790,6 +3848,7 @@ def _quiet_config(bench_nodes, **overrides):
     return bench_nodes.BenchConfig(**settings).run()
 
 
+@pytest.mark.slow
 def test_run_single_benchmark_takes_its_settings_from_bench_config(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3829,6 +3888,7 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
     assert not [p for p in rep_dir.rglob("*.tmp")]
 
 
+@pytest.mark.slow
 def test_run_single_benchmark_without_config_uses_the_defaults(
     bench_nodes, monkeypatch, tmp_path
 ):
@@ -3900,6 +3960,7 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
     assert captured["dest"] is None
 
 
+@pytest.mark.slow
 @needs_library
 def test_grid_sweep_over_single_cells_gives_one_row_per_cell(
     bench_nodes, monkeypatch, tmp_path
