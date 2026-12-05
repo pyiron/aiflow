@@ -68,10 +68,10 @@ One distribution, `aiflow` (`src/aiflow/`):
   numpy, h5py (core's HDF5 storage, through which it stores and hashes
   nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The other subpackages have one extra each: `ai`, `database` (the
-  PostgreSQL backend) and `gui` (which includes the other two), and each
-  harness in `aiflow.ai.harnesses` has its own (`deepagents`: LangChain
-  Deep Agents), which the rest of `aiflow.ai` never loads; `all` is `gui`
-  and the harness extras.  Test, lint and docs tooling is the `dev` dependency group, which
+  PostgreSQL backend) and `gui` (which includes the other two); a harness in
+  `aiflow.ai.harnesses` that needs more than `ai` has its own (`deepagents`:
+  LangChain Deep Agents), which the rest of `aiflow.ai` never loads; `all`
+  is `gui` and those harness extras.  Test, lint and docs tooling is the `dev` dependency group, which
   includes the `test` group (what the unit tests need).  Importing
   `aiflow.core` and its stdlib loads none of these, and the stdlib runs
   without pandas: no stdlib node uses pandas or takes or returns a DataFrame
