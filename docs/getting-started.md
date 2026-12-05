@@ -91,6 +91,7 @@ result storage and the Slurm and Flux executors.  The other parts are extras:
 pip install ".[ai]"         # the AI workflow assistant and its tool server
 pip install ".[database]"   # the PostgreSQL instance database
 pip install ".[gui]"        # the Jupyter editor, with ai and database
+pip install ".[deepagents]" # the LangChain Deep Agents harness, with ai
 pip install ".[all]"        # everything
 ```
 

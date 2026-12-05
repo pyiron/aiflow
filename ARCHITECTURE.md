@@ -9,6 +9,9 @@
   import fails (a missing extra) is not offered.
 
   Harnesses shipped with aiflow:
+  - `deepagents`: LangChain Deep Agents, optional extra `deepagents`; any LangChain
+    chat model, including OpenAI-compatible endpoints; file access through a
+    backend that calls `Policy.check`.
 
 - **Loop** (`aiflow.ai.loop`): generate → validate → repair, then optional optimize
   and follow-up turns, for one `Artifact` (a file in the workspace and its
