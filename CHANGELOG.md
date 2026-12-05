@@ -466,6 +466,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Comparing a user value never raises.**  A port value, default or factory
+  argument whose `==` has no truth value (a numpy array of several elements, a
+  DataFrame) made `get_hash` fail (so the node got no cache key), made building a
+  group raise, and made the instance database compare reserved ports with a bare
+  `==`.  All of them now use `aiflow.core.ports.values_equal`, which counts such a
+  comparison as "not equal".  No existing hash changes.
 - **A value that equals a port's default is no longer mistaken for the default.**
   `False`, `0.0`, `-0.0`, `np.int64(0)`, a size-1 array, `[False]` against a
   default `[0]` and the like used to be replaced by the default when a node was
