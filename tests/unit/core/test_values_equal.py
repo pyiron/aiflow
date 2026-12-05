@@ -8,6 +8,24 @@ from fixtures.nodes import Ambiguous
 
 _SAME = np.arange(4)
 _AMBIGUOUS = Ambiguous()
+_NAN = float("nan")
+
+
+class _RaisesOnEquality:
+    def __eq__(self, other):
+        raise TypeError("cannot compare")
+
+    __hash__ = None
+
+
+class _TypeErrorTruth:
+    def __eq__(self, other):
+        return self
+
+    def __bool__(self):
+        raise TypeError("no truth value")
+
+    __hash__ = None
 
 
 @pytest.mark.parametrize(
@@ -31,6 +49,11 @@ _AMBIGUOUS = Ambiguous()
         (Ambiguous(), Ambiguous(), False),
         (Ambiguous(), 3, False),
         (3, Ambiguous(), False),
+        (_RaisesOnEquality(), 1, False),
+        (_TypeErrorTruth(), 1, False),
+        # The same object is equal, as with any other value; two NaNs are not.
+        (_NAN, _NAN, True),
+        (float("nan"), float("nan"), False),
     ],
 )
 def test_values_equal_never_raises_and_counts_an_undecidable_comparison_as_unequal(

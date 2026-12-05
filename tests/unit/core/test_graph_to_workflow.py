@@ -1147,14 +1147,19 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
         self.assertEqual(rebuilt.run()["g"], {"result": 6})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-@pytest.mark.parametrize("value", [np.arange(3), np.zeros((2, 2)), 5])
-def test_code_export_does_not_take_the_truth_value_of_an_input(value):
-    """Exporting a node whose input is an array does not raise: the export
-    decides whether an input is its default without a bare comparison."""
+@pytest.mark.parametrize(
+    ("value", "exported"),
+    [(np.arange(3), True), (np.zeros((2, 2)), True), (5, True), (0, False)],
+)
+def test_code_export_does_not_take_the_truth_value_of_an_input(value, exported):
+    """Exporting a node whose input is an array does not raise, and an input is
+    written exactly when it differs from its default."""
     wf = Workflow("w")
     wf.n = HoldNumber(x=value)
-    assert "HoldNumber" in graph_to_workflow_code(wf.graph)
+    code = graph_to_workflow_code(wf.graph)
+    assert "HoldNumber" in code
+    assert ("x=" in code) is exported
+
+
+if __name__ == "__main__":
+    unittest.main()
