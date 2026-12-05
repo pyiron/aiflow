@@ -103,6 +103,11 @@ dev = [
     "pathspec",
 ]
 
+# The agent harnesses the workflow assistant can run (aiflow.ai.harness).
+# aiflow's own harnesses register here too, as a zero-argument callable
+# returning the harness; one whose import fails is not offered.
+[project.entry-points."aiflow.harnesses"]
+
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"
 Repository = "https://github.com/pyiron/aiflow"
