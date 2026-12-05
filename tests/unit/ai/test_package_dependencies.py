@@ -28,8 +28,8 @@ FORBIDDEN = {
 }
 
 
-#: The top-level packages that only a harness's extra installs.
-HARNESS_ONLY = ("deepagents", "langchain", "langgraph")
+#: The top-level packages that only a harness may load.
+HARNESS_ONLY = ("claude_agent_sdk", "deepagents", "langchain", "langgraph")
 
 
 def _module_name(path: pathlib.Path) -> str:
