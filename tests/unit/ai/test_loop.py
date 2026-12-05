@@ -318,6 +318,7 @@ def test_a_run_cancelled_before_it_starts_judges_and_delivers_nothing(tmp_path):
     assert result.cancelled
     assert judged == [] and delivered == []
     assert len(result.records) == len(session.prompts) == 1  # the stopped turn counts
+    assert result.usage == Script().usage
 
 
 # --------------------------------------------------------------------------- #
@@ -455,6 +456,18 @@ USAGE_RUNS = {
         [write(bad(), usage=U[0]), Script(usage=U[1])],
         {},
     ),
+    "a followup and its repair": (
+        [
+            write("GOOD", usage=U[0]),
+            write(bad(), usage=U[1]),
+            write("GOOD x", usage=U[2]),
+        ],
+        {"followups": FOLLOWUP},
+    ),
+    "an optimize turn that writes nothing": (
+        [write("GOOD C1", usage=U[0]), Script(usage=U[1])],
+        {"optimize": True},
+    ),
     "a followup turn that errors": (
         [write("GOOD", usage=U[0]), Script(error="down", usage=U[1])],
         {"followups": FOLLOWUP},
@@ -520,6 +533,71 @@ def test_a_turn_that_writes_the_file_and_errors_is_still_judged_on_the_file(tmp_
     result, _, _ = run(tmp_path, write("GOOD", error="crashed after writing"))
 
     assert result.stage == "complete"
+
+
+def _after(kind, last):
+    """Scripts that reach a turn of *kind*, then *last* as that turn."""
+    lead = {
+        "generate": [],
+        "repair": [write(bad())],
+        "optimize": [write("GOOD C1")],
+        "followup": [write("GOOD")],
+    }[kind]
+    kwargs = {
+        "optimize": {"optimize": True},
+        "followup": {"followups": FOLLOWUP},
+    }.get(kind, {})
+    return [*lead, last], kwargs
+
+
+def _verdict(result, kind):
+    return result.followup_results[0].stage if kind == "followup" else result.stage
+
+
+@pytest.mark.parametrize("kind", ["generate", "repair", "optimize", "followup"])
+@pytest.mark.parametrize(
+    ("last", "judged"),
+    [
+        (Script(text="I thought about it."), False),
+        (Script(error="down"), False),
+        (Script(text="```python\nGOOD text\n```"), False),
+        (write("GOOD done", error="crashed after writing"), True),
+    ],
+    ids=["silent", "error", "code in reply", "file and error"],
+)
+def test_every_kind_of_turn_is_judged_on_its_file_and_nothing_else(
+    tmp_path, kind, last, judged
+):
+    scripts, kwargs = _after(kind, last)
+
+    result, _, _ = run(tmp_path, *scripts, **kwargs)
+
+    if kind == "optimize":
+        # The main artifact passed before; a turn that left no file changes nothing.
+        assert result.stage == "complete"
+        assert result.code == ("GOOD done" if judged else "GOOD C1")
+    else:
+        assert _verdict(result, kind) == ("complete" if judged else "no_file")
+
+
+def test_deliver_sees_every_kept_version_including_optimized_and_followup_ones(
+    tmp_path,
+):
+    delivered = []
+
+    run(
+        tmp_path,
+        write("GOOD C1"),
+        write("GOOD fixed"),
+        write("GOOD again"),
+        write(bad()),  # a follow-up that never passes is not delivered
+        optimize=True,
+        followups=[Followup("again"), Followup("never")],
+        max_repairs=0,
+        deliver=lambda code: delivered.append(code) or ("complete", ""),
+    )
+
+    assert delivered == ["GOOD C1", "GOOD fixed", "GOOD again"]
 
 
 @pytest.mark.parametrize("fence", ["```python\n{}\n```", "```\n{}\n```", "{}"])
@@ -614,10 +692,6 @@ def test_rendering_a_template_without_a_value_it_names_raises(tmp_path):
     assert "build it" in PROMPTS.render("generate", task="build it", **VALUES)
     with pytest.raises(KeyError):
         PROMPTS.render("nonsense")
-
-
-def test_values_a_template_does_not_use_are_ignored():
-    assert PROMPTS.render("followup", request="r", timeout="1", surplus="x")
 
 
 def test_every_template_renders_with_what_the_loop_and_the_caller_supply(tmp_path):

@@ -524,7 +524,7 @@ def run_loop(
     if optimize and not cancel.is_set():
         if c1 == 0 and c2 == 0:
             emit("system", "Graph layout: no violations (C1 ✓, C2 ✓).", status="ok")
-        elif c1 > 0 or c2 > 0:
+        elif c1 > 0 or c2 > 0:  # -1: the ladder did not count
             emit(
                 "system",
                 f"Optimizing graph layout ({violations_summary(c1, c2)}) …",
