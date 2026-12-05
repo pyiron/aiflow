@@ -71,7 +71,19 @@ gui = [
     "sim-atlas==0.0.19",
     "sim-atlas-toolkit==0.0.19",
 ]
-all = ["aiflow[gui]"]
+# The deepagents harness (aiflow.ai.harnesses.deepagents): LangChain Deep
+# Agents, with the chat models of Anthropic and of OpenAI-compatible endpoints.
+# 0.7 has the backend and middleware API the harness uses.
+deepagents = [
+    "aiflow[ai]",
+    "deepagents>=0.7,<0.8",
+    "langchain>=1.5",
+    "langchain-core>=1.8",
+    "langgraph>=1.2",
+    "langchain-anthropic",
+    "langchain-openai",
+]
+all = ["aiflow[gui,deepagents]"]
 
 # Tests, linting and the documentation build, for development:
 # `pip install -e ".[all]" --group dev` (pip >= 25.1).  The docs workflow
@@ -107,6 +119,7 @@ dev = [
 # aiflow's own harnesses register here too, as a zero-argument callable
 # returning the harness; one whose import fails is not offered.
 [project.entry-points."aiflow.harnesses"]
+deepagents = "aiflow.ai.harnesses.deepagents:DeepAgentsHarness"
 
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"
@@ -245,9 +258,10 @@ score = false
 # deptry checks that every package src/ imports is declared, not merely
 # installed because something else needs it (`deptry src`; evals/ has its own).
 [tool.deptry.per_rule_ignores]
-# aiflow itself (extras that combine others) and the PostgreSQL driver, which
-# sqlalchemy loads.
-DEP002 = ["aiflow", "psycopg"]
+# aiflow itself (extras that combine others), the PostgreSQL driver, which
+# sqlalchemy loads, and the chat model packages, which init_chat_model loads by
+# the model's provider.
+DEP002 = ["aiflow", "psycopg", "langchain-anthropic", "langchain-openai"]
 # Imported only if installed, with a fallback otherwise: thread limits before a
 # fork (torch, threadpoolctl), rendering in the GUI (ase, matplotlib, markdown)
 # and the default node library.  Each is DEP001 where it is missing and DEP003
