@@ -80,6 +80,7 @@ deepagents = [
     "langchain>=1.5",
     "langchain-core>=1.8",
     "langgraph>=1.2",
+    "pydantic>=2",
     "langchain-anthropic",
     "langchain-openai",
 ]
