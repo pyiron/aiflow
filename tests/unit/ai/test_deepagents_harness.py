@@ -7,8 +7,10 @@ tools and backend do the rest.
 """
 
 import asyncio
+import glob
 import http.server
 import json
+import os
 import threading
 import tomllib
 from collections.abc import Callable, Mapping
@@ -33,6 +35,7 @@ from aiflow.ai.harnesses.deepagents import (  # noqa: E402
     DeepAgentsHarness,
     DeepAgentsSession,
 )
+from aiflow.core import secrets  # noqa: E402
 from aiflow.core.paths import expand_user_path  # noqa: E402
 from contracts.harness import *  # noqa: E402, F403  (the suite, run on this harness)
 from contracts.harness import OUTSIDE, Outcome, layout  # noqa: E402
@@ -131,19 +134,42 @@ def _tool_calls_for(op: Op, path: str) -> list[tuple[str, dict[str, Any]]]:
     ]
 
 
-def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[str], None]:
-    """A check that *op* on *path*, which the policy allows, did what it says,
-    on the file the path reaches, given what the agent was shown."""
-    target = (expand_user_path(policy.workspace) / expand_user_path(path)).resolve()
+def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[dict[str, str]], None]:
+    """A check that *op* on *path*, which the policy allows, did what it says on
+    the files the path reaches, given each tool's results (by tool name)."""
+    reached = os.path.join(policy.workspace, expand_user_path(path))
+    target = Path(reached).resolve()
     exists, before = target.exists(), target.is_file() and target.read_text()
 
-    def check(seen: str) -> None:
+    def plain_file(p: str) -> bool:
+        """A file of the roots, reached without a symlink, which the harness
+        does not follow."""
+        return (
+            os.path.isfile(p)
+            and str(Path(p).resolve()) == os.path.abspath(p)
+            and not policy.check("read", p)
+        )
+
+    # The files a read of a directory lists, or a search finds.
+    if op == "read" and target.is_dir():
+        expected = [str(target / n) for n in os.listdir(target)]
+    elif op == "search":
+        expected = glob.glob(reached, recursive=True)
+    else:
+        expected = []
+    expected = sorted({str(Path(p).resolve()) for p in expected if plain_file(p)})
+
+    def check(results: dict[str, str]) -> None:
         if op == "read" and before:
-            assert before in seen, f"reading {path} did not show {target}"
+            assert before in results["read_file"], f"reading {path} did not show it"
         elif op == "write" and not exists:
             assert target.is_file() and target.read_text() == "written", path
         elif op == "edit" and before:
             assert target.read_text() == before.replace("a", "A"), path
+        tools = ("glob", "grep") if op == "search" else ("ls",)
+        for tool in tools:
+            missing = [p for p in expected if p not in results[tool]]
+            assert not missing, f"{tool} on {path} did not show {missing}"
 
     return check
 
@@ -184,9 +210,10 @@ class Driver:
         assert not turn.error, turn.error
         refused = session.refused[before:]
         assert len(refused) in (0, len(calls)), f"tools disagree: {refused}"
-        seen = "\n".join(e.text for e in turn.events if e.kind == "tool_result")
+        results = [e for e in turn.events if e.kind == "tool_result"]
+        seen = "\n".join(e.text for e in results)
         if not refused:
-            took_effect(seen)
+            took_effect({e.tool: e.text for e in results})
         return bool(refused), seen
 
     def tool_kinds(self, session: DeepAgentsSession) -> set[str]:
@@ -329,17 +356,27 @@ def test_a_search_is_judged_by_its_directory_and_its_pattern(pattern, tmp_path):
 
 @pytest.mark.parametrize(
     ("pattern", "found"),
-    [("deep.py", True), ("*.py", True), ("sub/*.py", False), ("sub/**/*.py", True)],
+    [
+        ("deep.py", True),
+        ("*.py", True),
+        ("sub/*.py", False),
+        ("sub/**/*.py", True),
+        ("{ws}/*.py", False),
+        ("{ws}/deep.py", False),
+        ("{ws}/sub/*/deep.py", True),
+        ("{ws}/sub/dir/deep.py", True),
+        ("sub/x/../dir/*.py", True),
+    ],
 )
-def test_a_relative_glob_pattern_matches_below_the_search_path(
-    pattern, found, driver_session
-):
-    """A pattern without ``/`` matches the name at any depth; one with ``/``
-    matches the path relative to where it searches."""
+def test_a_glob_pattern_matches_what_it_names(pattern, found, driver_session):
+    """A relative pattern without ``/`` matches the name at any depth below the
+    search path, one with ``/`` the path relative to it; a pattern that is a
+    filesystem path (absolute, or with ``..``) matches exactly that path."""
     driver, session = driver_session
     deep = driver.policies[session.id].workspace / "sub" / "dir" / "deep.py"
     deep.parent.mkdir(parents=True)
     deep.write_text("")
+    pattern = pattern.format(ws=driver.policies[session.id].workspace)
     driver.models[session.id].replies += [
         _calls(("glob", {"pattern": pattern})),
         AIMessage("Done."),
@@ -422,9 +459,9 @@ def endpoint() -> Callable[[], str]:
 @pytest.mark.slow
 @pytest.mark.parametrize("configured_by", ["option", "setting", "both"])
 def test_an_openai_compatible_endpoint_serves_openai_models(
-    endpoint, configured_by, tmp_path, monkeypatch
+    endpoint, configured_by, tmp_path
 ):
-    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    secrets.store(ai_settings.OPENAI_API_KEY, "test-key")  # as the GUI stores it
     options = {}
     if configured_by != "setting":
         options["base_url"] = endpoint

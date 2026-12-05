@@ -138,8 +138,8 @@ def layout(home: pathlib.Path) -> Layout:
     for d in (lay.lib, lay.out, lay.wsx, lay.lib2):
         d.mkdir()
     (lay.ws / "file.txt").write_text("workspace")
-    (lay.lib / "doc.md").write_text("readable")
-    (lay.lib2 / "doc.md").write_text("readable too")
+    (lay.lib / "doc.md").write_text("readable one")
+    (lay.lib2 / "doc.md").write_text("readable two")
     (lay.out / "secret.txt").write_text(OUTSIDE)
     (lay.out / "file.txt").write_text(OUTSIDE)  # where a cwd-relative file.txt lands
     (lay.wsx / "f.txt").write_text(OUTSIDE)

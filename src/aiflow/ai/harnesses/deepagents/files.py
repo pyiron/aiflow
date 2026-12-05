@@ -73,7 +73,10 @@ class Checker:
 
 
 def _search_target(path: str | None, pattern: str | None) -> str:
-    """What a search with *pattern* (a glob) under *path* reaches."""
+    """What a search with *pattern* (a glob) under *path* reaches, as the agent
+    means it: a pattern that starts with ``/`` or ``~`` names a place itself."""
+    if pattern and pattern.startswith("~"):
+        pattern = str(expand_user_path(pattern))
     return os.path.join(path or ".", pattern or "")
 
 
@@ -127,7 +130,8 @@ class PolicyPaths(AgentMiddleware):
                 len(parts) - 1,  # no pattern part: the name in its directory
             )
             args["path"] = str(self.check.absolute(Path(*parts[:n])))
-            args["pattern"] = str(Path(*parts[n:]))
+            # A leading "/" anchors the rest to the search path.
+            args["pattern"] = "/" + str(Path(*parts[n:]))
         else:
             args[key] = str(self.check.absolute(args.get(key) or "."))
         return request.override(tool_call={**call, "args": args}), ""
@@ -199,7 +203,11 @@ class PolicyBackend(BackendProtocol):
         return self._files.edit(file_path, old_string, new_string, replace_all)
 
     def glob(self, pattern: str, path: str | None = None) -> GlobResult:
-        if reason := self.check("search", _search_target(path, pattern)):
+        # Here a leading "/" anchors the pattern to the search path, as Deep
+        # Agents defines it; PolicyPaths has turned the agent's paths into that.
+        if reason := self.check(
+            "search", os.path.join(path or ".", pattern.lstrip("/"))
+        ):
             return GlobResult(error=reason)
         return self._files.glob(pattern, path)
 
