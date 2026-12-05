@@ -297,6 +297,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **One generate → validate → repair loop above the harness interface.**
+  `aiflow.ai.loop.run_loop` drives a harness `Session` through generate,
+  repair, an optional layout optimization and follow-up requests for one
+  `Artifact` (the file the agent writes and the ladder that judges it), with
+  the prompts of one `PromptSet` (`load_prompt_set("assistant")`; the
+  templates ship as package data in `aiflow/ai/prompts/assistant/`, and
+  `PromptSet.sha256` identifies them).  The loop judges only the artifact
+  file, never the reply text, and `LoopResult.usage` is the sum of every
+  turn.  The assistant's prompts moved there unchanged, with a new
+  `followup` template; nothing uses the loop yet.
 - **A harness interface for the workflow assistant.**  `aiflow.ai.harness`
   defines how the assistant talks to an agent, whatever the agent is: a
   `Harness` opens a `Session` under a `Policy` (the workspace it may write,

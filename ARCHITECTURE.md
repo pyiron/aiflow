@@ -10,6 +10,11 @@
 
   Harnesses shipped with aiflow:
 
+- **Loop** (`aiflow.ai.loop`): generate → validate → repair, then optional optimize
+  and follow-up turns, for one `Artifact` (a file in the workspace and its
+  validation ladder) and one `PromptSet` (versioned templates in
+  `aiflow/ai/prompts/<id>/`). Harnesses deliver code only as the artifact file.
+
 ## Boundaries and rules
 
 - Agent file access: every harness file operation → `Policy.check`. Rule: a session
@@ -18,9 +23,13 @@
   `tests/unit/contracts/harness.py`.
 - Agent tools: a harness exposes an execution tool only when `Policy.execute` is
   set; enforced per harness; tests: the harness contract suite.
+- Usage: a run's usage is the sum of its turns (`LoopResult.usage`); tests:
+  `tests/unit/ai/test_loop.py`.
 
 ## Deliberate choices
 
+- Harnesses hand over code only as a file in the workspace, never inside the reply
+  text, so every harness is judged on the same artifact.
 - Eval isolation is the harness policy, checked in `Policy.check`. No harness has an
   execution tool until eval runs get an environment-level sandbox; the policy alone
   does not hold once code can run.
