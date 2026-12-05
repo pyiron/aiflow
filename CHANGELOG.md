@@ -305,6 +305,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `Policy.check` is the one place that decides file access.  Harnesses are
   found through the new `aiflow.harnesses` entry point group
   (`available_harnesses()`, `get_harness(name)`).  Nothing uses it yet.
+- **A LangChain Deep Agents harness.**  `pip install "aiflow[deepagents]"`
+  (included in `all`) adds the `deepagents` harness: an agent with Deep
+  Agents' file tools and the graph tools, on any LangChain chat model named as
+  `"provider:model"`, such as `anthropic:claude-sonnet-5-5` or an
+  OpenAI-compatible endpoint's `openai:openai-gpt-oss-120b` (the configured
+  endpoint and `OPENAI_API_KEY`, or `options["base_url"]`).  Every file
+  operation goes through `Policy.check`; it has no tool that executes code and
+  no subagents.  Nothing uses it yet.
 - **The assistant without Jupyter.**  `aiflow.ai` exports `AssistantHost`,
   the protocol of what the workflow assistant edits (a graph, where it is
   saved and loaded, how the user is asked to confirm); `WorkflowHost`, a host
