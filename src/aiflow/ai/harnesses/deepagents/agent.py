@@ -42,6 +42,7 @@ from aiflow.ai.harnesses.deepagents.files import (
     FILE_TOOLS,
     GLOB_DESCRIPTION,
     Checker,
+    GlobArgs,
     PolicyBackend,
     PolicyPaths,
 )
@@ -323,6 +324,9 @@ class DeepAgentsHarness:
             tool_token_limit_before_evict=None,
             human_message_token_limit_before_evict=None,
         )
+        for tool in files.tools:
+            if tool.name == "glob":
+                tool.args_schema = GlobArgs
         agent = create_agent(
             self._make_model(settings),
             tools=[_graph_tool(spec, call_tool) for spec in tools],

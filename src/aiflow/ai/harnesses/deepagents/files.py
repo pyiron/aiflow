@@ -29,8 +29,10 @@ from deepagents.backends.protocol import (
     ReadResult,
     WriteResult,
 )
+from deepagents.middleware.filesystem import GlobSchema
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
+from pydantic import Field
 
 from aiflow.ai.harness import Op, Policy
 from aiflow.core.paths import expand_user_path
@@ -101,6 +103,20 @@ GLOB_DESCRIPTION = """Find files matching a glob pattern, returning absolute pat
 Supports `*`, `**` (any directories), `?`, `[abc]` and `{a,b}`, e.g. `*.py`, `src/**/*.py`.
 
 The pattern is searched under `path` (default: the workspace).  A pattern without `/` matches the file name at any depth (`*.py` matches `src/app/main.py`); one with `/` matches the path relative to `path` (`src/**/*.py`).  A pattern that starts with `/` or `~`, or contains `..`, is a filesystem path: it is searched from the directory before its first wildcard."""
+
+
+class GlobArgs(GlobSchema):
+    """The ``glob`` tool's arguments, with the pattern described as :data:`GLOB_DESCRIPTION` has it."""
+
+    pattern: str = Field(
+        description=(
+            "Glob pattern, e.g. '*.py', 'src/**/*.py'.  A relative pattern without '/'"
+            " matches the file name at any depth under `path`; one with '/' matches the"
+            " path relative to `path`.  A pattern that starts with '/' or '~', or"
+            " contains '..', is a filesystem path, searched from the directory before"
+            " its first wildcard."
+        )
+    )
 
 
 class PolicyPaths(AgentMiddleware):

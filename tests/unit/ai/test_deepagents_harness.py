@@ -384,6 +384,11 @@ def test_a_glob_pattern_matches_what_it_names(pattern, found, driver_session):
     turn = session.send("Find it.")
     (result,) = [e.text for e in turn.events if e.kind == "tool_result"]
     assert (str(deep) in result) is found, result
+    # The model is told the same rule, in the tool's and the argument's description.
+    offered = driver.models[session.id].tools["glob"]
+    pattern_doc = offered["parameters"]["properties"]["pattern"]["description"]
+    for doc in (offered["description"], pattern_doc):
+        assert "filesystem path" in doc and "anchors to the search root" not in doc
 
 
 def test_graph_tools_need_call_tool(tmp_path):
