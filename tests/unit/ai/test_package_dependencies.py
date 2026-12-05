@@ -1,12 +1,15 @@
 """Importing ``aiflow.ai`` or ``aiflow.database`` loads no package beside or above it.
 
 Both must work without the GUI extra, and neither needs the other: they build
-on ``aiflow.core`` only.  Which package may import which is
-checked by reading the source in ``tests/unit/test_layout.py``; this checks
-what importing them actually loads.  The modules are discovered by walking the
-packages, so a new module is covered without touching this file.
+on ``aiflow.core`` only.  Nor does ``aiflow.ai`` load what only its harnesses
+need: each harness under ``aiflow.ai.harnesses`` brings its own extra.  Which
+package may import which is checked by reading the source in
+``tests/unit/test_layout.py``; this checks what importing them actually loads.
+The modules are discovered by walking the packages, so a new module is covered
+without touching this file.
 """
 
+import ast
 import os
 import pathlib
 import subprocess
@@ -25,22 +28,30 @@ FORBIDDEN = {
 }
 
 
+#: The top-level packages that only a harness's extra installs.
+HARNESS_ONLY = ("deepagents", "langchain", "langgraph")
+
+
 def _module_name(path: pathlib.Path) -> str:
     parts = path.relative_to(SOURCE.parent).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("package", FORBIDDEN)
-def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
-    """Checked in a fresh interpreter, so nothing this session loaded leaks in.
-
-    Every module of *package* is imported.  A module whose import fails because
-    an optional third-party package is missing (an extra that is not installed)
-    is skipped; a missing ``aiflow`` module is never a reason to skip.
-    """
+def _modules(package: str) -> list[str]:
     modules = [_module_name(p) for p in sorted((SOURCE / package).rglob("*.py"))]
     assert modules, f"no modules found under {SOURCE / package}"
+    return modules
+
+
+def _loaded_after_importing(modules: list[str], wanted: str) -> list[str]:
+    """The modules matching *wanted* (an expression on ``m``) in ``sys.modules``
+    after importing *modules* in a fresh interpreter, so nothing this session
+    loaded leaks in.
+
+    A module whose import fails because an optional third-party package is
+    missing (an extra that is not installed) is skipped; a missing ``aiflow``
+    module is never a reason to skip.
+    """
     code = (
         "import importlib, sys\n"
         f"for name in {modules!r}:\n"
@@ -49,7 +60,7 @@ def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
         "    except ModuleNotFoundError as e:\n"
         "        if (e.name or '').split('.')[0] in ('', 'aiflow'):\n"
         "            raise\n"
-        f"print([m for m in {FORBIDDEN[package]!r} if m in sys.modules])\n"
+        f"print(sorted(m for m in sys.modules if {wanted}))\n"
     )
     pythonpath = os.pathsep.join(
         filter(None, [str(SOURCE.parent), os.environ.get("PYTHONPATH")])
@@ -62,4 +73,20 @@ def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
         env={**os.environ, "PYTHONPATH": pythonpath},
     )
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip().endswith("[]"), out.stdout
+    return ast.literal_eval(out.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("package", FORBIDDEN)
+def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
+    """Every module of *package* is imported."""
+    forbidden = FORBIDDEN[package]
+    assert _loaded_after_importing(_modules(package), f"m in {forbidden!r}") == []
+
+
+@pytest.mark.slow
+def test_aiflow_ai_outside_its_harnesses_loads_no_harness_dependency():
+    """Every module of ``aiflow.ai`` but those of its harnesses is imported."""
+    modules = [m for m in _modules("ai") if not m.startswith("aiflow.ai.harnesses.")]
+    wanted = f"m.split('.')[0].startswith({HARNESS_ONLY!r})"
+    assert _loaded_after_importing(modules, wanted) == []
