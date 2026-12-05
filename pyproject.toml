@@ -73,10 +73,10 @@ gui = [
 ]
 # The deepagents harness (aiflow.ai.harnesses.deepagents): LangChain Deep
 # Agents, with the chat models of Anthropic and of OpenAI-compatible endpoints.
-# 0.7 has the backend and middleware API the harness uses.
+# Deep Agents changes its API within 0.7; the harness is tested on 0.7.44.
 deepagents = [
     "aiflow[ai]",
-    "deepagents>=0.7,<0.8",
+    "deepagents>=0.7.44,<0.8",
     "langchain>=1.5",
     "langchain-core>=1.8",
     "langgraph>=1.2",

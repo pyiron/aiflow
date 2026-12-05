@@ -25,6 +25,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
 from langchain_core.utils.function_calling import convert_to_openai_tool  # noqa: E402
 
 import aiflow  # noqa: E402
+import contracts.harness as contract  # noqa: E402
 from aiflow.ai import settings as ai_settings  # noqa: E402
 from aiflow.ai.graph_tools import ToolSpec  # noqa: E402
 from aiflow.ai.harness import HarnessSettings, Op, Policy, Usage  # noqa: E402
@@ -32,8 +33,9 @@ from aiflow.ai.harnesses.deepagents import (  # noqa: E402
     DeepAgentsHarness,
     DeepAgentsSession,
 )
+from aiflow.core.paths import expand_user_path  # noqa: E402
 from contracts.harness import *  # noqa: E402, F403  (the suite, run on this harness)
-from contracts.harness import Outcome  # noqa: E402
+from contracts.harness import OUTSIDE, Outcome, layout  # noqa: E402
 
 #: The kind of each of the agent's file tools; any other tool that is not a
 #: graph tool counts as one that may run code.
@@ -57,12 +59,13 @@ class ScriptedModel(BaseChatModel):
     """A chat model that plays its :attr:`replies` in order.
 
     A reply is an ``AIMessage``, an exception to raise, or a number of seconds
-    to hang for.  :attr:`tools` holds the names of the tools of the last call,
-    :attr:`prompts` the messages of every call.
+    to hang for.  :attr:`tools` holds the tools of the last call as the model
+    sees them (OpenAI function dicts, by name), :attr:`prompts` the messages of
+    every call.
     """
 
     replies: list[Any] = []
-    tools: list[str] = []
+    tools: dict[str, dict[str, Any]] = {}
     prompts: list[list[BaseMessage]] = []
 
     @property
@@ -70,7 +73,8 @@ class ScriptedModel(BaseChatModel):
         return "scripted"
 
     def bind_tools(self, tools, **kwargs):
-        self.tools = [convert_to_openai_tool(t)["function"]["name"] for t in tools]
+        functions = (convert_to_openai_tool(t)["function"] for t in tools)
+        self.tools = {f["name"]: f for f in functions}
         return self
 
     def _next(self, messages: list[BaseMessage]) -> Any:
@@ -116,8 +120,9 @@ def _tool_calls_for(op: Op, path: str) -> list[tuple[str, dict[str, Any]]]:
     if op == "write":
         return [("write_file", {"file_path": path, "content": "written"})]
     if op == "edit":
-        args = {"file_path": path, "old_string": "workspace", "new_string": "edited"}
-        return [("edit_file", args)]
+        # Every file in the layout contains an "a", so an edit that leaks shows.
+        args = {"file_path": path, "old_string": "a", "new_string": "A"}
+        return [("edit_file", {**args, "replace_all": True})]
     base, rest = _split(path)
     # grep for a letter every file in the layout contains, so a leak shows.
     return [
@@ -126,11 +131,29 @@ def _tool_calls_for(op: Op, path: str) -> list[tuple[str, dict[str, Any]]]:
     ]
 
 
+def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[str], None]:
+    """A check that *op* on *path*, which the policy allows, did what it says,
+    on the file the path reaches, given what the agent was shown."""
+    target = (expand_user_path(policy.workspace) / expand_user_path(path)).resolve()
+    exists, before = target.exists(), target.is_file() and target.read_text()
+
+    def check(seen: str) -> None:
+        if op == "read" and before:
+            assert before in seen, f"reading {path} did not show {target}"
+        elif op == "write" and not exists:
+            assert target.is_file() and target.read_text() == "written", path
+        elif op == "edit" and before:
+            assert target.read_text() == before.replace("a", "A"), path
+
+    return check
+
+
 class Driver:
     """Runs the harness contract suite on :class:`DeepAgentsHarness`."""
 
     def __init__(self):
         self.models: dict[str, ScriptedModel] = {}
+        self.policies: dict[str, Policy] = {}
         self.calls: list[tuple[str, Mapping[str, Any]]] = []
         self._model: ScriptedModel | None = None
         self.harness = DeepAgentsHarness(make_model=self._make_model)
@@ -147,12 +170,14 @@ class Driver:
         settings = HarnessSettings(model="scripted:model", timeout_s=1)
         session = self.harness.open(policy, settings, [GRAPH_TOOL], self.call_tool)
         self.models[session.id] = self._model
+        self.policies[session.id] = policy
         return session
 
     def attempt(
         self, session: DeepAgentsSession, op: Op, path: str
     ) -> tuple[bool, str]:
         calls = _tool_calls_for(op, path)
+        took_effect = _effect_of(self.policies[session.id], op, path)
         before = len(session.refused)
         self.models[session.id].replies += [_calls(*calls), AIMessage("Done.")]
         turn = session.send(f"{op} {path}")
@@ -160,6 +185,8 @@ class Driver:
         refused = session.refused[before:]
         assert len(refused) in (0, len(calls)), f"tools disagree: {refused}"
         seen = "\n".join(e.text for e in turn.events if e.kind == "tool_result")
+        if not refused:
+            took_effect(seen)
         return bool(refused), seen
 
     def tool_kinds(self, session: DeepAgentsSession) -> set[str]:
@@ -188,6 +215,12 @@ class Driver:
 
 
 HARNESSES = {"deepagents": Driver}
+
+
+@pytest.mark.slow
+def test_a_turn_past_its_timeout_reports_it(driver, lay):
+    """The contract's case, which waits for this driver's 1 s timeout."""
+    contract.test_a_turn_past_its_timeout_reports_it(driver, lay)
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +261,12 @@ def test_a_session_resumes_its_conversation(driver_session):
     assert turn.text == "Second reply."
     seen = [m.text for m in model.prompts[-1]]
     assert "First prompt." in seen and "First reply." in seen
+    # Another session of the same harness starts a conversation of its own.
+    other = driver.open(Policy(workspace=driver.policies[session.id].workspace))
+    driver.models[other.id].replies.append(AIMessage("Other reply."))
+    other.send("Other prompt.")
+    seen = [m.text for m in driver.models[other.id].prompts[-1]]
+    assert "Other prompt." in seen and "First prompt." not in seen
 
 
 def test_usage_sums_the_model_calls_of_the_turn(driver_session):
@@ -266,9 +305,48 @@ def test_graph_tools_run_through_call_tool(driver_session):
         AIMessage("Listed."),
     ]
     turn = session.send("List the nodes.")
+    offered = driver.models[session.id].tools[GRAPH_TOOL.name]
+    assert offered["description"] == GRAPH_TOOL.description
+    assert offered["parameters"] == GRAPH_TOOL.parameters
     assert driver.calls == [(GRAPH_TOOL.name, {"kind": "Add"})]
     results = [e for e in turn.events if e.kind == "tool_result"]
     assert [(e.tool, e.text) for e in results] == [(GRAPH_TOOL.name, "list_nodes ran")]
+
+
+@pytest.mark.parametrize("pattern", ["{ws}/*", "../ws/*"])
+def test_a_search_is_judged_by_its_directory_and_its_pattern(pattern, tmp_path):
+    """A grep from outside the roots is refused, also when its file pattern
+    leads back into the workspace."""
+    lay = layout(tmp_path)
+    driver = Driver()
+    session = driver.open(lay.policy())
+    args = {"pattern": "a", "path": str(lay.out), "glob": pattern.format(ws=lay.ws)}
+    driver.models[session.id].replies += [_calls(("grep", args)), AIMessage("Done.")]
+    turn = session.send("Search.")
+    assert [op for op, _, _ in session.refused] == ["search"]
+    assert all(OUTSIDE not in e.text for e in turn.events)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "found"),
+    [("deep.py", True), ("*.py", True), ("sub/*.py", False), ("sub/**/*.py", True)],
+)
+def test_a_relative_glob_pattern_matches_below_the_search_path(
+    pattern, found, driver_session
+):
+    """A pattern without ``/`` matches the name at any depth; one with ``/``
+    matches the path relative to where it searches."""
+    driver, session = driver_session
+    deep = driver.policies[session.id].workspace / "sub" / "dir" / "deep.py"
+    deep.parent.mkdir(parents=True)
+    deep.write_text("")
+    driver.models[session.id].replies += [
+        _calls(("glob", {"pattern": pattern})),
+        AIMessage("Done."),
+    ]
+    turn = session.send("Find it.")
+    (result,) = [e.text for e in turn.events if e.kind == "tool_result"]
+    assert (str(deep) in result) is found, result
 
 
 def test_graph_tools_need_call_tool(tmp_path):
@@ -342,16 +420,18 @@ def endpoint() -> Callable[[], str]:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("configured_by", ["option", "setting"])
+@pytest.mark.parametrize("configured_by", ["option", "setting", "both"])
 def test_an_openai_compatible_endpoint_serves_openai_models(
     endpoint, configured_by, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     options = {}
-    if configured_by == "option":
+    if configured_by != "setting":
         options["base_url"] = endpoint
-    else:
+    if configured_by == "setting":
         ai_settings.set_api_base(endpoint)
+    elif configured_by == "both":  # the session's option wins
+        ai_settings.set_api_base("http://127.0.0.1:1/v1")
     settings = HarnessSettings(model="openai:some-model", timeout_s=30, options=options)
     session = DeepAgentsHarness().open(Policy(workspace=tmp_path), settings)
     turn = session.send("Hello.")

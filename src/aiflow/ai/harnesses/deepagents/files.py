@@ -77,6 +77,29 @@ def _search_target(path: str | None, pattern: str | None) -> str:
     return os.path.join(path or ".", pattern or "")
 
 
+def _targets(tool: str, args: dict[str, Any]) -> list[str]:
+    """The paths a file tool call reaches, each of which the policy must allow."""
+    if tool == "glob":
+        return [_search_target(args.get("path"), args.get("pattern"))]
+    if tool == "grep":
+        path = args.get("path") or "."
+        return [path, _search_target(path, args.get("glob"))]
+    return [args.get(FILE_TOOLS[tool][1]) or "."]
+
+
+def _is_filesystem_pattern(pattern: str) -> bool:
+    """Whether a glob pattern names a place itself, rather than lying under ``path``."""
+    return pattern.startswith(("/", "~")) or ".." in Path(pattern).parts
+
+
+#: The ``glob`` tool's description: the agent's paths are real paths.
+GLOB_DESCRIPTION = """Find files matching a glob pattern, returning absolute paths.
+
+Supports `*`, `**` (any directories), `?`, `[abc]` and `{a,b}`, e.g. `*.py`, `src/**/*.py`.
+
+The pattern is searched under `path` (default: the workspace).  A pattern without `/` matches the file name at any depth (`*.py` matches `src/app/main.py`); one with `/` matches the path relative to `path` (`src/**/*.py`).  A pattern that starts with `/` or `~`, or contains `..`, is a filesystem path: it is searched from the directory before its first wildcard."""
+
+
 class PolicyPaths(AgentMiddleware):
     """Turns the path arguments of the file tools into absolute paths, and
     refuses a call :meth:`Policy.check` refuses before the tool runs."""
@@ -87,28 +110,24 @@ class PolicyPaths(AgentMiddleware):
 
     def _rewrite(self, request: Any) -> tuple[Any, str]:
         call = request.tool_call
-        if call["name"] not in FILE_TOOLS:
+        tool = call["name"]
+        if tool not in FILE_TOOLS:
             return request, ""
-        op, key = FILE_TOOLS[call["name"]]
+        op, key = FILE_TOOLS[tool]
         args = dict(call["args"])
-        if call["name"] == "glob":
-            target = _search_target(args.get("path"), args.get("pattern"))
-        elif call["name"] == "grep":
-            target = _search_target(args.get("path"), args.get("glob"))
-        else:
-            target = args.get(key) or "."
-        reason = self.check(op, target)
+        targets = _targets(tool, args)
+        reason = next((r for t in targets if (r := self.check(op, t))), "")
         if reason:
             return request, reason
-        if call["name"] == "glob":
-            # The directory before the first pattern part, and the rest.
-            parts = Path(expand_user_path(target)).parts
+        if tool == "glob" and _is_filesystem_pattern(args.get("pattern") or ""):
+            # Search from the directory before the first pattern part.
+            parts = expand_user_path(targets[0]).parts
             n = next(
                 (i for i, p in enumerate(parts) if _GLOB_MAGIC.intersection(p)),
-                len(parts),
+                len(parts) - 1,  # no pattern part: the name in its directory
             )
-            args["path"] = str(self.check.absolute(Path(*parts[:n]) if n else "."))
-            args["pattern"] = str(Path(*parts[n:])) if n < len(parts) else "*"
+            args["path"] = str(self.check.absolute(Path(*parts[:n])))
+            args["pattern"] = str(Path(*parts[n:]))
         else:
             args[key] = str(self.check.absolute(args.get(key) or "."))
         return request.override(tool_call={**call, "args": args}), ""
@@ -192,6 +211,7 @@ class PolicyBackend(BackendProtocol):
         *,
         max_count: int | None = None,
     ) -> GrepResult:
-        if reason := self.check("search", _search_target(path, glob)):
+        targets = _targets("grep", {"path": path, "glob": glob})
+        if reason := next((r for t in targets if (r := self.check("search", t))), ""):
             return GrepResult(error=reason)
         return self._files.grep(pattern, path, glob, max_count=max_count)

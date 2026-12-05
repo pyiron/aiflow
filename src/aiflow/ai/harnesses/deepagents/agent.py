@@ -11,7 +11,8 @@ A session keeps its conversation in a LangGraph checkpointer under its
 the turns before it.  A turn runs on its own thread and event loop, so
 ``send`` works inside a running event loop (Jupyter) too; ``on_event`` is
 called on the caller's thread, and the timeout and ``should_stop`` cancel the
-turn at once, also during a model call.
+turn at once, also during a model call.  A tool call already running finishes
+in the background; the next ``send`` waits for it.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ from aiflow.ai.graph_tools import ToolSpec
 from aiflow.ai.harness import Event, HarnessSettings, Policy, Turn, Usage
 from aiflow.ai.harnesses.deepagents.files import (
     FILE_TOOLS,
+    GLOB_DESCRIPTION,
     Checker,
     PolicyBackend,
     PolicyPaths,
@@ -189,6 +191,7 @@ class DeepAgentsSession:
         self._settings = settings
         #: ``(op, path, reason)`` for every file operation the policy refused.
         self.refused = check.refused
+        self._last: _Run | None = None
 
     def send(
         self,
@@ -216,7 +219,15 @@ class DeepAgentsSession:
                 "recursion_limit": _RECURSION_LIMIT,
             },
         )
+        if self._last is not None and self._last.is_alive():
+            # A stopped or timed-out turn whose tool call is still running.
+            self._last.join(timeout=self._settings.timeout_s)
+            if self._last.is_alive():
+                error = "the previous turn is still running"
+                emit(Event("error", text=error))
+                return Turn("", tuple(events), Usage(turns=1), error=error)
         if should_stop is None or not should_stop():
+            self._last = run
             run.start()
             while True:
                 try:
@@ -307,6 +318,7 @@ class DeepAgentsHarness:
             backend=PolicyBackend(check),
             tools=list(FILE_TOOLS),
             system_prompt=_system_prompt(policy),
+            custom_tool_descriptions={"glob": GLOB_DESCRIPTION},
             # Large results would be offloaded to files outside the policy.
             tool_token_limit_before_evict=None,
             human_message_token_limit_before_evict=None,
