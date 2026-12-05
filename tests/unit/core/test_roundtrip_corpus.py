@@ -27,10 +27,22 @@ the string ``"Node"``, which the self-edge injection in
 import tempfile
 import unittest
 
+import numpy as np
+import pytest
+
 from aiflow.core import Workflow
 from aiflow.core.groups import GroupNode
 from aiflow.core.node import Node, as_function_node
-from fixtures.nodes import Add, AddGroup, Mul, MulAddGroup
+from fixtures.nodes import (
+    Add,
+    AddGroup,
+    ContainerDefaults,
+    FloatZeroDefault,
+    Mul,
+    MulAddGroup,
+    ZeroDefault,
+    ZeroDefaultGroup,
+)
 
 # =========================================================================== #
 #  Reusable structural-isomorphism helper                                       #
@@ -56,6 +68,12 @@ def _input_values(node) -> dict:
         for label, port in items
         if not getattr(port, "connected", False)
     }
+
+
+def _exact(values: dict) -> dict:
+    """The values with their types and the sign of a zero: ``False``, ``0`` and
+    ``0.0`` are equal, and are three different inputs."""
+    return {label: (type(v), repr(v)) for label, v in values.items()}
 
 
 def _edge_tuples(graph) -> set:
@@ -95,7 +113,7 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
                 f"{label}: class {_node_class_path(a)} != {_node_class_path(b)}"
             )
         va, vb = _input_values(a), _input_values(b)
-        if va != vb:
+        if va != vb or _exact(va) != _exact(vb):
             diffs.append(f"{label}: input values {va} != {vb}")
         if isinstance(a, GroupNode) and isinstance(b, GroupNode):
             ok, sub = graph_iso(a.subgraph, b.subgraph)
@@ -168,7 +186,18 @@ def _wf_storage_off():
     return wf
 
 
+def _wf_equal_to_default():
+    """Inputs that compare equal to their port's default and are not it."""
+    wf = Workflow("equal_to_default")
+    wf.zero = ZeroDefault(x=False)
+    wf.negative = FloatZeroDefault(x=-0.0)
+    wf.containers = ContainerDefaults(items=[False], mapping={"a": 1.0})
+    wf.group = ZeroDefaultGroup(x=0.0)
+    return wf
+
+
 CORPUS = {
+    "equal_to_default": _wf_equal_to_default,
     "chain": _wf_chain,
     "with_group": _wf_group,
     "multi_out_group": _wf_multi_output_group,
@@ -212,6 +241,25 @@ class TestRoundtripCorpus(unittest.TestCase):
         ok, diffs = graph_iso(wf_a._graph, wf_b._graph)
         self.assertFalse(ok)
         self.assertTrue(diffs)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [np.int64(0), np.float64(0.0), np.array([0])],
+    ids=["np_int", "np_float", "size1_array"],
+)
+@pytest.mark.xfail(
+    strict=True,
+    reason="an exported numpy value is its repr, which the exported file cannot "
+    "load: an exported workflow reloads to an equal graph",
+)
+def test_an_exported_numpy_value_that_equals_the_default_reloads_as_itself(value):
+    wf = Workflow("w")
+    wf.n = ZeroDefault(x=value)
+    with tempfile.TemporaryDirectory() as td:
+        wf2 = Workflow.load(wf.save(td))
+    ok, diffs = graph_iso(wf._graph, wf2._graph)
+    assert ok, diffs
 
 
 class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):

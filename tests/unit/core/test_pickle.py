@@ -40,14 +40,17 @@ from fixtures.nodes import (
     Add,
     AddGroup,
     BakedEchoGroup,
+    ContainerDefaults,
     Echo,
     EchoGroup,
+    FloatZeroDefault,
     Greet,
     Mul,
     MulAddGroup,
     NestedEchoGroup,
     Square,
     Toggle,
+    ZeroDefault,
     make_value,
     same_value,
 )
@@ -922,3 +925,50 @@ def test_copying_a_group_whose_node_cannot_rebuild_its_ports_fails_loudly():
     group = GroupNode("G", graph)
     with pytest.raises(RuntimeError, match="lost ports"):
         group.copy()
+
+
+# =========================================================================== #
+#  A value that equals a port's default is not the default                    #
+# =========================================================================== #
+
+# Each case: node factory, input name, a value that compares equal to the port's
+# default (or is the default itself, or another value: the controls) and is not.
+EQUAL_TO_THE_DEFAULT = {
+    "default": (ZeroDefault, "x", 0),
+    "other": (ZeroDefault, "x", 5),
+    "bool": (ZeroDefault, "x", False),
+    "float": (ZeroDefault, "x", 0.0),
+    "negative_zero": (FloatZeroDefault, "x", -0.0),
+    "np_int": (ZeroDefault, "x", np.int64(0)),
+    "np_float": (ZeroDefault, "x", np.float64(0.0)),
+    "size1_array": (ZeroDefault, "x", np.array([0])),
+    "list_of_bool": (ContainerDefaults, "items", [False]),
+    "list_of_float": (ContainerDefaults, "items", [0.0]),
+    "dict_of_bool": (ContainerDefaults, "mapping", {"a": True}),
+    "dict_of_float": (ContainerDefaults, "mapping", {"a": 1.0}),
+    "nested_list_of_bool": (ContainerDefaults, "nested", [[False]]),
+    "tuple_holding_dict_of_float": (ContainerDefaults, "pair", ({"a": 1.0},)),
+    # ``==`` against the default raises for this one: it differs, and must copy.
+    "multi_element_array": (ZeroDefault, "x", np.array([0, 1])),
+}
+
+
+def _identical(a, b) -> bool:
+    """The same value of the same type, down to the sign of a zero."""
+    return type(a) is type(b) and repr(a) == repr(b)
+
+
+@pytest.mark.parametrize("route", COPY_ROUTES)
+@pytest.mark.parametrize("case", EQUAL_TO_THE_DEFAULT)
+def test_a_copy_keeps_a_value_that_equals_the_default(case, route):
+    """Only a value that *is* the default is rebuilt from the default: a copy
+    carries ``False``, ``0.0``, ``-0.0``, numpy values and containers of them
+    as they are, and so keeps the node's hash (the cache key)."""
+    from aiflow.core import get_hash
+
+    factory, name, value = EQUAL_TO_THE_DEFAULT[case]
+    node = factory()
+    node.inputs[name].value = value
+    restored = COPY_ROUTES[route](node)
+    assert _identical(restored.inputs[name].value, value)
+    assert get_hash(restored) == get_hash(node)

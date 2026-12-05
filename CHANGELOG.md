@@ -440,6 +440,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A value that equals a port's default is no longer mistaken for the default.**
+  `False`, `0.0`, `-0.0`, `np.int64(0)`, a size-1 array, `[False]` against a
+  default `[0]` and the like used to be replaced by the default when a node was
+  pickled, deep-copied or exported to code, which also changed the node's hash (the
+  cache key).  A value is now left out only when it is the default: same type and
+  value at every depth, floats compared by `repr`.  An exported `.py` file may
+  therefore contain a literal that was omitted before (`x=0.0`, `x=False`); a numpy
+  value equal to the default is written as its `repr`, which the file cannot load
+  yet (before, it was dropped and the file loaded with the wrong value).
 - **A group, a graph or a `Workflow` sent to a worker or deep-copied keeps every
   value** (arrays, DataFrames, lists, objects), on the surface of a group, in
   its body and at any depth, and a computed group keeps its outputs.  They used

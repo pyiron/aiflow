@@ -378,28 +378,42 @@ def set_reserved_port(node: "Node", name: str, value: Any) -> None:
 
 
 def _differs_from_default(value: Any, default: Any) -> bool:
-    """Return ``True`` when *value* is meaningfully different from *default*.
+    """Return ``True`` unless *value* is the default itself.
 
-    Serialisation needs to know which ports still carry their declared default
-    (and can therefore be omitted) and which carry user data.  A bare
-    ``value != default`` is not safe for that test: numpy arrays, pandas frames
-    and similar objects return an element-wise result from ``__ne__``, and
-    ``bool()`` of it raises ``ValueError: The truth value of an array with more
-    than one element is ambiguous``.  That happens for *any* default — numpy
-    broadcasts against ``None``, ``0`` and ``"x"`` alike — so the failure is on
-    the value side and cannot be avoided by constraining defaults.
+    Serialisation uses this to leave out the ports that still carry their
+    declared default, and rebuilds them from it.  That is only right when the
+    rebuilt value is the same value: ``False``, ``0``, ``0.0``, ``-0.0``,
+    ``np.int64(0)`` and a size-1 array all compare equal, yet they are different
+    inputs (different types, different node hash, and ``-0.0`` serialises
+    differently from ``0.0``).  So "the default" means the same type and value at
+    every depth: floats compare by ``repr``, lists and tuples element by element,
+    dicts by keys and values (see :func:`_same_value`).
 
-    Defaults are restricted to JSON primitives (see
-    :func:`~aiflow.core.ports.validate_port_default`), so a value whose comparison
-    does not yield a plain ``bool`` is necessarily not that primitive and
-    therefore differs.
+    The comparison never raises.  numpy arrays, pandas frames and similar objects
+    return an element-wise result from ``==`` whose ``bool()`` raises, for *any*
+    default; defaults are JSON primitives or lists, tuples and dicts of them (see
+    :func:`~aiflow.core.ports.validate_port_default`), so a value that cannot be
+    compared to one is not that default and therefore differs.
     """
-    if value is default:
-        return False
-    try:
-        return bool(value != default)
-    except (ValueError, TypeError):
+    return not _same_value(value, default)
+
+
+def _same_value(a: Any, b: Any) -> bool:
+    """Whether *a* and *b* are the same value of the same type, at every depth."""
+    if a is b:
         return True
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, float):
+        return repr(a) == repr(b)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(_same_value(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same_value(a[k], b[k]) for k in a)
+    try:
+        return bool(a == b)
+    except (ValueError, TypeError):
+        return False
 
 
 # ---------------------------------------------------------------------------
