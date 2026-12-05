@@ -93,6 +93,10 @@ def credentials_found() -> bool:
     env = {**os.environ, **agent_env()}
     return (
         any(env.get(k) for k in CREDENTIAL_ENV)
-        or any(k.startswith("CLAUDE_CODE_USE_") and env[k] for k in env)
+        or any(
+            k.startswith("CLAUDE_CODE_USE_")
+            and env[k].lower() not in ("", "0", "false")
+            for k in env
+        )
         or logged_in()
     )

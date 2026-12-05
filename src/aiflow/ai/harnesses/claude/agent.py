@@ -159,6 +159,9 @@ def build_options(
         mcp_servers={MCP_SERVER: server} if server is not None else {},
         strict_mcp_config=True,
         permission_mode="acceptEdits",
+        # The prompt as written: no `@path` expansion, a file read without a
+        # tool call, which the hook would not see.
+        verbatim_prompts=True,
         cwd=str(policy.workspace),
         add_dirs=[str(r) for r in policy.readable],
         setting_sources=[] if policy.isolated else None,
@@ -278,6 +281,10 @@ class ClaudeSession:
 
     :attr:`options` are the options of its turns, :attr:`refused` the
     ``(tool, path, reason)`` of every tool call the policy refused.
+
+    A turn resumes the conversation once a turn of it has succeeded; until
+    then, each turn starts a new one under a new :attr:`id`, since one that
+    was cut off may or may not have left a conversation behind.
     """
 
     def __init__(
@@ -292,7 +299,8 @@ class ClaudeSession:
         self.refused = hook.refused
         self._settings = settings
         self._query = query
-        self._started = False
+        self._completed = False
+        self._last: _Run | None = None
 
     def send(
         self,
@@ -312,14 +320,24 @@ class ClaudeSession:
             if on_event is not None:
                 on_event(event)
 
-        # The first turn starts the conversation under the session's id, every
-        # later one resumes it.
-        first = {"resume": self.id} if self._started else {"session_id": self.id}
-        options = dataclasses.replace(self.options, **first)
+        if self._last is not None and self._last.is_alive():
+            # A stopped turn whose Claude Code process is still ending.
+            self._last.join(timeout=self._settings.timeout_s)
+            if self._last.is_alive():
+                error = "the previous turn is still running"
+                emit(Event("error", text=error))
+                return Turn("", tuple(events), Usage(turns=1), error=error)
+        if self._completed:
+            options = dataclasses.replace(self.options, resume=self.id)
+        else:
+            self.id = str(uuid.uuid4())
+            options = dataclasses.replace(self.options, session_id=self.id)
         if should_stop is not None and should_stop():
             ending = "stopped"
         else:
-            run = _Run(self._query, prompt, options, self._settings.timeout_s)
+            run = self._last = _Run(
+                self._query, prompt, options, self._settings.timeout_s
+            )
             run.start()
             while True:
                 try:
@@ -332,11 +350,11 @@ class ClaudeSession:
                     ending = "timed_out"
                 elif isinstance(item, Exception):
                     error = f"{type(item).__name__}: {item}"
-                elif item is not None:  # a message: there is a conversation to resume
-                    self._started = True
-                    if isinstance(item, ResultMessage):
-                        result = item
-                    elif isinstance(item, AssistantMessage) and item.model:
+                elif isinstance(item, ResultMessage):
+                    result = item
+                    self._completed = self._completed or not _error(item)
+                elif item is not None:
+                    if isinstance(item, AssistantMessage) and item.model:
                         model_id = model_id or item.model
                     for event in _events(item, tool_names):
                         emit(event)
