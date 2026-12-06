@@ -1,10 +1,9 @@
 """Tools the workflow assistant can call to act on a live graph.
 
-One registry, two consumers: the OpenAI backend turns :data:`TOOL_SPECS` into
-``tools=[...]`` for a chat-completions call, and the Claude Code backend exposes
-the same list over MCP (see :mod:`aiflow.ai.mcp_graph_server`).  Both therefore
-see an identical tool surface, and every tool is a thin wrapper over code the
-GUI already runs when the user clicks the corresponding button.
+One registry, :data:`TOOL_SPECS`, which every harness offers its agent in its
+own way (see :meth:`aiflow.ai.harness.Harness.open`), so every harness sees an
+identical tool surface.  Every tool is a thin wrapper over code the GUI already
+runs when the user clicks the corresponding button.
 
 Every handler is a *string in, string out* function.  Models read the result
 text, so errors are returned as readable messages rather than raised — an
@@ -297,21 +296,6 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset(
 )
 
 
-def openai_tool_schema() -> list[dict[str, Any]]:
-    """:data:`TOOL_SPECS` in the shape the chat-completions ``tools`` field wants."""
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": spec.name,
-                "description": spec.description,
-                "parameters": spec.parameters,
-            },
-        }
-        for spec in TOOL_SPECS
-    ]
-
-
 # --------------------------------------------------------------------------- #
 #  Confirmation                                                                #
 # --------------------------------------------------------------------------- #
@@ -400,11 +384,6 @@ class GraphToolContext:
         self.auto_apply_code = auto_apply_code
         self.session_dir = Path(session_dir) if session_dir is not None else None
         self.verify = verify
-        #: Source the model put on the canvas through ``apply_workflow_code``,
-        #: cleared by whoever picks it up.  That tool is a second delivery route
-        #: that goes round the generate → validate → repair loop, so the loop
-        #: reads this to pull the code back into the ladder.
-        self.applied_code = ""
         #: Whether any tool call has already changed the canvas this run.
         self.canvas_written = False
         self.pending: dict[str, PendingConfirmation] = {}
@@ -830,10 +809,8 @@ class GraphToolContext:
                 "Log panel; the canvas is unchanged."
             )
         # This tool is the assistant's other way of delivering a workflow, and
-        # on its own it reaches the canvas without ever being run.  Recording
-        # the source — and mirroring it to the file the loop and the repair
-        # prompt both name — puts it back on the ladder.
-        self.applied_code = code
+        # on its own it reaches the canvas without ever being run.  Mirroring
+        # the source to the file the loop judges puts it back on the ladder.
         self.canvas_written = True
         self._write_artifact(code)
         return (

@@ -216,13 +216,6 @@ def test_progress_listener_passes_the_extras_to_a_reporter_that_wants_them():
     assert seen == [("Write()", {"tool": "Write", "status": "running"})]
 
 
-def test_describe_stream_event_is_still_importable_from_the_assistant():
-    """It moved to claude_cli; the assistant re-exports it for its importers."""
-    from aiflow.ai import workflow_assistant as wa
-
-    assert wa.describe_stream_event is cc.describe_stream_event
-
-
 def test_claude_bin_prefers_an_explicit_override_over_the_path(monkeypatch):
     """A Jupyter kernel's PATH is not the user's PATH — the override is the fix."""
     monkeypatch.setattr(cc.shutil, "which", lambda _: "/on/the/path/claude")

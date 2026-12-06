@@ -4279,7 +4279,7 @@ class PyironFlowWidget:
     def _push_credential_status(self):
         """Push presence/origin of every credential — never a value."""
         try:
-            from aiflow.ai.claude_cli import claude_bin
+            from aiflow.ai.harness import available_harnesses
             from aiflow.core.settings import load_section
 
             endpoint = load_section(ai_settings.SECTION)
@@ -4295,9 +4295,11 @@ class PyironFlowWidget:
                     },
                     "openai_base_url": endpoint.get("openai_base_url", "")
                     or _default_openai_base_url(),
-                    # Not shutil.which: a kernel's PATH is not the user's, and
-                    # claude_bin() is what actually starts the agent.
-                    "claude_cli": claude_bin() or "",
+                    # Each installed engine, with why it cannot run ("" if it can).
+                    "harnesses": {
+                        name: harness.available()
+                        for name, harness in available_harnesses().items()
+                    },
                     "keyring_writable": secrets.keyring_available(),
                 }
             )
@@ -6777,7 +6779,7 @@ class PyironFlowWidget:
 
         self._add_log_entry(
             "info",
-            f"[AI] {config.mode} via {config.backend} ({config.model}), "
+            f"[AI] {config.mode} via {config.harness} ({config.model}), "
             f"verify={config.verify}, max_repairs={config.max_repairs}: {prompt}",
         )
         self._ai_emit("user", str(prompt))
@@ -6960,58 +6962,36 @@ class PyironFlowWidget:
             model_check=check_model(config),
         )
 
-    def _ai_models(self, refresh: str = "") -> dict:
-        """The models each engine offers, for the panel's model combo box.
-
-        *refresh* names the one backend worth asking over the network; the
-        others answer from what they already know.
-        """
-        from aiflow.ai.settings import BACKENDS
-        from aiflow.ai.workflow_assistant import available_models
+    def _ai_models(self) -> dict:
+        """The models each installed engine offers, keyed by harness name:
+        the panel's engine list and its model combo box."""
+        from aiflow.ai.harness import available_harnesses
 
         models = {}
-        for backend in BACKENDS:
+        for name, harness in available_harnesses().items():
             try:
-                models[backend] = available_models(backend, refresh=backend == refresh)
+                models[name] = harness.models()
             except Exception as e:
-                self._add_log_entry(
-                    "warning", f"[AI] cannot list {backend} models: {e}"
-                )
-                if backend == refresh:
-                    self._ai_emit(
-                        "system", f"Could not list models: {e}", status="error"
-                    )
+                self._add_log_entry("warning", f"[AI] cannot list {name} models: {e}")
         return models
 
     def _cmd_ai_list_models(self, payload: str):
-        """Fetch the models an engine offers: ``{"backend": "openai"}``.
+        """Ask the engines again for their models, and re-check the saved one.
 
-        Threaded because the answer comes from the provider's ``/models``
-        endpoint, and a kernel blocked on that would freeze the canvas along
-        with the panel that asked.
+        An engine's list can change with the settings (the endpoint, a key),
+        so the panel asks after the user changed them.  Threaded because a
+        harness may have to be loaded first, and a kernel blocked on that
+        would freeze the canvas along with the panel that asked.
         """
-        try:
-            backend = str(json.loads(payload or "{}").get("backend", ""))
-        except json.JSONDecodeError:
-            self._add_log_entry("warning", f"ai_list_models: unreadable {payload[:80]}")
-            return
 
         def work():
             from aiflow.ai.settings import load_config
             from aiflow.ai.workflow_assistant import check_model
 
-            models = self._ai_models(refresh=backend)
-            if models:
-                # A list that has just become authoritative can turn the saved
-                # model from "cannot be checked" into "the endpoint has no such
-                # model", so the verdict is re-taken alongside it.
-                self._push_ai_state(
-                    models=models, model_check=check_model(load_config())
-                )
+            models = self._ai_models()
+            self._push_ai_state(models=models, model_check=check_model(load_config()))
             self._add_log_entry(
-                "info",
-                f"[AI] {len(models.get(backend, []))} models available "
-                f"for {backend or 'the assistant'}",
+                "info", f"[AI] engines available: {', '.join(models) or 'none'}"
             )
 
         kernel_thread(work, name="aiflow-list-models").start()

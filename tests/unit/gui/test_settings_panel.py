@@ -366,10 +366,10 @@ _VALUES = {
     ],
     "assistant": [
         (
-            "openai",
+            "every-field",
             lambda t: AssistantConfig(
-                backend="openai",
-                model="gpt-4o-mini",
+                harness="claude",
+                model="claude-haiku-4-5",
                 mode="edit",
                 verify="constructs",
                 max_repairs=1,
@@ -380,7 +380,7 @@ _VALUES = {
                 optimize=False,
             ),
         ),
-        ("claude-code", lambda t: AssistantConfig(model="opus", max_repairs=7)),
+        ("claude", lambda t: AssistantConfig(model="opus", max_repairs=7)),
     ],
     "endpoint": [
         ("remote", lambda t: "https://llm.example.org/v1"),
@@ -864,8 +864,8 @@ class TestSettingsPush(unittest.TestCase):
         )
 
 
-class TestClaudeCliStatus(unittest.TestCase):
-    """The panel must report the CLI the agent will actually start."""
+class TestEngineStatus(unittest.TestCase):
+    """The panel reports each installed engine, and whether it can run."""
 
     def _widget(self) -> PyironFlowWidget:
         w = PyironFlowWidget.__new__(PyironFlowWidget)
@@ -873,28 +873,24 @@ class TestClaudeCliStatus(unittest.TestCase):
         w._add_log_entry = MagicMock()
         return w
 
-    def test_the_panel_finds_a_cli_that_is_not_on_the_path(self):
-        # A kernel's PATH is not the user's: shutil.which comes back empty
-        # while claude_bin() still finds the binary the IDE extension ships,
-        # and the panel used to report "not found" in exactly that case.
+    def _engines(self, harnesses: dict) -> dict:
         widget = self._widget()
-        with (
-            patch("shutil.which", return_value=None),
-            patch(
-                "aiflow.ai.claude_cli.claude_bin",
-                return_value="/somewhere/off/the/path/claude",
-            ),
-        ):
+        with patch("aiflow.ai.harness.available_harnesses", return_value=harnesses):
             widget._push_credential_status()
-        payload = json.loads(widget.flow_widget.settings_status)
-        self.assertEqual(payload["claude_cli"], "/somewhere/off/the/path/claude")
+        return json.loads(widget.flow_widget.settings_status)["harnesses"]
 
-    def test_a_genuinely_missing_cli_is_still_reported_as_missing(self):
-        widget = self._widget()
-        with patch("aiflow.ai.claude_cli.claude_bin", return_value=None):
-            widget._push_credential_status()
-        payload = json.loads(widget.flow_widget.settings_status)
-        self.assertEqual(payload["claude_cli"], "")
+    def test_each_installed_engine_says_whether_it_can_run(self):
+        ready, stuck = MagicMock(), MagicMock()
+        ready.available.return_value = ""
+        stuck.available.return_value = "no Claude credentials"
+
+        self.assertEqual(
+            self._engines({"claude": stuck, "deepagents": ready}),
+            {"claude": "no Claude credentials", "deepagents": ""},
+        )
+
+    def test_an_engine_that_is_not_installed_is_not_reported(self):
+        self.assertEqual(self._engines({}), {})
 
 
 class TestDatabaseDefaults(unittest.TestCase):

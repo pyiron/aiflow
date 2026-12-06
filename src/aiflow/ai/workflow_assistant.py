@@ -1,11 +1,14 @@
 """The self-healing workflow assistant behind the GUI's AI panel.
 
-Generate → validate → repair until the workflow passes or the repair budget
-runs out — the same loop the agentic-workflow benchmark (``aiflow_evals``)
-measures, brought into the widget.  What a benchmark writes to a results table,
-this writes to the chat as it happens.
+:class:`AssistantSession` runs the shared generate → validate → repair loop
+(:func:`aiflow.ai.loop.run_loop`) with the ``assistant`` prompt set, on the
+harness named in :attr:`AssistantConfig.harness`, for one
+:class:`~aiflow.ai.host.AssistantHost`: the widget, or a headless
+:class:`~aiflow.ai.headless.WorkflowHost`.  What the loop judges and repairs is
+``workflow.py`` in the run's scratch directory; what passes goes onto the host's
+canvas, and must survive being stored and read back from there.
 
-Two things differ from the benchmark, both because there is a user present:
+Two settings matter because there is a user present:
 
 * **Mode.**  ``create`` writes a workflow from nothing; ``edit`` starts from the
   code of whatever is on the canvas and changes only what was asked for.
@@ -13,19 +16,10 @@ Two things differ from the benchmark, both because there is a user present:
   complete, ``verify="constructs"`` stops before anything is executed — for
   workflows whose cost or side effects make an automatic trial run unwelcome.
 
-The module is GUI-agnostic: :class:`AssistantSession` runs it on any
-:class:`~aiflow.ai.host.AssistantHost` (the widget, or a headless
-:class:`~aiflow.ai.headless.WorkflowHost`), and :func:`run_assistant` takes a
-:class:`~aiflow.ai.graph_tools.GraphToolContext` and an ``emit`` callback, so it
-can be driven from a test with neither a widget nor an LLM.
-
 The assistant does not depend on any node library.  The one it composes from,
 if any, is a :class:`~aiflow.ai.node_library.NodeLibrary` resolved from the
 host's ``nodes_path`` or an installed plugin; without one it writes every node
 itself.
-
-Prompts live here rather than next to any benchmark, so that changing what the
-assistant says can never move published benchmark numbers.
 """
 
 from __future__ import annotations
@@ -36,435 +30,81 @@ import shutil
 import threading
 import time
 import traceback
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any
 
-from aiflow.ai.claude_cli import (
-    agent_env,
-    # Re-exported: these used to live here, and moved down to claude_cli so
-    # that a benchmark can narrate a run without importing the assistant.
-    describe_stream_event,  # noqa: F401
-    progress_listener,
-)
-from aiflow.ai.graph_tools import NOT_RUN, GraphToolContext, openai_tool_schema
+from aiflow.ai.graph_tools import NOT_RUN, TOOL_SPECS, GraphToolContext
+from aiflow.ai.harness import Harness, HarnessSettings, Policy, Usage, get_harness
 from aiflow.ai.host import AssistantHost
-from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary, resolve_library
-from aiflow.ai.settings import (
-    DEFAULT_OPENAI_MODEL,
-    AssistantConfig,
-    get_api_base,
-    get_api_key,
-    load_config,
+from aiflow.ai.loop import (  # noqa: F401  (the guides are re-exported for aiflow_evals)
+    GUIDES_DIR,
+    NO_FILE,
+    WORKFLOW_GUIDE,
+    WORKFLOW_OPT_GUIDE,
+    library_prompt_values,
+    load_prompt_set,
+    run_loop,
+    workflow_artifact,
 )
-from aiflow.ai.validation import (
-    STAGE_HINTS,
-    normalise_error,
-    validate_workflow_source,
-)
+from aiflow.ai.node_library import resolve_library
+from aiflow.ai.settings import AssistantConfig, load_config
 from aiflow.core.settings import storage_paths
 
 # --------------------------------------------------------------------------- #
-#  Repository locations                                                        #
-# --------------------------------------------------------------------------- #
-
-#: The guides the agent reads: prompts shipped as package data.
-GUIDES_DIR = Path(__file__).resolve().parent / "guides"
-WORKFLOW_GUIDE = GUIDES_DIR / "llm_workflow_guide.md"
-WORKFLOW_OPT_GUIDE = GUIDES_DIR / "workflow_optimization_guide.md"
-
-# --------------------------------------------------------------------------- #
-#  Prompts                                                                     #
-# --------------------------------------------------------------------------- #
-
-_RULES = """\
-Hard requirements for the workflow module:
-1. It must end with a module-level, fully wired `wf = Workflow("...")`.
-2. It must NOT call `wf.run()` or `.pull()`, show plots, or do anything else at
-   import time. Anything at module scope other than imports, node definitions
-   and the `wf = ...` wiring is a failure.
-3. No `input()`, no network access, no downloads.
-4. No `sys.path` manipulation — everything the workflow imports is installed.
-5. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
-6. Build a graph, not a script in disguise: every physically distinct step is
-   its own node, wired through ports.
-7. Every `@as_function_node` function body that uses a third-party library
-   (numpy, pandas, matplotlib, scipy, …) must import it **inside the function
-   body** (e.g., `import numpy as np`). Do not rely on module-level imports —
-   each node function executes in an isolated namespace where only the
-   decorators and `Node` are pre-seeded.
-8. Prefer existing library nodes; only write a new `@as_function_node` once you
-   have checked that nothing equivalent exists. To save a new node permanently
-   to the library use the `create_node_in_library` tool — after it returns the
-   node appears in `search_node_library` and can be imported in the workflow.
-"""
-
-#: Replaces rule 8 of :data:`_RULES` when there is no library to reuse.
-_NO_LIBRARY_RULE = """\
-8. No node library is configured: write every node the workflow needs yourself
-   as an `@as_function_node` in the workflow module.
-"""
-
-ASSISTANT_GEN_PROMPT = """\
-You are building an **aiflow** workflow for a user working in a graphical
-workflow editor. What you write appears on their canvas.
-
-REQUEST
--------
-{task}
-
-MANDATORY FIRST STEPS
----------------------
-{gen_steps}
-{library}
-{rules}
-OUTPUT
-------
-Write exactly ONE file, `workflow.py`, in the current working directory.
-It must run headless in under {timeout} seconds.
-
-Reply with one or two sentences describing what you built; the file is the
-deliverable.
-"""
-
-ASSISTANT_EDIT_PROMPT = """\
-You are changing an **aiflow** workflow that is already open on a user's canvas.
-
-REQUEST
--------
-{task}
-
-THE WORKFLOW AS IT IS NOW
--------------------------
-This is `workflow.py` in your working directory, generated from the live canvas:
-
-```python
-{code}
-```
-
-Change only what the request asks for. Keep every existing node label, input
-value and connection that the request does not touch — the user has work
-invested in them, and a rewrite loses it.
-
-MANDATORY FIRST STEPS
----------------------
-{edit_steps}
-{rules}
-OUTPUT
-------
-Edit `workflow.py` in place. Do not start over and do not write a second file.
-It must run headless in under {timeout} seconds.
-
-Reply with one or two sentences describing what you changed; the file is the
-deliverable.
-"""
-
-ASSISTANT_REPAIR_PROMPT = """\
-The workflow failed validation at the **{stage}** stage.
-
-{stage_hint}
-
-Error
------
-{error}
-
-Fix `workflow.py` in place. Every rule still applies — in particular the file
-must not run anything at import time, and it must end with a fully wired
-module-level `wf`. {repair_hint}Consult `{guide}` for API
-questions.
-{traceback_hint}
-Reply with one sentence; the corrected file is the deliverable.
-"""
-
-ASSISTANT_OPT_PROMPT = """\
-The workflow passed validation, but the graph layout has {violations}.
-
-Read `{opt_guide}` for the two hard criteria (C1 / C2) and the four fix
-strategies (group nodes, context bundles, passthrough ports,
-``@as_out_dataclass_node``).  Then fix `workflow.py` in place so that:
-
-- every terminal node (sink, no outgoing edges) exposes exactly ONE output
-  port (C1);
-- no edge connects nodes more than one topological layer apart (C2).
-
-Do not change what the workflow computes — only its graph structure.  Every
-rule from the original prompt still applies.{opt_hint}
-
-Reply with one sentence; the corrected file is the deliverable.
-"""
-
-#: Prepended to the OpenAI backend's conversation.  Claude Code gets its rules
-#: in the turn prompt instead, because it has no separate system channel here.
-OPENAI_SYSTEM_PROMPT = """\
-You are the workflow assistant inside aiflow, a graphical workflow editor for
-scientific computing. You help the user build and change workflows on their
-canvas.
-
-You have tools for inspecting and editing the canvas directly. Use them:
-- `search_node_library` before assuming any node exists — never invent one;
-- `list_nodes` / `get_workflow_code` to see what is already there;
-- `validate_workflow` to check code before you deliver it;
-- `apply_workflow_code` to put a workflow you wrote onto the canvas;
-- `create_node_in_library` to save a brand-new @as_function_node permanently
-  to the node library (it becomes importable immediately after).
-
-When you write a workflow module:
-{rules}
-Answer the user in one or two sentences. Long explanations are not useful in a
-chat panel beside a canvas.
-"""
-
-
-def _steps(*steps: str) -> str:
-    """Number the non-empty *steps*, one per line."""
-    return "\n".join(f"{i}. {s}" for i, s in enumerate(filter(None, steps), 1)) + "\n"
-
-
-def _library_parts(library: NodeLibrary | None) -> dict[str, str]:
-    """The prompt fragments that depend on which node library is configured.
-
-    Without a library the prompts drop every step that would send the agent
-    looking for one — an index that is not there, a source tree that does not
-    exist — and tell it to write its own nodes instead.
-    """
-    guide_step = (
-        f"Read `{WORKFLOW_GUIDE}` in full. It is the authoritative reference "
-        "for aiflow's API;\n   do not guess from general Python knowledge."
-    )
-    if library is None:
-        return {
-            "gen_steps": _steps(guide_step),
-            "edit_steps": _steps(
-                f"Read `{WORKFLOW_GUIDE}` in full for any API question."
-            ),
-            "library": (
-                "No node library is configured, so there is nothing to import "
-                "nodes from.\n"
-            ),
-            "rules": _RULES.split("8. ", 1)[0] + _NO_LIBRARY_RULE,
-            "repair_hint": "",
-            "traceback_hint": "",
-            "opt_hint": "",
-        }
-
-    index_step = (
-        f"Read `./{NODE_INDEX_NAME}` — the complete catalogue of the node "
-        "library, one line per\n   node with its input and output ports."
-    )
-    library_guide = (
-        f"Read `{library.guide}` — how this node library is laid out and how "
-        "to reuse its nodes."
-        if library.guide is not None
-        else ""
-    )
-    about = f", covering {library.description}" if library.description else ""
-    return {
-        "gen_steps": _steps(
-            index_step + " Pick your nodes from it.", guide_step, library_guide
-        ),
-        "edit_steps": _steps(
-            f"Read `./{NODE_INDEX_NAME}` — required before adding or changing "
-            "ANY node, even if\n   you think you know its ports from the code "
-            "above. Port names change.",
-            f"Read `{WORKFLOW_GUIDE}` in full for any API question. The node "
-            f"library is at\n   `{library.root}`. Read a node's source once you "
-            "intend to use it.",
-            library_guide,
-        ),
-        "library": (
-            f"The node library lives at `{library.root}` (importable as "
-            f"`{library.name}`{about}).\nRead a node's source once the index "
-            "tells you it exists and you intend to use it — do\nnot grep the "
-            "tree blind.\n"
-        ),
-        "rules": _RULES,
-        "repair_hint": (
-            "If the error points at a wrong port name or a missing node,\n"
-            f"re-check `./{NODE_INDEX_NAME}` and then that node's source under "
-            f"`{library.root}`. "
-        ),
-        "traceback_hint": (
-            f"\nIf the deepest frame of the traceback is inside `{library.name}` "
-            "rather than\ninside `workflow.py`, the library node itself is "
-            "broken: use a different node\nthat achieves the same thing rather "
-            "than reimplementing its job by hand.\n"
-        ),
-        "opt_hint": (
-            f"  Re-check `./{NODE_INDEX_NAME}` for port\nnames if you add, "
-            "rename, or rewire nodes."
-        ),
-    }
-
-
-def _fmt(template: str, library: NodeLibrary | None = None, **kwargs: Any) -> str:
-    """Fill *template* with the guide paths and the library-dependent parts."""
-    return template.format(
-        guide=WORKFLOW_GUIDE,
-        opt_guide=WORKFLOW_OPT_GUIDE,
-        **_library_parts(library),
-        **kwargs,
-    )
-
-
-def _violations_summary(c1: int, c2: int) -> str:
-    """Human-readable summary of C1/C2 violation counts."""
-    parts = []
-    if c1 > 0:
-        parts.append(f"{c1} C1 {'violation' if c1 == 1 else 'violations'}")
-    if c2 > 0:
-        parts.append(f"{c2} C2 {'violation' if c2 == 1 else 'violations'}")
-    return ", ".join(parts) or "no violations"
-
-
-# --------------------------------------------------------------------------- #
-#  Backends                                                                    #
+#  Models                                                                      #
 # --------------------------------------------------------------------------- #
 
 
-@dataclass
-class Reply:
-    """One turn's answer: prose for the chat, code for the ladder."""
+def available_models(harness_name: str) -> list[str]:
+    """The models to suggest for harness *harness_name*, its default first.
 
-    text: str = ""
-    code: str = ""
-    error: str = ""
-    reasoning: str = ""
-    cost_usd: float = 0.0
-    seconds: float = 0.0
-
-
-class Backend(Protocol):
-    """What the loop needs from an LLM, whichever one it is.
-
-    Both implementations keep their own continuation state, so ``repair`` and
-    ``optimize`` are follow-up turns in the same conversation rather than fresh
-    asks — the model still remembers what it wrote and why.
+    :class:`KeyError` if no such harness is installed.
     """
-
-    def generate(self, task: str) -> Reply: ...
-
-    def repair(self, stage: str, error: str) -> Reply: ...
-
-    def optimize(self, c1: int, c2: int) -> Reply: ...
+    return get_harness(harness_name).models()
 
 
-def _extract_code(text: str) -> str:
-    """The workflow module inside a chat reply, or ``""``.
-
-    Only fenced blocks count: prose that merely mentions ``wf = Workflow(...)``
-    is not a deliverable, and treating it as one produces a confusing syntax
-    error two steps later.
-    """
-    blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text or "", re.DOTALL)
-    for block in blocks:
-        if re.search(r"^\s*wf\s*(?::[^=]+)?=", block, re.MULTILINE):
-            return block.strip()
-    return blocks[0].strip() if blocks else ""
-
-
-#: Model names Claude Code understands as aliases.  One settings file serves
-#: both engines, so switching Engine in the panel leaves the other engine's
-#: model behind; each backend maps a name it cannot use back to its default
-#: rather than sending it and getting a 404 from the provider.
-CLAUDE_MODELS = ("sonnet", "opus", "haiku", "fable")
-
-#: Models the OpenAI-compatible endpoint offers, once somebody has asked it.
-#: Empty until :func:`available_models` is called with ``refresh=True`` — the
-#: list is a network call away, and the panel has to open without one.
-_openai_models: tuple[str, ...] = ()
-
-
-def available_models(backend: str, *, refresh: bool = False) -> list[str]:
-    """The models *backend* can be asked for, best guess first.
-
-    Claude Code's aliases are fixed and known, so that list costs nothing.  The
-    OpenAI-compatible endpoint has to be asked, which is why *refresh* is opt-in:
-    the panel opens on whatever is already cached (the default model, at worst)
-    and the user fetches the real list when they want it.
-    """
-    if backend == "claude_code":
-        return list(CLAUDE_MODELS)
-
-    global _openai_models
-    if refresh:
-        # Deliberately unguarded: a failure here is the answer to a question the
-        # user asked out loud, so the caller reports it rather than silently
-        # handing back the same list again.
-        models = _openai_client().models.list().data
-        _openai_models = tuple(sorted(m.id for m in models))
-    return list(_openai_models) or [DEFAULT_OPENAI_MODEL]
-
-
-def _openai_client():
-    """A client for the OpenAI-compatible endpoint.
-
-    The key and endpoint are resolved on every call, not at import: the
-    settings panel can change both while this kernel is running.
-    """
-    import openai
-
-    return openai.OpenAI(api_key=get_api_key(), base_url=get_api_base().rstrip("/"))
-
-
-def _model_for(config: AssistantConfig) -> str:
-    """The model to ask for, given the backend that is about to be used."""
-    model = (config.model or "").strip()
-    is_claude = model.lower().startswith("claude") or model.lower() in CLAUDE_MODELS
-    if config.backend == "openai":
-        if not model or is_claude:
-            return DEFAULT_OPENAI_MODEL
-        return model
-    return model if model and is_claude else "sonnet"
+def _model_for(config: AssistantConfig, harness: Harness) -> str:
+    """The model to ask *harness* for: the configured one, else its first suggestion."""
+    return (config.model or "").strip() or next(iter(harness.models()), "")
 
 
 def check_model(config: AssistantConfig) -> dict[str, str]:
-    """Whether the chosen engine can actually use ``config.model``.
+    """Whether the configured harness can use ``config.model``.
 
-    Honest about how much can be known.  Only the OpenAI-compatible endpoint can
-    be asked for the truth, and only once its list has been fetched — there a
-    model that is not in the list is genuinely wrong.  Claude Code has no models
-    endpoint, so an id that is not one of its aliases is reported as *unchecked*
-    rather than as bad: ``claude-haiku-4-5-20251001`` works and no list here
-    could stay current enough to say so.
-
-    The one thing that is always certain is what will be sent, because
-    :func:`_model_for` silently substitutes a model the backend cannot use.  A
-    substitution the user cannot see is the failure mode worth reporting.
+    A model the harness suggests is ``ok``; any other is ``unchecked``, since
+    harnesses accept ids they do not list (``claude-haiku-4-5-20251001``) and
+    there is no list that could stay current enough to say otherwise.  An
+    empty model is ``replaced`` by the harness's first suggestion, and a
+    harness that is not installed is ``invalid``.
 
     Returns the verdict as ``status``/``message``/``effective``, alongside the
-    ``model`` and ``backend`` it was reached for — the panel asks one round trip
-    behind the user's typing, and needs to know which answer it is looking at.
+    ``model`` and ``harness`` it was reached for — the panel asks one round
+    trip behind the user's typing, and needs to know which answer it is
+    looking at.
     """
     wanted = (config.model or "").strip()
-    effective = _model_for(config)
-    verdict = {
-        "model": config.model or "",
-        "backend": config.backend,
-        "effective": effective,
-    }
-
+    verdict = {"model": config.model or "", "harness": config.harness}
+    try:
+        harness = get_harness(config.harness)
+        models = harness.models()
+    except Exception as exc:
+        return {
+            **verdict,
+            "effective": wanted,
+            "status": "invalid",
+            "message": f"The {config.harness} engine cannot be used here: {exc}",
+        }
+    effective = _model_for(config, harness)
+    verdict["effective"] = effective
     if not wanted:
         return {
             **verdict,
             "status": "replaced",
             "message": f"No model set — {effective} will be used.",
         }
-    if effective != wanted:
-        return {
-            **verdict,
-            "status": "replaced",
-            "message": f"{config.backend} cannot use '{wanted}'. "
-            f"{effective} will be used instead.",
-        }
-    if wanted in available_models(config.backend):
+    if wanted in models:
         return {**verdict, "status": "ok", "message": f"{wanted} is available."}
-    if config.backend == "openai" and _openai_models:
-        # The endpoint has listed what it serves, and this is not on it.
-        return {
-            **verdict,
-            "status": "invalid",
-            "message": f"The endpoint does not offer '{wanted}'.",
-        }
     return {
         **verdict,
         "status": "unchecked",
@@ -473,686 +113,27 @@ def check_model(config: AssistantConfig) -> dict[str, str]:
     }
 
 
-class ClaudeCodeBackend:
-    """Headless Claude Code, driven exactly as the benchmark drives it.
-
-    The agent works in a scratch directory on a real ``workflow.py`` and, when
-    a node library is configured, gets its index seeded next to it.  In
-    ``edit`` mode the current canvas is written to that file first, so the
-    agent edits rather than rewrites.
-    """
-
-    def __init__(
-        self,
-        config: AssistantConfig,
-        workdir: Path,
-        current_code: str = "",
-        mcp_config: Path | None = None,
-        env: dict[str, str] | None = None,
-        emit: Callable[..., None] | None = None,
-        cancel: threading.Event | None = None,
-        library: NodeLibrary | None = None,
-    ):
-        self.config = config
-        self.workdir = Path(workdir)
-        self.workdir.mkdir(parents=True, exist_ok=True)
-        self.artifact = self.workdir / "workflow.py"
-        self.current_code = current_code
-        self.mcp_config = mcp_config
-        self.env = env
-        self.emit = emit
-        self.cancel = cancel
-        self.library = library
-        self.session_id: str | None = None
-        if library is not None:
-            try:
-                library.write_index(self.workdir)
-            except Exception:
-                pass  # the prompt still names the library root
-
-    def _readable_dirs(self) -> tuple[str, ...]:
-        """What the agent may read besides its working directory."""
-        dirs = [str(GUIDES_DIR)]
-        if self.library is not None:
-            dirs.insert(0, str(self.library.root))
-            if self.library.guide is not None:
-                dirs.append(str(self.library.guide.parent))
-        return tuple(dirs)
-
-    def _listener(self) -> Callable[[dict], None] | None:
-        """A stream-json listener that reports into the chat, if anyone is there.
-
-        Without ``emit`` there is nobody to report to, and returning ``None``
-        keeps ``run_claude_code`` on its plain single-blob path — which is what
-        the benchmark uses and what the tests without a chat expect.
-        """
-        if self.emit is None:
-            return None
-
-        def report(content: str, **extra) -> None:
-            self.emit("thinking", content, **extra)
-
-        return progress_listener(report)
-
-    def _run(self, prompt: str, resume: str | None) -> Reply:
-        from aiflow.ai.claude_cli import run_claude_code
-
-        t0 = time.time()
-        run = run_claude_code(
-            prompt,
-            workdir=self.workdir,
-            model=_model_for(self.config),
-            resume=resume,
-            max_budget_usd=self.config.max_budget_usd,
-            timeout_s=self.config.agent_timeout_s,
-            add_dirs=self._readable_dirs(),
-            mcp_config=self.mcp_config,
-            allowed_tools="mcp__aiflow" if self.mcp_config else None,
-            env=self.env,
-            on_event=self._listener(),
-            should_stop=self.cancel.is_set if self.cancel is not None else None,
-        )
-        if run.session_id:
-            self.session_id = run.session_id
-        code = (
-            self.artifact.read_text(encoding="utf-8") if self.artifact.is_file() else ""
-        )
-        return Reply(
-            text=run.text or "",
-            code=code,
-            error=run.error if run.is_error else "",
-            cost_usd=run.cost_usd,
-            seconds=round(time.time() - t0, 1),
-        )
-
-    def generate(self, task: str) -> Reply:
-        if self.config.mode == "edit" and self.current_code:
-            self.artifact.write_text(self.current_code, encoding="utf-8")
-            prompt = _fmt(
-                ASSISTANT_EDIT_PROMPT,
-                self.library,
-                task=task,
-                code=self.current_code,
-                timeout=self.config.exec_timeout_s,
-            )
-        else:
-            prompt = _fmt(
-                ASSISTANT_GEN_PROMPT,
-                self.library,
-                task=task,
-                timeout=self.config.exec_timeout_s,
-            )
-        return self._run(prompt, resume=None)
-
-    def repair(self, stage: str, error: str) -> Reply:
-        prompt = _fmt(
-            ASSISTANT_REPAIR_PROMPT,
-            self.library,
-            stage=stage,
-            stage_hint=STAGE_HINTS.get(stage, ""),
-            error=normalise_error(error),
-        )
-        return self._run(prompt, resume=self.session_id)
-
-    def optimize(self, c1: int, c2: int) -> Reply:
-        prompt = _fmt(
-            ASSISTANT_OPT_PROMPT,
-            self.library,
-            violations=_violations_summary(c1, c2),
-        )
-        return self._run(prompt, resume=self.session_id)
-
-
-class OpenAIBackend:
-    """An OpenAI-compatible endpoint, with the graph tools attached.
-
-    Unlike Claude Code this has no filesystem, so the workflow comes back inside
-    the reply as a fenced code block, and any tool the model wants to call goes
-    through :class:`~aiflow.ai.graph_tools.GraphToolContext` in this process.
-    """
-
-    #: Cap on tool calls per turn — a model that loops on `list_nodes` should
-    #: run out of rope rather than out of the user's patience.
-    MAX_TOOL_STEPS = 12
-
-    def __init__(
-        self,
-        config: AssistantConfig,
-        ctx: GraphToolContext | None = None,
-        current_code: str = "",
-        emit: Callable[..., None] | None = None,
-        library: NodeLibrary | None = None,
-    ):
-        self.config = config
-        self.ctx = ctx
-        self.current_code = current_code
-        self.emit = emit or (lambda *a, **k: None)
-        self.library = library
-        self.messages: list[dict[str, Any]] = [
-            {"role": "system", "content": OPENAI_SYSTEM_PROMPT.format(rules=_RULES)}
-        ]
-        self.reasoning = ""
-
-    # -- prompt ------------------------------------------------------------ #
-
-    def _task_prompt(self, task: str) -> str:
-        if self.config.mode == "edit" and self.current_code:
-            body = _fmt(
-                ASSISTANT_EDIT_PROMPT,
-                self.library,
-                task=task,
-                code=self.current_code,
-                timeout=self.config.exec_timeout_s,
-            )
-        else:
-            body = _fmt(
-                ASSISTANT_GEN_PROMPT,
-                self.library,
-                task=task,
-                timeout=self.config.exec_timeout_s,
-            )
-        # This backend cannot read files, so replace the "go and read them"
-        # steps with the content itself.
-        body = body.replace("MANDATORY FIRST STEPS", "CANDIDATE NODES")
-        return (
-            f"{body}\n{self._node_context()}\nReturn the module in one ```python block."
-        )
-
-    def _node_context(self) -> str:
-        """How to find nodes, given that this backend cannot read the index."""
-        if self.library is None:
-            return (
-                "No node library is configured; define every node the workflow "
-                "needs in the module itself."
-            )
-        return (
-            "Use the `search_node_library` tool to find nodes; do not assume a "
-            "node exists without checking."
-        )
-
-    # -- turns ------------------------------------------------------------- #
-
-    def generate(self, task: str) -> Reply:
-        self.messages.append({"role": "user", "content": self._task_prompt(task)})
-        return self._turn()
-
-    def repair(self, stage: str, error: str) -> Reply:
-        self.messages.append(
-            {
-                "role": "user",
-                "content": _fmt(
-                    ASSISTANT_REPAIR_PROMPT,
-                    self.library,
-                    stage=stage,
-                    stage_hint=STAGE_HINTS.get(stage, ""),
-                    error=normalise_error(error),
-                ).replace("workflow.py", "the workflow")
-                + "\nReturn the full corrected module in one ```python block.",
-            }
-        )
-        return self._turn()
-
-    def optimize(self, c1: int, c2: int) -> Reply:
-        self.messages.append(
-            {
-                "role": "user",
-                "content": _fmt(
-                    ASSISTANT_OPT_PROMPT,
-                    self.library,
-                    violations=_violations_summary(c1, c2),
-                ).replace("workflow.py", "the workflow")
-                + "\nReturn the full corrected module in one ```python block.",
-            }
-        )
-        return self._turn()
-
-    def _turn(self) -> Reply:
-        """One reply, after running whatever tools the model asks for."""
-        t0 = time.time()
-        text = ""
-        for _ in range(self.MAX_TOOL_STEPS):
-            try:
-                message = self._chat()
-            except Exception as exc:
-                return Reply(
-                    error=f"{type(exc).__name__}: {exc}",
-                    seconds=round(time.time() - t0, 1),
-                )
-            self.messages.append(message)
-            text = message.get("content") or ""
-            calls = message.get("tool_calls") or []
-            if not calls:
-                break
-            if text.strip():
-                # What the model said on its way to the tool call — the same
-                # running commentary the Claude Code path streams.
-                self.emit("thinking", text.strip())
-            for call in calls:
-                name = call["function"]["name"]
-                args = call["function"].get("arguments") or "{}"
-                self.emit("tool", name, tool=name, toolArgs=args)
-                result = (
-                    self.ctx.call(name, args)
-                    if self.ctx is not None
-                    else "Error: no canvas is attached to this session."
-                )
-                self.emit("tool", name, tool=name, toolArgs=args, toolResult=result)
-                self.messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call["id"],
-                        "content": result[:8000],
-                    }
-                )
-        else:
-            text = text or "(stopped after too many tool calls)"
-
-        return Reply(
-            text=text,
-            code=_extract_code(text),
-            reasoning=self.reasoning,
-            seconds=round(time.time() - t0, 1),
-        )
-
-    def _chat(self) -> dict[str, Any]:
-        """One chat-completions call, normalised to a plain message dict."""
-        client = _openai_client()
-        kwargs: dict[str, Any] = {
-            "model": _model_for(self.config),
-            "messages": self.messages,
-            "temperature": 0,
-            "max_tokens": 30000,
-        }
-        if self.config.use_tools and self.ctx is not None:
-            kwargs["tools"] = openai_tool_schema()
-            kwargs["tool_choice"] = "auto"
-
-        response = client.chat.completions.create(**kwargs)
-        choice = response.choices[0]
-        reasoning = getattr(choice.message, "reasoning", None) or getattr(
-            choice.message, "reasoning_content", None
-        )
-        if reasoning:
-            self.reasoning = reasoning
-
-        out: dict[str, Any] = {
-            "role": "assistant",
-            "content": choice.message.content or "",
-        }
-        calls = getattr(choice.message, "tool_calls", None)
-        if calls:
-            out["tool_calls"] = [
-                {
-                    "id": c.id,
-                    "type": "function",
-                    "function": {
-                        "name": c.function.name,
-                        "arguments": c.function.arguments,
-                    },
-                }
-                for c in calls
-            ]
-        return out
-
-
-def make_backend(
-    config: AssistantConfig,
-    ctx: GraphToolContext | None,
-    workdir: Path,
-    current_code: str = "",
-    emit: Callable[..., None] | None = None,
-    mcp_config: Path | None = None,
-    env: dict[str, str] | None = None,
-    cancel: threading.Event | None = None,
-    library: NodeLibrary | None = None,
-) -> Backend:
-    """The backend named by *config*, composing from *library* if there is one."""
-    if config.backend == "openai":
-        return OpenAIBackend(
-            config, ctx=ctx, current_code=current_code, emit=emit, library=library
-        )
-    return ClaudeCodeBackend(
-        config,
-        workdir=workdir,
-        current_code=current_code,
-        mcp_config=mcp_config,
-        env=env,
-        emit=emit,
-        cancel=cancel,
-        library=library,
-    )
-
-
 # --------------------------------------------------------------------------- #
-#  The loop                                                                    #
+#  Entry point for a host                                                      #
 # --------------------------------------------------------------------------- #
 
 
 @dataclass
 class AssistantResult:
-    """What one assistant run achieved, for the chat and for the tests."""
+    """What one assistant run achieved, for the front end and for the tests.
 
-    stage: str = "no_code"
+    ``stage`` is the loop's last verdict (``"complete"`` when the workflow
+    passed and is on the canvas); ``seconds`` the run's wall-clock time.
+    """
+
+    stage: str = NO_FILE
     error: str = ""
     code: str = ""
-    text: str = ""
     repair_cycles: int = 0
     applied: bool = False
     cancelled: bool = False
-    cost_usd: float = 0.0
+    usage: Usage = Usage()
     seconds: float = 0.0
-    attempts: list[dict[str, Any]] = field(default_factory=list)
-
-
-def run_assistant(
-    task: str,
-    config: AssistantConfig,
-    backend: Backend,
-    ctx: GraphToolContext | None = None,
-    emit: Callable[..., None] | None = None,
-    cancel: threading.Event | None = None,
-    session_dir: Path | None = None,
-) -> AssistantResult:
-    """Generate a workflow, validate it, and repair it until it passes.
-
-    Parameters
-    ----------
-    backend :
-        Already constructed, so a test can pass a fake and this function never
-        needs an LLM.
-    ctx :
-        Where a successful workflow is applied.  ``None`` validates only.
-    emit :
-        ``emit(role, content, **extra)`` — one call per step, so the chat shows
-        progress while the run is still going.
-    cancel :
-        Checked between turns; setting it ends the run at the next boundary.
-        A turn in flight is not interrupted — an LLM call has already been paid
-        for, and a half-written ``workflow.py`` is worse than a finished one.
-    session_dir :
-        Where each attempt is snapshotted as ``workflow_attempt_N.py`` /
-        ``error_attempt_N.txt``, mirroring the benchmark's artifacts.
-    """
-    emit = emit or (lambda *a, **k: None)
-    cancel = cancel or threading.Event()
-    result = AssistantResult()
-    t0 = time.time()
-    last_violations: list[tuple[int, int]] = [(-1, -1)]
-
-    def cancelled() -> bool:
-        if cancel.is_set():
-            result.cancelled = True
-            emit("system", "Stopped.")
-            return True
-        return False
-
-    def snapshot(code: str, error: str, n: int) -> None:
-        if session_dir is None:
-            return
-        try:
-            Path(session_dir).mkdir(parents=True, exist_ok=True)
-            (Path(session_dir) / f"workflow_attempt_{n}.py").write_text(
-                code or "", encoding="utf-8"
-            )
-            (Path(session_dir) / f"error_attempt_{n}.txt").write_text(
-                error or "", encoding="utf-8"
-            )
-        except OSError:
-            pass
-
-    # ── generate ─────────────────────────────────────────────────────────── #
-    verb = "Editing the workflow" if config.mode == "edit" else "Building a workflow"
-    emit("system", f"{verb} with {config.model} …", status="running")
-    if ctx is not None:
-        ctx.applied_code = ""
-    reply = backend.generate(task)
-    result.cost_usd += reply.cost_usd
-    result.text = reply.text
-
-    if reply.text:
-        emit("assistant", reply.text, reasoning=reply.reasoning or None)
-    if reply.error:
-        emit("system", f"The model reported an error: {reply.error}", status="error")
-
-    code = _delivered(reply, ctx)
-    if not code:
-        result.stage = "no_code"
-        result.error = reply.error or "the assistant produced no workflow code"
-        result.seconds = round(time.time() - t0, 1)
-        emit("system", f"No workflow was produced. {result.error}", status="error")
-        return result
-
-    # ── validate, then repair until it passes or the budget runs out ─────── #
-    def check_and_deliver(code: str, cycle: int, seconds: float) -> tuple[str, str]:
-        """Put *code* through the ladder and, if it passes, onto the canvas.
-
-        The canvas is the last rung, and it is two rungs deep.  It has its own
-        importer, so source that validated as a file can still be turned down
-        there; and what the canvas accepts still has to survive being stored
-        and read back, which is the form the user will meet it in again.  Both
-        are faults in the workflow like any other, which means they belong in
-        front of a repair turn rather than at the end of the run.
-        """
-        emit("system", _checking(config), status="running")
-        validation = validate_workflow_source(
-            code, timeout_s=config.exec_timeout_s, stop_after=config.verify
-        )
-        stage, error = validation.stage, validation.error
-
-        on_canvas = False
-        if stage == "complete" and ctx is not None and not result.cancelled:
-            applied = ctx.call("apply_workflow_code", {"code": code})
-            not_run = applied.startswith(NOT_RUN)
-            on_canvas = not applied.startswith("Error") and not not_run
-            result.applied = on_canvas
-            if on_canvas or not_run:
-                # A decline, or a Stop, is the user's answer, not something to
-                # repair.
-                #
-                # The listing rides along with the message that announces it.
-                # This is the only place the code is handed to the canvas on
-                # the Claude Code path — the agent writes `workflow.py` and
-                # never calls a graph tool — so without it the transcript ends
-                # up with no record of what was built: no Restore button in the
-                # chat, and nothing for the History tab to count or reopen.
-                emit(
-                    "system",
-                    applied,
-                    status="ok" if on_canvas else "warn",
-                    code=code,
-                )
-            else:
-                stage, error = "apply_fail", applied
-
-        # Only ever for the code this call just put there: a canvas filled by
-        # an earlier attempt has already been through this.
-        roundtrip = getattr(ctx, "roundtrip_canvas", None) if on_canvas else None
-        if roundtrip is not None and not result.cancelled:
-            failure = roundtrip()
-            if failure:
-                # The canvas keeps the workflow that was applied — only the
-                # copy that came back is in doubt — so `applied` stays true.
-                stage, error = "reload_fail", failure
-            else:
-                emit(
-                    "system",
-                    "Stored and read back — the canvas holds the reloaded "
-                    "workflow, description and all.",
-                    status="ok",
-                )
-
-        snapshot(code, error, cycle)
-        result.attempts.append({"cycle": cycle, "stage": stage, "seconds": seconds})
-        last_violations[0] = (validation.c1_violations, validation.c2_violations)
-        emit(
-            "system",
-            _verdict(stage, error, cycle),
-            status="ok" if stage == "complete" else "warn",
-        )
-        return stage, error
-
-    stage, error = check_and_deliver(code, 0, reply.seconds)
-
-    while stage != "complete" and result.repair_cycles < config.max_repairs:
-        if cancelled():
-            break
-        failed_tier = stage.replace("_fail", "")
-        result.repair_cycles += 1
-        emit(
-            "system",
-            f"Repair {result.repair_cycles}/{config.max_repairs} — "
-            f"failed at {failed_tier}: {_one_line(error)}",
-            status="running",
-        )
-        if ctx is not None:
-            ctx.applied_code = ""
-        reply = backend.repair(failed_tier, error)
-        result.cost_usd += reply.cost_usd
-        if reply.text:
-            emit("assistant", reply.text, reasoning=reply.reasoning or None)
-        repaired = _delivered(reply, ctx)
-        if not repaired:
-            emit("system", "The repair turn produced no code.", status="error")
-            break
-        code = repaired
-
-        stage, error = check_and_deliver(code, result.repair_cycles, reply.seconds)
-
-    result.stage = stage
-    result.error = error
-    result.code = code
-
-    # ── optimize ─────────────────────────────────────────────────────────── #
-    c1, c2 = last_violations[0]
-    if config.optimize and stage == "complete" and not result.cancelled:
-        if c1 == 0 and c2 == 0:
-            emit("system", "Graph layout: no violations (C1 ✓, C2 ✓).", status="ok")
-        elif c1 < 0 and c2 < 0:
-            # Violations were not measured (should not happen after tier-2 counting).
-            pass
-        else:
-            emit(
-                "system",
-                f"Optimizing graph layout ({_violations_summary(c1, c2)}) …",
-                status="running",
-            )
-            if ctx is not None:
-                ctx.applied_code = ""
-            opt_reply = backend.optimize(c1, c2)
-            result.cost_usd += opt_reply.cost_usd
-            if opt_reply.text:
-                emit("assistant", opt_reply.text, reasoning=opt_reply.reasoning or None)
-            if opt_reply.error:
-                emit(
-                    "system",
-                    f"Optimization turn reported an error: {opt_reply.error}",
-                    status="warn",
-                )
-            opt_code = _delivered(opt_reply, ctx)
-            if opt_code:
-                opt_stage, _opt_error = check_and_deliver(
-                    opt_code, result.repair_cycles + 1, opt_reply.seconds
-                )
-                c1_opt, c2_opt = last_violations[0]
-                if opt_stage == "complete":
-                    result.code = opt_code
-                    remaining = _violations_summary(c1_opt, c2_opt)
-                    emit(
-                        "system",
-                        (
-                            f"Optimization done — {remaining} remaining."
-                            if (c1_opt > 0 or c2_opt > 0)
-                            else "Optimization done — no violations remain."
-                        ),
-                        status="ok",
-                    )
-                else:
-                    emit(
-                        "system",
-                        "Optimization produced an invalid workflow; "
-                        "the validated version is on the canvas.",
-                        status="warn",
-                    )
-            else:
-                emit("system", "Optimization turn produced no code.", status="warn")
-
-    if stage != "complete":
-        # Truthful about the canvas: a model with graph tools may already have
-        # put this very workflow there itself, in which case claiming otherwise
-        # would send the user looking for work that is in front of them.
-        fate = (
-            "the canvas holds it as the assistant left it"
-            if ctx is not None and getattr(ctx, "canvas_written", False)
-            else "the canvas was left untouched"
-        )
-        emit(
-            "system",
-            f"Gave up after {result.repair_cycles} repair "
-            f"{'cycle' if result.repair_cycles == 1 else 'cycles'}; still failing "
-            f"at {stage}. The code is below — {fate}.",
-            status="error",
-        )
-        # As its own field rather than a fenced block: the panel renders it as
-        # a listing the user can read, copy, and apply by hand once fixed.
-        emit("assistant", "The last version it produced:", code=code)
-
-    result.seconds = round(time.time() - t0, 1)
-    return result
-
-
-def _delivered(reply: Reply, ctx: GraphToolContext | None) -> str:
-    """The workflow source this turn produced, whichever way it was handed over.
-
-    A model with graph tools has two routes: write the file the prompt asks for,
-    or call ``apply_workflow_code`` and put the workflow straight on the canvas.
-    Only the first goes through the ladder on its own, so a model that took the
-    second one would deliver a workflow that was never built and never run — the
-    repair loop would have nothing to work on.  Reading the tool's copy back
-    here puts both routes on the same footing.
-
-    The read clears it, so a turn that produces nothing is still recognised as
-    having produced nothing rather than re-checking the turn before.
-    """
-    if reply.code:
-        return reply.code
-    if ctx is None:
-        return ""
-    code, ctx.applied_code = getattr(ctx, "applied_code", ""), ""
-    return code
-
-
-def _checking(config: AssistantConfig) -> str:
-    return (
-        "Checking that it builds (it will not be run) …"
-        if config.verify == "constructs"
-        else "Checking that it builds and runs …"
-    )
-
-
-def _verdict(stage: str, error: str, cycle: int) -> str:
-    if stage == "complete":
-        return f"Attempt {cycle}: passed."
-    return (
-        f"Attempt {cycle}: failed at {stage.replace('_fail', '')} — {_one_line(error)}"
-    )
-
-
-def _one_line(error: str, limit: int = 200) -> str:
-    """The most informative single line of a traceback.
-
-    The last non-empty line is the exception itself, which is what a user
-    skimming the chat wants; the full text stays available in the Log panel.
-    """
-    lines = [line.strip() for line in (error or "").splitlines() if line.strip()]
-    if not lines:
-        return "no error message"
-    line = lines[-1]
-    return line if len(line) <= limit else line[: limit - 1] + "…"
-
-
-# --------------------------------------------------------------------------- #
-#  Entry point for a host                                                      #
-# --------------------------------------------------------------------------- #
 
 
 class AssistantSession:
@@ -1174,7 +155,7 @@ class AssistantSession:
     def __init__(self, host: AssistantHost, config: AssistantConfig | None = None):
         self.host = host
         self.config = config or load_config()
-        #: The run's scratch directory.
+        #: The run's scratch directory: the agent's workspace.
         self.session_dir = _session_dir()
         #: The tools the run acts through, asking ``host.request_confirmation``.
         self.ctx = GraphToolContext(
@@ -1198,11 +179,13 @@ class AssistantSession:
         Called on a background thread by a front end, so anything raised here
         would otherwise vanish silently; it is caught and reported in the chat.
         """
-        host, ctx, session_dir = self.host, self.ctx, self.session_dir
+        host, ctx, workspace = self.host, self.ctx, self.session_dir
         config = self.config
         emit = host.emit
+        t0 = time.time()
+        result = AssistantResult()
 
-        current_code = ""
+        edit = False
         if config.mode == "edit":
             if not getattr(ctx.graph, "nodes", None):
                 emit(
@@ -1210,61 +193,93 @@ class AssistantSession:
                     "The canvas is empty — nothing to edit. Switching to 'create' mode.",
                     status="warn",
                 )
-                config = AssistantConfig(**{**config.to_dict(), "mode": "create"})
                 ctx.auto_apply_code = False
             else:
-                current_code = ctx.call("get_workflow_code", {})
-                if current_code.startswith("Error"):
-                    current_code = ""
+                current = ctx.call("get_workflow_code", {})
+                if not current.startswith("Error"):
+                    (workspace / "workflow.py").write_text(current, encoding="utf-8")
+                    edit = True
 
-        bridge = None
-        mcp_config = None
-        env = None
-        if config.backend == "claude_code" and config.use_tools:
-            try:
-                from aiflow.ai.tool_bridge import start_tool_bridge
+        def deliver(code: str) -> tuple[str, str]:
+            """Put *code*, which passed the ladder, onto the canvas.
 
-                bridge = start_tool_bridge(ctx, session_dir)
-                mcp_config, env = bridge.mcp_config, bridge.env
-            except Exception as exc:
+            The canvas is the last rung, and it is two rungs deep.  It has its
+            own importer, so source that validated as a file can still be
+            turned down there; and what the canvas accepts still has to survive
+            being stored and read back, which is the form the user will meet it
+            in again.  Both are faults in the workflow like any other, which
+            means they belong in front of a repair turn.
+            """
+            applied = ctx.call("apply_workflow_code", {"code": code})
+            not_run = applied.startswith(NOT_RUN)
+            on_canvas = not applied.startswith("Error") and not not_run
+            result.applied = on_canvas
+            if not (on_canvas or not_run):
+                return "apply_fail", applied
+            # A decline, or a Stop, is the user's answer, not something to
+            # repair.  The listing rides along with the message, so the chat
+            # keeps a record of what was built (its Restore button, the
+            # History tab's versions).
+            emit("system", applied, status="ok" if on_canvas else "warn", code=code)
+            roundtrip = getattr(ctx, "roundtrip_canvas", None)
+            if on_canvas and roundtrip is not None:
+                failure = roundtrip()
+                if failure:
+                    # The canvas keeps the workflow that was applied — only the
+                    # copy that came back is in doubt — so `applied` stays true.
+                    return "reload_fail", failure
                 emit(
                     "system",
-                    f"Graph tools are unavailable to Claude Code this run ({exc}); "
-                    "it will work through generated code only.",
-                    status="warn",
+                    "Stored and read back — the canvas holds the reloaded "
+                    "workflow, description and all.",
+                    status="ok",
                 )
+            return "complete", ""
 
-        if config.backend == "claude_code":
-            # A key stored in the keyring (from the settings panel) is invisible
-            # to the CLI subprocess unless it is handed over explicitly.
-            # agent_env() decides that, and the benchmark asks it the same
-            # question, so the two authenticate by one rule.  It returns None
-            # when there is nothing to add, including when os.environ already
-            # carries the key.
-            extra = agent_env()
-            if extra:
-                env = {**(env or {}), **extra}
-
+        session = None
         try:
-            backend = make_backend(
-                config,
-                ctx=ctx,
-                workdir=session_dir,
-                current_code=current_code,
-                emit=emit,
-                mcp_config=mcp_config,
-                env=env,
-                cancel=cancel,
-                library=resolve_library(host.nodes_path),
+            harness = get_harness(config.harness)
+            model = _model_for(config, harness)
+            library = resolve_library(host.nodes_path)
+            readable = [GUIDES_DIR]
+            if library is not None:
+                readable.insert(0, library.root)
+                if library.guide is not None:
+                    readable.append(library.guide.parent)
+                try:
+                    library.write_index(workspace)
+                except Exception:
+                    pass  # the prompt still names the library root
+            session = harness.open(
+                Policy(workspace=workspace, readable=tuple(readable)),
+                HarnessSettings(
+                    model=model,
+                    timeout_s=config.agent_timeout_s,
+                    budget_usd=config.max_budget_usd,
+                ),
+                tools=TOOL_SPECS if config.use_tools else (),
+                call_tool=ctx.call if config.use_tools else None,
             )
-            return run_assistant(
+            verb = "Editing the workflow" if edit else "Building a workflow"
+            emit("system", f"{verb} with {model} …", status="running")
+            outcome = run_loop(
                 prompt,
-                config,
-                backend,
-                ctx=ctx,
+                session,
+                load_prompt_set("assistant"),
+                workflow_artifact(config.exec_timeout_s),
+                workspace=workspace,
+                max_repairs=config.max_repairs,
+                stop_after=config.verify,
+                values={
+                    **library_prompt_values(library),
+                    "timeout": str(config.exec_timeout_s),
+                },
+                edit=edit,
+                optimize=config.optimize,
+                deliver=deliver,
                 emit=emit,
                 cancel=cancel,
-                session_dir=session_dir,
+                snapshot_dir=workspace,
             )
         except Exception as exc:
             host.log("error", f"[AI] {traceback.format_exc()[:2000]}")
@@ -1273,10 +288,33 @@ class AssistantSession:
                 f"The assistant failed: {type(exc).__name__}: {exc}",
                 status="error",
             )
-            return AssistantResult(stage="error", error=str(exc))
+            result.stage, result.error = "error", str(exc)
+            result.seconds = round(time.time() - t0, 1)
+            return result
         finally:
-            if bridge is not None:
-                bridge.stop()
+            if session is not None:
+                session.close()
+
+        if outcome.stage != "complete" and not outcome.cancelled:
+            # Truthful about the canvas: a model with graph tools may already
+            # have put a workflow there itself.
+            emit(
+                "system",
+                "The canvas holds what the assistant put there."
+                if ctx.canvas_written
+                else "The canvas was left untouched.",
+                status="warn",
+            )
+        result.stage, result.error, result.code = (
+            outcome.stage,
+            outcome.error,
+            outcome.code,
+        )
+        result.repair_cycles = outcome.repair_cycles
+        result.cancelled = outcome.cancelled
+        result.usage = outcome.usage
+        result.seconds = round(time.time() - t0, 1)
+        return result
 
 
 def _ai_storage() -> Path:
@@ -1388,7 +426,7 @@ def save_conversation(
 
     The config travels with the transcript so that reloading a chat also
     restores the engine and mode it was held under — reading a conversation
-    without knowing which backend produced it explains half as much.
+    without knowing which harness produced it explains half as much.
 
     *session_dir* ties the chat to the scratch directory of the run that
     produced it, which is what lets deleting the one delete the other; *title*
@@ -1437,10 +475,10 @@ def load_conversation(name: str) -> dict[str, Any]:
 def _session_workflow(session_dir: str) -> list[dict[str, Any]]:
     """The ``workflow.py`` a run left behind, as a single version.
 
-    The fallback for a chat whose transcript carries no listing.  On the Claude
-    Code path the agent writes the file itself rather than calling a graph
-    tool, so for runs recorded before that code was echoed into the chat the
-    session directory is the only copy there is.
+    The fallback for a chat whose transcript carries no listing.  The agent
+    writes the file itself rather than calling a graph tool, so for runs
+    recorded before that code was echoed into the chat the session directory
+    is the only copy there is.
     """
     if not session_dir:
         return []

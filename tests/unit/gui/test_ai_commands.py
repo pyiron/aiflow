@@ -18,7 +18,49 @@ from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
 from aiflow.ai.settings import AssistantConfig
 from aiflow.ai.workflow_assistant import AssistantResult
-from fixtures.openai_endpoint import openai_endpoint
+from fixtures.fake_harness import FakeHarness, FileOp, Script
+
+GOOD_WORKFLOW = (
+    "from aiflow.core import Workflow\n"
+    "from toy_nodes.structure import Bulk\n"
+    "\n"
+    'wf = Workflow("demo")\n'
+    'wf.al = Bulk(name="Al", cubic=True)\n'
+)
+
+
+class WritingHarness(FakeHarness):
+    """A fake harness whose agent writes *code* as ``workflow.py`` every turn."""
+
+    def __init__(self, code: str = GOOD_WORKFLOW, models=("fake-model",)):
+        super().__init__()
+        self.code = code
+        self.offered = list(models)
+
+    def models(self):
+        return list(self.offered)
+
+    def open(self, policy, settings, tools=(), call_tool=None, env=None):
+        session = super().open(policy, settings, tools, call_tool, env)
+        write = Script(
+            text="here you go", ops=(FileOp("write", "workflow.py", self.code),)
+        )
+        session.script(*[write] * 4)
+        return session
+
+
+@pytest.fixture
+def harnesses(monkeypatch):
+    """The installed harnesses, by name: what the harness lookup returns.
+
+    One fake engine unless a test changes the dict, so no test depends on which
+    harnesses this environment has installed.
+    """
+    installed = {"fake": WritingHarness()}
+    monkeypatch.setattr(
+        "aiflow.ai.harness.available_harnesses", lambda: dict(installed)
+    )
+    return installed
 
 
 @pytest.fixture
@@ -36,10 +78,11 @@ def ai_storage(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def widget(tmp_path, monkeypatch, ai_storage, toy_library):
+def widget(tmp_path, monkeypatch, ai_storage, toy_library, harnesses):
     """A widget whose assistant settings live in a throwaway config file.
 
-    Its node library is the toy one (``tests/unit/fixtures/toy_nodes``).
+    Its node library is the toy one (``tests/unit/fixtures/toy_nodes``), and
+    its harnesses are the ``harnesses`` fixture's.
     """
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
@@ -199,7 +242,7 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
         json.dumps(
             {
                 "prompt": "x",
-                "backend": "openai",
+                "harness": "fake",
                 "mode": "edit",
                 "verify": "constructs",
                 "max_repairs": 1,
@@ -209,8 +252,8 @@ def test_the_options_sent_with_the_request_become_the_config_it_runs_with(
 
     assert wait_for(lambda: "config" in seen)
     config = seen["config"]
-    assert (config.backend, config.mode, config.verify, config.max_repairs) == (
-        "openai",
+    assert (config.harness, config.mode, config.verify, config.max_repairs) == (
+        "fake",
         "edit",
         "constructs",
         1,
@@ -229,12 +272,12 @@ def test_the_options_are_remembered_for_the_next_request(widget, monkeypatch):
 
 
 def test_ai_get_config_publishes_the_saved_settings(widget):
-    ai_settings.save_config(AssistantConfig(backend="openai", max_repairs=2))
+    ai_settings.save_config(AssistantConfig(harness="fake", max_repairs=2))
 
     widget.dispatch_command("ai_get_config", "")
 
     state = ai_state(widget)
-    assert state["config"]["backend"] == "openai"
+    assert state["config"]["harness"] == "fake"
     assert state["config"]["max_repairs"] == 2
     assert state["running"] is False
 
@@ -323,77 +366,66 @@ def test_a_run_that_built_nothing_stays_on_new_workflow(widget, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_the_panel_opens_knowing_which_models_each_engine_offers(widget):
+@pytest.mark.parametrize("names", [["fake"], ["fake", "other"]])
+def test_the_panel_offers_exactly_the_installed_engines_and_their_models(
+    widget, harnesses, names
+):
+    harnesses.clear()
+    harnesses.update({n: WritingHarness(models=[f"{n}-model"]) for n in names})
+
     widget.dispatch_command("ai_get_config", "")
 
-    models = ai_state(widget)["models"]
-    assert "sonnet" in models["claude_code"]
-    assert models["openai"]  # at least the default
+    assert ai_state(widget)["models"] == {n: [f"{n}-model"] for n in names}
 
 
-def test_listing_models_asks_the_engine_and_publishes_what_it_says(widget, monkeypatch):
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
+def test_an_engine_that_cannot_list_its_models_does_not_hide_the_others(
+    widget, harnesses
+):
+    class Broken(WritingHarness):
+        def models(self):
+            raise RuntimeError("no endpoint")
 
-    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
+    harnesses["broken"] = Broken()
 
-    assert wait_for(
-        lambda: ai_state(widget).get("models", {}).get("openai") == ["qwen3-32b"]
-    )
+    widget.dispatch_command("ai_get_config", "")
 
-
-def test_a_model_lookup_that_fails_says_so_in_the_chat(widget, monkeypatch):
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        "openai.OpenAI", openai_endpoint(error=RuntimeError("no api key"))
-    )
-
-    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
-
-    # The state push is the last thing the thread does, so waiting on it means
-    # the chat message that came before it has certainly landed too.
-    assert wait_for(lambda: "models" in ai_state(widget))
-    assert any("no api key" in m["content"] for m in messages(widget))
-    # The engine that was not asked still answers from what it knows.
-    assert "sonnet" in ai_state(widget)["models"]["claude_code"]
-
-
-def test_an_unreadable_model_request_is_logged_not_raised(widget):
-    widget.dispatch_command("ai_list_models", "{oops")
-
-    assert messages(widget) == []
+    assert ai_state(widget)["models"] == {"fake": ["fake-model"]}
 
 
 def test_choosing_a_model_gets_a_verdict_on_it_straight_back(widget):
-    widget.dispatch_command("ai_set_config", json.dumps({"model": "opus"}))
+    widget.dispatch_command(
+        "ai_set_config", json.dumps({"harness": "fake", "model": "fake-model"})
+    )
 
     check = ai_state(widget)["model_check"]
     assert check["status"] == "ok"
-    assert check["model"] == "opus"
+    assert (check["harness"], check["model"]) == ("fake", "fake-model")
 
 
-def test_a_model_the_engine_will_swap_out_is_flagged_as_it_is_set(widget):
+def test_an_empty_model_is_flagged_with_the_one_that_stands_in(widget):
     widget.dispatch_command(
-        "ai_set_config", json.dumps({"backend": "claude_code", "model": "gpt-4o"})
+        "ai_set_config", json.dumps({"harness": "fake", "model": ""})
     )
 
     check = ai_state(widget)["model_check"]
     assert check["status"] == "replaced"
-    assert check["effective"] == "sonnet"
+    assert check["effective"] == "fake-model"
 
 
-def test_fetching_the_list_rechecks_the_model_against_it(widget, monkeypatch):
-    """An authoritative list turns "cannot be checked" into a real answer."""
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
+def test_listing_models_asks_the_engines_again_and_rechecks_the_model(
+    widget, harnesses
+):
+    """An engine's list changes with its settings, such as the endpoint."""
     widget.dispatch_command(
-        "ai_set_config", json.dumps({"backend": "openai", "model": "gpt-4o-mini"})
+        "ai_set_config", json.dumps({"harness": "fake", "model": "new-model"})
     )
     assert ai_state(widget)["model_check"]["status"] == "unchecked"
+    harnesses["fake"].offered.append("new-model")
 
-    widget.dispatch_command("ai_list_models", json.dumps({"backend": "openai"}))
+    widget.dispatch_command("ai_list_models", "{}")
 
-    assert wait_for(lambda: ai_state(widget)["model_check"]["status"] == "invalid")
+    assert wait_for(lambda: ai_state(widget)["model_check"]["status"] == "ok")
+    assert ai_state(widget)["models"]["fake"] == ["fake-model", "new-model"]
 
 
 # --------------------------------------------------------------------------- #
@@ -615,121 +647,31 @@ def test_confirming_an_unknown_id_is_logged_not_raised(widget):
 # --------------------------------------------------------------------------- #
 #
 #  Everything above stubs AssistantSession.run.  These two drive the real one with
-#  only the LLM replaced, which is what catches the wiring it does on the way in
-#  — the session directory, the tool context, the bridge, the canvas update.
+#  only the agent replaced, which is what catches the wiring it does on the way
+#  in — the session directory, the tool context, the canvas update.
 
 
-class ScriptedBackend:
-    """Returns prepared code instead of calling a model."""
-
-    def __init__(self, code: str):
-        self.code = code
-        self.task = ""
-
-    def generate(self, task):
-        from aiflow.ai.workflow_assistant import Reply
-
-        self.task = task
-        return Reply(text="here you go", code=self.code)
-
-    def repair(self, stage, error):  # pragma: no cover - these fixtures pass
-        from aiflow.ai.workflow_assistant import Reply
-
-        return Reply(text="", code=self.code)
-
-
-GOOD_WORKFLOW = (
-    "from aiflow.core import Workflow\n"
-    "from toy_nodes.structure import Bulk\n"
-    "\n"
-    'wf = Workflow("demo")\n'
-    'wf.al = Bulk(name="Al", cubic=True)\n'
-)
-
-
-def test_a_full_request_reaches_the_canvas(widget, monkeypatch):
-    import aiflow.ai.workflow_assistant as assistant
-
-    backend = ScriptedBackend(GOOD_WORKFLOW)
-    monkeypatch.setattr(assistant, "make_backend", lambda *a, **k: backend)
-
+def test_a_full_request_reaches_the_canvas(widget, harnesses):
     widget.dispatch_command(
         "ai_request",
         json.dumps(
             {
                 "prompt": "give me aluminium",
                 "verify": "constructs",
-                "backend": "openai",
-                "use_tools": False,
+                "harness": "fake",
             }
         ),
     )
 
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
-    assert "give me aluminium" in backend.task
+    (agent,) = harnesses["fake"].sessions
+    assert "give me aluminium" in agent.prompts[0]
     assert "al" in widget.graph.nodes
     assert not any(m.get("status") == "error" for m in messages(widget))
 
 
-def test_the_claude_code_path_runs_with_its_tool_bridge(widget, monkeypatch):
-    """The default engine, end to end, with only the CLI replaced."""
-    from aiflow.ai import claude_cli
-    from aiflow.ai.claude_cli import ClaudeRun
-
-    seen = {}
-
-    def run_claude_code(prompt, workdir, **kwargs):
-        seen["prompt"] = prompt
-        seen["kwargs"] = kwargs
-        (pathlib.Path(workdir) / "workflow.py").write_text(GOOD_WORKFLOW)
-        return ClaudeRun(text="Done.", session_id="s-1")
-
-    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
-
-    widget.dispatch_command(
-        "ai_request",
-        json.dumps(
-            {
-                "prompt": "give me aluminium",
-                "backend": "claude_code",
-                "verify": "constructs",
-            }
-        ),
-    )
-
-    assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
-    assert "give me aluminium" in seen["prompt"]
-    # The bridge was up, so the agent could have called graph tools …
-    assert seen["kwargs"]["allowed_tools"] == "mcp__aiflow"
-    assert "AIFLOW_TOOL_SOCKET" in seen["kwargs"]["env"]
-    # … and it is taken down again when the run ends.
-    from aiflow.ai.tool_bridge import call_over_bridge
-
-    env = seen["kwargs"]["env"]
-    after = call_over_bridge(
-        "list_nodes",
-        {},
-        address=env["AIFLOW_TOOL_SOCKET"],
-        token=env["AIFLOW_TOOL_TOKEN"],
-        connect_timeout=1,
-    )
-    assert after.startswith("Error: the aiflow canvas is not reachable"), after
-    assert "al" in widget.graph.nodes
-    assert not any(m.get("status") == "error" for m in messages(widget))
-
-
-def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch):
-    import aiflow.ai.workflow_assistant as assistant
-
+def test_an_edit_request_shows_the_model_the_current_canvas(widget, harnesses):
     widget.add_node("toy_nodes.structure.Bulk", "cu")
-    backend = ScriptedBackend(GOOD_WORKFLOW)
-    seen = {}
-
-    def make_backend(config, **kwargs):
-        seen.update(kwargs)
-        return backend
-
-    monkeypatch.setattr(assistant, "make_backend", make_backend)
 
     widget.dispatch_command(
         "ai_request",
@@ -738,16 +680,16 @@ def test_an_edit_request_shows_the_model_the_current_canvas(widget, monkeypatch)
                 "prompt": "swap it for aluminium",
                 "mode": "edit",
                 "verify": "constructs",
-                "backend": "openai",
-                "use_tools": False,
+                "harness": "fake",
             }
         ),
     )
 
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
-    # The backend is handed the canvas as it stands, so the model changes that
+    # The agent is handed the canvas as it stands, so the model changes that
     # workflow instead of guessing at one.
-    assert "cu" in seen["current_code"]
+    (agent,) = harnesses["fake"].sessions
+    assert "wf.cu = " in agent.prompts[0]
     # Choosing "Edit current" and pressing Send is the approval; the result
     # lands without a second question.
     assert not any(m["role"] == "confirm" for m in messages(widget))
@@ -840,16 +782,16 @@ def test_loading_restores_the_settings_the_conversation_was_held_under(
     wa.save_conversation(
         "an edit session",
         [{"id": "1", "role": "user", "content": "add a sweep"}],
-        AssistantConfig(mode="edit", verify="constructs", backend="openai"),
+        AssistantConfig(mode="edit", verify="constructs", harness="fake"),
     )
 
     widget.dispatch_command("ai_load_conversation", "an edit session")
 
     config = ai_state(widget)["config"]
-    assert (config["mode"], config["verify"], config["backend"]) == (
+    assert (config["mode"], config["verify"], config["harness"]) == (
         "edit",
         "constructs",
-        "openai",
+        "fake",
     )
     assert ai_settings.load_config().mode == "edit"  # and it is what the next run uses
 
@@ -979,24 +921,15 @@ def test_saving_a_named_chat_again_keeps_the_name_it_already_had(
     assert sorted(wa.list_conversations()) == ["a copy", "first name"]
 
 
-def test_the_saved_chat_remembers_the_directory_its_run_worked_in(
-    widget, ai_storage, monkeypatch
-):
+def test_the_saved_chat_remembers_the_directory_its_run_worked_in(widget, ai_storage):
     """The real assistant, so the session directory is a real one."""
-    import aiflow.ai.workflow_assistant as assistant
-
-    monkeypatch.setattr(
-        assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
-    )
-
     widget.dispatch_command(
         "ai_request",
         json.dumps(
             {
                 "prompt": "give me aluminium",
                 "verify": "constructs",
-                "backend": "openai",
-                "use_tools": False,
+                "harness": "fake",
             }
         ),
     )
@@ -1095,24 +1028,15 @@ def test_a_delete_that_names_nothing_is_logged_not_raised(widget, ai_storage):
     assert wa.list_conversations() == ["untouched"]
 
 
-def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(
-    widget, ai_storage, monkeypatch
-):
+def test_the_workflow_that_reaches_the_canvas_is_kept_in_the_chat(widget, ai_storage):
     """The assistant for real, so the listing travels the way it does in use."""
-    import aiflow.ai.workflow_assistant as assistant
-
-    monkeypatch.setattr(
-        assistant, "make_backend", lambda *a, **k: ScriptedBackend(GOOD_WORKFLOW)
-    )
-
     widget.dispatch_command(
         "ai_request",
         json.dumps(
             {
                 "prompt": "give me aluminium",
                 "verify": "constructs",
-                "backend": "openai",
-                "use_tools": False,
+                "harness": "fake",
             }
         ),
     )

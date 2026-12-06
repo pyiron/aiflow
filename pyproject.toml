@@ -47,14 +47,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way
-# (Server(on_*=...)) and runs them with anyio.  The claude harness
-# (aiflow.ai.harnesses.claude) is the Claude Agent SDK, tested on 0.2.190.
+# The claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK,
+# tested on 0.2.190.
 ai = [
     "keyring",
-    "openai",
-    "mcp>=2",
-    "anyio",
     "claude-agent-sdk>=0.2.190,<0.3",
 ]
 # The PostgreSQL instance database.
@@ -102,6 +98,7 @@ test = [
 dev = [
     {include-group = "test"},
     "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
+    "mcp>=2",  # mcp.Client in tests/unit/ai/test_claude_harness.py; the SDK allows mcp 1
     "pre-commit",
     "ruff==0.17.5",  # keep in step with .pre-commit-config.yaml and ../pixi.toml
     "pylint>=4.1,<5",
