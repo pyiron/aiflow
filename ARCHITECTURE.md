@@ -20,6 +20,11 @@
   validation ladder) and one `PromptSet` (versioned templates in
   `aiflow/ai/prompts/<id>/`). Harnesses deliver code only as the artifact file.
 
+- **Front ends**: `AssistantSession` runs the loop with the `assistant` prompt set
+  on an `AssistantHost` (the GUI widget, or `WorkflowHost` headless), using the
+  harness named in `AssistantConfig.harness`. The GUI offers the harnesses
+  `available_harnesses()` returns.
+
 ## Evaluation (`evals/`, `aiflow_evals`)
 
 The benchmark runs `aiflow.ai.loop` through any registered harness. The aiflow arm
