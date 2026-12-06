@@ -474,6 +474,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **`ForkExecutor` no longer imports torch on every fork.**  It capped torch's
+  threads before forking by importing torch, which cost seconds per fork
+  wherever torch is installed; the cap now applies only when torch is already
+  loaded.
 - **A value that equals a port's default is no longer mistaken for the default.**
   `False`, `0.0`, `-0.0`, `np.int64(0)`, a size-1 array, `[False]` against a
   default `[0]` and the like used to be replaced by the default when a node was

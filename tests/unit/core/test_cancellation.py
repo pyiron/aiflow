@@ -703,8 +703,11 @@ def test_a_loaded_tensorflow_is_reported_by_name(pretend_tensorflow):
     assert reason is not None and "TensorFlow" in reason
 
 
-def test_the_check_never_imports_what_it_asks_about(monkeypatch):
-    """Asking whether TensorFlow is loaded must not be what loads it.
+def test_forking_never_imports_what_it_asks_about(monkeypatch):
+    """Asking whether TensorFlow is loaded, or whether torch's threads need
+    capping before a fork, must not be what loads it: a library the user's code
+    never loaded has no state a fork could break, and importing torch alone
+    costs seconds per fork.
 
     Guarded with a finder for just the modules in question, so it also catches
     ``importlib.import_module`` and ``find_spec`` — and, unlike patching
@@ -719,11 +722,12 @@ def test_the_check_never_imports_what_it_asks_about(monkeypatch):
     class Refuse(importlib.abc.MetaPathFinder):
         def find_spec(self, name, path=None, target=None):
             if name.partition(".")[0] in watched:
-                raise AssertionError(f"fork_unsafe_reason imported {name!r}")
+                raise AssertionError(f"forking imported {name!r}")
             return None
 
     monkeypatch.setattr(sys, "meta_path", [Refuse(), *sys.meta_path])
     assert fork_unsafe_reason() is None
+    assert ForkExecutor().submit(_identity, value=1).result() == 1
 
 
 def test_an_explicitly_wired_fork_executor_refuses_rather_than_hangs(
