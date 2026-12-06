@@ -1,0 +1,221 @@
+"""The run condition: the one record of what a benchmark run measures under.
+
+Its tag names the run directory and decides which results a resumed run may
+reuse; its manifest is written beside every result.  Both are derived from
+the fields of :class:`RunCondition`, so the rules here are about the fields:
+every one of them changes the tag, and what :func:`build_condition` reads off
+disk is what the run hands the agent.
+"""
+
+import dataclasses
+import json
+import pathlib
+import shutil
+
+import pytest
+
+from aiflow.ai.loop import WORKFLOW_GUIDE, PromptSet, load_prompt_set
+from aiflow_evals import workflow_bench as wb
+from aiflow_evals.condition import (
+    RunCondition,
+    build_condition,
+    library_digest,
+    library_for,
+)
+
+FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "tests" / "unit" / "fixtures"
+
+
+def _changed(value):
+    """A different value of the same kind as *value*."""
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int | float):
+        return value + 1
+    if isinstance(value, str):
+        return value + "x"
+    if value is None:
+        return "high"
+    if isinstance(value, dict):
+        arm, (name, digest) = next(iter(value.items()))
+        return {**value, arm: (name, "e" * len(digest))}
+    raise AssertionError(f"no variation for {value!r}")
+
+
+@pytest.mark.parametrize("field", [f.name for f in dataclasses.fields(RunCondition)])
+def test_every_field_of_the_condition_changes_its_tag_and_manifest(
+    make_condition, field
+):
+    base = make_condition()
+    other = dataclasses.replace(base, **{field: _changed(getattr(base, field))})
+
+    assert other.tag() != base.tag(), f"{field} does not reach the tag"
+    assert other.manifest() != base.manifest(), f"{field} is not recorded"
+
+
+def test_equal_conditions_have_equal_tags(make_condition):
+    assert make_condition().tag() == make_condition().tag()
+    tag = make_condition(harness="deepagents", model="openai:gpt-5").tag()
+    assert tag.startswith("deepagents-openai_gpt_5_"), "harness and model stay readable"
+
+
+@pytest.mark.parametrize(
+    "overrides", [{}, {"effort": "high", "budget_usd": None, "run_optimize": True}]
+)
+def test_the_manifest_reads_back_as_the_condition(make_condition, tmp_path, overrides):
+    condition = make_condition(**overrides)
+
+    path = condition.write_manifest(tmp_path)
+    back = RunCondition.from_manifest(json.loads(path.read_text()))
+
+    assert path.name == wb.MANIFEST_NAME
+    assert back == condition and back.tag() == condition.tag()
+
+
+def _build(**overrides):
+    settings = dict(
+        harness="claude",
+        model="sonnet",
+        effort=None,
+        lib_dir=wb.NODE_LIBRARY_ROOT,
+        max_repairs=3,
+        exec_timeout_s=300,
+        agent_timeout_s=1800,
+        budget_usd=4.0,
+        run_variant=True,
+        run_optimize=False,
+    )
+    return build_condition(**{**settings, **overrides})
+
+
+def test_the_condition_names_the_prompts_each_arm_runs():
+    """The aiflow arm runs what ships, so its condition names the assistant's
+    prompt set; a change to those prompts is a new condition."""
+    condition = _build()
+    assistant = load_prompt_set("assistant")
+
+    assert condition.prompt_sets == {
+        "aiflow": ("assistant", assistant.sha256),
+        "scratch": ("scratch", wb.arm_prompt_set("scratch").sha256),
+    }
+    assert condition.harness_version == "0", "read from the harness"
+
+
+def test_one_changed_character_of_a_prompt_is_a_new_condition(tmp_path):
+    assistant = load_prompt_set("assistant")
+    templates = dict(assistant.templates)
+    templates["repair"] = templates["repair"] + " "
+    changed = PromptSet(assistant.id, templates)
+    sets = {"aiflow": changed, "scratch": wb.arm_prompt_set("scratch")}
+
+    assert _build(prompt_sets=sets).tag() != _build().tag()
+
+
+def test_one_changed_character_of_a_guide_is_a_new_condition(tmp_path):
+    guide = tmp_path / WORKFLOW_GUIDE.name
+    shutil.copy(WORKFLOW_GUIDE, guide)
+    same = _build(guides=[guide])
+    guide.write_text(guide.read_text() + ".")
+
+    assert _build(guides=[guide]).tag() != same.tag()
+
+
+def _library(root: pathlib.Path) -> pathlib.Path:
+    lib = root / "aiflow_nodes"
+    (lib / "atomistic").mkdir(parents=True)
+    (lib / "__init__.py").write_text("")
+    (lib / "atomistic" / "nodes.py").write_text(
+        "from aiflow.core import as_function_node\n\n\n"
+        "@as_function_node('y')\n"
+        "def Double(x: float = 1.0):\n"
+        "    return 2 * x\n"
+    )
+    return lib
+
+
+def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):
+    lib = _library(tmp_path / "mirror")
+    same = _build(lib_dir=lib)
+    node = lib / "atomistic" / "nodes.py"
+    node.write_text(node.read_text().replace("2 * x", "3 * x"))
+
+    assert _build(lib_dir=lib).tag() != same.tag()
+
+
+def test_a_copy_of_the_library_is_the_same_library(tmp_path):
+    """The digest is of what the agent reads, not of where it lies, so a
+    rebuilt mirror resumes the runs of the last one."""
+    first = _library(tmp_path / "a")
+    second = _library(tmp_path / "b")
+
+    assert library_digest(first) == library_digest(second)
+
+
+@pytest.mark.slow
+def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
+    """The manifest beside a result is built from the run's own settings, not
+    from the module's defaults."""
+    nodes = pytest.importorskip("aiflow_evals.nodes")
+    good = (FIXTURES / "bench_workflows" / "good.py").read_text()
+    harness.respond = lambda session, prompt, n: harness.Script(
+        ops=(harness.FileOp("write", "workflow.py", good),)
+    )
+
+    node = nodes.WorkflowAgent(
+        task="anything",
+        harness="fake",
+        model="m-1",
+        effort="low",
+        max_repairs=1,
+        workdir=str(tmp_path),
+        exec_timeout_s=60,
+        max_budget_usd=1.5,
+        agent_timeout_s=77,
+        run_variant=False,
+        run_optimize=True,
+        verbose=False,
+    )
+    node.run()
+    out = node.outputs.result.value
+
+    recorded = json.loads((pathlib.Path(out.task_dir) / wb.MANIFEST_NAME).read_text())
+    condition = RunCondition.from_manifest(recorded)
+    assert (condition.harness, condition.model, condition.effort) == (
+        "fake",
+        "m-1",
+        "low",
+    )
+    assert (condition.budget_usd, condition.agent_timeout_s) == (1.5, 77)
+    assert (condition.max_repairs, condition.exec_timeout_s) == (1, 60)
+    assert (condition.run_variant, condition.run_optimize) == (False, True)
+    assert condition.tag() == out.run_tag
+    (session,) = harness.sessions
+    assert (session.settings.budget_usd, session.settings.timeout_s) == (1.5, 77)
+
+
+def test_the_mirror_is_built_once_under_the_work_dir(monkeypatch, tmp_path):
+    built = []
+
+    def fake_mirror(allow_reference_workflows=False, dest=None):
+        built.append(dest)
+        return _library(pathlib.Path(dest))
+
+    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+
+    first = library_for(False, tmp_path / "runs")
+    second = library_for(False, tmp_path / "runs")
+
+    assert first == second, "one library, one mirror"
+    assert first.is_relative_to((tmp_path / "runs" / "mirrors").resolve())
+    assert first.parent.name == library_digest(first)[:16]
+    assert len(built) == 2 and not any(d.exists() for d in built), (
+        "the second build is discarded, not left beside the first"
+    )
+    assert sorted(p.name for p in (tmp_path / "runs" / "mirrors").iterdir()) == [
+        first.parent.name
+    ]
+
+
+def test_the_reference_condition_reads_the_live_library(tmp_path):
+    assert library_for(True, tmp_path) == wb.NODE_LIBRARY_ROOT
+    assert not (tmp_path / "mirrors").exists()

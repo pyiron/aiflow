@@ -47,10 +47,11 @@ Building blocks
     ``RunSingleBenchmark`` — the library the agent may read, and where
     everything is written.
 ``WorkflowAgent``
-    Generate → validate → repair for one task in one arm; the higher-order
-    node the sweeps are built on.
-``GenerateWorkflow``, ``ValidateWorkflow``, ``RepairWorkflow``, ``VaryWorkflow``, ``OptimizeWorkflow``
-    The individual agent turns, usable on their own.
+    Generate → validate → repair for one task in one arm, on the assistant's
+    loop (:func:`aiflow.ai.loop.run_loop`) in a session of any harness; the
+    higher-order node the sweeps are built on.
+``ValidateWorkflow``
+    The validation ladder on its own.
 ``StackResults``
     The two arms' frames concatenated, and ``results.csv`` written.
 
@@ -64,33 +65,34 @@ from typing import Literal
 
 import pandas as pd
 
-from aiflow.ai.workflow_assistant import WORKFLOW_OPT_GUIDE
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
 from aiflow_evals import workflow_bench
+from aiflow_evals.condition import build_condition, library_for
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.workflow_bench import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
     ARM_ARTIFACT,
     ARMS,
+    DEFAULT_HARNESS,
     NODE_LIBRARY_ROOT,
-    OPTIMIZE_PROMPT,
     BenchOutcome,
-    agent_env,
+    arm_artifact,
+    arm_policy,
+    arm_prompt_set,
+    arm_prompt_values,
     build_node_library_mirror,
     expect_of,
-    generation_prompt,
     get_tasks,
-    progress_listener,
-    repair_prompt,
-    run_claude_code,
+    judged,
+    record_loop,
     slugify,
     spec_of,
+    task_text,
     tier_of,
-    update_freeze_manifest_model_id,
     validate_workflow_file,
-    write_freeze_manifest,
+    write_chat_logs,
     write_node_index,
 )
 
@@ -174,13 +176,15 @@ def NodeLibraryMirror(allow_reference_workflows: bool = False, dest: str = ""):
 
 
 @as_function_node("workdir")
-def BenchWorkDir(path: str = "bench_runs"):
+def BenchWorkDir(path: str = ""):
     """Single source of truth for the output directory.
 
     Wire ``wf.workdir.path`` to change where all arms write their artifacts
     and where ``results.csv`` lands — without having to update three separate
-    nodes.  Use a dated subdirectory (e.g. ``bench_runs/generic_2026-08-28``)
-    to avoid overwriting a previous run.
+    nodes.  Empty means ``bench_runs`` under aiflow's AI storage, outside any
+    repository, so an agent's workspace never lies inside a checkout.  Use a
+    dated subdirectory (e.g. ``bench_runs/generic_2026-08-28``) to avoid
+    overwriting a previous run.
 
     The path is returned absolute: a node shipped to a Slurm job resolves a
     relative one against the job's working directory, which is the executor's
@@ -188,11 +192,12 @@ def BenchWorkDir(path: str = "bench_runs"):
     """
     from pathlib import Path
 
-    return str(Path(path).resolve())
+    return str(Path(path).resolve() if path else workflow_bench.default_workdir())
 
 
 @as_function_node(
     [
+        "harness",
         "model",
         "arms",
         "max_repairs",
@@ -207,8 +212,8 @@ def BenchWorkDir(path: str = "bench_runs"):
     ]
 )
 def BenchSettings(
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
-    model_other: str = "",
+    harness: str = DEFAULT_HARNESS,
+    model: str = "sonnet",
     arms: Literal["aiflow", "scratch", "both"] | None = "both",
     max_repairs: int = 3,
     exec_timeout_s: int = 300,
@@ -230,12 +235,10 @@ def BenchSettings(
 
     Parameters
     ----------
+    harness : str
+        The agent harness by entry-point name (``claude``, ``deepagents``, …).
     model : str
-        Claude Code model alias (dropdown).
-    model_other : str
-        Free-text model id, used instead of *model* when non-empty — the CLI's
-        ``--model`` takes any alias the installed ``claude`` accepts, and the
-        dropdown cannot list future ones.
+        Any model the harness accepts (``sonnet``, ``openai:gpt-5``, …).
     arms : str
         Which arm(s) to run: ``"aiflow"``, ``"scratch"`` or ``"both"``.  Wire
         into ``ArmTasks.arms`` to switch a whole branch of the graph off; a
@@ -250,15 +253,15 @@ def BenchSettings(
     agent_timeout_s : int
         Wall-clock ceiling per agent turn.
     effort : str
-        Reasoning effort forwarded to ``claude --effort``; ``"default"`` omits
-        the flag and lets the CLI choose.
+        Reasoning effort for the harness; ``"default"`` leaves it to the
+        harness.
     run_variant : bool
         Ask for the declared follow-up edit after a task passes.
     run_optimize : bool
         After a task passes, spend one turn applying
         ``workflow_optimization_guide.md`` and re-validate (aiflow arm only).
     save_chat : bool
-        Keep the per-turn chat logs (``chat_gen.jsonl`` and friends).
+        Keep the per-turn chat logs (``chat_<kind>_<n>.jsonl``).
     verbose : bool
         Narrate each agent turn, tagged by arm and task.  A long task otherwise
         prints nothing for minutes, which is what let a run that never reached
@@ -266,28 +269,26 @@ def BenchSettings(
 
     Returns
     -------
-    model, arms, max_repairs, exec_timeout_s, max_budget_usd, agent_timeout_s, effort, run_variant, run_optimize, save_chat, verbose
+    harness, model, arms, max_repairs, exec_timeout_s, max_budget_usd, agent_timeout_s, effort, run_variant, run_optimize, save_chat, verbose
         One port per setting, ready to wire into both ``WorkflowAgent`` nodes.
     """
-    # Warn rather than raise: this node only configures the run, and a caller
-    # who has stubbed the agent out legitimately needs no CLI.  The real run
+    # Warn rather than raise: this node only configures the run.  The real run
     # still fails every task, but at least it says so before the first one.
-    if workflow_bench.claude_bin() is None:
+    problem = workflow_bench.harness_problem(harness)
+    if problem:
         print(
-            "WARNING: `claude` CLI not found on PATH, in "
-            f"${workflow_bench.CLAUDE_BIN_ENV}, or in the usual install "
-            "locations. Unless the agent is stubbed out, every task will come "
-            "back `no_file` and the report will measure this harness, not "
-            f"aiflow. Set os.environ['{workflow_bench.CLAUDE_BIN_ENV}'].",
+            f"WARNING: the `{harness}` harness cannot run here: {problem} "
+            "Every task will come back `no_file` and the report will measure "
+            "this harness, not aiflow.",
             flush=True,
         )
 
-    resolved_model = model_other.strip() or model
-    # "default" is the GUI's way of saying "omit --effort"; the agent nodes
-    # spell that as the empty string.
+    # "default" is the GUI's way of saying "leave it to the harness"; the
+    # agent nodes spell that as the empty string.
     effort_flag = "" if effort in (None, "", "default") else effort
     return (
-        resolved_model,
+        harness,
+        model,
         arms,
         max_repairs,
         exec_timeout_s,
@@ -363,11 +364,14 @@ class BenchConfig:
     Wire one ``BenchConfig`` into ``RunSingleBenchmark.config`` so that what a
     sweep varies — task, model, arm, repetition — stays on the cell's own
     ports, and everything that must *not* vary between cells lives in one
-    place.  All but ``save_chat``, ``verbose`` and ``resume`` enter the
-    configuration tag that names the run directory.
+    place.  All but ``save_chat``, ``verbose`` and ``resume`` are part of the
+    run's :class:`~aiflow_evals.condition.RunCondition`, whose tag names the
+    run directory.
 
     Attributes
     ----------
+    harness : str
+        The agent harness by entry-point name.
     max_repairs : int
         Repair budget; ``0`` measures raw first-attempt quality.
     exec_timeout_s : int
@@ -377,8 +381,8 @@ class BenchConfig:
     agent_timeout_s : int
         Wall-clock ceiling per agent turn.
     effort : str
-        Reasoning effort forwarded to ``claude --effort``; ``"default"`` omits
-        the flag.
+        Reasoning effort for the harness; ``"default"`` leaves it to the
+        harness.
     allow_reference_workflows : bool
         Expose the repository's ``workflows/`` directory to the agent.  Useful as a second
         experimental condition but breaks the aiflow-vs-scratch comparison.
@@ -394,6 +398,7 @@ class BenchConfig:
         Reuse a finished result from the task directory rather than re-running.
     """
 
+    harness: str = DEFAULT_HARNESS
     max_repairs: int = 3
     exec_timeout_s: int = 300
     max_budget_usd: float = AGENT_BUDGET_USD
@@ -431,7 +436,7 @@ def _parse_indices(spec: str, n: int) -> list[int]:
 #: ports of the ``RunSingleBenchmark`` template that every cell sets.  Typed on
 #: the sweep rather than wired from the grid, so the canvas knows them before
 #: anything has run and can hide them on the template.
-BENCHMARK_GRID_LABELS = "tier,task_index,model_other,arm,rep"
+BENCHMARK_GRID_LABELS = "tier,task_index,model,arm,rep"
 
 
 @as_function_node("cells")
@@ -446,7 +451,7 @@ def BenchmarkGrid(
     """Every (task, model, arm, repetition) cell of a sweep, for ``IterToDataFrame``.
 
     Wire it into ``IterToDataFrame.values`` with a ``RunSingleBenchmark``
-    template, and type ``"tier,task_index,model_other,arm,rep"`` into the
+    template, and type ``"tier,task_index,model,arm,rep"`` into the
     sweep's ``input_label`` (``BENCHMARK_GRID_LABELS``).  Each cell is a dict
     keyed by those labels; the sweep refuses to start if the keys and
     ``input_label`` disagree, so the two cannot drift apart silently.  With a
@@ -460,9 +465,8 @@ def BenchmarkGrid(
         Which tasks of *tier*: ``""`` for all, else ``"0,3,5"``, ``"0-4"`` or a
         mix such as ``"0-2,7"``.
     models : str
-        Comma-separated model aliases or full ids (``"sonnet,opus"``).  They are
-        swept on ``model_other``, the free-text port, so ids the ``model``
-        dropdown does not list work too.
+        Comma-separated models, anything the harness accepts
+        (``"sonnet,opus"``).
     repeats : int
         Independent repetitions per cell, numbered from 1.
     arms : str
@@ -490,31 +494,13 @@ def BenchmarkGrid(
         {
             "tier": tier,
             "task_index": index,
-            "model_other": model,
+            "model": model,
             "arm": arm,
             "rep": rep,
         }
         for model, rep, arm, index in product(model_list, reps, arm_list, indices)
     ]
     return cells
-
-
-def _progress(verbose: bool, arm: str, label: str):
-    """A reporter for ``progress_listener``, or ``None`` to stay quiet.
-
-    ``None`` is the point: it keeps ``run_claude_code`` on its non-streaming
-    path, so a quiet run behaves exactly as it did before.  A benchmark task
-    otherwise prints nothing for minutes, which is what let a run that never
-    reached the agent at all look merely fast.
-    """
-    if not verbose:
-        return None
-    tag = f"[{arm}/{slugify(str(label), 24)}]"
-
-    def report(line: str) -> None:
-        print(f"{tag} {line}", flush=True)
-
-    return report
 
 
 def warn_if_the_harness_never_ran(df) -> str:
@@ -551,157 +537,7 @@ def warn_if_the_harness_never_ran(df) -> str:
     return banner
 
 
-# ── The three steps of the agentic loop, each an ordinary node ──────────────
-
-
-@as_function_node(
-    [
-        "path",
-        "session_id",
-        "gen_seconds",
-        "cost_usd",
-        "num_turns",
-        "tokens_in",
-        "tokens_cache_created",
-        "tokens_cache_read",
-        "tokens_out",
-        "agent_error",
-        "timed_out",
-        "model_id",
-    ]
-)
-def GenerateWorkflow(
-    task: str = "",
-    model: str = "sonnet",
-    workdir: str = "bench_runs/task",
-    exec_timeout_s: int = 300,
-    max_budget_usd: float = AGENT_BUDGET_USD,
-    agent_timeout_s: int = AGENT_TIMEOUT_S,
-    arm: Literal["aiflow", "scratch"] | None = "aiflow",
-    lib_dir: str = "",
-    effort: str = "",
-    chat_log_path: str = "",
-    verbose: bool = False,
-):
-    """Have Claude Code write one solution for *task*, in the given *arm*.
-
-    Runs a headless ``claude -p`` session in *workdir* with Read/Grep/Glob/Write
-    and no Bash.
-
-    In the ``aiflow`` arm the agent is told to read ``llm_workflow_guide.md``
-    first and to search the node library for an existing node before writing a
-    new one, and must leave a fully wired module-level ``wf`` in ``workflow.py``
-    without running it.
-
-    In the ``scratch`` arm the framework is taken away: it may read the installed
-    third-party packages (ASE, LAMMPS, phonopy, …) but not ``core`` or
-    ``aiflow_nodes``, and must write a ``solution.py`` exposing
-    ``main() -> dict``.  Both arms get the same model, tools and budget, which
-    is what makes the two columns comparable.
-
-    In the aiflow arm the agent's working directory is seeded with
-    ``NODE_INDEX.md``, a generated one-line-per-node catalogue of *lib_dir*, and
-    the prompt tells it to read that instead of grepping the library.  Without it
-    the search alone consumed the whole wall clock on the hard tasks.
-
-    Parameters
-    ----------
-    arm : str
-        ``"aiflow"`` or ``"scratch"`` (dropdown in the GUI).
-    lib_dir : str
-        Node library to expose in the aiflow arm — wire ``NodeLibraryMirror``
-        here.  Empty falls back to the real ``aiflow_nodes`` repository, which
-        includes the reference workflows.  Ignored by the scratch arm.
-    agent_timeout_s : int
-        Wall-clock ceiling for the generation turn.  A turn that hits it is
-        retried once from scratch: a timeout is a harness event, not a verdict on
-        the agent, and must not be scored as a failed attempt.
-    max_budget_usd : float
-        Spend cap for one turn.
-
-    Returns
-    -------
-    path : str
-        Absolute path of the file the agent was asked to write.  It may not
-        exist if the agent failed — the caller checks.
-    session_id : str
-        Claude Code session id; pass it to ``RepairWorkflow`` so the repair turn
-        keeps the generation context.
-    gen_seconds : float
-        Wall-clock seconds for the generation turn, both attempts included.
-    cost_usd : float
-        Cost of this turn.
-    num_turns : int
-        Agent turns consumed.
-    agent_error : str
-        Non-empty when the CLI itself failed (timeout, budget cap, auth).
-    timed_out : bool
-        The generation hit ``agent_timeout_s`` — on both attempts, if it was
-        retried.  Kept apart from ``agent_error`` so a run out of wall clock is
-        never counted as a workflow the agent got wrong.
-    """
-    from pathlib import Path
-
-    workdir = Path(workdir).resolve()
-    target = workdir / ARM_ARTIFACT[arm]
-    if arm == "aiflow":
-        write_node_index(lib_dir or NODE_LIBRARY_ROOT, workdir)
-        # aiflow only: the catalogue is what the library's GetPotential sees,
-        # so the scratch arm must not get it for free.
-        workflow_bench.write_potential_index(workdir)
-
-    prompt = generation_prompt(task, exec_timeout_s, arm=arm, lib_dir=lib_dir or None)
-
-    def attempt():
-        return run_claude_code(
-            prompt,
-            workdir=workdir,
-            model=model,
-            max_budget_usd=max_budget_usd,
-            timeout_s=agent_timeout_s,
-            arm=arm,
-            lib_dir=lib_dir or None,
-            effort=effort or None,
-            chat_log_path=chat_log_path or None,
-            env=agent_env(),
-            on_event=progress_listener(_progress(verbose, arm, task)),
-            # Both arms, so a score cannot depend on the operator's CLAUDE.md.
-            bare=True,
-        )
-
-    def hit_wall(r):
-        return r.is_error and "timed out" in (r.error or "")
-
-    run = attempt()
-    seconds, cost, turns = run.seconds, run.cost_usd, run.num_turns
-    tokens_in = run.tokens_in
-    tokens_cache_created = run.tokens_cache_created
-    tokens_cache_read = run.tokens_cache_read
-    tokens_out = run.tokens_out
-    if hit_wall(run) and not target.is_file():
-        run = attempt()
-        seconds += run.seconds
-        cost += run.cost_usd
-        turns += run.num_turns
-        tokens_in += run.tokens_in
-        tokens_cache_created += run.tokens_cache_created
-        tokens_cache_read += run.tokens_cache_read
-        tokens_out += run.tokens_out
-
-    return (
-        str(target),
-        run.session_id,
-        round(seconds, 1),
-        cost,
-        turns,
-        tokens_in,
-        tokens_cache_created,
-        tokens_cache_read,
-        tokens_out,
-        run.error if run.is_error else "",
-        hit_wall(run),
-        run.model_id,
-    )
+# ── The agentic loop ────────────────────────────────────────────────────────
 
 
 @as_function_node(
@@ -788,276 +624,13 @@ def ValidateWorkflow(
     )
 
 
-@as_function_node(
-    [
-        "session_id",
-        "repair_seconds",
-        "cost_usd",
-        "num_turns",
-        "tokens_in",
-        "tokens_cache_created",
-        "tokens_cache_read",
-        "tokens_out",
-        "agent_error",
-    ]
-)
-def RepairWorkflow(
-    path: str = "",
-    session_id: str = "",
-    stage: str = "executes",
-    error: str = "",
-    model: str = "sonnet",
-    max_budget_usd: float = AGENT_BUDGET_USD,
-    agent_timeout_s: int = AGENT_TIMEOUT_S,
-    arm: Literal["aiflow", "scratch"] | None = "aiflow",
-    lib_dir: str = "",
-    effort: str = "",
-    chat_log_path: str = "",
-    verbose: bool = False,
-):
-    """Hand a validation failure back to the agent that wrote the code.
-
-    Resumes the generation session (``claude -p --resume``) so the agent still
-    remembers its own design decisions, tells it which tier failed and why, and
-    lets it edit its file in place.
-
-    Returns
-    -------
-    session_id : str
-        Session id to use for the next repair turn.
-    repair_seconds : float
-        Wall-clock seconds for this repair turn.
-    cost_usd : float
-        Cost of this turn.
-    num_turns : int
-        Agent turns consumed.
-    agent_error : str
-        Non-empty when the CLI itself failed.
-    """
-    from pathlib import Path
-
-    run = run_claude_code(
-        repair_prompt(stage, error, arm=arm, lib_dir=lib_dir or None),
-        workdir=Path(path).parent,
-        model=model,
-        resume=session_id or None,
-        max_budget_usd=max_budget_usd,
-        timeout_s=agent_timeout_s,
-        arm=arm,
-        lib_dir=lib_dir or None,
-        effort=effort or None,
-        chat_log_path=chat_log_path or None,
-        env=agent_env(),
-        on_event=progress_listener(_progress(verbose, arm, path)),
-        bare=True,
-    )
-    return (
-        run.session_id or session_id,
-        run.seconds,
-        run.cost_usd,
-        run.num_turns,
-        run.tokens_in,
-        run.tokens_cache_created,
-        run.tokens_cache_read,
-        run.tokens_out,
-        run.error if run.is_error else "",
-    )
-
-
-@as_function_node(
-    [
-        "session_id",
-        "variant_seconds",
-        "cost_usd",
-        "num_turns",
-        "tokens_in",
-        "tokens_cache_created",
-        "tokens_cache_read",
-        "tokens_out",
-        "diff_loc",
-        "agent_error",
-    ]
-)
-def VaryWorkflow(
-    path: str = "",
-    session_id: str = "",
-    variant: str = "",
-    expect_json: str = "",
-    model: str = "sonnet",
-    max_budget_usd: float = AGENT_BUDGET_USD,
-    agent_timeout_s: int = AGENT_TIMEOUT_S,
-    arm: Literal["aiflow", "scratch"] | None = "aiflow",
-    effort: str = "",
-    chat_log_path: str = "",
-    verbose: bool = False,
-):
-    """Ask the agent for one follow-up change to a solution that already works.
-
-    "Now do the same for copper."  A benchmark that only scores the first working
-    answer measures the wrong thing: research is a sequence of edits, and the
-    claim aiflow makes is about the second question, not the first.  This node
-    times that second question, identically in both arms, and reports the size of
-    the diff the agent had to make.
-
-    Returns
-    -------
-    diff_loc : int
-        Lines added plus removed.  A rewired graph should need fewer than a
-        rewritten script — and if it does not, that is the honest result.
-    """
-    import json
-    from pathlib import Path
-
-    target = Path(path)
-    before = target.read_text(encoding="utf-8", errors="replace")
-
-    run = run_claude_code(
-        workflow_bench.variant_prompt(
-            variant, arm=arm, expect=json.loads(expect_json) if expect_json else None
-        ),
-        workdir=target.parent,
-        model=model,
-        resume=session_id or None,
-        max_budget_usd=max_budget_usd,
-        timeout_s=agent_timeout_s,
-        arm=arm,
-        effort=effort or None,
-        chat_log_path=chat_log_path or None,
-        env=agent_env(),
-        on_event=progress_listener(_progress(verbose, arm, path)),
-        bare=True,
-    )
-    after = (
-        target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
-    )
-    return (
-        run.session_id or session_id,
-        run.seconds,
-        run.cost_usd,
-        run.num_turns,
-        run.tokens_in,
-        run.tokens_cache_created,
-        run.tokens_cache_read,
-        run.tokens_out,
-        workflow_bench.count_edit(before, after),
-        run.error if run.is_error else "",
-    )
-
-
-@as_function_node(
-    [
-        "stage",
-        "constructs_ok",
-        "executes_ok",
-        "roundtrip_ok",
-        "error",
-        "n_nodes",
-        "n_edges",
-        "c1_violations",
-        "c2_violations",
-        "diff_loc",
-        "cost_usd",
-        "seconds",
-        "agent_error",
-    ]
-)
-def OptimizeWorkflow(
-    path: str = "",
-    session_id: str = "",
-    model: str = "sonnet",
-    max_budget_usd: float = AGENT_BUDGET_USD,
-    agent_timeout_s: int = AGENT_TIMEOUT_S,
-    arm: Literal["aiflow", "scratch"] | None = "aiflow",
-    lib_dir: str = "",
-    effort: str = "",
-    chat_log_path: str = "",
-    verbose: bool = False,
-):
-    """Apply workflow_optimization_guide.md in one LLM turn, then re-validate.
-
-    Sends a single repair-style prompt to the agent that wrote the workflow,
-    instructing it to read the optimization guide and apply the C1/C2 structural
-    rules and Strategies A-D.  Re-runs the full validation ladder on the edited
-    file and returns the before/after graph quality metrics.
-
-    Only called from ``WorkflowAgent`` when ``run_optimize=True`` and the task
-    already reached ``complete`` — it improves a working workflow, not a broken one.
-
-    Returns
-    -------
-    stage : str
-        Validation stage after optimization (should be ``"complete"`` if the
-        optimization preserved the workflow semantics).
-    c1_violations, c2_violations : int
-        Graph-quality violation counts *after* optimization.
-    diff_loc : int
-        Lines added plus removed by the optimization turn.
-    cost_usd, seconds : float
-        Cost and wall-clock for this turn.
-    agent_error : str
-        Non-empty when the CLI itself failed.
-    """
-    import time
-    from pathlib import Path
-
-    target = Path(path)
-    before = (
-        target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
-    )
-    prompt = OPTIMIZE_PROMPT.format(guide_opt=WORKFLOW_OPT_GUIDE)
-
-    t0 = time.time()
-    run = run_claude_code(
-        prompt,
-        workdir=target.parent,
-        model=model,
-        resume=session_id or None,
-        max_budget_usd=max_budget_usd,
-        timeout_s=agent_timeout_s,
-        arm=arm,
-        lib_dir=lib_dir or None,
-        effort=effort or None,
-        chat_log_path=chat_log_path or None,
-        env=agent_env(),
-        on_event=progress_listener(_progress(verbose, arm, path)),
-        bare=True,
-    )
-    after = (
-        target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
-    )
-    diff = workflow_bench.count_edit(before, after)
-
-    checker = ValidateWorkflow(
-        path=path,
-        timeout_s=600,
-        arm=arm,
-        task="",
-    )
-    checker.run()
-
-    return (
-        checker.outputs.stage.value,
-        checker.outputs.constructs_ok.value,
-        checker.outputs.executes_ok.value,
-        checker.outputs.roundtrip_ok.value,
-        checker.outputs.error.value,
-        checker.outputs.n_nodes.value,
-        checker.outputs.n_edges.value,
-        checker.outputs.c1_violations.value,
-        checker.outputs.c2_violations.value,
-        diff,
-        run.cost_usd,
-        round(time.time() - t0, 1),
-        run.error if run.is_error else "",
-    )
-
-
 @as_function_node("result")
 def WorkflowAgent(
     task: str = "",
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
+    harness: str = DEFAULT_HARNESS,
+    model: str = "sonnet",
     max_repairs: int = 3,
-    workdir: str = "bench_runs",
+    workdir: str = "",
     exec_timeout_s: int = 300,
     max_budget_usd: float = AGENT_BUDGET_USD,
     agent_timeout_s: int = AGENT_TIMEOUT_S,
@@ -1068,20 +641,21 @@ def WorkflowAgent(
     verbose: bool = True,
     effort: str = "",
     save_chat: bool = True,
-    run_tag: str = "",
     resume: bool = True,
 ):
     """Generate → validate → repair one task in one arm, and measure every step.
 
-    A **higher-order node**: the whole agentic loop is driven inside this one
-    function by running ``GenerateWorkflow``, ``ValidateWorkflow`` and
-    ``RepairWorkflow`` with ``.run()``.  Keeping the loop internal means the
-    outer workflow is still a DAG, so ``WorkflowAgent`` can be dropped straight
-    into ``IterToDataFrame`` and swept over a whole task suite — the pattern the
-    rest of aiflow uses for parameter sweeps.
+    The agent runs in a session of *harness* and the turns are the ones the
+    workflow assistant takes, :func:`aiflow.ai.loop.run_loop`: the aiflow arm
+    with the assistant's own prompt set, the scratch arm with the benchmark's
+    (``aiflow_evals/prompts/scratch``).  A passing task then gets the
+    optimization turn (aiflow arm, when *run_optimize*) and the follow-up edit
+    its ``TaskSpec`` declares (when *run_variant*), judged on the follow-up's
+    own ranges.
 
-    Use two instances, one per ``arm``, to get the aiflow-vs-scratch comparison;
-    everything else about them should be identical, or the comparison is not one.
+    Use two instances, one per ``arm``, to get the aiflow-vs-scratch
+    comparison; everything else about them should be identical, or the
+    comparison is not one.
 
     This node deliberately has **no** ``store`` port: it is used as a template
     inside ``IterToDataFrame``, where per-iteration caching would be wrong.
@@ -1090,17 +664,20 @@ def WorkflowAgent(
     ----------
     task : str
         The plain-English task — the field swept when batching.
+    harness : str
+        The agent harness (``claude``, ``deepagents``, …) by entry-point name.
     model : str
-        Claude Code model alias (dropdown in the GUI).  Sweep this port instead
-        of ``task`` to compare models on a fixed task.
+        Any model the harness accepts; sweep this port to compare models.
     max_repairs : int
         Repair budget.  ``0`` measures raw first-attempt quality.
     workdir : str
-        Parent directory for the per-task scratch directories.  The arm is added
-        as a subdirectory, so the two arms never overwrite each other.
+        Parent directory for the per-task workspaces; empty means
+        ``bench_runs`` under aiflow's AI storage, outside any repository.  The
+        arm is added as a subdirectory, so the two arms never overwrite each
+        other.
     exec_timeout_s : int
-        Hard limit for each validation run.  Tasks that declare their own longer
-        timeout (the ``atomistic_hard`` tier does) override this upwards.
+        Hard limit for each validation run.  Tasks that declare their own
+        longer timeout (the ``atomistic_hard`` tier does) override this upwards.
     max_budget_usd : float
         Spend cap per agent turn.
     agent_timeout_s : int
@@ -1110,22 +687,21 @@ def WorkflowAgent(
         ``"aiflow"`` writes a workflow; ``"scratch"`` writes plain Python with
         the framework forbidden.
     lib_dir : str
-        Node library to expose in the aiflow arm — wire ``NodeLibraryMirror``.
-    run_variant : bool
-        After a task passes, ask for the follow-up edit its ``TaskSpec`` declares
-        and re-run the ladder.  One extra turn per solved task; switch it off for
-        a cheap pass-rate-only run.
+        Node library the aiflow arm reads — wire ``NodeLibraryMirror``.  Empty
+        means the live library, which is the reference-workflows condition.
+    run_variant, run_optimize : bool
+        Ask for the declared follow-up edit, and spend the optimization turn,
+        after a task passes.
     verbose : bool
-        Print per-attempt progress.
-    run_tag : str
-        Identifier of the configuration this task belongs to, stamped into the
-        result and checked before any result is reused.  Left empty, it is
-        derived from the settings above — supply it only to keep a batch of
-        tasks tagged identically.
+        Print each step, tagged by arm and task.
+    effort : str
+        Reasoning effort for the harness; empty leaves it to the harness.
+    save_chat : bool
+        Keep one ``chat_<kind>_<n>.jsonl`` per turn beside the artifact.
     resume : bool
-        Reuse a finished result already sitting in the task directory instead of
-        paying for the agent again.  Switch it off to force a fresh measurement
-        of the same configuration.
+        Reuse a finished result already sitting in the task directory, when it
+        was measured under the same :class:`~aiflow_evals.condition.RunCondition`,
+        instead of paying for the agent again.
 
     Returns
     -------
@@ -1133,365 +709,128 @@ def WorkflowAgent(
         A dataclass with every measured field.  ``IterToDataFrame`` expands it
         into one DataFrame column per field.
     """
+    import dataclasses
     import datetime
-    import json
-    import shutil
     import time
     from pathlib import Path
 
+    from aiflow.ai.harness import HarnessSettings, get_harness
+    from aiflow.ai.loop import Followup, run_loop
+
     t0 = time.time()
-    tag = run_tag or workflow_bench.run_config_tag(
+    effort = effort or None
+    condition = build_condition(
+        harness=harness,
         model=model,
         effort=effort,
+        lib_dir=lib_dir,
         max_repairs=max_repairs,
         exec_timeout_s=exec_timeout_s,
         agent_timeout_s=agent_timeout_s,
-        max_budget_usd=max_budget_usd,
+        budget_usd=max_budget_usd,
         run_variant=run_variant,
         run_optimize=run_optimize,
     )
-    scratch = Path(workdir).resolve() / arm / workflow_bench.task_dirname(task)
+    tag = condition.tag()
+    root = Path(workdir) if workdir else workflow_bench.default_workdir()
+    scratch = root.resolve() / arm / workflow_bench.task_dirname(task)
     scratch.mkdir(parents=True, exist_ok=True)
+    label = f"[{arm}/{slugify(task, 24)}]"
 
-    def say(msg):
-        if verbose:
-            print(f"[{arm}/{slugify(task, 24)}] {msg}", flush=True)
+    def say(role, text="", **meta):
+        if verbose and text:
+            print(f"{label} {' '.join(str(text).split())[:200]}", flush=True)
 
     # A finished result is a measurement, not a cache of convenience: rerunning
-    # it would cost an agent turn and return a *different* number, so a resumed
-    # run that silently re-measured would quietly change the results it was
-    # asked to extend.  The stored tag is what keeps this honest — a record left
-    # by a different model or repair budget is not reused.
+    # it would cost an agent turn and return a *different* number.  The tag is
+    # what keeps reuse honest: a record measured under any other condition is
+    # not reused.
     if resume:
         cached = workflow_bench.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
         if cached is not None:
-            say(f"reusing finished result ({cached.final_stage}) from {scratch}")
+            say("system", f"reusing finished result ({cached.final_stage})")
             return cached
 
     # No reusable record, so whatever is in here is the wreckage of a run that
-    # did not finish.  It has to go before the agent sees it: an agent that
-    # finds a half-written artifact reads it as its own work, reports that the
-    # file "already exists and is correct", and the harness grades the leftover
-    # from a previous run instead of anything this one produced.
-    stale = scratch / workflow_bench.ARM_ARTIFACT.get(arm, "workflow.py")
-    if stale.is_file():
-        say(f"discarding {stale.name} left by an unfinished run")
-        stale.unlink()
+    # did not finish.  An agent that finds a half-written artifact reads it as
+    # its own work, so it goes, and so do the transcripts of the old turns.
+    for stale in [scratch / ARM_ARTIFACT[arm], *scratch.glob("chat_*.jsonl")]:
+        stale.unlink(missing_ok=True)
+    if arm == "aiflow":
+        write_node_index(lib_dir or NODE_LIBRARY_ROOT, scratch)
+        # aiflow only: the catalogue is what the library's GetPotential sees,
+        # so the scratch arm must not get it for free.
+        workflow_bench.write_potential_index(scratch)
+    condition.write_manifest(scratch)
 
     spec = spec_of(task)
     # A hard task states how long its physics legitimately takes; honour that
     # rather than failing it on a timeout meant for two-second toy graphs.
     timeout_s = max(exec_timeout_s, spec.timeout_s if spec else 0)
+    expect = expect_of(task)
+    variant, variant_expect = workflow_bench.variant_of(task)
 
     out = BenchOutcome(
         task=task,
         tier=tier_of(task),
+        harness=harness,
         model=model,
         arm=arm,
-        scored=bool(expect_of(task)),
+        scored=bool(expect),
         task_dir=str(scratch),
         run_tag=tag,
         started_utc=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         exec_timeout_s=timeout_s,
     )
-
-    def _finish(outcome):
-        """Stamp the shared trailing fields, render the transcript, record it."""
-        outcome.total_seconds = round(time.time() - t0, 1)
-        # Written last, so one file covers the generation turn and every repair
-        # it took; the results table links to it as the "reasoning" column.
-        # Pass the outcome dict directly so write_reasoning_digest can build
-        # the verdict block without needing outcome.json to exist yet.
-        import dataclasses as _dc
-
-        outcome.reasoning_path = workflow_bench.write_reasoning_digest(
-            scratch, f"{arm}: {task}", outcome=_dc.asdict(outcome)
-        )
-        # The record a later run resumes from.  Harness failures write nothing,
-        # so a run that never reached the agent is retried rather than frozen.
-        workflow_bench.save_outcome(scratch, outcome)
-        return outcome
-
-    def _save_snapshot(path, n):
-        src = Path(path)
-        if src.is_file():
-            shutil.copy2(src, scratch / f"{src.stem}_attempt_{n}.py")
-
-    def _save_error(error, n):
-        (scratch / f"error_attempt_{n}.txt").write_text(error or "")
-
-    # ── generate ────────────────────────────────────────────────────────────
-    say(f"generating with {model} …")
-    gen = GenerateWorkflow(
-        task=task,
-        model=model,
-        workdir=str(scratch),
-        exec_timeout_s=timeout_s,
-        max_budget_usd=max_budget_usd,
-        agent_timeout_s=agent_timeout_s,
-        arm=arm,
-        lib_dir=lib_dir,
-        effort=effort,
-        chat_log_path=str(scratch / "chat_gen.jsonl") if save_chat else "",
-        verbose=verbose,
-    )
-    gen.run()
-    path = gen.outputs.path.value
-    session_id = gen.outputs.session_id.value
-    out.workflow_path = path
-    out.session_id = session_id
-    out.gen_seconds = gen.outputs.gen_seconds.value
-    out.gen_cost_usd = gen.outputs.cost_usd.value
-    out.gen_tokens_in = gen.outputs.tokens_in.value
-    out.gen_tokens_cache_created = gen.outputs.tokens_cache_created.value
-    out.gen_tokens_cache_read = gen.outputs.tokens_cache_read.value
-    out.gen_tokens_out = gen.outputs.tokens_out.value
-    out.cost_usd += gen.outputs.cost_usd.value
-    out.num_turns += gen.outputs.num_turns.value
-    out.total_tokens_in += gen.outputs.tokens_in.value
-    out.total_tokens_cache_created += gen.outputs.tokens_cache_created.value
-    out.total_tokens_cache_read += gen.outputs.tokens_cache_read.value
-    out.total_tokens_out += gen.outputs.tokens_out.value
-    out.agent_error = gen.outputs.agent_error.value
-    out.timed_out = gen.outputs.timed_out.value
-    out.model_id_actual = gen.outputs.model_id.value
-
-    if not Path(path).is_file():
-        out.stage_first = out.final_stage = "no_file"
-        out.first_error = out.last_error = (
-            out.agent_error or f"the agent produced no {Path(path).name}"
-        )
-        # A wall-clock timeout — or a CLI that never started at all — says
-        # nothing about the framework under test.  Blaming a misconfigured
-        # harness on the agent is how a broken run comes to look like a 0 %
-        # pass rate instead of like a broken run.
-        out.blamed_on = "harness" if (out.timed_out or out.agent_error) else "agent"
-        say(f"no file produced ({out.blamed_on}: {out.last_error[:120]})")
-        # The transcript matters most in exactly this case: there is no artifact
-        # to read, so what the agent did instead is the only evidence there is.
-        return _finish(out)
-
-    # ── validate, then repair until it passes or the budget runs out ────────
-    checker = ValidateWorkflow(path=path, timeout_s=timeout_s, arm=arm, task=task)
-    checker.run()
-    stage = checker.outputs.stage.value
-    error = checker.outputs.error.value
-    say(f"attempt 0 → {stage}")
-
-    out.stage_first = stage
-    out.first_error = error
-    out.syntax_ok_first = checker.outputs.syntax_ok.value
-    out.constructs_ok_first = checker.outputs.constructs_ok.value
-    out.executes_ok_first = checker.outputs.executes_ok.value
-    out.plausible_ok_first = checker.outputs.plausible_ok.value
-    out.roundtrip_ok_first = checker.outputs.roundtrip_ok.value
-
-    # Snapshot attempt 0 (the first generated version)
-    _save_snapshot(path, 0)
-    _save_error(error, 0)
-
-    repair_details = []
-
-    while stage != "complete" and out.repair_cycles < max_repairs:
-        failed_tier = stage.replace("_fail", "")
-        say(f"repair {out.repair_cycles + 1} (failed at {failed_tier}) …")
-        fixer = RepairWorkflow(
-            path=path,
-            session_id=session_id,
-            stage=failed_tier,
-            error=error,
-            model=model,
-            max_budget_usd=max_budget_usd,
-            agent_timeout_s=agent_timeout_s,
-            arm=arm,
-            lib_dir=lib_dir,
-            effort=effort,
-            chat_log_path=(
-                str(scratch / f"chat_repair_{out.repair_cycles + 1}.jsonl")
-                if save_chat
-                else ""
-            ),
-            verbose=verbose,
-        )
-        fixer.run()
-        session_id = fixer.outputs.session_id.value
-        out.session_id = session_id
-        out.repair_cycles += 1
-        repair_cost = fixer.outputs.cost_usd.value
-        repair_tok_in = fixer.outputs.tokens_in.value
-        repair_tok_cache_created = fixer.outputs.tokens_cache_created.value
-        repair_tok_cache_read = fixer.outputs.tokens_cache_read.value
-        repair_tok_out = fixer.outputs.tokens_out.value
-        out.repair_seconds += fixer.outputs.repair_seconds.value
-        out.cost_usd += repair_cost
-        out.num_turns += fixer.outputs.num_turns.value
-        out.total_tokens_in += repair_tok_in
-        out.total_tokens_cache_created += repair_tok_cache_created
-        out.total_tokens_cache_read += repair_tok_cache_read
-        out.total_tokens_out += repair_tok_out
-        if not out.agent_error:
-            out.agent_error = fixer.outputs.agent_error.value
-
-        checker = ValidateWorkflow(path=path, timeout_s=timeout_s, arm=arm, task=task)
-        checker.run()
-        prev_stage = stage
-        stage = checker.outputs.stage.value
-        error = checker.outputs.error.value
-        say(f"attempt {out.repair_cycles} → {stage}")
-
-        # Snapshot this attempt
-        _save_snapshot(path, out.repair_cycles)
-        _save_error(error, out.repair_cycles)
-
-        repair_details.append(
-            {
-                "cycle": out.repair_cycles,
-                "stage_before": prev_stage,
-                "stage_after": stage,
-                "seconds": round(fixer.outputs.repair_seconds.value, 1),
-                "cost_usd": round(repair_cost, 4),
-                "tokens_in": repair_tok_in,
-                "tokens_cache_created": repair_tok_cache_created,
-                "tokens_cache_read": repair_tok_cache_read,
-                "tokens_out": repair_tok_out,
-                "snapshot_file": f"{Path(path).stem}_attempt_{out.repair_cycles}.py",
-                "error_file": f"error_attempt_{out.repair_cycles}.txt",
-            }
-        )
-
-    out.repair_details_json = json.dumps(repair_details)
-
-    out.final_stage = stage
-    out.last_error = error
-    out.syntax_ok = checker.outputs.syntax_ok.value
-    out.constructs_ok = checker.outputs.constructs_ok.value
-    out.executes_ok = checker.outputs.executes_ok.value
-    out.plausible_ok = checker.outputs.plausible_ok.value
-    out.roundtrip_ok = checker.outputs.roundtrip_ok.value
-    out.n_nodes = checker.outputs.n_nodes.value
-    out.n_edges = checker.outputs.n_edges.value
-    out.measured_json = checker.outputs.measured_json.value
-    out.c1_violations = checker.outputs.c1_violations.value
-    out.c2_violations = checker.outputs.c2_violations.value
-    out.hit_repair_cap = stage != "complete" and out.repair_cycles >= max_repairs
-    # Composition is an aiflow-arm question: the scratch arm has no graph at all,
-    # so leave it False there rather than recording a meaningless verdict.
-    out.composed = arm == "aiflow" and out.n_nodes >= 3 and out.n_edges >= 2
-    out.blamed_on = workflow_bench.blame_error(error, path)
-
-    source = Path(path).read_text(encoding="utf-8", errors="replace")
-    out.loc = workflow_bench.count_loc(source)
-    # Node reuse is an aiflow-arm question by construction: the scratch arm is
-    # forbidden from importing the library at all, so leave it at 0/0 rather
-    # than recording a meaningless zero-reuse "result".
-    if arm == "aiflow":
-        out.n_reused_nodes, out.n_new_nodes = workflow_bench.count_node_reuse(source)
-
-    # ── everything below here edits `path` in place ──────────────────────────
-    # Both the optimization turn and the follow-up variant rewrite the agent's
-    # file.  Snapshot it once, now, and point the row at the snapshot: the
-    # columns above describe *this* version, and linking them to a file that
-    # two later agent turns rewrote is how a reader ends up reading the variant
-    # and believing it is the graded solution.  Taking the copy inside each
-    # branch, as this used to, also let the variant's copy overwrite the
-    # optimizer's — so with both enabled no snapshot of the scored file
-    # survived at all.
-    def _snapshot(tag):
-        dest = Path(path).with_name(f"{Path(path).stem}_{tag}.py")
-        shutil.copy2(path, dest)
-        return str(dest)
-
-    variant, variant_expect = workflow_bench.variant_of(task)
-    if stage == "complete" and (
-        (run_optimize and arm == "aiflow") or (run_variant and variant)
-    ):
-        out.workflow_path = _snapshot("primary")
-
-    # ── optional optimization turn: apply C1/C2 rules to a complete workflow ─
-    if run_optimize and stage == "complete" and arm == "aiflow":
-        out.optimize_attempted = True
-        say("optimizing graph structure …")
-        optimizer = OptimizeWorkflow(
-            path=path,
-            session_id=session_id,
-            model=model,
-            max_budget_usd=max_budget_usd,
-            agent_timeout_s=agent_timeout_s,
-            arm=arm,
-            lib_dir=lib_dir,
-            effort=effort,
-            chat_log_path=str(scratch / "chat_optimize.jsonl") if save_chat else "",
-            verbose=verbose,
-        )
-        optimizer.run()
-        out.optimize_stage = optimizer.outputs.stage.value
-        out.optimize_ok = out.optimize_stage == "complete"
-        out.optimize_error = optimizer.outputs.error.value
-        out.optimize_diff_loc = optimizer.outputs.diff_loc.value
-        out.optimize_cost_usd = optimizer.outputs.cost_usd.value
-        out.optimize_seconds = optimizer.outputs.seconds.value
-        out.c1_violations_after = optimizer.outputs.c1_violations.value
-        out.c2_violations_after = optimizer.outputs.c2_violations.value
-        out.cost_usd += optimizer.outputs.cost_usd.value
-        if out.optimize_ok:
-            out.optimized_path = _snapshot("optimized")
-        say(
-            f"optimize → {out.optimize_stage} (diff {out.optimize_diff_loc} LOC, "
-            f"C1: {out.c1_violations}→{out.c1_violations_after}, "
-            f"C2: {out.c2_violations}→{out.c2_violations_after})"
-        )
-    # ── the follow-up edit: what does it cost to change your mind? ───────────
-    if run_variant and variant and stage == "complete":
+    if run_variant and variant:
         out.variant = variant
-        out.variant_attempted = True
-        say("applying the follow-up variant …")
-        varier = VaryWorkflow(
-            path=path,
-            session_id=session_id,
-            variant=variant,
-            expect_json=json.dumps(variant_expect),
-            model=model,
-            max_budget_usd=max_budget_usd,
-            agent_timeout_s=agent_timeout_s,
-            arm=arm,
-            effort=effort,
-            chat_log_path=str(scratch / "chat_variant.jsonl") if save_chat else "",
-            verbose=verbose,
+    verdicts = []
+    followups = (
+        [
+            Followup(
+                task_text(variant, arm, variant_expect),
+                judged(arm_artifact(arm, timeout_s, variant_expect), verdicts),
+            )
+        ]
+        if run_variant and variant
+        else []
+    )
+    session = get_harness(harness).open(
+        arm_policy(arm, scratch, lib_dir),
+        HarnessSettings(
+            model, effort, timeout_s=agent_timeout_s, budget_usd=max_budget_usd
+        ),
+    )
+    try:
+        result = run_loop(
+            task_text(task, arm, expect),
+            session,
+            arm_prompt_set(arm),
+            judged(arm_artifact(arm, timeout_s, expect), verdicts),
+            workspace=scratch,
+            max_repairs=max_repairs,
+            stop_after="roundtrip",
+            values=arm_prompt_values(arm, lib_dir or NODE_LIBRARY_ROOT, timeout_s),
+            optimize=run_optimize and arm == "aiflow",
+            followups=followups,
+            emit=say,
+            snapshot_dir=scratch,
         )
-        varier.run()
-        out.variant_seconds = round(varier.outputs.variant_seconds.value, 1)
-        out.variant_cost_usd = round(varier.outputs.cost_usd.value, 4)
-        out.variant_diff_loc = varier.outputs.diff_loc.value
-        out.num_turns += varier.outputs.num_turns.value
-        out.total_tokens_in += varier.outputs.tokens_in.value
-        out.total_tokens_cache_created += varier.outputs.tokens_cache_created.value
-        out.total_tokens_cache_read += varier.outputs.tokens_cache_read.value
-        out.total_tokens_out += varier.outputs.tokens_out.value
-
-        # Judged on the variant's own ranges; an empty dict means the ladder
-        # stops at executes/roundtrip rather than at a range known to be wrong.
-        rechecker = ValidateWorkflow(
-            path=path,
-            timeout_s=timeout_s,
-            arm=arm,
-            task=task,
-            expect_json=json.dumps(variant_expect),
-        )
-        rechecker.run()
-        out.variant_stage = rechecker.outputs.stage.value
-        out.variant_error = rechecker.outputs.error.value
-        out.variant_ok = out.variant_stage == "complete"
-        # The variant's own physical result.  Kept separate from the primary's:
-        # a variant that was asked to change the material and returns the same
-        # number has not done the edit, and only these two columns side by side
-        # can show that.
-        out.variant_measured_json = rechecker.outputs.measured_json.value
-        out.variant_path = _snapshot("variant")
-        say(f"variant → {out.variant_stage} ({out.variant_diff_loc} lines changed)")
-
-    out.repair_seconds = round(out.repair_seconds, 1)
-    out.cost_usd = round(out.cost_usd + out.variant_cost_usd, 4)
-    return _finish(out)
+    finally:
+        session.close()
+    # Read after the turns: a harness may only settle on an id once one ran.
+    out.session_id = session.id
+    record_loop(out, result, verdicts, scratch, max_repairs)
+    out.total_seconds = round(time.time() - t0, 1)
+    if save_chat:
+        write_chat_logs(scratch, result.records)
+    out.reasoning_path = workflow_bench.write_reasoning_digest(
+        scratch, f"{arm}: {task}", outcome=dataclasses.asdict(out)
+    )
+    # The record a later run resumes from.  Harness failures write nothing, so
+    # a run that never reached the agent is retried rather than frozen.
+    workflow_bench.save_outcome(scratch, out)
+    return out
 
 
 def _workdir_of_runs(df) -> str:
@@ -2626,14 +1965,15 @@ def SummarizeBenchmark(
     reliability=None,
     reuse=None,
     run_dir: str = "",
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
+    harness: str = DEFAULT_HARNESS,
+    model: str = "sonnet",
     effort: str = "",
     max_words: int = 700,
     max_budget_usd: float = 1.0,
     agent_timeout_s: int = 300,
     verbose: bool = True,
 ):
-    """Ask Claude to turn a finished benchmark into a report, figures included.
+    """Ask an agent to turn a finished benchmark into a report, figures included.
 
     Wire ``summary``/``stats`` from :func:`BenchmarkReport`, ``df`` and
     ``run_dir`` from :func:`RunBenchmarkSuite`, and the five figure ports
@@ -2647,10 +1987,13 @@ def SummarizeBenchmark(
 
     This node spends money every time it runs, which is why no canvas wires it
     by default.  It refuses to spend any when there is nothing to summarise or
-    no CLI to ask — a report invented over an empty frame is worse than none.
+    no harness to ask — a report invented over an empty frame is worse than none.
 
     Parameters
     ----------
+    harness, model, effort : str
+        The agent that writes the report, in one session of one turn, with
+        nothing to read or write but its own temporary workspace.
     max_words : int
         Length budget handed to the model.  A benchmark summary that runs long
         stops being read.
@@ -2670,6 +2013,8 @@ def SummarizeBenchmark(
     import base64
     import tempfile
     from pathlib import Path
+
+    from aiflow.ai.harness import HarnessSettings, Policy, get_harness
 
     figures = {
         name: fig
@@ -2701,16 +2046,15 @@ def SummarizeBenchmark(
             "",
         )
 
-    claude = workflow_bench.claude_bin()
-    if claude is None:
+    problem = workflow_bench.harness_problem(harness)
+    if problem:
         return (
             _note(
-                "No `claude` CLI, so no summary",
+                f"The `{harness}` harness is not available, so no summary",
                 "The agent could not be reached, so nothing was written and nothing "
                 "was spent. Reporting a benchmark without the write-up is better "
                 "than reporting a write-up nobody produced.",
-                f"Looked on PATH, in ${workflow_bench.CLAUDE_BIN_ENV}, and in "
-                f"{', '.join(workflow_bench.CLAUDE_BIN_GLOBS)}.",
+                problem,
             ),
             "",
         )
@@ -2744,20 +2088,19 @@ def SummarizeBenchmark(
         )
 
         say(f"asking {model} for a write-up of {len(df) if have_rows else 0} row(s)")
-        # The bare name, as every other agent-calling node here uses: the
-        # documented way to stub this out is to patch `run_claude_code` on *this
-        # module*, and a qualified `workflow_bench.run_claude_code` would sail
-        # straight past that stub and spend real money in a test.
-        run = run_claude_code(
-            prompt,
-            workdir=str(work),
-            model=model,
-            max_budget_usd=max_budget_usd,
-            timeout_s=agent_timeout_s,
-            effort=effort or None,
-            env=agent_env(),
-            bare=True,
+        session = get_harness(harness).open(
+            Policy(work, isolated=True),
+            HarnessSettings(
+                model,
+                effort or None,
+                timeout_s=agent_timeout_s,
+                budget_usd=max_budget_usd,
+            ),
         )
+        try:
+            turn = session.send(prompt)
+        finally:
+            session.close()
 
         written = work / "SUMMARY.md"
         if not written.is_file():
@@ -2765,14 +2108,16 @@ def SummarizeBenchmark(
                 _note(
                     "The agent wrote no summary",
                     f"`{model}` was asked for `SUMMARY.md` and produced nothing.",
-                    f"Reported error: {run.error or 'none'}",
-                    f"Its reply was: {(run.text or '').strip()[:400] or '(empty)'}",
+                    f"Reported error: {turn.error or 'none'}",
+                    f"Its reply was: {(turn.text or '').strip()[:400] or '(empty)'}",
                 ),
                 "",
             )
         body = written.read_text()
 
-    say(f"{len(body.split())} words, ${run.cost_usd:.3f}, {run.seconds:.0f}s")
+    usage = turn.usage
+    cost = "cost unknown" if usage.cost_usd is None else f"${usage.cost_usd:.3f}"
+    say(f"{len(body.split())} words, {cost}, {usage.seconds:.0f}s")
 
     # The same text composed twice against two sets of images: base64 for the
     # panel, which cannot load a file path, and relative links for the copy on
@@ -2878,11 +2223,11 @@ def _BenchmarkSuiteCore(
     limit: int = 0,
     tasks: list = None,
     arms: Literal["aiflow", "scratch", "both"] | None = "both",
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
-    model_other: str = "",
+    harness: str = DEFAULT_HARNESS,
+    model: str = "sonnet",
     max_repairs: int = 3,
     repeats: int = 1,
-    workdir: str = "bench_runs",
+    workdir: str = "",
     exec_timeout_s: int = 300,
     max_budget_usd: float = AGENT_BUDGET_USD,
     agent_timeout_s: int = AGENT_TIMEOUT_S,
@@ -2911,8 +2256,8 @@ def _BenchmarkSuiteCore(
         Run these prompts instead of the curated suite.
     arms : str
         ``"both"`` is the controlled comparison; a single arm is a cheaper probe.
-    model, model_other :
-        The dropdown, or any identifier typed into *model_other*, which wins.
+    harness, model :
+        The agent harness by entry-point name, and any model it accepts.
     repeats : int
         Independent repetitions.  More than one adds per-cell Wilson intervals.
     max_workers : int
@@ -2925,7 +2270,8 @@ def _BenchmarkSuiteCore(
         ``task_executor`` port) for cluster execution.  The node that created
         the executor owns it; this node will not shut it down.
     workdir : str
-        Parent directory.  The run goes into ``<workdir>/<model>_<hash>/rep_NNN``.
+        Parent directory; empty means ``bench_runs`` under aiflow's AI storage.
+        The run goes into ``<workdir>/<condition tag>/rep_NNN``.
     resume : bool
         Reuse tasks that already finished there instead of paying for them again.
     """
@@ -2948,52 +2294,50 @@ def _BenchmarkSuiteCore(
         )
 
     # Fail in a second rather than producing a tidy report full of zeros: every
-    # task would come back `no_file` without the CLI, which looks like a result.
-    claude = workflow_bench.claude_bin()
-    if claude is None:
+    # task would come back `no_file` without a harness, which looks like a result.
+    problem = workflow_bench.harness_problem(harness)
+    if problem:
         raise RuntimeError(
-            "`claude` CLI not found, so no task could reach the agent — refusing "
-            "to start, because the run would report 0 % for the harness rather "
-            "than for aiflow. Looked on PATH, in "
-            f"${workflow_bench.CLAUDE_BIN_ENV}, and in "
-            f"{', '.join(workflow_bench.CLAUDE_BIN_GLOBS)}. Set "
-            f"os.environ['{workflow_bench.CLAUDE_BIN_ENV}'] to the binary."
+            f"the `{harness}` harness cannot run here, so no task could reach the "
+            "agent — refusing to start, because the run would report 0 % for "
+            f"the harness rather than for aiflow: {problem}"
         )
 
     arm_list = list(ARMS) if arms == "both" else [arms]
-    resolved_model = model_other.strip() or model
     effort_flag = "" if effort in (None, "", "default") else effort
     n_reps = max(1, int(repeats))
     workers = max(1, int(max_workers))
+    base = Path(workdir).resolve() if workdir else workflow_bench.default_workdir()
 
-    # One directory per configuration under `workdir`, so a Sonnet run and an
-    # Opus run of the same suite cannot land on top of each other — and, with
+    # Inside the work dir rather than node-local /tmp, so every Slurm compute
+    # node that picks up a WorkflowAgent task can read it.
+    library = str(
+        library_for(True, base)
+        if allow_reference_workflows
+        else lib_dir or library_for(False, base)
+    )
+    # One directory per condition under `workdir`, so a Sonnet run and an Opus
+    # run of the same suite cannot land on top of each other — and, with
     # `resume`, cannot be mistaken for each other's finished work.
-    tag = workflow_bench.run_config_tag(
-        model=resolved_model,
+    condition = build_condition(
+        harness=harness,
+        model=model,
         effort=effort_flag,
+        lib_dir=library,
         max_repairs=max_repairs,
         exec_timeout_s=exec_timeout_s,
         agent_timeout_s=agent_timeout_s,
-        max_budget_usd=max_budget_usd,
+        budget_usd=max_budget_usd,
         run_variant=run_variant,
         run_optimize=run_optimize,
-        allow_reference_workflows=allow_reference_workflows,
     )
-    root = Path(workdir).resolve() / tag
+    root = base / condition.tag()
     root.mkdir(parents=True, exist_ok=True)
-
-    # Build on shared NFS (inside workdir), not node-local /tmp, so every
-    # Slurm compute node that picks up a WorkflowAgent task can reach the
-    # library files the agent needs to read and the NODE_INDEX to index.
-    library = lib_dir or str(
-        build_node_library_mirror(allow_reference_workflows, dest=root)
-    )
+    condition.write_manifest(root)
 
     print(
         f"running {len(task_list)} task(s) × {len(arm_list)} arm(s) × {n_reps} rep(s) "
-        f"with model={resolved_model} into {root}\n"
-        f"agent CLI: {claude}\n"
+        f"with {harness}/{model} into {root}\n"
         f"node library visible to the agent: {library}\n"
         f"{'reusing' if resume else 'ignoring'} results already finished there\n",
         flush=True,
@@ -3002,9 +2346,6 @@ def _BenchmarkSuiteCore(
     frames = []
     t0 = time.time()
 
-    # Every repetition's directory and manifest exists before anything is
-    # submitted, because the cells now run concurrently and two threads racing
-    # to write one manifest would interleave.
     rep_dirs = {}
     for rep in range(1, n_reps + 1):
         # Always ``rep_NNN``, even for a single repetition.  A first run with
@@ -3013,15 +2354,6 @@ def _BenchmarkSuiteCore(
         # all five instead of the four that are new.
         rep_dir = root / f"rep_{rep:03d}"
         rep_dir.mkdir(parents=True, exist_ok=True)
-        write_freeze_manifest(
-            rep_dir,
-            model=resolved_model,
-            tier="custom" if tasks else tier,
-            arms=arm_list,
-            max_repairs=max_repairs,
-            exec_timeout=exec_timeout_s,
-            effort=effort_flag or None,
-        )
         rep_dirs[rep] = rep_dir
 
     from concurrent.futures import ThreadPoolExecutor as _ThreadPool
@@ -3036,7 +2368,8 @@ def _BenchmarkSuiteCore(
     def run_cell(rep, arm):
         """One arm of one repetition: a sweep over every task."""
         template = WorkflowAgent(
-            model=resolved_model,
+            harness=harness,
+            model=model,
             max_repairs=max_repairs,
             workdir=str(rep_dirs[rep]),
             exec_timeout_s=exec_timeout_s,
@@ -3049,7 +2382,6 @@ def _BenchmarkSuiteCore(
             verbose=verbose,
             effort=effort_flag,
             save_chat=save_chat,
-            run_tag=tag,
             resume=resume,
         )
         sweep = IterToDataFrame(
@@ -3093,17 +2425,6 @@ def _BenchmarkSuiteCore(
         if not rep_frames:
             continue
         rep_dir = rep_dirs[rep]
-        # BenchOutcome calls it model_id_actual: the identifier the API
-        # reported, as opposed to the alias ("sonnet") that was requested.
-        ids = [
-            m
-            for f in rep_frames
-            for m in (f.get("model_id_actual", []))
-            if str(m).strip() and str(m) != "nan"
-        ]
-        if ids:
-            update_freeze_manifest_model_id(rep_dir, str(ids[0]))
-
         # One results.csv per repetition, which is the layout
         # ``aggregate_repeats`` reads back; the combined file goes to the root.
         rep_df = workflow_bench.expand_measured(
@@ -3140,27 +2461,26 @@ def RunSingleBenchmark(
     tier: Literal["generic", "aiflow_nodes", "atomistic", "atomistic_hard"]
     | None = "generic",
     task_index: int = 0,
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
-    model_other: str = "",
+    model: str = "sonnet",
     arm: Literal["aiflow", "scratch"] | None = "aiflow",
     rep: int = 1,
-    workdir: str = "bench_runs",
+    workdir: str = "",
     lib_dir: str = "",
     config: BenchConfig = None,
 ):
     """Run one (model, task, arm, rep) benchmark cell end-to-end.
 
     Sets up the standard directory structure
-    (``<workdir>/<config_tag>/rep_NNN/<arm>/<task_slug>/``), builds the
-    node-library mirror, writes the freeze manifest, and delegates to
-    ``WorkflowAgent`` for the actual agent turn.  Use it to run or re-run a
+    (``<workdir>/<condition tag>/rep_NNN/<arm>/<task_slug>/``), builds the
+    node-library mirror, and delegates to ``WorkflowAgent``, which writes the
+    freeze manifest beside the result.  Use it to run or re-run a
     specific cell from a notebook without the full suite machinery.
 
     The ports are what identifies a cell; everything shared between cells is
     one ``BenchConfig`` on ``config``.  To sweep cells, use this node as the
     ``IterToDataFrame`` template and feed it from ``BenchmarkGrid`` — with a
     ``SlurmExecutor`` on the sweep each cell is its own batch job.  The sweep
-    then sets ``tier``, ``task_index``, ``model_other``, ``arm`` and ``rep``
+    then sets ``tier``, ``task_index``, ``model``, ``arm`` and ``rep``
     for every cell (``BENCHMARK_GRID_LABELS``); the canvas hides them here, and
     they are changed on ``BenchmarkGrid``.  Wire
     ``BenchWorkDir`` into ``workdir`` and ``NodeLibraryMirror`` into
@@ -3179,24 +2499,22 @@ def RunSingleBenchmark(
         Zero-based index into the task list of ``tier`` (used only when
         ``task`` is empty).
     model : str
-        Claude Code model alias (dropdown in the GUI).
-    model_other : str
-        Free-text model id; overrides ``model`` when non-empty — the GUI
-        dropdown cannot list future or fine-tuned model ids.
+        Any model the harness of ``config`` accepts.
     arm : str
         ``"aiflow"`` writes a ``Workflow``; ``"scratch"`` writes plain Python.
     rep : int
         1-based repetition index; the artifact lands under ``rep_{rep:03d}/``.
     workdir : str
-        Root output directory.  The config-tag subdirectory and the rep
-        directory are added automatically.
+        Root output directory; empty means ``bench_runs`` under aiflow's AI
+        storage.  The condition-tag subdirectory and the rep directory are
+        added automatically.
     lib_dir : str
         Pre-built node-library directory; leave empty to build it automatically.
         Ignored when ``config.allow_reference_workflows`` is set, which always
         means the real repository.
     config : BenchConfig
-        Repair budget, timeouts, spend cap, effort and the other shared
-        settings.  Unwired, the ``BenchConfig`` defaults apply.
+        Harness, repair budget, timeouts, spend cap, effort and the other
+        shared settings.  Unwired, the ``BenchConfig`` defaults apply.
 
     Returns
     -------
@@ -3208,7 +2526,6 @@ def RunSingleBenchmark(
     if config is None:
         config = BenchConfig().run()
 
-    resolved_model = model_other.strip() or model
     effort_flag = "" if config.effort in (None, "", "default") else config.effort
 
     # Resolve the task text when not supplied directly.
@@ -3224,42 +2541,34 @@ def RunSingleBenchmark(
             )
         actual_task = suite[task_index]
 
-    # Build the standard directory path that _BenchmarkSuiteCore would produce.
-    tag = workflow_bench.run_config_tag(
-        model=resolved_model,
+    base = Path(workdir).resolve() if workdir else workflow_bench.default_workdir()
+    # The reference condition is the real repository whatever lib_dir says,
+    # so a mirror wired in for the clean condition cannot contradict it.
+    library = str(
+        library_for(True, base)
+        if config.allow_reference_workflows
+        else lib_dir or library_for(False, base)
+    )
+    # The same directory _BenchmarkSuiteCore uses for this condition.
+    tag = build_condition(
+        harness=config.harness,
+        model=model,
         effort=effort_flag,
+        lib_dir=library,
         max_repairs=config.max_repairs,
         exec_timeout_s=config.exec_timeout_s,
         agent_timeout_s=config.agent_timeout_s,
-        max_budget_usd=config.max_budget_usd,
+        budget_usd=config.max_budget_usd,
         run_variant=config.run_variant,
         run_optimize=config.run_optimize,
-        allow_reference_workflows=config.allow_reference_workflows,
-    )
-    root = Path(workdir).resolve() / tag
-    rep_dir = root / f"rep_{max(1, int(rep)):03d}"
+    ).tag()
+    rep_dir = base / tag / f"rep_{max(1, int(rep)):03d}"
     rep_dir.mkdir(parents=True, exist_ok=True)
-
-    write_freeze_manifest(
-        rep_dir,
-        model=resolved_model,
-        tier="custom" if task.strip() else tier,
-        arms=[arm],
-        max_repairs=config.max_repairs,
-        exec_timeout=config.exec_timeout_s,
-        effort=effort_flag or None,
-    )
-
-    # The reference condition is the real repository whatever lib_dir says,
-    # so a mirror wired in for the clean condition cannot contradict the tag.
-    if config.allow_reference_workflows:
-        library = str(build_node_library_mirror(True))
-    else:
-        library = lib_dir or str(build_node_library_mirror(False, dest=root))
 
     agent = WorkflowAgent(
         task=actual_task,
-        model=resolved_model,
+        harness=config.harness,
+        model=model,
         max_repairs=config.max_repairs,
         workdir=str(rep_dir),
         exec_timeout_s=config.exec_timeout_s,
@@ -3286,11 +2595,11 @@ def RunBenchmarkSuite(
     limit: int = 0,
     tasks: list = None,
     arms: Literal["aiflow", "scratch", "both"] | None = "both",
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
-    model_other: str = "",
+    harness: str = DEFAULT_HARNESS,
+    model: str = "sonnet",
     max_repairs: int = 3,
     repeats: int = 1,
-    workdir: str = "bench_runs",
+    workdir: str = "",
     exec_timeout_s: int = 300,
     max_budget_usd: float = AGENT_BUDGET_USD,
     agent_timeout_s: int = AGENT_TIMEOUT_S,
@@ -3318,8 +2627,8 @@ def RunBenchmarkSuite(
         Run these prompts instead of the curated suite.
     arms : str
         ``"both"`` is the controlled comparison; a single arm is a cheaper probe.
-    model, model_other :
-        The dropdown, or any identifier typed into *model_other*, which wins.
+    harness, model :
+        The agent harness by entry-point name, and any model it accepts.
     repeats : int
         Independent repetitions.  More than one adds per-cell Wilson intervals
         via :func:`aiflow_evals.bench_stats.aggregate_repeats`; the LLM is
@@ -3336,8 +2645,9 @@ def RunBenchmarkSuite(
         ``ThreadPoolExecutor(max_workers=max_workers)`` in-process.  The executor
         node owns the executor; this node will not shut it down.
     workdir : str
-        Parent directory.  The run goes into
-        ``<workdir>/<model>_<hash>/rep_NNN/<arm>/<task>`` so two configurations
+        Parent directory; empty means ``bench_runs`` under aiflow's AI storage.
+        The run goes into ``<workdir>/<condition tag>/rep_NNN/<arm>/<task>`` so
+        two conditions
         never share a directory, and a rerun of the *same* configuration reuses
         what it already finished instead of paying for it twice.
     resume : bool
@@ -3359,8 +2669,8 @@ def RunBenchmarkSuite(
         limit=limit,
         tasks=tasks,
         arms=arms,
+        harness=harness,
         model=model,
-        model_other=model_other,
         max_repairs=max_repairs,
         repeats=repeats,
         workdir=workdir,
@@ -3432,10 +2742,10 @@ def BenchmarkSuite(
     | None = "generic",
     limit: int = 0,
     allow_reference_workflows: bool = False,
-    path: str = "bench_runs",
+    path: str = "",
     max_workers: int = 3,
-    model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
-    model_other: str = "",
+    harness: str = "claude",
+    model: str = "sonnet",
     arms: Literal["aiflow", "scratch", "both"] | None = "both",
     max_repairs: int = 3,
     exec_timeout_s: int = 300,
@@ -3470,10 +2780,11 @@ def BenchmarkSuite(
         solutions and all.  See ``NodeLibraryMirror``; leave it off unless you
         are deliberately measuring the retrieval-assisted case.
     path
-        Output directory.  Use a dated one, or a rerun overwrites the last.
+        Output directory; empty means ``bench_runs`` under aiflow's AI storage.
+        Use a dated one, or a rerun overwrites the last.
     max_workers
         Threads for the two sweeps.
-    model, model_other, arms, max_repairs, exec_timeout_s, max_budget_usd, agent_timeout_s, effort, run_variant, run_optimize, save_chat, verbose
+    harness, model, arms, max_repairs, exec_timeout_s, max_budget_usd, agent_timeout_s, effort, run_variant, run_optimize, save_chat, verbose
         Forwarded to ``BenchSettings``, which feeds both arms from one place so
         they cannot drift apart.  ``arms`` switches a whole branch off.
 
@@ -3490,8 +2801,8 @@ def BenchmarkSuite(
     wf = Workflow("BenchmarkSuite")
 
     wf.settings = BenchSettings(
+        harness=harness,
         model=model,
-        model_other=model_other,
         arms=arms,
         max_repairs=max_repairs,
         exec_timeout_s=exec_timeout_s,
@@ -3521,6 +2832,7 @@ def BenchmarkSuite(
     )
 
     wf.agent_aiflow = WorkflowAgent(
+        harness=wf.settings.outputs.harness,
         model=wf.settings.outputs.model,
         max_repairs=wf.settings.outputs.max_repairs,
         workdir=wf.dir,
@@ -3536,6 +2848,7 @@ def BenchmarkSuite(
         verbose=wf.settings.outputs.verbose,
     )
     wf.agent_scratch = WorkflowAgent(
+        harness=wf.settings.outputs.harness,
         model=wf.settings.outputs.model,
         max_repairs=wf.settings.outputs.max_repairs,
         workdir=wf.dir,
@@ -3597,11 +2910,7 @@ __all__ = [
     "BenchWorkDir",
     # The agentic loop
     "WorkflowAgent",
-    "GenerateWorkflow",
     "ValidateWorkflow",
-    "RepairWorkflow",
-    "VaryWorkflow",
-    "OptimizeWorkflow",
     # Result assembly
     "StackResults",
     "warn_if_the_harness_never_ran",

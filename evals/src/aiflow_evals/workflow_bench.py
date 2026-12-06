@@ -4,11 +4,13 @@ workflow_bench
 Benchmark harness for *agentic generation of aiflow workflows*, with a
 from-scratch control arm.
 
-Given a plain-English task, a headless **Claude Code** session (``claude -p``)
-writes one solution file.  The harness — not the agent — then validates that
-file through a five-tier ladder and, on failure, hands the error back to the
-same Claude Code session (``--resume``) for repair.  Because the generating
-agent has no ``Bash`` tool it cannot silently self-verify, so every repair is
+Given a plain-English task, an agent writes one solution file.  The agent is
+any harness registered with :mod:`aiflow.ai.harness` (``claude`` by default),
+and the benchmark drives it through :func:`aiflow.ai.loop.run_loop`, the same
+generate → validate → repair loop the GUI assistant runs: the loop, not the
+agent, validates the file through a five-tier ladder and, on failure, hands
+the error back to the same session for repair.  Because no harness offers the
+agent a tool that runs code, it cannot silently self-verify, so every repair is
 observable and countable.
 
 Two **arms** solve the identical tasks under identical conditions:
@@ -45,28 +47,37 @@ which the ladder runs again.  The pass rate answers "can it write this once";
 the variant answers "what does it cost to change it", which is the question a
 graph is supposed to answer better than a script.
 
-Both arms get the same model, tools, wall clock (:data:`AGENT_TIMEOUT_S`) and
-spend cap (:data:`AGENT_BUDGET_USD`).  What the aiflow arm gets on top is
-``NODE_INDEX.md``, a generated catalogue of the node library
-(:func:`build_node_index`) seeded into its working directory: the arm is meant
-to be tested on composing a library, not on grepping 73 MB of it.
+Both arms get the same harness, model, wall clock (:data:`AGENT_TIMEOUT_S`) and
+spend cap (:data:`AGENT_BUDGET_USD`).  The aiflow arm runs the assistant's own
+``assistant`` prompt set, so a benchmark number describes what ships; the
+scratch arm has its own prompt set (``aiflow_evals/prompts/scratch``).  What
+the aiflow arm gets on top is ``NODE_INDEX.md``, a generated catalogue of the
+node library (:func:`build_node_index`), and ``POTENTIALS.md``, seeded into its
+working directory: the arm is meant to be tested on composing a library, not on
+grepping 73 MB of it.
+
+Everything that changes a measurement is a field of
+:class:`aiflow_evals.condition.RunCondition`; the run tag that names a run's
+directory, and the ``freeze_manifest.json`` beside every result, come from it.
 
 This module holds everything benchmark-specific that can be tested without an
-LLM.  What it shares with the GUI assistant — driving ``claude -p``, the
-validation ladder, the node index — lives in :mod:`aiflow.ai` and is
-re-exported here.  The GUI-loadable workflow that wires it into aiflow nodes
-lives in ``evals/workflows/workflow_agent_benchmark.py``.
+LLM.  What it shares with the GUI assistant — the loop, the prompts of the
+aiflow arm, the validation ladder, the node index — lives in :mod:`aiflow.ai`.
+The GUI-loadable workflow that wires it into aiflow nodes lives in
+``evals/workflows/workflow_agent_benchmark.py``.
 
 Command line
 ------------
     python -m aiflow_evals.workflow_bench --validate FILE --out VERDICT.json
     python -m aiflow_evals.workflow_bench --run --tier generic --limit 2
     python -m aiflow_evals.workflow_bench --run --tier atomistic_hard --arms both
+    python -m aiflow_evals.workflow_bench --run --harness deepagents --model openai:gpt-5
 """
 
 from __future__ import annotations
 
 import ast
+import dataclasses
 import functools
 import hashlib
 import json
@@ -81,28 +92,19 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
-from aiflow.ai.claude_cli import (  # noqa: F401  (re-exported for the harness)
-    AGENT_BUDGET_USD,
-    AGENT_TIMEOUT_S,
-    AGENT_TOOLS,
-    CLAUDE_BIN_ENV,
-    CLAUDE_BIN_GLOBS,
-    ISOLATION_ARGS,
-    ClaudeRun,
-    _claude_version,
-    _clip,
-    _tool_line,
-    agent_env,
-    claude_bin,
-    describe_stream_event,
-    discover_claude_bin,
-    progress_listener,
+from aiflow.ai.harness import Event, Policy, Turn
+from aiflow.ai.loop import GUIDES_DIR as AIFLOW_GUIDES_DIR
+from aiflow.ai.loop import (
+    Artifact,
+    PromptSet,
+    library_prompt_values,
+    load_prompt_set,
 )
-from aiflow.ai.claude_cli import run_claude_code as _run_claude_code
 from aiflow.ai.node_library import (  # noqa: F401  (re-exported for the harness)
     DEFAULT_EXCLUDE,
     NODE_DECORATORS,
     NODE_INDEX_NAME,
+    NodeLibrary,
     _decorator_name,
     _module_nodes,
     registered_libraries,
@@ -129,8 +131,7 @@ from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     write_verdict,
 )
 from aiflow.ai.validation import validate_workflow_file as _validate_workflow_file
-from aiflow.ai.workflow_assistant import GUIDES_DIR as AIFLOW_GUIDES_DIR
-from aiflow.ai.workflow_assistant import WORKFLOW_GUIDE
+from aiflow.core.settings import storage_paths
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
@@ -170,6 +171,26 @@ ARMS = ("aiflow", "scratch")
 
 #: Filename the agent must produce, per arm.
 ARM_ARTIFACT = {"aiflow": "workflow.py", "scratch": "solution.py"}
+
+#: The scratch arm's prompt set; the aiflow arm runs the assistant's own.
+SCRATCH_PROMPTS = Path(__file__).resolve().parent / "prompts" / "scratch"
+
+#: The harness the benchmark runs unless told otherwise.
+DEFAULT_HARNESS = "claude"
+
+#: Wall-clock ceiling per agent turn, and spend cap per turn: the defaults both
+#: arms share.
+AGENT_TIMEOUT_S = 1800
+AGENT_BUDGET_USD = 4.0
+
+
+def default_workdir() -> Path:
+    """Where runs go unless told otherwise: ``bench_runs`` in the AI storage.
+
+    Outside the repository on purpose: an agent working inside it could read
+    the task suite, its ranges and earlier results.
+    """
+    return storage_paths().ai / "bench_runs"
 
 
 # --------------------------------------------------------------------------- #
@@ -442,7 +463,7 @@ FRAMEWORK_MODULES = (
 SCRATCH_HIDDEN = FRAMEWORK_MODULES + ("pyiron_workflow",)
 
 #: Third-party packages whose sources the scratch arm may read.  Keep in step
-#: with the stack :data:`SCRATCH_GEN_PROMPT` names — a package the prompt
+#: with the stack the scratch prompt set's ``generate.md`` names — a package the prompt
 #: offers but the allowlist omits is a promise the harness does not keep.
 SCRATCH_PACKAGES = (
     "numpy",
@@ -535,7 +556,7 @@ def scratch_lib_dirs() -> tuple[str, ...]:
     realpath before checking it against the allowed roots, so a directory of
     symlinks grants nothing.
 
-    :data:`SCRATCH_PACKAGES` is the same list :data:`SCRATCH_GEN_PROMPT` names
+    :data:`SCRATCH_PACKAGES` is the same list the scratch prompts name
     to the agent, and packages absent from the environment are skipped — a
     missing optional dependency must not add an unreadable root.
     """
@@ -655,189 +676,89 @@ def write_potential_index(workdir: str | Path) -> Path | None:
 #  Prompts                                                                     #
 # --------------------------------------------------------------------------- #
 
-GEN_PROMPT = """\
-You are writing an **aiflow** workflow.
 
-TASK
-----
-{task}
-
-MANDATORY FIRST STEPS
----------------------
-1. Read `./{index}` — the complete catalogue of the node library, one line per
-   node with its input and output ports. Pick the nodes your task needs from it.
-2. Read `{guide}` in full. It is the authoritative reference for aiflow's API;
-   do not guess from general Python knowledge.
-3. Read `{node_guide}` — how this node library is laid out and how to reuse
-   its nodes.
-
-REUSE EXISTING NODES
---------------------
-The node library lives at `{nodes}` (importable as `aiflow_nodes`). Read a
-node's source only once the index tells you that node exists and you intend to
-use it — do not Grep the tree blind, it is large and you have limited time.
-Only write a new `@as_function_node` when the index confirms nothing equivalent
-exists.
-
-What the library already gives you, so you never hand-roll it:
-- interatomic-potential engines in `aiflow_nodes.atomistic.engine` — `EMT`,
-  `GRACE` (a universal machine-learning potential, no download needed), and the
-  LAMMPS nodes in `...engine.lammps` (`GetPotential`, `ListPotentials`,
-  `CreateLammpsStructure`, `CreateLammpsMDInput`, `RunLammpsCalculation`,
-  `ParseLammpsOutput`);
-- structure building and manipulation in `aiflow_nodes.atomistic.structure`;
-- calculators (static, minimise, MD) in `aiflow_nodes.atomistic.calculator`.
-LAMMPS potentials: `./{potentials}` lists every potential installed here
-(`name` | species | pair_style) — Grep it for your elements; a potential not
-listed there is not installed. Select one with
-`GetPotential(structure, type_filter=..., name_filter="<words from a listed name>")`;
-it returns `potentials, potential_name`, and `potential_name` is ready to pass
-on. `GetPotential` only offers potentials covering every species in
-`structure`: pass the structure that already contains all elements (e.g. with
-the interstitial added) — a pure host gives a host-only potential that fails
-later with `KeyError: '<element>'`. You cannot read the conda environment; do
-not look for the catalogue or potential files there.
-
-OUTPUT
-------
-Write exactly ONE file, `workflow.py`, in the current working directory.
-
-Use the **Write** tool (not Edit) to create or overwrite `workflow.py`.
-`workflow.py` may already exist from a previous run — Write overwrites it;
-Edit will fail with "Cannot create new file — file already exists."
-
-Hard requirements:
-1. It must end with a module-level, fully wired `wf = Workflow("...")`.
-2. It must NOT call `wf.run()`, `.pull()` or plot-showing code at import time —
-   the harness runs the workflow itself after importing the module. Anything at
-   module scope other than imports, node definitions and the `wf = ...` wiring
-   is a failure.
-3. No `input()`, no network access, no file downloads. `aiflow_nodes`, `aiflow`,
-   `numpy`, `pandas`, `matplotlib`, `ase`, `scipy`, `sklearn`, `lammps`,
-   `calphy`, `phonopy` and `pymatgen` are installed.
-4. It must run headless in under {timeout} seconds.
-5. Do not add `sys.path` manipulation — `aiflow` and `aiflow_nodes` are installed.
-6. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).
-7. Build a graph, not a script in disguise: every physically distinct step
-   (build structure, choose engine, relax, evaluate, post-process) is its own
-   node, wired through ports. A workflow that puts the whole calculation inside
-   one `@as_function_node` does not satisfy the task.
-8. **Port names must come from the NODE_INDEX, not from intuition.**
-   Every `NodeName(port=...)` input and every `.outputs.portname` reference
-   must exactly match a name listed after `->` in `./{index}`.
-   Wrong guesses (e.g. `.outputs.vector` when the index says `-> linspace`)
-   are the single most common cause of a `constructs` failure.
-{result_contract}
-Reply with a one-line summary only; the file is the deliverable.
-"""
-
-#: Appended to the generation prompt for scored tasks.  The task text names the
-#: result; this says where the harness will look for it.
-AIFLOW_RESULT_CONTRACT = """\
-9. The task names {names}. Expose {each} on its own node, labelled exactly that
-   name (e.g. `wf.{first} = ...`), so the value can be read after the run. A
-   single-output node whose label matches is what the harness looks for.
-"""
-
-REPAIR_PROMPT = """\
-The workflow you wrote failed validation at the **{stage}** stage.
-
-{stage_hint}
-
-Error
------
-{error}
-
-Fix `workflow.py` in place. The same hard requirements still apply — in
-particular the file must not call `wf.run()` at import time, and it must end
-with a fully wired module-level `wf`. If the error suggests a wrong port name or
-a missing node, re-check `./{index}` (the complete node catalogue) and then the
-node's source under `{nodes}`; consult `{guide}` for API questions and
-`{node_guide}` for how the library is organised.
-
-`./{index}` is the complete and authoritative list of what the library
-contains — and therefore of what it does not. It is generated from the library
-itself, so a node listed there exists at the import path and with the port names
-shown. Do not grep to confirm that a node is missing: a search that finds
-nothing means your pattern was wrong, not that the node is absent. **Never write
-your own version of a node the index lists.** If wiring the listed node failed,
-fix the wiring — the import path and the `-> portname` in the index are exact,
-and a hand-rolled replacement fails the task even when it computes the right
-number.
-
-If the traceback's deepest frame is inside `aiflow_nodes` rather than inside
-`workflow.py`, the library node itself is broken: switch to a different node
-that achieves the same thing rather than reimplementing its job by hand.
-
-If the problem is the interatomic potential, choose from `./{potentials}`; a
-potential not listed there is not installed.
-
-Base the fix on the error, the index and the sources you can read. Do not rest
-it on numbers you have not computed (literature values, which site or phase is
-stable): if a result is implausible, find what in the workflow produced it.
-
-Reply with a one-line summary only; the corrected file is the deliverable.
-"""
+def arm_prompt_set(arm: str) -> PromptSet:
+    """The prompts *arm* runs: the assistant's own for ``aiflow``, so the
+    benchmark measures what ships, and :data:`SCRATCH_PROMPTS` for ``scratch``."""
+    if arm == "scratch":
+        return PromptSet.from_directory(SCRATCH_PROMPTS, id="scratch")
+    return load_prompt_set("assistant")
 
 
-# ---- from-scratch control arm ---------------------------------------------- #
+def arm_library(lib_dir: str | Path) -> NodeLibrary:
+    """The node library as the aiflow arm sees it: rooted at *lib_dir* (the
+    mirror), with the library's own guide."""
+    root = Path(lib_dir)
+    if LIBRARY is not None:
+        return dataclasses.replace(LIBRARY, root=root)
+    return NodeLibrary(
+        LIBRARY_NAME,
+        root,
+        guide=NODE_GUIDE if NODE_GUIDE.is_file() else None,
+        example_import=EXAMPLE_IMPORT,
+    )
 
-SCRATCH_GEN_PROMPT = """\
-You are writing a **plain Python** program. No workflow framework.
 
-TASK
-----
-{task}
+def arm_prompt_values(arm: str, lib_dir: str | Path, timeout_s: int) -> dict[str, str]:
+    """The template values of *arm* beyond what the loop fills in itself.
 
-OUTPUT
-------
-Write exactly ONE file, `solution.py`, in the current working directory.
+    Library-specific text reaches the aiflow arm only through
+    :func:`aiflow.ai.loop.library_prompt_values`, as it does in the assistant.
+    """
+    if arm == "scratch":
+        return {"timeout": str(timeout_s), "lib_roots": scratch_lib_roots_text()}
+    return {**library_prompt_values(arm_library(lib_dir)), "timeout": str(timeout_s)}
 
-Hard requirements:
-1. It must define a function `main()` that performs the whole computation and
-   returns a `dict` mapping result names to numbers.
-2. Nothing may execute at import time. Put every computation inside `main()` or
-   helpers it calls; module scope is for imports and function definitions only.
-   The harness imports the file and calls `main()` itself.
-3. Use ONLY plain Python and the installed third-party stack — `numpy`, `scipy`,
-   `pandas`, `matplotlib`, `ase`, `lammps`, `phonopy`, `pymatgen`, `sklearn`.
-   You must NOT import `aiflow`, `aiflow_nodes` or `core`; doing so
-   fails validation. Their sources are not available to you.
-4. No `input()`, no network access, no file downloads. LAMMPS potential files are
-   on disk under `$CONDA_PREFIX/share/iprpy/potential_LAMMPS/<name>/` (the CSV
-   catalogue is `$CONDA_PREFIX/share/iprpy/potentials_lammps.csv`); a cached
-   universal machine-learning potential is reachable through
-   `tensorpotential.calculator.grace_fm`.
-5. It must run headless in under {timeout} seconds, and calling `main()` twice in
-   two separate processes must give the same answer — seed anything random.
-6. If you need to check an API, use Grep/Glob rather than guessing. These are
-   the only directories you can read:
-{lib_roots}
-{result_contract}
-Reply with a one-line summary only; the file is the deliverable.
-"""
 
-SCRATCH_RESULT_CONTRACT = """\
-7. The dict returned by `main()` must contain the key(s) {names}, each mapped to
-   a plain float or int.
-"""
+def arm_artifact(arm: str, timeout_s: int, expect: dict | None) -> Artifact:
+    """The file *arm* must write, and the arm's ladder
+    (:func:`validate_workflow_file`) that judges it against *expect*."""
 
-SCRATCH_REPAIR_PROMPT = """\
-The program you wrote failed validation at the **{stage}** stage.
+    def validate(path: Path, stop_after: str) -> ValidationResult:
+        return validate_workflow_file(
+            path, timeout_s=timeout_s, arm=arm, expect=expect, stop_after=stop_after
+        )
 
-{stage_hint}
+    return Artifact(ARM_ARTIFACT[arm], validate)
 
-Error
------
-{error}
 
-Fix `solution.py` in place. The same hard requirements still apply — `main()`
-must return a dict of results, nothing may run at import time, and `aiflow` /
-`aiflow_nodes` remain off limits. Readable library sources:
-{lib_roots}
+def _quoted_names(names) -> str:
+    """``['a', 'b']`` → ``` `a` and `b` ```, for prose inside a prompt."""
+    names = [f"`{n}`" for n in names]
+    if len(names) <= 1:
+        return names[0] if names else ""
+    return ", ".join(names[:-1]) + " and " + names[-1]
 
-Reply with a one-line summary only; the corrected file is the deliverable.
-"""
+
+#: Where each arm has to put a named result for the ``plausible`` tier to find
+#: it.  The prompt templates know nothing about a task's results, so the task
+#: text carries this; see :func:`task_text`.
+RESULT_CONTRACT = {
+    "aiflow": (
+        "The task names {names}. Expose {each} on its own single-output node, "
+        "labelled exactly that name (e.g. `wf.{first} = ...`), so the value can "
+        "be read after the run."
+    ),
+    "scratch": (
+        "The dict returned by `main()` must contain the key(s) {names}, each "
+        "mapped to a plain float or int."
+    ),
+}
+
+
+def task_text(request: str, arm: str, expect: dict | None) -> str:
+    """*request* as the agent of *arm* receives it: with the result contract
+    for every name in *expect*, and unchanged for an unscored task."""
+    names = list(expect or {})
+    if not names:
+        return request.strip()
+    contract = RESULT_CONTRACT[arm].format(
+        names=_quoted_names(names),
+        each="each of them" if len(names) > 1 else "it",
+        first=names[0],
+    )
+    return f"{request.strip()}\n\n{contract}"
+
 
 #: Asks for a readable write-up of a finished run.  Unlike the generation and
 #: repair prompts this one is not part of the measurement — it describes a
@@ -892,42 +813,74 @@ SUMMARY_NO_FIGURE_RULE = (
     "No figures accompany this report, so do not refer the reader to one."
 )
 
-SCRATCH_STAGE_HINTS = {
-    "syntax": "The file is not valid Python — it failed `ast.parse`.",
-    "constructs": (
-        "The file could not be imported, or it defines no callable `main`, or it "
-        "imports a forbidden framework module. Remember that nothing may run at "
-        "import time — a computation at module scope will surface as an import "
-        "error here."
-    ),
-    "executes": (
-        "`main()` raised, or it did not return a dict of results. Typical causes: "
-        "a wrong library API, a missing file path, or returning a bare number "
-        "instead of a `{{name: value}}` dict."
-    ),
-    "plausible": (
-        "`main()` returned, but the physical result is outside the range any "
-        "reasonable calculation would give — or the expected key is missing from "
-        "the dict. Check the units, check that the calculation actually "
-        "converged, and check the reference energies and the sign."
-    ),
-    "roundtrip": (
-        "`main()` gave a different answer when re-run in a fresh process. The "
-        "program is not reproducible. Typical causes: an unseeded random number "
-        "generator, reliance on dict/set iteration order, a temporary file left "
-        "behind from the first run, or state cached in a module-level global."
-    ),
-    "timeout": "The program did not finish within the time limit — make it cheaper.",
-}
+#: One label per kind of turn, in the order turns happen; a chat log is named
+#: ``chat_<label>_<cycle>.jsonl``.  Repairs of a follow-up get their own label,
+#: since their cycles count from 1 again.
+_CHAT_LOG_STAGES = ("generate", "repair", "optimize", "followup")
+
+
+def _clip(text: str, limit: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def write_chat_logs(task_dir, records) -> list[Path]:
+    """Write each of the loop's turn *records* to ``chat_<label>_<cycle>.jsonl``.
+
+    One :class:`~aiflow.ai.harness.Event` per line, as ``{"kind", "text",
+    "tool", "args"}``, the same for every harness, then one ``{"turn": ...}``
+    line with what the turn cost and the ladder's verdict on the file it left.
+    """
+    task_dir = Path(task_dir)
+    written = []
+    in_followup = False
+    for record in records:
+        in_followup = in_followup or record.kind == "followup"
+        label = (
+            "followup_repair"
+            if in_followup and record.kind == "repair"
+            else record.kind
+        )
+        turn: Turn = record.turn
+        lines = [json.dumps(asdict(event), default=str) for event in turn.events]
+        lines.append(
+            json.dumps(
+                {
+                    "turn": {
+                        "kind": record.kind,
+                        "cycle": record.cycle,
+                        "stage": record.stage,
+                        "usage": asdict(turn.usage),
+                        "model_id": turn.model_id,
+                        "error": turn.error,
+                        "timed_out": turn.timed_out,
+                        "stopped": turn.stopped,
+                    }
+                }
+            )
+        )
+        path = task_dir / f"chat_{label}_{record.cycle}.jsonl"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def _event_line(event: Event, clip: int = 4000) -> str:
+    """One line of transcript for *event*, or ``""`` for one not worth a line."""
+    if event.kind == "text":
+        return _clip(event.text, clip)
+    if event.kind == "thinking":
+        return f"(thinking) {_clip(event.text, clip)}"
+    if event.kind == "tool_call":
+        detail = ", ".join(str(v) for v in (event.args or {}).values())
+        return f"{event.tool}({_clip(detail, 120)})"
+    if event.kind == "error":
+        return _clip(event.text, clip)
+    return ""
 
 
 def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
-    """Turn saved ``stream-json`` chat logs into a readable transcript.
-
-    The logs :func:`run_claude_code` writes are one raw event per line — the
-    agent's reasoning is in there, but reading it means reading JSON.  This
-    renders the same events through :func:`describe_stream_event`, i.e. what
-    the GUI chat shows while a run is in flight, with a longer clip.
+    """Turn saved chat logs (:func:`write_chat_logs`) into a readable transcript.
 
     *paths* are rendered in order under one heading each, so a task's generation
     turn and its repair turns read as a single transcript.  Missing or
@@ -945,16 +898,15 @@ def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
         lines += _render_verdict_block(outcome, task_dir)
     repairs = {
         int(m.group(1))
-        for m in (re.search(r"repair_(\d+)$", Path(p).stem) for p in paths)
+        for m in (re.fullmatch(r"chat_repair_(\d+)", Path(p).stem) for p in paths)
         if m
     }
-    section_stages = _section_stages(outcome or {})
     for path in paths:
         path = Path(path)
         stem = path.stem
         heading = stem.replace("chat_", "").replace("_", " ")
         lines += [f"── {heading} ".ljust(78, "─"), ""]
-        match = re.search(r"repair_(\d+)$", stem)
+        match = re.fullmatch(r"chat_repair_(\d+)", stem)
         n_repair = int(match.group(1)) if match else None
         if n_repair is not None and task_dir is not None:
             # error_attempt_K is the validation error after attempt K (0 = the
@@ -967,39 +919,38 @@ def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
         except OSError as exc:
             lines += [f"(cannot read {path.name}: {exc})", ""]
             continue
-        names: dict[str, str] = {}
         said = 0
         tools: dict[str, int] = {}
-        failed = denied = 0
+        failed = 0
+        stage = ""
         for line in raw:
-            line = line.strip()
-            if not line:
-                continue
             try:
-                event = json.loads(line)
+                entry = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(event, dict):
+            if not isinstance(entry, dict):
                 continue
-            if event.get("type") == "result":
-                denied = len(event.get("permission_denials") or [])
-                lines += [f"  ─ {_turn_summary(event)}", ""]
+            if isinstance(entry.get("turn"), dict):
+                stage = entry["turn"].get("stage") or ""
+                lines += [f"  ─ {_turn_summary(entry['turn'])}", ""]
                 said += 1
-            for content, extra in describe_stream_event(event, names, clip=4000):
-                tool = extra.get("tool")
-                status = extra.get("status")
-                if status == "error":
-                    prefix = "  ⚠ "
-                    failed += 1
-                elif tool:
-                    prefix = "  · "
-                    tools[tool] = tools.get(tool, 0) + 1
-                else:
-                    prefix = ""
-                lines.append(f"{prefix}{content}" if prefix else content)
-                if not tool:
-                    lines.append("")
-                said += 1
+                continue
+            try:
+                event = Event(**entry)
+            except TypeError:
+                continue
+            content = _event_line(event)
+            if not content:
+                continue
+            if event.kind == "tool_call":
+                tools[event.tool] = tools.get(event.tool, 0) + 1
+                lines.append(f"  · {content}")
+            elif event.kind == "error":
+                failed += 1
+                lines += [f"  ⚠ {content}", ""]
+            else:
+                lines += [content, ""]
+            said += 1
         if not said:
             lines += ["(no events recorded)", ""]
         if tools:
@@ -1007,16 +958,14 @@ def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
                 f"{k}×{v}" for k, v in sorted(tools.items(), key=lambda kv: -kv[1])
             )
             if failed:
-                stat += f" | {failed} failed"
-                if denied:
-                    stat += f", {denied} of them outside the allowed directories"
+                stat += f" | {failed} error(s)"
             lines += [f"  ─ {stat}", ""]
         if n_repair is not None and task_dir is not None:
             diff = _attempt_diff(Path(task_dir), n_repair)
             if diff:
                 lines += ["Change made by this repair:", "```diff", *diff, "```", ""]
         # The agent cannot run code; this is where its file was actually tested.
-        check = _harness_check(section_stages.get(stem.replace("chat_", "", 1), ""))
+        check = _harness_check(stage)
         if check:
             lines += [f"  ─ {check}", ""]
         if n_repair is not None and task_dir is not None:
@@ -1029,25 +978,28 @@ def render_chat_log(paths, title: str = "", outcome=None, task_dir=None) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _turn_summary(event: dict) -> str:
-    """One line of cost, tokens, turns and time from a ``result`` event."""
-    cost = event.get("total_cost_usd") or 0
-    u = event.get("usage") or {}
-    turns = event.get("num_turns", "?")
-    dur_s = (event.get("duration_ms") or 0) / 1000
-    model_str = next(iter(event.get("modelUsage") or {}), "")
-    # Uncached input is a handful of tokens per turn; the cost is in the cache.
-    written = (u.get("cache_creation_input_tokens") or 0) // 1000
-    read = (u.get("cache_read_input_tokens") or 0) // 1000
-    out = (u.get("output_tokens") or 0) // 1000
+def _turn_summary(turn: dict) -> str:
+    """One line of cost, tokens, turns and time from a chat log's turn record."""
+    usage = turn.get("usage") or {}
+    cost = usage.get("cost_usd")
+
+    def k(key: str) -> str:
+        value = usage.get(key)
+        return "?" if value is None else f"{value // 1000}k"
+
     parts = [
-        f"${cost:.4f}",
-        f"cache write {written}k / read {read}k / out {out}k tokens",
-        f"{turns} turns",
-        f"{dur_s:.0f}s",
+        f"${cost:.4f}" if cost is not None else "cost unknown",
+        f"in {k('tokens_in')} / cache write {k('tokens_cache_write')} / "
+        f"read {k('tokens_cache_read')} / out {k('tokens_out')} tokens",
+        f"{usage.get('turns', '?')} turns",
+        f"{usage.get('seconds') or 0:.0f}s",
     ]
-    if model_str:
-        parts.append(model_str)
+    if turn.get("model_id"):
+        parts.append(turn["model_id"])
+    if turn.get("timed_out"):
+        parts.append("timed out")
+    elif turn.get("error"):
+        parts.append(f"error: {_clip(turn['error'], 200)}")
     return "Turn: " + " | ".join(parts)
 
 
@@ -1058,18 +1010,6 @@ _STAGE_LABELS = {
     "plausible": "plausible",
     "roundtrip": "save/reload",
 }
-
-
-def _section_stages(outcome: dict) -> dict[str, str]:
-    """Validation stage reached after each agent turn, keyed like ``chat_<key>.jsonl``."""
-    stages = {"gen": outcome.get("stage_first") or ""}
-    for c in _loads(outcome.get("repair_details_json")) or []:
-        stages[f"repair_{c.get('cycle')}"] = c.get("stage_after") or ""
-    if outcome.get("variant_attempted"):
-        stages["variant"] = outcome.get("variant_stage") or ""
-    if outcome.get("optimize_attempted"):
-        stages["optimize"] = outcome.get("optimize_stage") or ""
-    return stages
 
 
 def _harness_check(stage: str) -> str:
@@ -1153,6 +1093,15 @@ def _measured_text(measured, expect: dict | None = None) -> str:
     return "  ".join(parts)
 
 
+def _money(value) -> str:
+    """``$0.1234``, or ``$?`` for a cost the harness could not price."""
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return "$?"
+    return "$?" if value != value else f"${value:.4f}"
+
+
 def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
     """Lines summarising a BenchOutcome dict: verdict, graph, results, repair table."""
     g = outcome.get
@@ -1165,8 +1114,7 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
         parts.append(
             f"repairs={repair_cycles}" + (" (cap hit)" if g("hit_repair_cap") else "")
         )
-    if g("cost_usd") is not None:
-        parts.append(f"cost=${g('cost_usd'):.4f}")
+    parts.append(f"cost={_money(g('cost_usd'))}")
     if g("total_seconds") is not None:
         parts.append(f"time={g('total_seconds'):.0f}s")
     if g("num_turns"):
@@ -1196,12 +1144,12 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
         lines.append(f"Measured: {measured}")
     if g("variant_attempted"):
         v = f"Variant: {'PASS' if g('variant_ok') else 'FAIL'}  stage={g('variant_stage') or '?'}"
-        v += f"  cost=${g('variant_cost_usd') or 0:.4f}  edit={g('variant_diff_loc') or 0} lines"
+        v += f"  cost={_money(g('variant_cost_usd'))}  edit={g('variant_diff_loc') or 0} lines"
         vm = _measured_text(_loads(g("variant_measured_json")))
         lines.append(v + (f"  measured: {vm}" if vm else ""))
     if g("optimize_attempted"):
         o = f"Optimize: {'PASS' if g('optimize_ok') else 'FAIL'}  stage={g('optimize_stage') or '?'}"
-        o += f"  cost=${g('optimize_cost_usd') or 0:.4f}  edit={g('optimize_diff_loc') or 0} lines"
+        o += f"  cost={_money(g('optimize_cost_usd'))}  edit={g('optimize_diff_loc') or 0} lines"
         o += (
             f"  C1 {g('c1_violations')}→{g('c1_violations_after')}"
             f"  C2 {g('c2_violations')}→{g('c2_violations_after')}"
@@ -1212,7 +1160,7 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
     cycles = _loads(g("repair_details_json")) if repair_cycles else None
     if cycles:
         lines += [
-            "| Cycle | Stage before | Stage after | Result | s | Cost $ | Cache write k | Cache read k | Out k |",
+            "| Cycle | Stage before | Stage after | Result | s | Cost | Cache write k | Cache read k | Out k |",
             "|------:|:-------------|:------------|:-------|--:|-------:|--------------:|-------------:|------:|",
         ]
         for c in cycles:
@@ -1227,8 +1175,8 @@ def _render_verdict_block(outcome: dict, task_dir=None) -> list[str]:
                 result = ""
             lines.append(
                 f"| {c.get('cycle', '?')} | {c.get('stage_before') or '?'} | {after} "
-                f"| {result or '–'} | {c.get('seconds') or 0:.0f} | {c.get('cost_usd') or 0:.4f} "
-                f"| {(c.get('tokens_cache_created') or 0) // 1000} "
+                f"| {result or '–'} | {c.get('seconds') or 0:.0f} | {_money(c.get('cost_usd'))} "
+                f"| {(c.get('tokens_cache_write') or 0) // 1000} "
                 f"| {(c.get('tokens_cache_read') or 0) // 1000} "
                 f"| {(c.get('tokens_out') or 0) // 1000} |"
             )
@@ -1275,12 +1223,8 @@ def write_reasoning_digest(task_dir, title: str = "", outcome=None) -> str:
         return ""
 
 
-#: The order the turns of a task happened in, which is not alphabetical.
-_CHAT_LOG_STAGES = ("gen", "repair", "optimize", "variant")
-
-
 def _chat_log_order(path) -> tuple:
-    """Sort key putting ``chat_gen`` first and ``chat_repair_10`` after ``_2``."""
+    """Sort key putting ``chat_generate`` first and ``chat_repair_10`` after ``_2``."""
     stem = Path(path).stem
     stage = stem.split("_")[1] if "_" in stem else stem
     try:
@@ -1291,8 +1235,17 @@ def _chat_log_order(path) -> tuple:
     return (rank, int(digits[0]) if digits else 0, stem)
 
 
-def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[str, ...]:
-    """Directories an arm is allowed to read, beyond its own scratch directory.
+def uses_reference_workflows(lib_dir: str | Path | None) -> bool:
+    """Whether the aiflow arm reading *lib_dir* is the reference condition: the
+    live library rather than a mirror, which also grants
+    :data:`REFERENCE_WORKFLOWS`.  An empty *lib_dir* means the live library."""
+    return Path(lib_dir or NODE_LIBRARY_ROOT) == NODE_LIBRARY_ROOT
+
+
+def arm_roots(
+    arm: str, lib_dir: str | Path | None = None
+) -> dict[str, tuple[str, ...]]:
+    """The directories *arm* may read beyond its own workspace, by kind.
 
     The two arms get deliberately symmetric access: the aiflow arm may read the
     node library and the workflow guides, the scratch arm may read the
@@ -1302,261 +1255,51 @@ def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[st
     The scratch arm gets :func:`scratch_lib_dirs` rather than
     :data:`SITE_PACKAGES` itself, because the aiflow stack is installed into
     that same directory — see :data:`SCRATCH_HIDDEN`.
-
-    Reading the live library rather than a mirror is the reference condition,
-    which also grants :data:`REFERENCE_WORKFLOWS`.
     """
     if arm == "scratch":
-        return scratch_lib_dirs()
+        return {"third-party package sources": scratch_lib_dirs()}
     library = Path(lib_dir or NODE_LIBRARY_ROOT)
-    dirs = (str(library), str(AIFLOW_GUIDES_DIR), str(GUIDES_DIR))
-    if library == NODE_LIBRARY_ROOT and REFERENCE_WORKFLOWS.is_dir():
-        dirs += (str(REFERENCE_WORKFLOWS),)
-    return dirs
+    roots = {
+        "node library": (str(library),),
+        "aiflow guides": (str(AIFLOW_GUIDES_DIR),),
+        "library guides": (str(GUIDES_DIR),),
+    }
+    if uses_reference_workflows(library) and REFERENCE_WORKFLOWS.is_dir():
+        roots["reference workflows"] = (str(REFERENCE_WORKFLOWS),)
+    return roots
 
 
-def run_claude_code(
-    prompt: str,
-    workdir: str | Path,
-    model: str = "sonnet",
-    resume: str | None = None,
-    max_budget_usd: float = AGENT_BUDGET_USD,
-    timeout_s: int = AGENT_TIMEOUT_S,
-    extra_dirs: tuple[str, ...] = (),
-    arm: str = "aiflow",
-    lib_dir: str | Path | None = None,
-    **kwargs: Any,
-) -> ClaudeRun:
-    """:func:`aiflow.ai.claude_cli.run_claude_code` for one benchmark arm.
-
-    *arm* selects the readable directories (:func:`arm_dirs`, then
-    *extra_dirs*); every other keyword is passed through.
-
-    Keeping the agent out of this machine's own configuration (``bare``) is a
-    correctness requirement for the scratch arm — the aiflow CLAUDE.md (which
-    imports AGENTS.md), reachable by walking up from bench_runs/ inside the repo, describes
-    ``@as_function_node``, ``@group_node`` and the whole API surface — so that
-    arm is always bare, whatever the caller asks for.  For the aiflow arm it is
-    a reproducibility requirement the benchmark sets itself.
-
-    The scratch arm also runs in a fresh OS temp dir that has no connection to
-    the aiflow or node-library repos, so the agent cannot browse its way to API
-    hints through its initial working directory; the artifact is copied in for
-    a repair turn and back out afterwards.
-    """
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    if arm == "scratch":
-        kwargs["bare"] = True
-    add_dirs = (*arm_dirs(arm, lib_dir), *(str(d) for d in extra_dirs))
-
-    if arm != "scratch":
-        return _run_claude_code(
-            prompt,
-            workdir,
-            model=model,
-            resume=resume,
-            max_budget_usd=max_budget_usd,
-            timeout_s=timeout_s,
-            add_dirs=add_dirs,
-            **kwargs,
-        )
-
-    artifact = ARM_ARTIFACT["scratch"]
-    scratch_cwd = Path(tempfile.mkdtemp(prefix="bench_scratch_"))
-    # Repair sessions need to see the file the agent wrote previously.
-    if resume is not None and (workdir / artifact).is_file():
-        shutil.copy2(workdir / artifact, scratch_cwd / artifact)
-    try:
-        return _run_claude_code(
-            prompt,
-            workdir,
-            model=model,
-            resume=resume,
-            max_budget_usd=max_budget_usd,
-            timeout_s=timeout_s,
-            add_dirs=add_dirs,
-            cwd=scratch_cwd,
-            **kwargs,
-        )
-    finally:
-        # Copy the artifact back to workdir (where the rest of the pipeline
-        # expects it) and discard the isolated temp dir.
-        if (scratch_cwd / artifact).is_file():
-            shutil.copy2(scratch_cwd / artifact, workdir / artifact)
-        shutil.rmtree(scratch_cwd, ignore_errors=True)
+def arm_dirs(arm: str = "aiflow", lib_dir: str | Path | None = None) -> tuple[str, ...]:
+    """Every directory of :func:`arm_roots`, flat."""
+    return tuple(d for dirs in arm_roots(arm, lib_dir).values() for d in dirs)
 
 
-def _quoted_names(names) -> str:
-    """``['a', 'b']`` → ``` `a` and `b` ```, for prose inside a prompt."""
-    names = [f"`{n}`" for n in names]
-    if len(names) <= 1:
-        return names[0] if names else ""
-    return ", ".join(names[:-1]) + " and " + names[-1]
-
-
-def generation_prompt(
-    task: str,
-    exec_timeout_s: int = 300,
-    arm: str = "aiflow",
-    lib_dir: str | Path | None = None,
-    expect: dict | None = None,
-) -> str:
-    """Render the first-turn prompt for *task* in *arm*."""
-    names = list(expect or expect_of(task))
-
-    if arm == "scratch":
-        contract = (
-            SCRATCH_RESULT_CONTRACT.format(names=_quoted_names(names)) if names else ""
-        )
-        return SCRATCH_GEN_PROMPT.format(
-            task=task.strip(),
-            timeout=exec_timeout_s,
-            lib_roots=scratch_lib_roots_text(),
-            result_contract=contract,
-        )
-
-    contract = ""
-    if names:
-        contract = AIFLOW_RESULT_CONTRACT.format(
-            names=_quoted_names(names),
-            each="each of them" if len(names) > 1 else "it",
-            first=names[0],
-        )
-    return GEN_PROMPT.format(
-        task=task.strip(),
-        guide=WORKFLOW_GUIDE,
-        node_guide=NODE_GUIDE,
-        nodes=lib_dir or NODE_LIBRARY_ROOT,
-        index=NODE_INDEX_NAME,
-        potentials=POTENTIALS_NAME,
-        timeout=exec_timeout_s,
-        result_contract=contract,
+def arm_policy(
+    arm: str, workspace: str | Path, lib_dir: str | Path | None = None
+) -> Policy:
+    """What the agent of *arm* may touch: it writes only *workspace*, reads
+    :func:`arm_roots` besides, runs nothing, and loads none of the operator's
+    own agent configuration, so a score cannot depend on whose machine ran it."""
+    return Policy(
+        Path(workspace),
+        readable=tuple(Path(d) for d in arm_dirs(arm, lib_dir)),
+        isolated=True,
     )
 
 
-def repair_prompt(
-    stage: str,
-    error: str,
-    arm: str = "aiflow",
-    lib_dir: str | Path | None = None,
-) -> str:
-    """Render the follow-up prompt for a failure at *stage* in *arm*."""
-    error = normalise_error(error)
-    if arm == "scratch":
-        return SCRATCH_REPAIR_PROMPT.format(
-            stage=stage,
-            stage_hint=SCRATCH_STAGE_HINTS.get(stage, ""),
-            error=error,
-            lib_roots=scratch_lib_roots_text(),
+def describe_policy(lib_dir: str | Path | None = None) -> str:
+    """Both arms' :func:`arm_policy` in words, without host paths: which kinds
+    of root each may read, and the policy's switches."""
+    parts = []
+    for arm in ARMS:
+        policy = arm_policy(arm, Path("workspace"), lib_dir)
+        kinds = ", ".join(sorted(arm_roots(arm, lib_dir)))
+        parts.append(
+            f"{arm}: writes its workspace; reads it and {kinds or 'nothing else'}; "
+            f"execute={policy.execute}, network={policy.network}, "
+            f"isolated={policy.isolated}"
         )
-    return REPAIR_PROMPT.format(
-        stage=stage,
-        stage_hint=STAGE_HINTS.get(stage, ""),
-        error=error,
-        guide=WORKFLOW_GUIDE,
-        node_guide=NODE_GUIDE,
-        nodes=lib_dir or NODE_LIBRARY_ROOT,
-        index=NODE_INDEX_NAME,
-        potentials=POTENTIALS_NAME,
-    )
-
-
-VARIANT_PROMPT = """\
-Your {artifact} passed validation. Now change it.
-
-FOLLOW-UP
----------
-{variant}
-
-Edit `{artifact}` in place — do not start over and do not write a second file.
-Every rule from the original task still holds: {rules}
-
-{result_contract}
-Reply with a one-line summary only; the edited file is the deliverable.
-"""
-
-AIFLOW_VARIANT_RULES = (
-    "the module must still end with a fully wired module-level `wf`, it must not "
-    "run itself, and existing library nodes are still preferred over new ones "
-    "(`./" + NODE_INDEX_NAME + "` lists them)."
-)
-
-SCRATCH_VARIANT_RULES = (
-    "`main()` must still return a dict of results, nothing may run at import "
-    "time, and `aiflow` / `aiflow_nodes` remain off limits."
-)
-
-OPTIMIZE_PROMPT = """\
-Your workflow.py passed validation. Now improve its graph structure and naming for
-readability, following the optimization guide at `{guide_opt}`.
-
-Read the guide in full before editing. Then apply every applicable rule:
-
-STRUCTURAL RULES (from the guide)
-----------------------------------
-C1 — every terminal (sink) node must expose exactly ONE output.
-     Split multi-output terminal nodes into separate single-output nodes,
-     or wrap each result in a thin single-output group.
-C2 — no edge may skip a topological layer (N -> N+2 or beyond).
-     Use Strategy B (context bundle) or Strategy C (passthrough port) to eliminate them.
-
-Strategy A — wrap 3+ nodes sharing the same inputs into a @group_node.
-Strategy B — introduce a BuildXxxContext function node to consolidate fan-out.
-Strategy C — thread a value through an intermediate group via a passthrough parameter.
-Strategy D — use @as_out_dataclass_node (not a plain dict) when a bundle crosses
-             a group boundary.
-
-NAMING AND DOCUMENTATION (always apply these)
-----------------------------------------------
-N1 — Node labels must be CamelCase nouns that describe the physical or computational
-     step, not generic indices or snake_case verbs.
-     Good: `wf.BulkStructure`, `wf.EnergyVolumeCurve`, `wf.MeltingTemperature`
-     Bad:  `wf.n1`, `wf.run_md`, `wf.result`
-N2 — The Workflow name (first argument to `Workflow(...)`) must be a concise,
-     human-readable slug that identifies the study, e.g.
-     `Workflow("al_vacancy_formation_energy")` or `Workflow("gan_surface_phase_diagram")`.
-     Replace generic names like `Workflow("workflow")` or `Workflow("task")`.
-N3 — Add or replace the module-level docstring (the very first string literal in
-     the file) with one to three sentences describing what the workflow computes,
-     which material system it targets, and which property it reports.
-
-Edit workflow.py in place. The workflow must still pass full validation after your
-edits — do not change what it computes, only how it is structured and named.
-
-Reply with a one-line summary of what you changed.
-"""
-
-VARIANT_RESULT_CONTRACT = """\
-The result the harness reads is unchanged in form: {names} must still be
-available, {each} a plain number.
-"""
-
-
-def variant_prompt(
-    variant: str,
-    arm: str = "aiflow",
-    expect: dict | None = None,
-) -> str:
-    """Render the follow-up-edit turn.
-
-    Deliberately short and identical in shape for both arms: what is being timed
-    is the cost of *changing* a working solution, so anything the two arms do not
-    share would end up in the measurement.
-    """
-    names = list(expect or {})
-    contract = ""
-    if names:
-        contract = VARIANT_RESULT_CONTRACT.format(
-            names=_quoted_names(names),
-            each="each" if len(names) > 1 else "as",
-        )
-    return VARIANT_PROMPT.format(
-        artifact=ARM_ARTIFACT[arm],
-        variant=variant.strip(),
-        rules=SCRATCH_VARIANT_RULES if arm == "scratch" else AIFLOW_VARIANT_RULES,
-        result_contract=contract,
-    )
+    return " | ".join(parts)
 
 
 # --------------------------------------------------------------------------- #
@@ -1959,6 +1702,9 @@ class BenchOutcome:
 
     task: str = ""
     tier: str = ""
+    #: the harness that ran the agent, and the model it was asked for; the
+    #: model the provider actually ran is ``model_id``
+    harness: str = ""
     model: str = ""
     arm: str = "aiflow"
 
@@ -2011,26 +1757,33 @@ class BenchOutcome:
     #: number the pass rate alone hides.
     blamed_on: str = ""
 
+    # Usage.  Every column is a sum over the loop's turns
+    # (:attr:`aiflow.ai.loop.LoopResult.usage` and its records).  ``None``
+    # means the harness could not say: it cannot price the model, or does not
+    # report cache tokens.
+    #: agent seconds of the generation turn, and of the repair turns that
+    #: followed it; ``total_seconds`` is the wall clock of the whole task
     gen_seconds: float = 0.0
     repair_seconds: float = 0.0
     total_seconds: float = 0.0
-    cost_usd: float = 0.0
+    #: every turn: generation, repairs, optimization, follow-up and its repairs
+    cost_usd: float | None = None
     num_turns: int = 0
 
-    #: cost of the generation turn alone (excluding repairs and variant)
-    gen_cost_usd: float = 0.0
+    #: cost of the generation turn alone
+    gen_cost_usd: float | None = None
     #: token breakdown for the generation turn
     gen_tokens_in: int = 0  # fresh (non-cached) input tokens
-    gen_tokens_cache_created: int = 0  # tokens written to prompt cache
-    gen_tokens_cache_read: int = 0  # tokens read from prompt cache
+    gen_tokens_cache_write: int | None = None  # tokens written to prompt cache
+    gen_tokens_cache_read: int | None = None  # tokens read from prompt cache
     gen_tokens_out: int = 0  # output tokens
-    #: cumulative token breakdown across all turns (generation + repairs + variant)
+    #: token breakdown over every turn
     total_tokens_in: int = 0
-    total_tokens_cache_created: int = 0
-    total_tokens_cache_read: int = 0
+    total_tokens_cache_write: int | None = None
+    total_tokens_cache_read: int | None = None
     total_tokens_out: int = 0
     #: per-repair-cycle detail: JSON list of {cycle, stage_before, stage_after,
-    #: seconds, cost_usd, tokens_in, tokens_cache_created, tokens_cache_read,
+    #: seconds, cost_usd, tokens_in, tokens_cache_write, tokens_cache_read,
     #: tokens_out, snapshot_file, error_file}
     repair_details_json: str = "[]"
 
@@ -2043,8 +1796,9 @@ class BenchOutcome:
     variant_ok: bool = False
     variant_stage: str = ""
     variant_error: str = ""
+    #: the follow-up turn and its repairs
     variant_seconds: float = 0.0
-    variant_cost_usd: float = 0.0
+    variant_cost_usd: float | None = None
     variant_diff_loc: int = 0
     #: what the *variant* produced, judged against its own ranges.  Separate
     #: from ``measured_json`` because they are answers to different questions —
@@ -2066,16 +1820,16 @@ class BenchOutcome:
     #: the task's scratch directory, holding every per-attempt snapshot, the
     #: error text that provoked each repair, and the raw chat logs
     task_dir: str = ""
-    #: :func:`run_config_tag` of the settings that produced this row.  Stored so
-    #: a resumed run can tell its own result from one left by a different model
-    #: or repair budget in the same directory, and refuse to reuse the latter.
+    #: :meth:`~aiflow_evals.condition.RunCondition.tag` of the condition that
+    #: produced this row.  Stored so a resumed run can tell its own result from
+    #: one left under a different condition in the same directory, and refuse to
+    #: reuse the latter.
     run_tag: str = ""
     #: readable transcript of every agent turn, written by
     #: :func:`write_reasoning_digest`; empty when the run kept no chat logs
     reasoning_path: str = ""
-    #: Claude Code session the task ran in.  Resuming it (``claude --resume``)
-    #: replays what the agent saw, which is the only way to ask it afterwards
-    #: why it did what it did.
+    #: the harness's id of the session the task ran in; for the ``claude``
+    #: harness, resuming it (``claude --resume``) replays what the agent saw
     session_id: str = ""
     #: when the task started, UTC ISO-8601 — orders the rows of a parallel run
     #: and lines a failure up against anything else happening at that hour
@@ -2090,9 +1844,9 @@ class BenchOutcome:
     #: statement about the framework, the other about the ceiling.
     timed_out: bool = False
 
-    #: full model identifier returned by the API (e.g. ``claude-sonnet-4-5-20251022``);
-    #: differs from ``model`` which is the alias passed to the CLI.
-    model_id_actual: str = ""
+    #: the model as the provider resolved it (``Turn.model_id``, e.g.
+    #: ``claude-sonnet-4-5-20251022``), where ``model`` is what was asked for
+    model_id: str = ""
 
     #: C1/C2 violation counts for the final validated workflow (-1 = not checked).
     c1_violations: int = -1
@@ -2105,17 +1859,215 @@ class BenchOutcome:
     optimize_stage: str = ""
     optimize_error: str = ""
     optimize_diff_loc: int = 0
-    optimize_cost_usd: float = 0.0
+    optimize_cost_usd: float | None = None
     optimize_seconds: float = 0.0
     c1_violations_after: int = -1
     c2_violations_after: int = -1
+
+
+def harness_problem(name: str) -> str:
+    """Why harness *name* cannot run an agent here, or ``""`` when it can."""
+    from aiflow.ai.harness import get_harness
+
+    try:
+        return get_harness(name).available()
+    except KeyError as exc:
+        return str(exc.args[0])
+
+
+def judged(artifact: Artifact, log: list[ValidationResult]) -> Artifact:
+    """*artifact*, appending every verdict of its ladder to *log*.
+
+    The loop reports a turn's stage; the outcome also wants the per-tier
+    verdicts, the graph's size and the measured values behind it.
+    """
+
+    def validate(path: Path, stop_after: str) -> ValidationResult:
+        verdict = artifact.validate(path, stop_after)
+        log.append(verdict)
+        return verdict
+
+    return Artifact(artifact.filename, validate)
+
+
+def record_loop(
+    out: BenchOutcome,
+    result,
+    verdicts: list[ValidationResult],
+    task_dir: str | Path,
+    max_repairs: int,
+) -> BenchOutcome:
+    """Fill *out* from the loop's *result*: stages, verdicts, snapshots, usage.
+
+    *verdicts* are the ladder's, in the order the loop asked for them
+    (:func:`judged`).  Every usage column is a sum over turn records, so the
+    row's usage is :attr:`~aiflow.ai.loop.LoopResult.usage` split by phase:
+    generation, repairs, optimization, and the follow-up with its repairs.
+    """
+    from aiflow.ai.harness import Usage
+    from aiflow.ai.loop import NO_FILE
+
+    task_dir = Path(task_dir)
+    artifact = task_dir / ARM_ARTIFACT[out.arm]
+    pending = list(verdicts)
+    main, follow, optimize = [], [], None
+    for record in result.records:
+        wrote = record.stage != NO_FILE and not record.turn.stopped
+        pair = (record, pending.pop(0) if wrote else None)
+        if record.kind == "optimize":
+            optimize = pair
+        elif record.kind == "followup" or follow:
+            follow.append(pair)
+        else:
+            main.append(pair)
+
+    def snapshot(record) -> Path:
+        return task_dir / f"workflow_attempt_{record.cycle}.py"
+
+    def keep(name: str, code: str) -> str:
+        path = artifact.with_name(f"{artifact.stem}_{name}.py")
+        path.write_text(code, encoding="utf-8")
+        return str(path)
+
+    # ── usage ──────────────────────────────────────────────────────────────
+    usage = result.usage
+    out.cost_usd = usage.cost_usd
+    out.num_turns = usage.turns
+    out.total_tokens_in = usage.tokens_in
+    out.total_tokens_cache_write = usage.tokens_cache_write
+    out.total_tokens_cache_read = usage.tokens_cache_read
+    out.total_tokens_out = usage.tokens_out
+    first, first_verdict = main[0]
+    gen = first.turn.usage
+    out.gen_seconds = round(gen.seconds, 1)
+    out.gen_cost_usd = gen.cost_usd
+    out.gen_tokens_in = gen.tokens_in
+    out.gen_tokens_cache_write = gen.tokens_cache_write
+    out.gen_tokens_cache_read = gen.tokens_cache_read
+    out.gen_tokens_out = gen.tokens_out
+    out.repair_seconds = round(sum(r.turn.usage.seconds for r, _ in main[1:]), 1)
+    turns = [r.turn for r in result.records]
+    out.agent_error = next((t.error for t in turns if t.error), "")
+    out.timed_out = any(r.turn.timed_out for r, _ in main)
+    out.model_id = next((t.model_id for t in turns if t.model_id), "")
+
+    # ── the first attempt, and where the repairs left it ───────────────────
+    out.stage_first = first.stage
+    if first_verdict is not None:
+        out.first_error = first_verdict.error
+        out.syntax_ok_first = first_verdict.syntax_ok
+        out.constructs_ok_first = first_verdict.constructs_ok
+        out.executes_ok_first = first_verdict.executes_ok
+        out.plausible_ok_first = first_verdict.plausible_ok
+        out.roundtrip_ok_first = first_verdict.roundtrip_ok
+    else:
+        out.first_error = first.turn.error or f"the agent produced no {artifact.name}"
+    out.repair_cycles = result.repair_cycles
+    out.final_stage = result.stage
+    out.last_error = result.error
+    out.repair_details_json = json.dumps(
+        [
+            {
+                "cycle": record.cycle,
+                "stage_before": before.stage,
+                "stage_after": record.stage,
+                "seconds": round(record.turn.usage.seconds, 1),
+                "cost_usd": record.turn.usage.cost_usd,
+                "tokens_in": record.turn.usage.tokens_in,
+                "tokens_cache_write": record.turn.usage.tokens_cache_write,
+                "tokens_cache_read": record.turn.usage.tokens_cache_read,
+                "tokens_out": record.turn.usage.tokens_out,
+                "snapshot_file": snapshot(record).name if verdict else "",
+                "error_file": f"error_attempt_{record.cycle}.txt" if verdict else "",
+            }
+            for (before, _), (record, verdict) in zip(main, main[1:])
+        ]
+    )
+    out.workflow_path = str(artifact)
+    if result.stage == NO_FILE:
+        last = main[-1][0].turn
+        # A wall-clock timeout, or a harness that never reached the model, says
+        # nothing about the framework under test.
+        out.blamed_on = "harness" if (last.timed_out or last.error) else "agent"
+    else:
+        out.blamed_on = blame_error(result.error, artifact)
+    out.hit_repair_cap = (
+        result.stage not in ("complete", NO_FILE)
+        and result.repair_cycles >= max_repairs
+    )
+    graded = next(((r, v) for r, v in reversed(main) if v is not None), None)
+    if graded is None:
+        return out
+    record, verdict = graded
+    out.syntax_ok = verdict.syntax_ok
+    out.constructs_ok = verdict.constructs_ok
+    out.executes_ok = verdict.executes_ok
+    out.plausible_ok = verdict.plausible_ok
+    out.roundtrip_ok = verdict.roundtrip_ok
+    out.n_nodes = verdict.n_nodes
+    out.n_edges = verdict.n_edges
+    out.measured_json = json.dumps(verdict.measured)
+    out.c1_violations = verdict.c1_violations
+    out.c2_violations = verdict.c2_violations
+    primary = _read_text(snapshot(record)) + "\n"
+    out.loc = count_loc(primary)
+    # Composition and node reuse are aiflow-arm questions: the scratch arm
+    # has no graph, and is forbidden from importing the library at all.
+    if out.arm == "aiflow":
+        out.composed = out.n_nodes >= 3 and out.n_edges >= 2
+        out.n_reused_nodes, out.n_new_nodes = count_node_reuse(primary)
+
+    # ── the turns that edit the graded file in place ───────────────────────
+    # The columns above describe the graded version; when a later turn edits
+    # the file, the row points at a copy of that version instead.
+    if optimize is None and not follow:
+        return out
+    out.workflow_path = keep("primary", primary)
+    current = primary
+    if optimize is not None:
+        record, verdict = optimize
+        usage = record.turn.usage
+        out.optimize_attempted = True
+        out.optimize_stage = record.stage
+        out.optimize_ok = record.stage == "complete"
+        out.optimize_error = (
+            verdict.error
+            if verdict
+            else record.turn.error or f"the optimize turn wrote no {artifact.name}"
+        )
+        out.optimize_cost_usd = usage.cost_usd
+        out.optimize_seconds = round(usage.seconds, 1)
+        if verdict is not None:
+            out.c1_violations_after = verdict.c1_violations
+            out.c2_violations_after = verdict.c2_violations
+            optimized = _read_text(snapshot(record)) + "\n"
+            out.optimize_diff_loc = count_edit(primary, optimized)
+            if out.optimize_ok:
+                out.optimized_path = keep("optimized", optimized)
+                current = optimized
+    if follow:
+        out.variant_attempted = True
+        usage = sum((r.turn.usage for r, _ in follow), Usage())
+        out.variant_seconds = round(usage.seconds, 1)
+        out.variant_cost_usd = usage.cost_usd
+        verdicts_seen = [v for _, v in follow if v is not None]
+        if verdicts_seen:
+            out.variant_measured_json = json.dumps(verdicts_seen[-1].measured)
+        if result.followup_results:
+            done = result.followup_results[0]
+            out.variant_stage = done.stage
+            out.variant_error = done.error
+            out.variant_ok = done.stage == "complete"
+            out.variant_diff_loc = count_edit(current, done.code)
+            out.variant_path = keep("variant", done.code)
+    return out
 
 
 #: Filename of the per-task completion record that makes a run resumable.
 OUTCOME_NAME = "outcome.json"
 #: Bumped whenever the record's meaning changes.  Records written under an
 #: older schema are recomputed rather than guessed at.
-OUTCOME_SCHEMA = 1
+OUTCOME_SCHEMA = 2
 
 
 def save_outcome(task_dir, outcome: BenchOutcome) -> str | None:
@@ -2204,203 +2156,6 @@ def task_dirname(task: str, max_len: int = 40) -> str:
     return f"{slugify(task, max_len)}_{task_hash(task)}"
 
 
-#: Settings that change *what is measured*, and therefore decide which results
-#: may be reused.  Anything absent from this list — ``tier``, ``limit``,
-#: ``arms``, ``max_workers``, ``verbose`` — only selects or schedules tasks; it
-#: does not change the number a finished task reports.
-#:
-#: ``lib_dir`` is deliberately **not** here.  The default node-library mirror is
-#: a fresh ``mkdtemp`` on every call, so hashing the path would give every run a
-#: new tag and no run would ever resume.  ``allow_reference_workflows`` is the
-#: flag that actually changes what the agent can see.
-RUN_CONFIG_KEYS = (
-    "model",
-    "effort",
-    "max_repairs",
-    "exec_timeout_s",
-    "agent_timeout_s",
-    "max_budget_usd",
-    "run_variant",
-    "run_optimize",
-    "allow_reference_workflows",
-)
-
-
-def run_config_tag(**cfg) -> str:
-    """Short directory name identifying one benchmark configuration.
-
-    Results are reused by directory, so two runs may share one only if they
-    would measure the same thing: a Sonnet run and an Opus run of the same
-    task suite get different tags and cannot overwrite — or silently be
-    mistaken for — each other.
-
-    The model alias stays readable at the front because it is the knob people
-    actually scan a directory listing for; the rest is folded into the digest,
-    since a path spelling out every flag would not leave room for the task
-    directory inside it.  Keys not supplied count as ``None``, so a caller that
-    knows fewer settings still gets a stable tag.
-    """
-    unknown = sorted(set(cfg) - set(RUN_CONFIG_KEYS))
-    if unknown:
-        raise ValueError(
-            f"unknown run-config key(s) {unknown}; expected a subset of "
-            f"{list(RUN_CONFIG_KEYS)}. A setting that changes the measurement "
-            "has to be added to RUN_CONFIG_KEYS, or runs that differ by it "
-            "would share a directory and reuse each other's results."
-        )
-    # The tool set and isolation flags change what the agent can do, so they
-    # are part of every tag; no caller has to remember to pass them.
-    payload = json.dumps(
-        {
-            **{key: cfg.get(key) for key in RUN_CONFIG_KEYS},
-            "_agent_tools": AGENT_TOOLS,
-            "_isolation_args": ISOLATION_ARGS,
-        },
-        sort_keys=True,
-        default=str,
-    )
-    digest = hashlib.sha256(payload.encode()).hexdigest()[:6]
-    return f"{slugify(str(cfg.get('model') or 'model'), 16)}_{digest}"
-
-
-# --------------------------------------------------------------------------- #
-#  Freeze manifest — reproducibility record for one benchmark run              #
-# --------------------------------------------------------------------------- #
-
-
-def _replace_atomically(path: Path, write) -> None:
-    """Write *path* via a uniquely named sibling and ``os.replace``.
-
-    Cells of a sweep that share a ``rep_NNN`` directory write its manifest
-    concurrently, from different Slurm nodes.  ``os.replace`` is atomic on the
-    same file system, so a reader sees one complete version or another — never
-    a file half-written by one job and truncated by the next.
-    """
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp")
-    try:
-        write(tmp)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def write_freeze_manifest(
-    run_dir: Path,
-    model: str,
-    tier: str,
-    arms: list[str],
-    max_repairs: int,
-    exec_timeout: int,
-    effort: str | None = None,
-) -> dict:
-    """Write ``freeze_manifest.json`` to *run_dir* before any tasks are launched.
-
-    Captures everything an independent reviewer would need to reproduce the run:
-    git commit hashes for both source repos, SHA-256 digests of every prompt
-    template and reference document, and the API/harness parameters.
-
-    ``model_id_actual`` is left ``null`` and back-filled by
-    :func:`update_freeze_manifest_model_id` once the first Claude Code response
-    arrives with the resolved model identifier.
-    """
-    import datetime
-    import hashlib
-
-    def _git_rev(cwd: Path) -> str:
-        try:
-            return (
-                subprocess.check_output(
-                    ["git", "rev-parse", "HEAD"], cwd=cwd, stderr=subprocess.DEVNULL
-                )
-                .decode()
-                .strip()
-            )
-        except Exception:
-            return "unknown"
-
-    def _sha256_file(path: Path) -> str:
-        try:
-            return hashlib.sha256(path.read_bytes()).hexdigest()
-        except Exception:
-            return "missing"
-
-    def _sha256_str(s: str) -> str:
-        return hashlib.sha256(s.encode()).hexdigest()
-
-    manifest = {
-        "timestamp_utc": datetime.datetime.utcnow().isoformat() + "Z",
-        "aiflow_commit": _git_rev(AIFLOW_ROOT),
-        "aiflow_nodes_commit": _git_rev(NODE_LIBRARY_ROOT),
-        "model_alias": model,
-        "model_id_actual": None,
-        "tier": tier,
-        "arms": arms,
-        "max_repairs": max_repairs,
-        "exec_timeout_s": exec_timeout,
-        "agent_budget_usd": AGENT_BUDGET_USD,
-        "agent_timeout_s": AGENT_TIMEOUT_S,
-        "tools": AGENT_TOOLS,
-        # Both arms run isolated, so no CLAUDE.md, auto-memory or hook on the
-        # operator's machine can reach the agent.  Recorded because a run made
-        # without it is not comparable with one made with it.
-        "bare": True,
-        "isolation_args": ISOLATION_ARGS,
-        "scratch_hidden": list(SCRATCH_HIDDEN),
-        "effort": effort or "cli_default",
-        "backend": "claude_code",
-        "claude_code_version": _claude_version(),
-        "api_provider": "Anthropic (Claude Code CLI)",
-        "temperature": "model default (not configurable via Claude Code CLI)",
-        "top_p": "model default (not configurable via Claude Code CLI)",
-        "max_tokens": None,
-        "system_prompt": None,
-        "gen_prompt_sha256": _sha256_str(GEN_PROMPT),
-        "scratch_gen_prompt_sha256": _sha256_str(SCRATCH_GEN_PROMPT),
-        "repair_prompt_sha256": _sha256_str(REPAIR_PROMPT),
-        "scratch_repair_prompt_sha256": _sha256_str(SCRATCH_REPAIR_PROMPT),
-        "summary_prompt_sha256": _sha256_str(SUMMARY_PROMPT),
-        "stage_hints_sha256": _sha256_str(repr(STAGE_HINTS)),
-        "guide_sha256": _sha256_file(WORKFLOW_GUIDE),
-        "node_guide_sha256": _sha256_file(NODE_GUIDE),
-        "claude_md_sha256": _sha256_file(AIFLOW_ROOT / "CLAUDE.md"),
-        "agents_md_sha256": _sha256_file(AIFLOW_ROOT / "AGENTS.md"),
-    }
-
-    run_dir.mkdir(parents=True, exist_ok=True)
-    manifest_path = run_dir / "freeze_manifest.json"
-    _replace_atomically(
-        manifest_path,
-        lambda tmp: tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8"),
-    )
-
-    # Snapshot the workflow guides alongside the manifest so the run is
-    # self-contained even if the files are later edited.
-    frozen_dir = run_dir / "frozen_inputs"
-    frozen_dir.mkdir(exist_ok=True)
-    for guide in (WORKFLOW_GUIDE, NODE_GUIDE):
-        if guide.is_file():
-            _replace_atomically(
-                frozen_dir / guide.name,
-                lambda tmp, guide=guide: shutil.copy2(guide, tmp),
-            )
-
-    return manifest
-
-
-def update_freeze_manifest_model_id(run_dir: Path, model_id: str) -> None:
-    """Back-fill the actual model ID into the manifest after the first API response."""
-    manifest_path = run_dir / "freeze_manifest.json"
-    if not manifest_path.is_file() or not model_id:
-        return
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        if manifest.get("model_id_actual") is None:
-            manifest["model_id_actual"] = model_id
-            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    except Exception:
-        pass
-
-
 # --------------------------------------------------------------------------- #
 #  Aggregation                                                                 #
 # --------------------------------------------------------------------------- #
@@ -2410,7 +2165,7 @@ def update_freeze_manifest_model_id(run_dir: Path, model_id: str) -> None:
 #: priced differently and a cache read is roughly a tenth of a fresh token.
 TOKEN_COLUMNS = (
     "total_tokens_in",
-    "total_tokens_cache_created",
+    "total_tokens_cache_write",
     "total_tokens_cache_read",
     "total_tokens_out",
 )
@@ -2440,6 +2195,17 @@ def resolve_max_repairs(max_repairs, df=None) -> int:
     except (TypeError, ValueError, KeyError, AttributeError):
         return DEFAULT_MAX_REPAIRS
     return max(observed, DEFAULT_MAX_REPAIRS)
+
+
+def _known_sum(column):
+    """The sum of *column*'s known values, or NaN when none is known."""
+    import pandas as pd
+
+    return pd.to_numeric(column, errors="coerce").sum(min_count=1)
+
+
+def _or_zero(value) -> float:
+    return 0 if value is None or value != value else value
 
 
 def summarize(df, max_repairs: int = 3):
@@ -2570,12 +2336,14 @@ def summarize(df, max_repairs: int = 3):
                         float(tried["variant_seconds"].mean()), 1
                     )
 
+        # A cost or token count no turn reported (a harness that cannot price
+        # the model) stays unknown rather than adding up to a zero.
         for col, label in (
             ("total_seconds", "total_seconds"),
             ("cost_usd", "cost_usd"),
         ):
             if col in sub:
-                row[label] = round(float(sub[col].sum()), 2)
+                row[label] = round(float(_known_sum(sub[col])), 2)
         if "total_seconds" in sub:
             row["mean_seconds_per_task"] = round(float(sub["total_seconds"].mean()), 1)
 
@@ -2584,14 +2352,16 @@ def summarize(df, max_repairs: int = 3):
         # split says how much of the input was paid for at full price.
         present = [c for c in TOKEN_COLUMNS if c in sub.columns]
         for col in present:
-            row[col] = int(sub[col].sum())
-        if present:
-            billed = sum(row[c] for c in present)
+            total = _known_sum(sub[col])
+            row[col] = int(total) if total == total else float("nan")
+        known = [row[c] for c in present if row[c] == row[c]]
+        if known:
+            billed = sum(known)
             row["tokens_total"] = billed
             row["mean_tokens_per_task"] = int(round(billed / n))
-            read = row.get("total_tokens_cache_read", 0)
-            fresh = row.get("total_tokens_in", 0) + row.get(
-                "total_tokens_cache_created", 0
+            read = _or_zero(row.get("total_tokens_cache_read"))
+            fresh = _or_zero(row.get("total_tokens_in")) + _or_zero(
+                row.get("total_tokens_cache_write")
             )
             row["cache_read_pct"] = (
                 round(100.0 * read / (read + fresh), 1)
@@ -2607,7 +2377,7 @@ def summarize(df, max_repairs: int = 3):
             solved = int((sub["final_stage"] == "complete").sum())
             row["n_complete"] = solved
             row["cost_per_solved_task"] = (
-                round(float(sub["cost_usd"].sum()) / solved, 3)
+                round(float(_known_sum(sub["cost_usd"])) / solved, 3)
                 if solved
                 else float("nan")
             )
@@ -2620,11 +2390,10 @@ def summarize(df, max_repairs: int = 3):
 def find_freeze_manifest(df) -> Path | None:
     """The ``freeze_manifest.json`` covering the rows of *df*, if there is one.
 
-    A task directory is ``<run>/<arm>/<task>``, so the manifest is two levels
-    up; a repetition adds one more (``<run>/rep_003/<arm>/<task>``) and is found
-    by walking the same way.  Returns ``None`` when no manifest exists, which is
-    itself worth reporting — results nobody can reproduce are results with an
-    asterisk.
+    Every task directory holds the manifest of the condition it ran under; a
+    directory above it is searched too.  Returns ``None`` when no manifest
+    exists, which is itself worth reporting — results nobody can reproduce are
+    results with an asterisk.
     """
     if df is None or "task_dir" not in getattr(df, "columns", ()):
         return None
@@ -2632,61 +2401,59 @@ def find_freeze_manifest(df) -> Path | None:
         text = str(value or "").strip()
         if not text or text.lower() in ("nan", "none"):
             continue
-        for parent in Path(text).parents:
-            candidate = parent / "freeze_manifest.json"
+        for directory in (Path(text), *Path(text).parents):
+            candidate = directory / MANIFEST_NAME
             if candidate.is_file():
                 return candidate
     return None
 
 
+#: The record of the condition a task ran under, in its task directory.
+MANIFEST_NAME = "freeze_manifest.json"
+
+
 def format_provenance(df) -> list[str]:
     """Report what the run was made with, or say that the record is missing.
 
-    Every number above is conditional on the agent, the library and the prompts
-    that produced it.  :func:`write_freeze_manifest` records all three; this
-    puts the short version where the numbers are, so a reader never has to take
-    the pass rate on trust.
+    Every number above is conditional on the harness, the model, the library
+    and the prompts that produced it.  The freeze manifest records all of them
+    (it is the run's :class:`~aiflow_evals.condition.RunCondition`); this puts
+    it where the numbers are, so a reader never has to take the pass rate on
+    trust.  Digests are shortened; the full record is linked.
     """
     manifest_path = find_freeze_manifest(df)
     if manifest_path is None:
         return [
             "",
             "Provenance:",
-            "  no freeze_manifest.json next to these results — the commits, "
+            "  no freeze_manifest.json next to these results — the harness, "
             "prompt digests",
-            "  and CLI version this run used are not recorded, so it cannot be "
+            "  and settings this run used are not recorded, so it cannot be "
             "reproduced.",
-            "  The CLI and `RunBenchmarkSuite` write one; a hand-wired canvas "
-            "does not.",
         ]
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return ["", "Provenance:", f"  {manifest_path.name} is unreadable: {exc}"]
+    if not isinstance(manifest, dict):
+        return ["", "Provenance:", f"  {manifest_path.name} is not a record"]
 
-    def _short(key: str) -> str:
-        return str(manifest.get(key) or "unknown")[:12]
+    def short(value) -> str:
+        if isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value):
+            return value[:12]
+        if isinstance(value, dict):
+            return ", ".join(f"{k}: {short(v)}" for k, v in sorted(value.items()))
+        if isinstance(value, list):
+            return " ".join(short(v) for v in value)
+        return str(value)
 
     lines = ["", "Provenance:"]
-    for label, value in (
-        ("run started", manifest.get("timestamp_utc")),
-        (
-            "model requested / resolved",
-            f"{manifest.get('model_alias')} / {manifest.get('model_id_actual')}",
-        ),
-        ("effort", manifest.get("effort")),
-        ("claude code", manifest.get("claude_code_version")),
-        ("aiflow commit", _short("aiflow_commit")),
-        ("aiflow_nodes commit", _short("aiflow_nodes_commit")),
-        ("agent ran isolated", manifest.get("bare")),
-        ("agent tools", manifest.get("tools")),
-        ("budget per turn", f"${manifest.get('agent_budget_usd')}"),
-        ("agent timeout", f"{manifest.get('agent_timeout_s')} s"),
-        ("gen prompt sha256", _short("gen_prompt_sha256")),
-        ("guide sha256", _short("guide_sha256")),
-    ):
-        if value not in (None, "", "None / None"):
-            lines.append(f"  {label:<40} {value}")
+    for key, value in manifest.items():
+        lines.append(f"  {key:<40} {short(value)}")
+    if "model_id" in df.columns:
+        resolved = sorted({str(m) for m in df["model_id"].dropna() if str(m).strip()})
+        if resolved:
+            lines.append(f"  {'model as resolved':<40} {', '.join(resolved)}")
     lines.append(f"  {'full record':<40} {manifest_path}")
     return lines
 
@@ -2746,7 +2513,7 @@ def format_summary(stats, df=None) -> str:
         ("tokens_total", "tokens used (all turns)", "{:,.0f}"),
         ("mean_tokens_per_task", "mean tokens per task", "{:,.0f}"),
         ("total_tokens_in", "  of which fresh input", "{:,.0f}"),
-        ("total_tokens_cache_created", "  of which cache writes", "{:,.0f}"),
+        ("total_tokens_cache_write", "  of which cache writes", "{:,.0f}"),
         ("total_tokens_cache_read", "  of which cache reads", "{:,.0f}"),
         ("total_tokens_out", "  of which output", "{:,.0f}"),
         ("cache_read_pct", "input served from cache", "{:.1f}%"),
@@ -3040,10 +2807,33 @@ def _main(argv: list[str]) -> int:
     )
     parser.add_argument("--tier", default="generic", choices=[*TASK_SUITE, "all"])
     parser.add_argument("--limit", type=int, default=0)
-    parser.add_argument("--model", default="sonnet")
+    parser.add_argument(
+        "--harness",
+        default=DEFAULT_HARNESS,
+        help=f"the agent harness, by entry-point name (default: {DEFAULT_HARNESS})",
+    )
+    parser.add_argument(
+        "--model", default="sonnet", help="any model the harness accepts"
+    )
     parser.add_argument("--max-repairs", type=int, default=3)
     parser.add_argument("--exec-timeout", type=int, default=300)
-    parser.add_argument("--workdir", default="bench_runs")
+    parser.add_argument(
+        "--agent-timeout",
+        type=int,
+        default=AGENT_TIMEOUT_S,
+        help="wall-clock seconds per agent turn",
+    )
+    parser.add_argument(
+        "--budget-usd",
+        type=float,
+        default=AGENT_BUDGET_USD,
+        help="spend cap per agent turn",
+    )
+    parser.add_argument(
+        "--workdir",
+        default=None,
+        help="where runs go (default: bench_runs under aiflow's AI storage)",
+    )
     parser.add_argument(
         "--no-variant",
         action="store_true",
@@ -3052,7 +2842,7 @@ def _main(argv: list[str]) -> int:
     parser.add_argument(
         "--no-chat",
         action="store_true",
-        help="skip saving per-turn chat logs (chat_gen.jsonl etc.)",
+        help="skip saving per-turn chat logs (chat_<kind>_<n>.jsonl)",
     )
     parser.add_argument(
         "--allow-reference-workflows",
@@ -3063,8 +2853,7 @@ def _main(argv: list[str]) -> int:
         "--effort",
         default=None,
         choices=["low", "medium", "high", "max"],
-        help="reasoning effort level forwarded as --effort to claude "
-        "(default: omitted — CLI uses its own default)",
+        help="reasoning effort for the harness (default: the harness's own)",
     )
     parser.add_argument(
         "--repeats",
@@ -3137,28 +2926,39 @@ def _main(argv: list[str]) -> int:
 
         # Drive the same WorkflowAgent node the GUI workflow uses, so the
         # generate/validate/repair loop has exactly one implementation.
+        from aiflow_evals.condition import build_condition, library_for
         from aiflow_evals.nodes import WorkflowAgent
 
+        problem = harness_problem(args.harness)
+        if problem:
+            print(f"the `{args.harness}` harness cannot run here: {problem}")
+            return 1
         tasks = get_tasks(args.tier, args.limit)
         arms = list(ARMS) if args.arms == "both" else [args.arms]
-        lib_dir = str(build_node_library_mirror(args.allow_reference_workflows))
+        base = Path(args.workdir).resolve() if args.workdir else default_workdir()
+        lib_dir = str(library_for(args.allow_reference_workflows, base))
         n_reps = max(1, args.repeats)
-        # A directory per configuration under the work dir, so runs that differ
-        # in model or repair budget keep their own results instead of landing on
+        # A directory per condition under the work dir, so runs that differ in
+        # model or repair budget keep their own results instead of landing on
         # top of each other.  ``--aggregate`` is pointed at one of these.
-        tag = run_config_tag(
+        condition = build_condition(
+            harness=args.harness,
             model=args.model,
             effort=args.effort,
+            lib_dir=lib_dir,
             max_repairs=args.max_repairs,
             exec_timeout_s=args.exec_timeout,
+            agent_timeout_s=args.agent_timeout,
+            budget_usd=args.budget_usd,
             run_variant=not args.no_variant,
-            run_optimize=getattr(args, "optimize", False),
-            allow_reference_workflows=args.allow_reference_workflows,
+            run_optimize=args.optimize,
         )
-        root = Path(args.workdir).resolve() / tag
+        root = base / condition.tag()
+        root.mkdir(parents=True, exist_ok=True)
+        condition.write_manifest(root)
         print(
             f"running {len(tasks)} task(s) × {len(arms)} arm(s) × {n_reps} rep(s) "
-            f"with model={args.model} into {root}\n"
+            f"with {args.harness}/{args.model} into {root}\n"
             f"node library visible to the agent: {lib_dir}\n"
         )
 
@@ -3182,7 +2982,7 @@ def _main(argv: list[str]) -> int:
             "total_seconds",
             "num_turns",
             "cost_usd",
-            "model_id_actual",
+            "model_id",
         ]
 
         # --rep-index claims one repetition rather than running a range, which
@@ -3206,17 +3006,6 @@ def _main(argv: list[str]) -> int:
                 else (f"rep {rep}/{n_reps}" if n_reps > 1 else "run")
             )
 
-            # Write freeze manifest before launching any tasks.
-            write_freeze_manifest(
-                rep_dir,
-                model=args.model,
-                tier=args.tier,
-                arms=arms,
-                max_repairs=args.max_repairs,
-                exec_timeout=args.exec_timeout,
-                effort=args.effort,
-            )
-
             print(f"\n{'=' * 70}")
             print(f"  {rep_label.upper()}  →  {rep_dir}")
             print(f"{'=' * 70}\n")
@@ -3228,25 +3017,22 @@ def _main(argv: list[str]) -> int:
                         task=task,
                         arm=arm,
                         lib_dir=lib_dir,
+                        harness=args.harness,
                         model=args.model,
                         max_repairs=args.max_repairs,
                         workdir=str(rep_dir),
                         exec_timeout_s=args.exec_timeout,
+                        max_budget_usd=args.budget_usd,
+                        agent_timeout_s=args.agent_timeout,
                         run_variant=not args.no_variant,
-                        run_optimize=getattr(args, "optimize", False),
+                        run_optimize=args.optimize,
                         verbose=True,
                         effort=args.effort or "",
-                        save_chat=not getattr(args, "no_chat", False),
-                        run_tag=tag,
+                        save_chat=not args.no_chat,
                         resume=not args.no_resume,
                     )
                     agent.run()
-                    result = agent.outputs.result.value
-                    # Back-fill model_id_actual into the freeze manifest on first occurrence.
-                    model_id = getattr(result, "model_id_actual", "")
-                    if model_id:
-                        update_freeze_manifest_model_id(rep_dir, model_id)
-                    outcomes.append(result)
+                    outcomes.append(agent.outputs.result.value)
 
             df = pd.DataFrame([asdict(o) for o in outcomes])
             print()
