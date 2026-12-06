@@ -13,7 +13,6 @@ of a run, reading the prompts, guides and library a run actually hands out.
 from __future__ import annotations
 
 import dataclasses
-import functools
 import hashlib
 import json
 import shutil
@@ -45,10 +44,14 @@ class RunCondition:
     guides_sha256 :
         The guides the aiflow arm reads: ``llm_workflow_guide.md``,
         ``workflow_optimization_guide.md`` and the node library's guide.
+    task_text_sha256 :
+        What the benchmark adds to each task's text: the arms' result
+        contracts and the pointer to the potentials catalogue.
     library_sha256 :
         The node library the aiflow arm reads (the mirror, or the live library
-        in the reference condition) and the catalogues seeded into its
-        workspace: ``NODE_INDEX.md`` and ``POTENTIALS.md``.
+        in the reference condition, with the reference workflows it grants)
+        and the catalogues seeded into its workspace: ``NODE_INDEX.md`` and
+        ``POTENTIALS.md``.
     policy :
         Both arms' file access in words, without host paths
         (:func:`aiflow_evals.workflow_bench.describe_policy`).
@@ -67,6 +70,7 @@ class RunCondition:
     effort: str | None
     prompt_sets: Mapping[str, tuple[str, str]]
     guides_sha256: str
+    task_text_sha256: str
     library_sha256: str
     policy: str
     max_repairs: int
@@ -131,8 +135,8 @@ def _file_bytes(path: Path) -> bytes:
         return b""
 
 
-def _tree_stamp(root: Path) -> tuple:
-    """What changes when any file under *root* does: paths, sizes, mtimes.
+def _tree_digest(root: Path) -> str:
+    """The content of every file under *root*, by path relative to it.
 
     Leaves out what the mirror and the node index leave out
     (:data:`~aiflow_evals.workflow_bench.MIRROR_EXCLUDE`), such as the
@@ -146,33 +150,34 @@ def _tree_stamp(root: Path) -> tuple:
         if root.is_dir()
         else []
     )
-    return tuple(
-        (str(p.relative_to(root)), p.stat().st_size, p.stat().st_mtime_ns)
-        for p in files
-    )
-
-
-@functools.lru_cache(maxsize=8)
-def _tree_digest(root: Path, stamp: tuple) -> str:
-    """The content of every file under *root*, by path relative to it."""
-    return _digest((name, (root / name).read_bytes()) for name, _, _ in stamp)
+    return _digest((p.relative_to(root).as_posix(), p.read_bytes()) for p in files)
 
 
 def library_digest(lib_dir: str | Path) -> str:
     """The node library the aiflow arm reads, and the catalogues seeded beside it.
 
     Independent of where *lib_dir* lies, so two copies of one library give one
-    digest: the node index names its own root, which is left out.
+    digest: the node index names its own root, which is left out.  The live
+    library also covers :data:`~aiflow_evals.workflow_bench.REFERENCE_WORKFLOWS`,
+    which the reference condition lets the agent read.
     """
     root = Path(lib_dir).resolve()
     index = wb.build_node_index(root) if root.is_dir() else ""
-    return _digest(
-        (
-            ("library", _tree_digest(root, _tree_stamp(root)).encode()),
-            (wb.NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
-            (wb.POTENTIALS_NAME, wb.build_potential_index().encode()),
-        )
-    )
+    parts = [
+        ("library", _tree_digest(root).encode()),
+        (wb.NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
+        (wb.POTENTIALS_NAME, wb.build_potential_index().encode()),
+    ]
+    if wb.uses_reference_workflows(lib_dir):
+        parts.append(("workflows", _tree_digest(wb.REFERENCE_WORKFLOWS).encode()))
+    return _digest(parts)
+
+
+def task_text_digest() -> str:
+    """What the benchmark adds to a task before the agent reads it
+    (:func:`~aiflow_evals.workflow_bench.task_text`)."""
+    texts = [*sorted(wb.RESULT_CONTRACT.items()), ("potentials", wb.POTENTIALS_NOTE)]
+    return _digest((name, text.encode()) for name, text in texts)
 
 
 def guides_digest(guides=None) -> str:
@@ -210,6 +215,7 @@ def build_condition(
         effort=effort or None,
         prompt_sets={arm: (ps.id, ps.sha256) for arm, ps in sorted(sets.items())},
         guides_sha256=guides_digest(guides),
+        task_text_sha256=task_text_digest(),
         library_sha256=library_digest(lib_dir or wb.NODE_LIBRARY_ROOT),
         policy=wb.describe_policy(lib_dir),
         max_repairs=int(max_repairs),

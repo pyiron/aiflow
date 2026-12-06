@@ -756,11 +756,12 @@ def WorkflowAgent(
     # its own work, so it goes, and so do the transcripts of the old turns.
     for stale in [scratch / ARM_ARTIFACT[arm], *scratch.glob("chat_*.jsonl")]:
         stale.unlink(missing_ok=True)
+    potentials = None
     if arm == "aiflow":
         write_node_index(lib_dir or NODE_LIBRARY_ROOT, scratch)
         # aiflow only: the catalogue is what the library's GetPotential sees,
         # so the scratch arm must not get it for free.
-        workflow_bench.write_potential_index(scratch)
+        potentials = workflow_bench.write_potential_index(scratch)
     condition.write_manifest(scratch)
 
     spec = spec_of(task)
@@ -803,7 +804,7 @@ def WorkflowAgent(
     )
     try:
         result = run_loop(
-            task_text(task, arm, expect),
+            task_text(task, arm, expect, potentials=potentials is not None),
             session,
             arm_prompt_set(arm),
             judged(arm_artifact(arm, timeout_s, expect), verdicts),

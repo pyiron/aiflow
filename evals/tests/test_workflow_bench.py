@@ -434,6 +434,8 @@ def test_the_task_text_tells_both_arms_where_to_put_the_answer():
     assert "labelled exactly" in aiflow and "`main()`" in scratch
     # Unscored tasks get no contract at all rather than an empty one.
     assert wb.task_text("do anything", "aiflow", {}) == "do anything"
+    pointed = wb.task_text("do anything", "aiflow", {}, potentials=True)
+    assert f"`./{wb.POTENTIALS_NAME}`" in pointed
 
 
 def test_file_access_differs_by_arm(tmp_path):
@@ -1145,12 +1147,13 @@ def test_workflow_agent_solves_on_the_first_attempt(bench_nodes, harness, tmp_pa
     assert out.executes_ok and out.roundtrip_ok
     assert (out.n_reused_nodes, out.n_new_nodes) == (0, 2)
     assert out.cost_usd == pytest.approx(0.1)
-    assert (out.harness, out.model, out.model_id) == ("claude", "sonnet", "sonnet")
+    assert (out.harness, out.model) == ("claude", "sonnet")
+    assert out.model_id == harness.reported("sonnet"), "as the provider reported it"
 
 
 @pytest.mark.slow
 def test_the_aiflow_arm_sends_the_assistants_own_prompts(
-    bench_nodes, harness, tmp_path
+    bench_nodes, harness, tmp_path, monkeypatch
 ):
     """What the benchmark measures is what ships: the assistant's prompt set,
     filled with the library's values, and nothing of the benchmark's own."""
@@ -1158,6 +1161,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
 
     task = wb.TASK_SUITE["atomistic_hard"][0]
     _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
+    monkeypatch.setattr(wb, "build_potential_index", lambda: "# potentials\n")
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1178,8 +1182,11 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     assistant = load_prompt_set("assistant")
     generate, repair = harness.prompts
     assert generate == assistant.render(
-        "generate", **values, task=wb.task_text(task, "aiflow", wb.expect_of(task))
+        "generate",
+        **values,
+        task=wb.task_text(task, "aiflow", wb.expect_of(task), potentials=True),
     )
+    assert "./POTENTIALS.md" in generate, "the seeded catalogue is pointed at"
     assert repair == assistant.render(
         "repair",
         **values,
@@ -1365,6 +1372,9 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     assert out.gen_cost_usd == pytest.approx(0.01)
     assert out.gen_tokens_in == 1 and out.gen_seconds == 1
     assert out.repair_seconds == 2
+    (repair,) = json.loads(out.repair_details_json)
+    assert repair["cost_usd"] == pytest.approx(0.02)
+    assert (repair["tokens_in"], repair["tokens_out"]) == (10, 1)
     assert out.optimize_cost_usd == pytest.approx(0.04)
     assert out.optimize_seconds == 3
     assert out.variant_cost_usd == pytest.approx(0.08 + 0.16)
@@ -2282,6 +2292,8 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         workdir=str(tmp_path),
         exec_timeout_s=120,
         lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        max_budget_usd=0.75,
+        agent_timeout_s=99,
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2290,6 +2302,9 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     df = node.outputs.df.value
     assert len(df) == 4  # 1 task x 2 arms x 2 reps
+    assert {
+        (s.settings.budget_usd, s.settings.timeout_s) for s in harness.sessions
+    } == {(0.75, 99)}
     assert sorted(set(df["arm"])) == ["aiflow", "scratch"]
     assert sorted(set(df["rep"])) == ["rep_001", "rep_002"]
     assert set(df["final_stage"]) == {"complete"}
@@ -2312,7 +2327,8 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         condition = RunCondition.from_manifest(json.loads(path.read_text()))
         assert condition.tag() == run_dir.name
     assert condition.harness == "claude" and condition.model == "sonnet"
-    assert set(df["model_id"]) == {"sonnet"}, "as the provider reported it"
+    assert (condition.budget_usd, condition.agent_timeout_s) == (0.75, 99)
+    assert set(df["model_id"]) == {harness.reported("sonnet")}
     for rep in ("rep_001", "rep_002"):
         assert (run_dir / rep / "results.csv").is_file()
 
@@ -2790,7 +2806,7 @@ def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
 
 
 def _agent(bench_nodes, tmp_path, **kwargs):
-    return bench_nodes.WorkflowAgent(
+    settings = dict(
         task="anything",
         max_repairs=0,
         workdir=str(tmp_path),
@@ -2798,8 +2814,8 @@ def _agent(bench_nodes, tmp_path, **kwargs):
         run_variant=False,
         save_chat=False,
         verbose=False,
-        **kwargs,
     )
+    return bench_nodes.WorkflowAgent(**{**settings, **kwargs})
 
 
 @pytest.mark.slow
@@ -2829,6 +2845,57 @@ def test_resume_off_measures_the_configuration_again(bench_nodes, harness, tmp_p
     _agent(bench_nodes, tmp_path, resume=False).run()
 
     assert harness.turns == 2
+
+
+@pytest.mark.slow
+def test_a_result_is_not_resumed_after_the_library_changed(
+    bench_nodes, harness, tmp_path
+):
+    """What the agent reads is part of the condition, not only the settings."""
+    good = (FIXTURES / "good.py").read_text()
+    _scripted_agent(harness, [good])
+    lib = tmp_path / "mirror" / "aiflow_nodes"
+    lib.mkdir(parents=True)
+    (lib / "__init__.py").write_text("")
+    node = lib / "nodes.py"
+    node.write_text(
+        "from aiflow.core import as_function_node\n\n\n"
+        "@as_function_node('y')\n"
+        "def Double(x: float = 1.0):\n"
+        "    return 2 * x\n"
+    )
+
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+    assert harness.turns == 1, "the same library is reused"
+    node.write_text(node.read_text().replace("2 * x", "3 * x"))
+    _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
+
+    assert harness.turns == 2, "a changed library is measured again"
+
+
+@pytest.mark.slow
+def test_a_repair_that_writes_nothing_leaves_the_row_at_the_last_graded_version(
+    bench_nodes, harness, tmp_path
+):
+    """A repair turn that times out says nothing new about the file: the row
+    reports the version the ladder last graded, not a missing file."""
+    broken = (FIXTURES / "runtime_error.py").read_text()
+
+    def respond(session, prompt, n):
+        if n:
+            return harness.Script(timed_out=True)
+        return harness.Script("ok", (harness.FileOp("write", "workflow.py", broken),))
+
+    harness.respond = respond
+    node = _agent(bench_nodes, tmp_path, max_repairs=1)
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "executes_fail"
+    assert "deliberate failure" in out.last_error
+    assert out.blamed_on == "agent" and out.hit_repair_cap
+    assert out.timed_out and "timed out" in out.agent_error
 
 
 @pytest.mark.slow

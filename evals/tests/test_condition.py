@@ -9,6 +9,7 @@ disk is what the run hands the agent.
 
 import dataclasses
 import json
+import os
 import pathlib
 
 import pytest
@@ -28,7 +29,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "tests" / "unit" / "fix
 
 #: The tag of ``make_condition()``; it changes only when a field or the
 #: digest's serialization does, and then every earlier result is re-measured.
-GOLDEN_TAG = "claude-sonnet_cc46a28d78"
+GOLDEN_TAG = "claude-sonnet_5e4f7f9140"
 
 
 def _changed(value):
@@ -111,13 +112,14 @@ def test_the_condition_names_the_prompts_each_arm_runs():
     assert condition.harness_version == "0", "read from the harness"
 
 
-def test_one_changed_character_of_a_prompt_is_a_new_condition(tmp_path):
+def test_one_changed_character_of_a_prompt_is_a_new_condition():
     assistant = load_prompt_set("assistant")
     templates = dict(assistant.templates)
     templates["repair"] = templates["repair"] + " "
     changed = PromptSet(assistant.id, templates)
     sets = {"aiflow": changed, "scratch": wb.arm_prompt_set("scratch")}
 
+    assert _build() == _build(), "the build itself is stable"
     assert _build(prompt_sets=sets).tag() != _build().tag()
 
 
@@ -136,7 +138,23 @@ def test_one_changed_character_of_a_guide_is_a_new_condition(
         target = wb if name == "NODE_GUIDE" else condition_module
         monkeypatch.setattr(target, name, copy)
     same = _build()
+    assert _build() == same
     copies[guide].write_text(copies[guide].read_text() + ".")
+
+    assert _build().tag() != same.tag()
+
+
+@pytest.mark.parametrize("text", ["contract", "potentials"])
+def test_one_changed_character_of_the_task_text_is_a_new_condition(monkeypatch, text):
+    """What the benchmark appends to a task reaches the agent as much as a
+    prompt does (:func:`~aiflow_evals.workflow_bench.task_text`)."""
+    same = _build()
+    if text == "contract":
+        monkeypatch.setitem(
+            wb.RESULT_CONTRACT, "scratch", wb.RESULT_CONTRACT["scratch"] + "."
+        )
+    else:
+        monkeypatch.setattr(wb, "POTENTIALS_NOTE", wb.POTENTIALS_NOTE + ".")
 
     assert _build().tag() != same.tag()
 
@@ -157,8 +175,12 @@ def _library(root: pathlib.Path) -> pathlib.Path:
 def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):
     lib = _library(tmp_path / "mirror")
     same = _build(lib_dir=lib)
+    assert _build(lib_dir=lib) == same
     node = lib / "atomistic" / "nodes.py"
+    stat = node.stat()
+    # Same size, same mtime: only the content tells the two apart.
     node.write_text(node.read_text().replace("2 * x", "3 * x"))
+    os.utime(node, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
     assert _build(lib_dir=lib).tag() != same.tag()
 
@@ -192,6 +214,21 @@ def test_a_copy_of_the_library_is_the_same_library(tmp_path):
     second = _library(tmp_path / "b")
 
     assert library_digest(first) == library_digest(second)
+    assert _build(lib_dir=first) == _build(lib_dir=second)
+
+
+def test_the_reference_condition_covers_the_reference_workflows(monkeypatch, tmp_path):
+    """The live library also grants the repository's workflows to read."""
+    lib = _library(tmp_path / "repo" / "src")
+    workflows = tmp_path / "repo" / "workflows"
+    workflows.mkdir()
+    (workflows / "example.py").write_text("wf = 1\n")
+    monkeypatch.setattr(wb, "NODE_LIBRARY_ROOT", lib)
+    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
+    before = library_digest(lib)
+    (workflows / "example.py").write_text("wf = 2\n")
+
+    assert library_digest(lib) != before
 
 
 @pytest.mark.slow

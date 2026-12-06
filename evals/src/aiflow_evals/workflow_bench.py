@@ -747,18 +747,34 @@ RESULT_CONTRACT = {
 }
 
 
-def task_text(request: str, arm: str, expect: dict | None) -> str:
+#: Points the aiflow arm at the potentials catalogue seeded into its workspace
+#: (:func:`write_potential_index`); the prompt templates know nothing of it.
+POTENTIALS_NOTE = (
+    "LAMMPS potentials: `./{potentials}` lists every potential installed here "
+    "(name | species | pair_style); a potential not listed there is not installed."
+)
+
+
+def task_text(
+    request: str, arm: str, expect: dict | None, potentials: bool = False
+) -> str:
     """*request* as the agent of *arm* receives it: with the result contract
-    for every name in *expect*, and unchanged for an unscored task."""
+    for every name in *expect*, and, when *potentials*, the pointer to the
+    seeded potentials catalogue.  Everything added here is part of the run's
+    condition (:func:`~aiflow_evals.condition.build_condition`)."""
+    parts = [request.strip()]
     names = list(expect or {})
-    if not names:
-        return request.strip()
-    contract = RESULT_CONTRACT[arm].format(
-        names=_quoted_names(names),
-        each="each of them" if len(names) > 1 else "it",
-        first=names[0],
-    )
-    return f"{request.strip()}\n\n{contract}"
+    if names:
+        parts.append(
+            RESULT_CONTRACT[arm].format(
+                names=_quoted_names(names),
+                each="each of them" if len(names) > 1 else "it",
+                first=names[0],
+            )
+        )
+    if potentials:
+        parts.append(POTENTIALS_NOTE.format(potentials=POTENTIALS_NAME))
+    return "\n\n".join(parts)
 
 
 #: Asks for a readable write-up of a finished run.  Unlike the generation and
@@ -1979,8 +1995,12 @@ def record_loop(
     else:
         out.first_error = first.turn.error or f"the agent produced no {artifact.name}"
     out.repair_cycles = result.repair_cycles
-    out.final_stage = result.stage
-    out.last_error = result.error
+    graded = next(((r, v) for r, v in reversed(main) if v is not None), None)
+    out.final_stage, out.last_error = result.stage, result.error
+    if result.stage == NO_FILE and graded is not None:
+        # A repair turn that left the file as it was (it timed out, or gave
+        # up): the row describes the last version the ladder graded.
+        out.final_stage, out.last_error = graded[0].stage, graded[1].error
     out.repair_details_json = json.dumps(
         [
             {
@@ -2000,18 +2020,17 @@ def record_loop(
         ]
     )
     out.workflow_path = str(artifact)
-    if result.stage == NO_FILE:
+    if out.final_stage == NO_FILE:
         last = main[-1][0].turn
         # A wall-clock timeout, or a harness that never reached the model, says
         # nothing about the framework under test.
         out.blamed_on = "harness" if (last.timed_out or last.error) else "agent"
     else:
-        out.blamed_on = blame_error(result.error, artifact)
+        out.blamed_on = blame_error(out.last_error, artifact)
     out.hit_repair_cap = (
-        result.stage not in ("complete", NO_FILE)
+        out.final_stage not in ("complete", NO_FILE)
         and result.repair_cycles >= max_repairs
     )
-    graded = next(((r, v) for r, v in reversed(main) if v is not None), None)
     if graded is None:
         return out
     record, verdict = graded
