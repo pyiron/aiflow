@@ -582,15 +582,19 @@ class ForkExecutor:
         except ImportError:
             pass
 
+        # Only a torch the parent has already loaded can hold a thread pool;
+        # importing it here would create the state this guards against.  A
+        # torch another thread is still importing may lack these functions
+        # (AttributeError); it has no pool yet either.
         _torch_n = None
-        _torch_mod = None
-        try:
-            import torch as _torch_mod
-
-            _torch_n = _torch_mod.get_num_threads()
-            _torch_mod.set_num_threads(1)
-        except (ImportError, RuntimeError):
-            pass
+        _torch_mod = sys.modules.get("torch")
+        if _torch_mod is not None:
+            try:
+                n = _torch_mod.get_num_threads()
+                _torch_mod.set_num_threads(1)
+                _torch_n = n  # restore only what was capped
+            except (AttributeError, RuntimeError):
+                pass
 
         pid = os.fork()
 

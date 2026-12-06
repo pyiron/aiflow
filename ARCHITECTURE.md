@@ -33,6 +33,9 @@
   auto-memory and hooks off in `settings`); tests: `tests/unit/ai/test_claude_harness.py`.
 - Usage: a run's usage is the sum of its turns (`LoopResult.usage`); tests:
   `tests/unit/ai/test_loop.py`.
+- Forking: deciding whether and how to fork (`fork_unsafe_reason`, the
+  `ForkExecutor` thread caps) reads `sys.modules` only and never imports a
+  library; tests: `tests/unit/core/test_cancellation.py`.
 
 ## Deliberate choices
 
