@@ -417,7 +417,7 @@ export interface AIState {
   history?: ConversationEntry[];
   /** Which saved chat the panel is currently writing to, if any */
   conversation?: string;
-  /** Models each engine can be asked for, keyed by backend name */
+  /** The installed engines, by harness name, each with the models it suggests */
   models?: Record<string, string[]>;
   /** Whether the chosen model works; mirrors workflow_assistant.check_model */
   model_check?: ModelCheck;
@@ -446,18 +446,18 @@ export interface ConversationEntry {
 /**
  * Python's verdict on the model in the control bar.
  *
- * `model`/`backend` say what the verdict was reached for: the panel asks one
+ * `model`/`harness` say what the verdict was reached for: the panel asks one
  * round trip behind the user's typing, so it has to recognise a stale answer.
  */
 export interface ModelCheck {
-  /** "ok" available · "replaced" the engine will send something else ·
-   *  "invalid" the endpoint has no such model · "unchecked" cannot be known */
+  /** "ok" suggested by the engine · "replaced" the engine will send something
+   *  else · "invalid" the engine cannot be used · "unchecked" cannot be known */
   status?: "ok" | "replaced" | "invalid" | "unchecked";
   message?: string;
   /** The model that will actually be sent */
   effective?: string;
   model?: string;
-  backend?: string;
+  harness?: string;
 }
 
 /**
@@ -465,8 +465,8 @@ export interface ModelCheck {
  * Mirrors pyiron_ai.workflow_assistant.AssistantConfig.
  */
 export interface AIConfig {
-  /** Which engine runs the request */
-  backend?: "claude_code" | "openai";
+  /** Which engine runs the request: a harness name, a key of AIState.models */
+  harness?: string;
   model?: string;
   /** "create" starts from an empty canvas, "edit" changes what is on it */
   mode?: "create" | "edit";

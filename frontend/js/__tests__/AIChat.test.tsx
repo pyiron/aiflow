@@ -26,7 +26,7 @@ describe("the control bar", () => {
         onSendMessage={onSendMessage}
         aiState={{
           config: {
-            backend: "openai",
+            harness: "deepagents",
             mode: "edit",
             verify: "constructs",
             max_repairs: 2,
@@ -44,7 +44,7 @@ describe("the control bar", () => {
     const [text, config] = onSendMessage.mock.calls[0] as [string, AIConfig];
     expect(text).toBe("add a Bulk node");
     expect(config).toMatchObject({
-      backend: "openai",
+      harness: "deepagents",
       mode: "edit",
       verify: "constructs",
       max_repairs: 2,
@@ -95,8 +95,8 @@ describe("the control bar", () => {
       <AIChat
         aiData={[]}
         aiState={{
-          config: { backend: "openai", model: "qwen3-32b" },
-          models: { openai: ["qwen3-32b", "openai-gpt-oss-120b"] },
+          config: { harness: "deepagents", model: "qwen3-32b" },
+          models: { deepagents: ["qwen3-32b", "openai-gpt-oss-120b"] },
         }}
       />,
     );
@@ -112,8 +112,16 @@ describe("the control bar", () => {
     ]);
   });
 
-  it("offers every Claude model even though one is already chosen", () => {
-    render(<AIChat aiData={[]} aiState={{ config: { model: "sonnet" } }} />);
+  it("offers every model of the engine even though one is already chosen", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { model: "sonnet" },
+          models: { claude: ["sonnet", "opus", "haiku", "fable"] },
+        }}
+      />,
+    );
 
     const select = screen.getByTitle("Which model to ask") as HTMLSelectElement;
     expect(Array.from(select.options).map((o) => o.value)).toEqual(
@@ -147,7 +155,7 @@ describe("the control bar", () => {
         aiData={[]}
         aiState={{
           config: { model: "claude-opus-5" },
-          models: { claude_code: ["sonnet", "opus"] },
+          models: { claude: ["sonnet", "opus"] },
         }}
       />,
     );
@@ -163,14 +171,14 @@ describe("the control bar", () => {
       <AIChat
         aiData={[]}
         aiState={{
-          config: { backend: "openai", model: "qwen3-32b" },
-          models: { openai: ["qwen3-32b"] },
+          config: { harness: "deepagents", model: "qwen3-32b" },
+          models: { deepagents: ["qwen3-32b"] },
           model_check: {
             status: "ok",
             message: "qwen3-32b is available.",
             effective: "qwen3-32b",
             model: "qwen3-32b",
-            backend: "openai",
+            harness: "deepagents",
           },
         }}
       />,
@@ -184,13 +192,13 @@ describe("the control bar", () => {
       <AIChat
         aiData={[]}
         aiState={{
-          config: { backend: "claude_code", model: "gpt-4o" },
+          config: { harness: "claude", model: "" },
           model_check: {
             status: "replaced",
-            message: "claude_code cannot use 'gpt-4o'. sonnet will be used instead.",
+            message: "No model set — sonnet will be used.",
             effective: "sonnet",
-            model: "gpt-4o",
-            backend: "claude_code",
+            model: "",
+            harness: "claude",
           },
         }}
       />,
@@ -210,7 +218,7 @@ describe("the control bar", () => {
             status: "ok",
             message: "sonnet is available.",
             model: "sonnet",
-            backend: "claude_code",
+            harness: "claude",
           },
         }}
       />,
@@ -226,19 +234,19 @@ describe("the control bar", () => {
         aiData={[]}
         onConfigChange={onConfigChange}
         aiState={{
-          config: { backend: "claude_code", model: "opus" },
-          models: { claude_code: ["sonnet", "opus"], openai: ["qwen3-32b"] },
+          config: { harness: "claude", model: "opus" },
+          models: { claude: ["sonnet", "opus"], deepagents: ["qwen3-32b"] },
         }}
       />,
     );
 
-    fireEvent.change(document.querySelector(".ai-backend-select")!, {
-      target: { value: "openai" },
+    fireEvent.change(document.querySelector(".ai-harness-select")!, {
+      target: { value: "deepagents" },
     });
 
-    // "opus" would be a 404 at the OpenAI-compatible endpoint.
+    // "opus" means nothing to the Deep Agents engine.
     expect(onConfigChange).toHaveBeenCalledWith(
-      expect.objectContaining({ backend: "openai", model: "qwen3-32b" }),
+      expect.objectContaining({ harness: "deepagents", model: "qwen3-32b" }),
     );
   });
 
@@ -249,34 +257,53 @@ describe("the control bar", () => {
         aiData={[]}
         onConfigChange={onConfigChange}
         aiState={{
-          config: { backend: "claude_code", model: "shared" },
-          models: { claude_code: ["shared"], openai: ["shared", "other"] },
+          config: { harness: "claude", model: "shared" },
+          models: { claude: ["shared"], deepagents: ["shared", "other"] },
         }}
       />,
     );
 
-    fireEvent.change(document.querySelector(".ai-backend-select")!, {
-      target: { value: "openai" },
+    fireEvent.change(document.querySelector(".ai-harness-select")!, {
+      target: { value: "deepagents" },
     });
 
     expect(onConfigChange).toHaveBeenCalledWith(
-      expect.objectContaining({ backend: "openai", model: "shared" }),
+      expect.objectContaining({ harness: "deepagents", model: "shared" }),
     );
   });
 
-  it("asks the current engine for its model list on request", () => {
+  it("offers exactly the engines Python reports", () => {
+    render(
+      <AIChat
+        aiData={[]}
+        aiState={{
+          config: { harness: "claude" },
+          models: { claude: ["sonnet"], deepagents: [], elsewhere: [] },
+        }}
+      />,
+    );
+
+    const select = document.querySelector(".ai-harness-select") as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => [o.value, o.text])).toEqual([
+      ["claude", "Claude Code"],
+      ["deepagents", "Deep Agents"],
+      ["elsewhere", "elsewhere"],
+    ]);
+  });
+
+  it("asks the engines for their model lists on request", () => {
     const onRefreshModels = jest.fn();
     render(
       <AIChat
         aiData={[]}
         onRefreshModels={onRefreshModels}
-        aiState={{ config: { backend: "openai" } }}
+        aiState={{ config: { harness: "deepagents" } }}
       />,
     );
 
-    fireEvent.click(screen.getByTitle(/Fetch the list of models/));
+    fireEvent.click(screen.getByTitle(/Ask the engines again/));
 
-    expect(onRefreshModels).toHaveBeenCalledWith("openai");
+    expect(onRefreshModels).toHaveBeenCalledTimes(1);
   });
 
   it("clamps the repair budget to something the backend will accept", () => {
