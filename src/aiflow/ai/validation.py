@@ -737,10 +737,6 @@ def _main(argv: list[str]) -> int:
     return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(_main(sys.argv[1:]))
-
-
 def _kill_group(proc: subprocess.Popen) -> None:
     """Terminate the child *and* anything it spawned."""
     for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -753,3 +749,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
             return
         except subprocess.TimeoutExpired:
             continue
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main(sys.argv[1:]))

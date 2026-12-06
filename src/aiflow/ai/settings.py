@@ -92,8 +92,11 @@ class AssistantConfig:
         known = set(cls.__dataclass_fields__)
         clean = {k: v for k, v in data.items() if k in known}
         chosen_for = data.get("harness", data.get("backend"))
+        if not isinstance(chosen_for, str):
+            chosen_for = None
         chosen_for = _BACKEND_NAMES.get(chosen_for, chosen_for)
-        if clean.get("harness") not in available_harnesses():
+        harness = clean.get("harness")
+        if not isinstance(harness, str) or harness not in available_harnesses():
             clean.pop("harness", None)
         if chosen_for not in (None, clean.get("harness", DEFAULT_HARNESS)):
             clean.pop("model", None)

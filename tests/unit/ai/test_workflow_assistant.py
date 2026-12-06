@@ -8,9 +8,11 @@ tested in ``test_loop.py``.  The validation ladder is real: the fixtures are
 genuinely broken or genuinely working workflow modules.
 """
 
+import contextvars
 import json
 import pathlib
 import re
+import threading
 
 import pytest
 
@@ -27,6 +29,9 @@ from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary
 from aiflow.ai.settings import AssistantConfig
 from aiflow.core import settings
 from fixtures.fake_harness import FakeHarness, FileOp, Script
+
+#: Stands in for the kernel's contextvars, such as ipykernel's ``shell_parent``.
+KERNEL = contextvars.ContextVar("kernel")
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
@@ -190,6 +195,34 @@ def test_the_graph_tools_are_offered_only_when_enabled_and_act_on_the_host(
     else:
         assert agent.tools == ()
         assert harness.call_tool is None
+
+
+def test_a_graph_tool_runs_in_the_context_of_the_run_whatever_thread_calls_it(
+    tmp_path, install
+):
+    """A harness calls tools from threads of its own, which start with an empty
+    context; the kernel keeps what a widget update needs in contextvars."""
+    seen = []
+
+    class Canvas:
+        graph = None
+        canvas_written = False
+
+        def call(self, name, args=None):
+            seen.append(KERNEL.get("lost"))
+            return "ok"
+
+    harness = ScriptedHarness()
+    _, session, _ = session_on(tmp_path, harness, install)
+    session.ctx = Canvas()
+    KERNEL.set("the run's")
+    session.run("x")
+
+    caller = threading.Thread(target=harness.call_tool, args=("list_nodes", {}))
+    caller.start()
+    caller.join()
+
+    assert seen == ["the run's"]
 
 
 def test_the_agent_reads_the_library_and_the_guides_and_writes_only_its_workspace(
@@ -380,6 +413,7 @@ def test_config_rejects_an_unknown_mode_or_verify_level():
         pytest.param({"backend": "openai", "model": "openai-gpt-oss-120b"}, "claude", "sonnet", id="old-openai"),
         pytest.param({"harness": "claude", "model": "m"}, "claude", "m", id="default-not-installed"),
         pytest.param({"model": "m"}, "claude", "m", id="no-harness"),
+        pytest.param({"harness": ["claude"], "model": "m"}, "claude", "m", id="not-a-name"),
         pytest.param({}, "claude", "sonnet", id="empty"),
     ],
 )  # fmt: skip

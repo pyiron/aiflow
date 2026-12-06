@@ -24,6 +24,7 @@ itself.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import re
 import shutil
@@ -236,6 +237,16 @@ class AssistantSession:
                 )
             return "complete", ""
 
+        # A harness runs graph tools on threads of its own, which start with an
+        # empty context; the kernel keeps what a widget update needs in
+        # contextvars (ipykernel 7.0), so each call gets this run's back.
+        run_context = list(contextvars.copy_context().items())
+
+        def call_tool(name: str, args: Any) -> str:
+            for var, value in run_context:
+                var.set(value)
+            return ctx.call(name, args)
+
         session = None
         try:
             harness = get_harness(config.harness)
@@ -258,7 +269,7 @@ class AssistantSession:
                     budget_usd=config.max_budget_usd,
                 ),
                 tools=TOOL_SPECS if config.use_tools else (),
-                call_tool=ctx.call if config.use_tools else None,
+                call_tool=call_tool if config.use_tools else None,
             )
             verb = "Editing the workflow" if edit else "Building a workflow"
             emit("system", f"{verb} with {model} …", status="running")
