@@ -10,11 +10,11 @@ disk is what the run hands the agent.
 import dataclasses
 import json
 import pathlib
-import shutil
 
 import pytest
 
-from aiflow.ai.loop import WORKFLOW_GUIDE, PromptSet, load_prompt_set
+from aiflow.ai.loop import PromptSet, load_prompt_set
+from aiflow_evals import condition as condition_module
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import (
     RunCondition,
@@ -24,6 +24,11 @@ from aiflow_evals.condition import (
 )
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "tests" / "unit" / "fixtures"
+
+
+#: The tag of ``make_condition()``; it changes only when a field or the
+#: digest's serialization does, and then every earlier result is re-measured.
+GOLDEN_TAG = "claude-sonnet_cc46a28d78"
 
 
 def _changed(value):
@@ -55,6 +60,11 @@ def test_every_field_of_the_condition_changes_its_tag_and_manifest(
 
 def test_equal_conditions_have_equal_tags(make_condition):
     assert make_condition().tag() == make_condition().tag()
+    # The same in every process (no per-process hashing) and whatever order
+    # the arms were listed in: a resumed run in a new session finds its results.
+    assert make_condition().tag() == GOLDEN_TAG
+    reordered = dict(reversed(list(make_condition().prompt_sets.items())))
+    assert make_condition(prompt_sets=reordered).tag() == GOLDEN_TAG
     tag = make_condition(harness="deepagents", model="openai:gpt-5").tag()
     assert tag.startswith("deepagents-openai_gpt_5_"), "harness and model stay readable"
 
@@ -111,13 +121,24 @@ def test_one_changed_character_of_a_prompt_is_a_new_condition(tmp_path):
     assert _build(prompt_sets=sets).tag() != _build().tag()
 
 
-def test_one_changed_character_of_a_guide_is_a_new_condition(tmp_path):
-    guide = tmp_path / WORKFLOW_GUIDE.name
-    shutil.copy(WORKFLOW_GUIDE, guide)
-    same = _build(guides=[guide])
-    guide.write_text(guide.read_text() + ".")
+@pytest.mark.parametrize(
+    "guide", ["WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"]
+)
+def test_one_changed_character_of_a_guide_is_a_new_condition(
+    monkeypatch, tmp_path, guide
+):
+    """Each guide the run points the agent at, as the builder finds it."""
+    copies = {}
+    for name in ("WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"):
+        copy = tmp_path / f"{name}.md"
+        copy.write_text(f"the {name}\n")
+        copies[name] = copy
+        target = wb if name == "NODE_GUIDE" else condition_module
+        monkeypatch.setattr(target, name, copy)
+    same = _build()
+    copies[guide].write_text(copies[guide].read_text() + ".")
 
-    assert _build(guides=[guide]).tag() != same.tag()
+    assert _build().tag() != same.tag()
 
 
 def _library(root: pathlib.Path) -> pathlib.Path:
@@ -140,6 +161,16 @@ def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):
     node.write_text(node.read_text().replace("2 * x", "3 * x"))
 
     assert _build(lib_dir=lib).tag() != same.tag()
+
+
+def test_the_seeded_potentials_catalogue_is_part_of_the_library(monkeypatch, tmp_path):
+    """It changes with the LAMMPS setup, not with the mirror."""
+    lib = _library(tmp_path / "mirror")
+    monkeypatch.setattr(wb, "build_potential_index", lambda: "# Al: one potential\n")
+    before = library_digest(lib)
+    monkeypatch.setattr(wb, "build_potential_index", lambda: "# Al: two potentials\n")
+
+    assert library_digest(lib) != before
 
 
 def test_a_copy_of_the_library_is_the_same_library(tmp_path):
@@ -208,9 +239,7 @@ def test_the_mirror_is_built_once_under_the_work_dir(monkeypatch, tmp_path):
     assert first == second, "one library, one mirror"
     assert first.is_relative_to((tmp_path / "runs" / "mirrors").resolve())
     assert first.parent.name == library_digest(first)[:16]
-    assert len(built) == 2 and not any(d.exists() for d in built), (
-        "the second build is discarded, not left beside the first"
-    )
+    assert not any(d.exists() for d in built), "no build is left beside the mirror"
     assert sorted(p.name for p in (tmp_path / "runs" / "mirrors").iterdir()) == [
         first.parent.name
     ]
@@ -219,3 +248,12 @@ def test_the_mirror_is_built_once_under_the_work_dir(monkeypatch, tmp_path):
 def test_the_reference_condition_reads_the_live_library(tmp_path):
     assert library_for(True, tmp_path) == wb.NODE_LIBRARY_ROOT
     assert not (tmp_path / "mirrors").exists()
+
+
+def test_runs_go_outside_the_repository_by_default(monkeypatch, tmp_path):
+    """An agent's workspace never lies inside a checkout it could read."""
+    monkeypatch.chdir(wb.AIFLOW_ROOT)
+    default = wb.default_workdir()
+
+    assert default.is_absolute()
+    assert not default.resolve().is_relative_to(wb.AIFLOW_ROOT.resolve())

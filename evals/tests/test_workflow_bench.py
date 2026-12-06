@@ -1107,9 +1107,6 @@ def bench_nodes():
 
 
 #: What each scripted turn reports having cost.
-
-
-#: What each scripted turn reports having cost.
 TURN = Usage(tokens_in=100, tokens_out=10, cost_usd=0.1, turns=2, seconds=1.0)
 
 
@@ -1162,14 +1159,16 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     task = wb.TASK_SUITE["atomistic_hard"][0]
     _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
 
-    bench_nodes.WorkflowAgent(
+    node = bench_nodes.WorkflowAgent(
         task=task,
         workdir=str(tmp_path),
         max_repairs=1,
         exec_timeout_s=30,
         run_variant=False,
         verbose=False,
-    ).run()
+    )
+    node.run()
+    out = node.outputs.result.value
 
     timeout = str(wb.spec_of(task).timeout_s)
     values = {
@@ -1181,7 +1180,13 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     assert generate == assistant.render(
         "generate", **values, task=wb.task_text(task, "aiflow", wb.expect_of(task))
     )
-    assert repair.startswith(assistant.templates["repair"].split("{", 1)[0])
+    assert repair == assistant.render(
+        "repair",
+        **values,
+        stage="executes",
+        stage_hint=wb.STAGE_HINTS["executes"],
+        error=wb.normalise_error(out.first_error),
+    )
     assert wb.arm_prompt_set("aiflow").sha256 == assistant.sha256
 
 

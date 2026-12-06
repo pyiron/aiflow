@@ -762,9 +762,8 @@ def task_text(request: str, arm: str, expect: dict | None) -> str:
 
 #: Asks for a readable write-up of a finished run.  Unlike the generation and
 #: repair prompts this one is not part of the measurement — it describes a
-#: result rather than producing one — but it is digested into the freeze
-#: manifest alongside them, because a report is an artifact of the prompt that
-#: wrote it and two runs summarised by different prompts are not comparable.
+#: result rather than producing one — so it is not part of the run's
+#: :class:`~aiflow_evals.condition.RunCondition`.
 SUMMARY_PROMPT = """\
 You are writing the summary of a finished benchmark of agentic workflow
 generation. The benchmark compares two arms: `aiflow`, where the agent wires

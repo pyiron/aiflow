@@ -12,8 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   command line, default `claude`) and runs `aiflow.ai.loop.run_loop`, the aiflow
   arm with the assistant's own `assistant` prompt set and the scratch arm with
   `aiflow_evals/prompts/scratch/`.  `model` is free text on every node and on
-  the command line (`--model openai:gpt-5` with `--harness deepagents`);
-  `model_other` and `BENCHMARK_GRID_LABELS`' `model_other` are now `model`.
+  the command line (`--model openai:gpt-5` with `--harness deepagents`); the
+  `model_other` ports are gone, and `BENCHMARK_GRID_LABELS` sweeps `model`.
   `GenerateWorkflow`, `RepairWorkflow`, `VaryWorkflow`, `OptimizeWorkflow`, the
   benchmark's own aiflow-arm prompts, `RUN_CONFIG_KEYS`, `run_config_tag`,
   `write_freeze_manifest` and `update_freeze_manifest_model_id` are gone.  A
@@ -27,8 +27,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are one `chat_<kind>_<n>.jsonl` of neutral events per turn.  The work
   directory defaults to `bench_runs` under aiflow's AI storage instead of the
   current directory, `--budget-usd` and `--agent-timeout` set the per-turn
-  limits, and a generation turn that times out is no longer retried.  Results
-  of earlier runs are not reused (`OUTCOME_SCHEMA` 2).
+  limits, a generation turn that times out is no longer retried, and the
+  manifest no longer records the digest of `SummarizeBenchmark`'s prompt (it
+  describes the run, not a report written later).  Results of earlier runs are
+  not reused (`OUTCOME_SCHEMA` 2).
 - **The graph save format is one versioned document, written and read in one
   place.**  `Graph.to_dict()` / `Graph.from_dict()` and `GroupNode.to_dict()` /
   `GroupNode.from_dict()` replace `__getstate__` / `__setstate__` as the way to
