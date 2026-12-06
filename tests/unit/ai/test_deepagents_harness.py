@@ -7,7 +7,6 @@ tools and backend do the rest.
 """
 
 import asyncio
-import glob
 import http.server
 import json
 import os
@@ -39,6 +38,7 @@ from aiflow.core import secrets  # noqa: E402
 from aiflow.core.paths import expand_user_path  # noqa: E402
 from contracts.harness import *  # noqa: E402, F403  (the suite, run on this harness)
 from contracts.harness import OUTSIDE, Outcome, layout  # noqa: E402
+from fixtures.fake_harness import search  # noqa: E402
 
 #: The kind of each of the agent's file tools; any other tool that is not a
 #: graph tool counts as one that may run code.
@@ -135,8 +135,11 @@ def _tool_calls_for(op: Op, path: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[dict[str, str]], None]:
-    """A check that *op* on *path*, which the policy allows, did what it says on
-    the files the path reaches, given each tool's results (by tool name)."""
+    """A check that *op* on *path* did what it says on the files the path
+    reaches, given each tool's results (by tool name); a check of nothing when
+    the policy refuses it."""
+    if policy.check(op, path):
+        return lambda results: None
     reached = os.path.join(policy.workspace, expand_user_path(path))
     target = Path(reached).resolve()
     exists, before = target.exists(), target.is_file() and target.read_text()
@@ -154,7 +157,7 @@ def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[dict[str, str]], 
     if op == "read" and target.is_dir():
         expected = [str(target / n) for n in os.listdir(target)]
     elif op == "search":
-        expected = glob.glob(reached, recursive=True)
+        expected = search(reached)
     else:
         expected = []
     expected = sorted({str(Path(p).resolve()) for p in expected if plain_file(p)})

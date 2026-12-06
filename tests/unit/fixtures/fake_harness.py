@@ -14,6 +14,7 @@ import dataclasses
 import glob
 import itertools
 import os
+import pathlib
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -23,6 +24,29 @@ from aiflow.core.paths import expand_user_path
 
 #: An assistant test helper: core tests may not use it (``tests/unit/test_layout.py``).
 LAYER = "ai"
+
+
+def search(pattern: str | os.PathLike) -> list[str]:
+    """The paths the absolute glob *pattern* matches, as a harness's search finds
+    them: a directory the pattern names before its first wildcard is entered even
+    through a symlink, but no wildcard descends into a directory symlink.
+
+    ``glob.glob`` follows directory symlinks under ``**`` without detecting
+    cycles, and the contract layout has some; ``pathlib`` doesn't under ``**``,
+    but does through a ``*``.  Unlike ``glob.glob``, wildcards match dotfiles,
+    and before Python 3.13 a pattern ending in ``**`` matches only directories.
+    """
+    parts = pathlib.Path(pattern).parts
+    n = next((i for i, p in enumerate(parts) if glob.has_magic(p)), len(parts))
+    base = pathlib.Path(*parts[:n])
+    if n == len(parts):
+        return [str(base)] if os.path.lexists(base) else []
+
+    def through_a_link(path: pathlib.Path) -> bool:
+        return any((base / d).is_symlink() for d in path.relative_to(base).parents[:-1])
+
+    found = base.glob(str(pathlib.Path(*parts[n:])))
+    return sorted(str(p) for p in found if not through_a_link(p))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -117,8 +141,7 @@ class FakeSession:
         if op.op == "read":
             return path.read_text() if path.is_file() else ""
         if op.op == "search":
-            pattern = os.path.join(self.policy.workspace, expand_user_path(op.path))
-            return "\n".join(glob.glob(pattern, recursive=True))
+            return "\n".join(search(path))
         if path.is_dir():
             return f"Error: {op.path} is a directory"
         path.parent.mkdir(parents=True, exist_ok=True)
