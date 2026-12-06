@@ -739,11 +739,13 @@ class _PretendTorch:
 
     def __init__(self, n):
         self.n = n
+        self.set_calls = []  # a forked child's calls stay in the child
 
     def get_num_threads(self):
         return self.n
 
     def set_num_threads(self, n):
+        self.set_calls.append(n)
         self.n = n
 
 
@@ -754,10 +756,14 @@ def _torch_threads():
 def test_a_loaded_torch_forks_with_one_thread_and_keeps_its_own(monkeypatch):
     """A worker thread holding a lock at fork time leaves that lock held
     forever in the child, so a loaded torch's pool is capped to one thread for
-    the fork, and the parent gets its own count back."""
-    monkeypatch.setitem(sys.modules, "torch", _PretendTorch(8))
+    the fork, and the parent gets its own count back.  The cap must be the
+    parent's: capping only in the child is too late, the pool's threads are
+    already gone with their locks."""
+    torch = _PretendTorch(8)
+    monkeypatch.setitem(sys.modules, "torch", torch)
     assert ForkExecutor().submit(_torch_threads).result() == 1
-    assert sys.modules["torch"].get_num_threads() == 8
+    assert torch.set_calls == [1, 8]
+    assert torch.get_num_threads() == 8
 
 
 def test_an_explicitly_wired_fork_executor_refuses_rather_than_hangs(
