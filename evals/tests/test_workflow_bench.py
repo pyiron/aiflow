@@ -1374,6 +1374,16 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     assert out.num_turns == 5
     assert out.optimize_ok and out.variant_ok
     assert out.variant_diff_loc == 2, "measured against the optimized version"
+    # Each column describes its own version, although the follow-up's repair
+    # is numbered from 1 again, like the main task's.
+    task_dir = pathlib.Path(out.task_dir)
+    assert pathlib.Path(out.workflow_path).read_text() == good
+    assert out.loc == wb.count_loc(good)
+    assert pathlib.Path(out.optimized_path).read_text() == sources[2]
+    assert pathlib.Path(out.variant_path).read_text() == sources[4]
+    assert (task_dir / "workflow_attempt_1.py").read_text() == good
+    assert (task_dir / "workflow_attempt_2.py").read_text() == sources[2]
+    assert (task_dir / "workflow_followup_attempt_1.py").read_text() == sources[4]
 
 
 @pytest.mark.slow
@@ -2102,6 +2112,7 @@ def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_node
 
     assert group.inputs.max_budget_usd.value == wb.AGENT_BUDGET_USD
     assert group.inputs.agent_timeout_s.value == wb.AGENT_TIMEOUT_S
+    assert group.inputs.harness.value == wb.DEFAULT_HARNESS
 
 
 def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):

@@ -173,6 +173,18 @@ def test_the_seeded_potentials_catalogue_is_part_of_the_library(monkeypatch, tmp
     assert library_digest(lib) != before
 
 
+def test_what_the_agent_is_not_shown_is_not_part_of_the_library(tmp_path):
+    """Importing the live library writes ``__pycache__`` into it mid-run; that
+    must not change the reference condition under a running suite."""
+    lib = _library(tmp_path / "live")
+    before = library_digest(lib)
+    for junk in ("__pycache__/nodes.cpython-312.pyc", "tests/test_nodes.py"):
+        (lib / junk).parent.mkdir(exist_ok=True)
+        (lib / junk).write_text("x")
+
+    assert library_digest(lib) == before
+
+
 def test_a_copy_of_the_library_is_the_same_library(tmp_path):
     """The digest is of what the agent reads, not of where it lies, so a
     rebuilt mirror resumes the runs of the last one."""

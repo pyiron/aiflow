@@ -492,6 +492,7 @@ REFERENCE_WORKFLOWS = NODE_LIBRARY_ROOT.parents[1] / "workflows"
 #: :mod:`aiflow_evals.nodes`, the harness's own node library; leaving it in would
 #: let the agent's index advertise the benchmark that is grading it.
 MIRROR_EXCLUDE = ("benchmark.py", *DEFAULT_EXCLUDE)
+MIRROR_EXCLUDE_SET = frozenset(MIRROR_EXCLUDE)
 
 
 def build_node_library_mirror(
@@ -1874,16 +1875,19 @@ def harness_problem(name: str) -> str:
         return str(exc.args[0])
 
 
-def judged(artifact: Artifact, log: list[ValidationResult]) -> Artifact:
-    """*artifact*, appending every verdict of its ladder to *log*.
+def judged(artifact: Artifact, log: list[tuple[str, ValidationResult]]) -> Artifact:
+    """*artifact*, appending ``(code, verdict)`` for every file its ladder
+    judges to *log*.
 
     The loop reports a turn's stage; the outcome also wants the per-tier
-    verdicts, the graph's size and the measured values behind it.
+    verdicts, the graph's size and the measured values behind it, and the code
+    each verdict is about, as it was when it was judged.
     """
 
     def validate(path: Path, stop_after: str) -> ValidationResult:
+        code = Path(path).read_text(encoding="utf-8", errors="replace")
         verdict = artifact.validate(path, stop_after)
-        log.append(verdict)
+        log.append((code, verdict))
         return verdict
 
     return Artifact(artifact.filename, validate)
@@ -1892,14 +1896,17 @@ def judged(artifact: Artifact, log: list[ValidationResult]) -> Artifact:
 def record_loop(
     out: BenchOutcome,
     result,
-    verdicts: list[ValidationResult],
+    verdicts: list[tuple[str, ValidationResult]],
     task_dir: str | Path,
     max_repairs: int,
 ) -> BenchOutcome:
     """Fill *out* from the loop's *result*: stages, verdicts, snapshots, usage.
 
-    *verdicts* are the ladder's, in the order the loop asked for them
-    (:func:`judged`).  Every usage column is a sum over turn records, so the
+    *verdicts* are the ladder's ``(code, verdict)`` pairs, in the order the
+    loop asked for them (:func:`judged`).  Every judged version is kept in
+    *task_dir*: ``workflow_attempt_<n>.py`` and ``error_attempt_<n>.txt`` for
+    the main task's turns (the optimization turn is attempt ``repairs + 1``),
+    ``workflow_followup_attempt_<n>.*`` for the follow-up's.  Every usage column is a sum over turn records, so the
     row's usage is :attr:`~aiflow.ai.loop.LoopResult.usage` split by phase:
     generation, repairs, optimization, and the follow-up with its repairs.
     """
@@ -1910,15 +1917,25 @@ def record_loop(
     artifact = task_dir / ARM_ARTIFACT[out.arm]
     pending = list(verdicts)
     main, follow, optimize = [], [], None
+    code_of: dict[int, str] = {}
     for record in result.records:
         wrote = record.stage != NO_FILE and not record.turn.stopped
-        pair = (record, pending.pop(0) if wrote else None)
+        code, verdict = pending.pop(0) if wrote else ("", None)
+        pair = (record, verdict)
         if record.kind == "optimize":
             optimize = pair
         elif record.kind == "followup" or follow:
             follow.append(pair)
         else:
             main.append(pair)
+        if verdict is not None:
+            code_of[id(record)] = code
+            stem = "followup_attempt" if follow else "attempt"
+            snap = task_dir / f"workflow_{stem}_{record.cycle}.py"
+            snap.write_text(code, encoding="utf-8")
+            snap.with_name(f"error_{stem}_{record.cycle}.txt").write_text(
+                verdict.error, encoding="utf-8"
+            )
 
     def snapshot(record) -> Path:
         return task_dir / f"workflow_attempt_{record.cycle}.py"
@@ -2008,7 +2025,7 @@ def record_loop(
     out.measured_json = json.dumps(verdict.measured)
     out.c1_violations = verdict.c1_violations
     out.c2_violations = verdict.c2_violations
-    primary = _read_text(snapshot(record)) + "\n"
+    primary = code_of[id(record)].strip() + "\n"
     out.loc = count_loc(primary)
     # Composition and node reuse are aiflow-arm questions: the scratch arm
     # has no graph, and is forbidden from importing the library at all.
@@ -2039,7 +2056,7 @@ def record_loop(
         if verdict is not None:
             out.c1_violations_after = verdict.c1_violations
             out.c2_violations_after = verdict.c2_violations
-            optimized = _read_text(snapshot(record)) + "\n"
+            optimized = code_of[id(record)].strip() + "\n"
             out.optimize_diff_loc = count_edit(primary, optimized)
             if out.optimize_ok:
                 out.optimized_path = keep("optimized", optimized)

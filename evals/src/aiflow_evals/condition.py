@@ -132,8 +132,20 @@ def _file_bytes(path: Path) -> bytes:
 
 
 def _tree_stamp(root: Path) -> tuple:
-    """What changes when any file under *root* does: paths, sizes, mtimes."""
-    files = sorted(p for p in root.rglob("*") if p.is_file()) if root.is_dir() else []
+    """What changes when any file under *root* does: paths, sizes, mtimes.
+
+    Leaves out what the mirror and the node index leave out
+    (:data:`~aiflow_evals.workflow_bench.MIRROR_EXCLUDE`), such as the
+    ``__pycache__`` a run's own imports write into the live library."""
+    files = (
+        sorted(
+            p
+            for p in root.rglob("*")
+            if p.is_file() and not wb.MIRROR_EXCLUDE_SET.intersection(p.parts)
+        )
+        if root.is_dir()
+        else []
+    )
     return tuple(
         (str(p.relative_to(root)), p.stat().st_size, p.stat().st_mtime_ns)
         for p in files

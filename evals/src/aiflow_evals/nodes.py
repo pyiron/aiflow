@@ -278,8 +278,8 @@ def BenchSettings(
     if problem:
         print(
             f"WARNING: the `{harness}` harness cannot run here: {problem} "
-            "Every task will come back `no_file` and the report will measure "
-            "this harness, not aiflow.",
+            "No task will reach an agent: the run fails, or reports `no_file` "
+            "for every task, which measures this harness, not aiflow.",
             flush=True,
         )
 
@@ -814,7 +814,6 @@ def WorkflowAgent(
             optimize=run_optimize and arm == "aiflow",
             followups=followups,
             emit=say,
-            snapshot_dir=scratch,
         )
     finally:
         session.close()
