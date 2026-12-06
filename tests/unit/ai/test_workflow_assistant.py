@@ -88,8 +88,10 @@ class Recorder:
 
 
 def session_on(host_dir, harness, install, nodes_path=None, **config):
-    """An ``AssistantSession`` on a ``WorkflowHost``, running on *harness*."""
-    install(fake=harness)
+    """An ``AssistantSession`` on a ``WorkflowHost``, configured to run on
+    *harness*.  A second harness is installed, and listed first, so a session
+    that took any installed harness instead would take the wrong one."""
+    install(decoy=FakeHarness(), fake=harness)
     said = Recorder()
     host = WorkflowHost(workflow_dir=host_dir, nodes_path=nodes_path, emit=said)
     config = AssistantConfig(**{"harness": "fake", "verify": "constructs", **config})
@@ -216,10 +218,12 @@ def test_the_agent_reads_the_library_and_the_guides_and_writes_only_its_workspac
 
 def test_a_harness_that_cannot_run_is_reported_not_raised(tmp_path, install):
     host, session, said = session_on(tmp_path, ScriptedHarness(), install)
-    install()  # the configured harness is gone
+    decoy = FakeHarness()
+    install(decoy=decoy)  # the configured harness is gone; another is not it
 
     result = session.run("x")
 
+    assert decoy.sessions == []
     assert result.stage == "error"
     assert "The assistant failed" in said.text()
     assert "fake" in result.error

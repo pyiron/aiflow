@@ -6964,7 +6964,8 @@ class PyironFlowWidget:
 
     def _ai_models(self) -> dict:
         """The models each installed engine offers, keyed by harness name:
-        the panel's engine list and its model combo box."""
+        the panel's engine list and its model combo box.  An engine whose list
+        cannot be had is still offered, with no suggestions."""
         from aiflow.ai.harness import available_harnesses
 
         models = {}
@@ -6972,6 +6973,7 @@ class PyironFlowWidget:
             try:
                 models[name] = harness.models()
             except Exception as e:
+                models[name] = []
                 self._add_log_entry("warning", f"[AI] cannot list {name} models: {e}")
         return models
 

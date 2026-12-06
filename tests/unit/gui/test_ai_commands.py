@@ -378,7 +378,7 @@ def test_the_panel_offers_exactly_the_installed_engines_and_their_models(
     assert ai_state(widget)["models"] == {n: [f"{n}-model"] for n in names}
 
 
-def test_an_engine_that_cannot_list_its_models_does_not_hide_the_others(
+def test_an_engine_that_cannot_list_its_models_is_still_offered_and_says_why(
     widget, harnesses
 ):
     class Broken(WritingHarness):
@@ -389,7 +389,9 @@ def test_an_engine_that_cannot_list_its_models_does_not_hide_the_others(
 
     widget.dispatch_command("ai_get_config", "")
 
-    assert ai_state(widget)["models"] == {"fake": ["fake-model"]}
+    assert ai_state(widget)["models"] == {"fake": ["fake-model"], "broken": []}
+    log = json.loads(widget.flow_widget.log_data or "[]")
+    assert any("no endpoint" in entry["message"] for entry in log)
 
 
 def test_choosing_a_model_gets_a_verdict_on_it_straight_back(widget):
@@ -652,6 +654,9 @@ def test_confirming_an_unknown_id_is_logged_not_raised(widget):
 
 
 def test_a_full_request_reaches_the_canvas(widget, harnesses):
+    # Listed first, so a run that took any installed engine would take this one.
+    harnesses.clear()
+    harnesses.update(decoy=WritingHarness(), fake=WritingHarness())
     widget.dispatch_command(
         "ai_request",
         json.dumps(
@@ -664,6 +669,7 @@ def test_a_full_request_reaches_the_canvas(widget, harnesses):
     )
 
     assert wait_for(lambda: ai_state(widget).get("running") is False, timeout=120)
+    assert harnesses["decoy"].sessions == []
     (agent,) = harnesses["fake"].sessions
     assert "give me aluminium" in agent.prompts[0]
     assert "al" in widget.graph.nodes
