@@ -583,14 +583,15 @@ class ForkExecutor:
             pass
 
         # Only a torch the parent has already loaded can hold a thread pool;
-        # importing it here would create the state this guards against.
+        # importing it here would create the state this guards against.  One
+        # another thread is still importing lacks the functions, and no pool.
         _torch_n = None
         _torch_mod = sys.modules.get("torch")
         if _torch_mod is not None:
             try:
                 _torch_n = _torch_mod.get_num_threads()
                 _torch_mod.set_num_threads(1)
-            except RuntimeError:
+            except (AttributeError, RuntimeError):
                 pass
 
         pid = os.fork()
