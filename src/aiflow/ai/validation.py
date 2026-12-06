@@ -25,6 +25,7 @@ import ast
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from aiflow.ai.claude_cli import _kill_group
 from aiflow.core import NotData
 
 #: Ladder tiers in order.  ``final_stage`` is ``"<tier>_fail"`` or ``"complete"``.
@@ -739,3 +739,17 @@ def _main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_main(sys.argv[1:]))
+
+
+def _kill_group(proc: subprocess.Popen) -> None:
+    """Terminate the child *and* anything it spawned."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(os.getpgid(proc.pid), sig)
+        except (ProcessLookupError, PermissionError):
+            return
+        try:
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
