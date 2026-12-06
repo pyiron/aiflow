@@ -20,6 +20,14 @@
   validation ladder) and one `PromptSet` (versioned templates in
   `aiflow/ai/prompts/<id>/`). Harnesses deliver code only as the artifact file.
 
+## Evaluation (`evals/`, `aiflow_evals`)
+
+The benchmark runs `aiflow.ai.loop` through any registered harness. The aiflow arm
+uses the `assistant` prompt set; the scratch arm has its own prompt set and
+artifact. Everything that changes a measurement is a field of `RunCondition`; the
+run tag and the manifest are derived from it, and a result is reused only under an
+identical condition.
+
 ## Boundaries and rules
 
 - Agent file access: every harness file operation → `Policy.check`. Rule: a session
@@ -33,6 +41,8 @@
   auto-memory and hooks off in `settings`); tests: `tests/unit/ai/test_claude_harness.py`.
 - Usage: a run's usage is the sum of its turns (`LoopResult.usage`); tests:
   `tests/unit/ai/test_loop.py`.
+- Run identity: tag and manifest come from `RunCondition` only; tests: the
+  `RunCondition` tests in `evals/tests`.
 - Forking: deciding whether and how to fork (`fork_unsafe_reason`, the
   `ForkExecutor` thread caps) reads `sys.modules` only and never imports a
   library; tests: `tests/unit/core/test_cancellation.py`.
@@ -44,3 +54,6 @@
 - Eval isolation is the harness policy, checked in `Policy.check`. No harness has an
   execution tool until eval runs get an environment-level sandbox; the policy alone
   does not hold once code can run.
+- The benchmark's aiflow arm uses the assistant's loop and prompt set: a benchmark
+  number describes what ships. A prompt change shows up as a new run condition, not
+  as a separate benchmark prompt.
