@@ -323,6 +323,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   endpoint and `OPENAI_API_KEY`, or `options["base_url"]`).  Every file
   operation goes through `Policy.check`; it has no tool that executes code and
   no subagents.  Nothing uses it yet.
+- **A Claude Agent SDK harness.**  The `ai` extra now installs
+  `claude-agent-sdk`, and with it the `claude` harness: Claude Code with its
+  file tools (`Read`, `Grep`, `Glob`, `Write`, `Edit`) and the graph tools,
+  served in-process; no `Bash`.  Every tool call passes a hook that sends file
+  operations through `Policy.check`, and an isolated session
+  (`Policy(isolated=True)`) loads none of the user's settings, `CLAUDE.md`,
+  auto-memory or hooks.  It authenticates as Claude Code does: an Anthropic
+  key, a provider setup, or the CLI's own login.  Nothing uses it yet.
 - **The assistant without Jupyter.**  `aiflow.ai` exports `AssistantHost`,
   the protocol of what the workflow assistant edits (a graph, where it is
   saved and loaded, how the user is asked to confirm); `WorkflowHost`, a host

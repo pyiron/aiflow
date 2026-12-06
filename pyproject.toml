@@ -48,12 +48,14 @@ classifiers = [
 
 [project.optional-dependencies]
 # aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way
-# (Server(on_*=...)) and runs them with anyio.
+# (Server(on_*=...)) and runs them with anyio.  The claude harness
+# (aiflow.ai.harnesses.claude) is the Claude Agent SDK, tested on 0.2.190.
 ai = [
     "keyring",
     "openai",
     "mcp>=2",
     "anyio",
+    "claude-agent-sdk>=0.2.190,<0.3",
 ]
 # The PostgreSQL instance database.
 database = [
@@ -120,6 +122,7 @@ dev = [
 # aiflow's own harnesses register here too, as a zero-argument callable
 # returning the harness; one whose import fails is not offered.
 [project.entry-points."aiflow.harnesses"]
+claude = "aiflow.ai.harnesses.claude:ClaudeHarness"
 deepagents = "aiflow.ai.harnesses.deepagents:DeepAgentsHarness"
 
 [project.urls]
