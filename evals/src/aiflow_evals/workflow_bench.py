@@ -1980,7 +1980,7 @@ def record_loop(
     out.repair_seconds = round(sum(r.turn.usage.seconds for r, _ in main[1:]), 1)
     turns = [r.turn for r in result.records]
     out.agent_error = next((t.error for t in turns if t.error), "")
-    out.timed_out = any(r.turn.timed_out for r, _ in main)
+    out.timed_out = first.turn.timed_out
     out.model_id = next((t.model_id for t in turns if t.model_id), "")
 
     # ── the first attempt, and where the repairs left it ───────────────────

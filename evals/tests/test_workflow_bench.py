@@ -1186,7 +1186,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
         **values,
         task=wb.task_text(task, "aiflow", wb.expect_of(task), potentials=True),
     )
-    assert "./POTENTIALS.md" in generate, "the seeded catalogue is pointed at"
+    assert f"./{wb.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
     assert repair == assistant.render(
         "repair",
         **values,
@@ -1466,6 +1466,31 @@ def test_a_verbose_agent_run_narrates_the_tools_it_reaches_for(
     # Tagged by arm and task, so interleaved lines from a sweep stay readable.
     assert "[aiflow/plot_a_sine_wave] write workflow.py" in out
     assert "passed" in out
+
+
+@pytest.mark.slow
+def test_a_repair_that_writes_nothing_leaves_the_row_at_the_last_graded_version(
+    bench_nodes, harness, tmp_path
+):
+    """A repair turn that times out says nothing new about the file: the row
+    reports the version the ladder last graded, not a missing file."""
+    broken = (FIXTURES / "runtime_error.py").read_text()
+
+    def respond(session, prompt, n):
+        if n:
+            return harness.Script(timed_out=True)
+        return harness.Script("ok", (harness.FileOp("write", "workflow.py", broken),))
+
+    harness.respond = respond
+    node = _agent(bench_nodes, tmp_path, max_repairs=1)
+    node.run()
+    out = node.outputs.result.value
+
+    assert out.final_stage == "executes_fail"
+    assert "deliberate failure" in out.last_error
+    assert out.blamed_on == "agent" and out.hit_repair_cap
+    assert "timed out" in out.agent_error
+    assert not out.timed_out, "the generation turn did not run out of time"
 
 
 def test_workflow_agent_records_a_missing_file(bench_nodes, harness, tmp_path):
@@ -2872,30 +2897,6 @@ def test_a_result_is_not_resumed_after_the_library_changed(
     _agent(bench_nodes, tmp_path / "runs", lib_dir=str(lib)).run()
 
     assert harness.turns == 2, "a changed library is measured again"
-
-
-@pytest.mark.slow
-def test_a_repair_that_writes_nothing_leaves_the_row_at_the_last_graded_version(
-    bench_nodes, harness, tmp_path
-):
-    """A repair turn that times out says nothing new about the file: the row
-    reports the version the ladder last graded, not a missing file."""
-    broken = (FIXTURES / "runtime_error.py").read_text()
-
-    def respond(session, prompt, n):
-        if n:
-            return harness.Script(timed_out=True)
-        return harness.Script("ok", (harness.FileOp("write", "workflow.py", broken),))
-
-    harness.respond = respond
-    node = _agent(bench_nodes, tmp_path, max_repairs=1)
-    node.run()
-    out = node.outputs.result.value
-
-    assert out.final_stage == "executes_fail"
-    assert "deliberate failure" in out.last_error
-    assert out.blamed_on == "agent" and out.hit_repair_cap
-    assert out.timed_out and "timed out" in out.agent_error
 
 
 @pytest.mark.slow

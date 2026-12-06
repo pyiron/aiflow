@@ -144,17 +144,16 @@ def test_one_changed_character_of_a_guide_is_a_new_condition(
     assert _build().tag() != same.tag()
 
 
-@pytest.mark.parametrize("text", ["contract", "potentials"])
+@pytest.mark.parametrize("text", [*wb.ARMS, "potentials"])
 def test_one_changed_character_of_the_task_text_is_a_new_condition(monkeypatch, text):
     """What the benchmark appends to a task reaches the agent as much as a
-    prompt does (:func:`~aiflow_evals.workflow_bench.task_text`)."""
+    prompt does (:func:`~aiflow_evals.workflow_bench.task_text`): each arm's
+    result contract, and the pointer to the potentials catalogue."""
     same = _build()
-    if text == "contract":
-        monkeypatch.setitem(
-            wb.RESULT_CONTRACT, "scratch", wb.RESULT_CONTRACT["scratch"] + "."
-        )
-    else:
+    if text == "potentials":
         monkeypatch.setattr(wb, "POTENTIALS_NOTE", wb.POTENTIALS_NOTE + ".")
+    else:
+        monkeypatch.setitem(wb.RESULT_CONTRACT, text, wb.RESULT_CONTRACT[text] + ".")
 
     assert _build().tag() != same.tag()
 
