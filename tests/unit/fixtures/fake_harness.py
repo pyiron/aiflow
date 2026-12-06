@@ -33,7 +33,8 @@ def search(pattern: str | os.PathLike) -> list[str]:
 
     ``glob.glob`` follows directory symlinks under ``**`` without detecting
     cycles, and the contract layout has some; ``pathlib`` doesn't under ``**``,
-    but does through a ``*``.
+    but does through a ``*``.  Unlike ``glob.glob``, wildcards match dotfiles,
+    and before Python 3.13 a pattern ending in ``**`` matches only directories.
     """
     parts = pathlib.Path(pattern).parts
     n = next((i for i, p in enumerate(parts) if glob.has_magic(p)), len(parts))

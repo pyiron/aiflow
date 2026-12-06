@@ -135,9 +135,9 @@ def _tool_calls_for(op: Op, path: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _effect_of(policy: Policy, op: Op, path: str) -> Callable[[dict[str, str]], None]:
-    """A check that *op* on *path*, which the policy allows, did what it says on
-    the files the path reaches, given each tool's results (by tool name); a
-    check of nothing when the policy refuses it."""
+    """A check that *op* on *path* did what it says on the files the path
+    reaches, given each tool's results (by tool name); a check of nothing when
+    the policy refuses it."""
     if policy.check(op, path):
         return lambda results: None
     reached = os.path.join(policy.workspace, expand_user_path(path))
