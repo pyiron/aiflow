@@ -7,6 +7,7 @@ spends nothing.
 """
 
 import dataclasses
+import importlib
 import pathlib
 import threading
 
@@ -27,7 +28,10 @@ def harness(monkeypatch):
     """
     monkeypatch.syspath_prepend(str(UNIT_TESTS))
     from aiflow.ai import harness as harness_module
-    from fixtures.fake_harness import FakeHarness, FileOp, Script
+
+    # Importable only once the line above has put ``tests/unit`` on the path.
+    fake = importlib.import_module("fixtures.fake_harness")
+    FakeHarness, FileOp, Script = fake.FakeHarness, fake.FileOp, fake.Script
 
     class ScriptedHarness(FakeHarness):
         def __init__(self):
