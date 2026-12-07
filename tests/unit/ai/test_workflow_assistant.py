@@ -27,6 +27,7 @@ from aiflow.ai.loop import (
 )
 from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary
 from aiflow.ai.settings import AssistantConfig
+from aiflow.ai.validation import STAGE_HINTS
 from aiflow.core import settings
 from fixtures.fake_harness import FakeHarness, FileOp, Script
 
@@ -145,8 +146,16 @@ def test_a_session_runs_the_loop_on_the_configured_harness_and_fills_the_canvas(
     assert agent.prompts[0] == prompts.render(
         "generate", task="a grid and its sum", **values
     )
-    assert agent.prompts[1].startswith(prompts.templates["repair"][:40])
-    assert "syntax" in agent.prompts[1]
+    # The repair turn names the failed tier; only the error text is the
+    # validator's own.
+    head, tail = prompts.render(
+        "repair",
+        stage="syntax",
+        stage_hint=STAGE_HINTS["syntax"],
+        error="\0",
+        **values,
+    ).split("\0")
+    assert agent.prompts[1].startswith(head) and agent.prompts[1].endswith(tail)
 
 
 def test_edit_mode_starts_from_the_code_of_the_canvas(tmp_path, install):

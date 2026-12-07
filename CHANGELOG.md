@@ -48,7 +48,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   OpenAI-compatible endpoint and key now serve the `deepagents` harness's
   `openai:` models; the stored key keeps its slot.  Removed:
   `workflow_assistant.Backend`, `Reply`, `ClaudeCodeBackend`, `OpenAIBackend`,
-  `make_backend`, `run_assistant`, `describe_stream_event` and
+  `make_backend`, `run_assistant`, `CLAUDE_MODELS` (a harness lists its
+  own, `Harness.models()`), the `refresh` argument of `available_models`,
+  `describe_stream_event` and
   `progress_listener` (re-exports), the `ASSISTANT_*_PROMPT` and
   `OPENAI_SYSTEM_PROMPT` constants, `settings.BACKENDS`,
   `graph_tools.openai_tool_schema`, `GraphToolContext.applied_code`, and the

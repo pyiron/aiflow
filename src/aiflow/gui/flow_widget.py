@@ -6982,9 +6982,7 @@ class PyironFlowWidget:
         """Ask the engines again for their models, and re-check the saved one.
 
         An engine's list can change with the settings (the endpoint, a key),
-        so the panel asks after the user changed them.  Threaded because a
-        harness may have to be loaded first, and a kernel blocked on that
-        would freeze the canvas along with the panel that asked.
+        so the panel asks after the user changed them.
         """
 
         def work():

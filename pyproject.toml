@@ -94,11 +94,11 @@ all = ["aiflow[gui,deepagents]"]
 test = [
     "pytest",
     "pytest-markdown-docs==0.9.2",  # pytest.ini passes its option; docs/conftest.py uses its private runner API
+    "mcp>=2",  # mcp.Client in tests/unit/ai/test_claude_harness.py; the SDK allows mcp 1
 ]
 dev = [
     {include-group = "test"},
     "lxml",  # pandas.read_html in tests/unit/gui/test_output_links.py
-    "mcp>=2",  # mcp.Client in tests/unit/ai/test_claude_harness.py; the SDK allows mcp 1
     "pre-commit",
     "ruff==0.17.5",  # keep in step with .pre-commit-config.yaml and ../pixi.toml
     "pylint>=4.1,<5",
