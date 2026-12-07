@@ -72,6 +72,7 @@ from aiflow_evals import (
     arm_setup,
     chat_logs,
     outcomes,
+    runner,
     task_suite,
     workflow_bench,
 )
@@ -93,9 +94,10 @@ from aiflow_evals.chat_logs import write_chat_logs
 from aiflow_evals.condition import build_condition, library_for
 from aiflow_evals.ladder import arm_artifact, validate_workflow_file
 from aiflow_evals.outcomes import BenchOutcome
+from aiflow_evals.runner import judged, record_loop
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
-from aiflow_evals.workflow_bench import judged, record_loop, slugify
+from aiflow_evals.workflow_bench import slugify
 
 # ── Local node definitions ──────────────────────
 
@@ -275,7 +277,7 @@ def BenchSettings(
     """
     # Warn rather than raise: this node only configures the run.  The real run
     # still fails every task, but at least it says so before the first one.
-    problem = workflow_bench.harness_problem(harness)
+    problem = runner.harness_problem(harness)
     if problem:
         print(
             f"WARNING: the `{harness}` harness cannot run here: {problem} "
@@ -2047,7 +2049,7 @@ def SummarizeBenchmark(
             "",
         )
 
-    problem = workflow_bench.harness_problem(harness)
+    problem = runner.harness_problem(harness)
     if problem:
         return (
             _note(
@@ -2294,7 +2296,7 @@ def _BenchmarkSuiteCore(
 
     # Fail in a second rather than producing a tidy report full of zeros: every
     # task would come back `no_file` without a harness, which looks like a result.
-    problem = workflow_bench.harness_problem(harness)
+    problem = runner.harness_problem(harness)
     if problem:
         raise RuntimeError(
             f"the `{harness}` harness cannot run here, so no task could reach the "
