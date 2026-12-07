@@ -37,7 +37,7 @@ Modules of `aiflow_evals`: `task_suite` (tasks, tiers, expected ranges),
 `arm_setup` (what each arm reads and is told: library mirror, node index, prompts,
 policy), `condition` (`RunCondition` and the run-directory layout), `ladder` (each
 arm's validation ladder and static measures), `runner` (one cell: policy, harness,
-loop, outcome), `outcomes` (the record and resume), `chat_logs`, `aggregate` and
+loop, outcome; and a suite run's plan), `outcomes` (the record and resume), `chat_logs`, `aggregate` and
 `bench_stats` (statistics and their text), `plots` and `plot_style`, `writeup` (the
 agent's report of a run), `sweeps` (`IterToDataFrame`), `nodes` (node definitions by
 role, which delegate to the modules above) and `workflow_bench` (the command line).

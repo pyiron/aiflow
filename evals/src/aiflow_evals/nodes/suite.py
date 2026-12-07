@@ -13,17 +13,11 @@ from aiflow_evals import (
     aggregate,
     runner,
 )
-from aiflow_evals.aggregate import warn_if_the_harness_never_ran
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
     ARMS,
     DEFAULT_HARNESS,
-)
-from aiflow_evals.condition import (
-    build_condition,
-    default_workdir,
-    library_for,
 )
 from aiflow_evals.nodes.agent import StackResults, WorkflowAgent
 from aiflow_evals.nodes.setup import (
@@ -191,90 +185,33 @@ def _BenchmarkSuiteCore(
         Reuse tasks that already finished there instead of paying for them again.
     """
     import time
+    from concurrent.futures import ThreadPoolExecutor as _ThreadPool
     from concurrent.futures import as_completed
-    from pathlib import Path
 
-    import pandas as pd
-
-    from aiflow_evals.sweeps import IterToDataFrame
-
-    task_list = [
-        t
-        for t in (list(tasks) if tasks else get_tasks(tier=tier, limit=limit))
-        if str(t).strip()
-    ]
-    if not task_list:
-        raise ValueError(
-            "no tasks to run — check `tier`/`limit`, or wire a non-empty `tasks` list"
-        )
-
-    # Fail in a second rather than producing a tidy report full of zeros: every
-    # task would come back `no_file` without a harness, which looks like a result.
-    problem = runner.harness_problem(harness)
-    if problem:
-        raise RuntimeError(
-            f"the `{harness}` harness cannot run here, so no task could reach the "
-            "agent — refusing to start, because the run would report 0 % for "
-            f"the harness rather than for aiflow: {problem}"
-        )
-
-    arm_list = list(ARMS) if arms == "both" else [arms]
-    effort_flag = "" if effort in (None, "", "default") else effort
-    n_reps = max(1, int(repeats))
-    workers = max(1, int(max_workers))
-    base = Path(workdir).resolve() if workdir else default_workdir()
-
-    # Inside the work dir rather than node-local /tmp, so every Slurm compute
-    # node that picks up a WorkflowAgent task can read it.
-    library = str(
-        library_for(True, base)
-        if allow_reference_workflows
-        else lib_dir or library_for(False, base)
-    )
-    # One directory per condition under `workdir`, so a Sonnet run and an Opus
-    # run of the same suite cannot land on top of each other — and, with
-    # `resume`, cannot be mistaken for each other's finished work.
-    condition = build_condition(
+    plan = runner.plan_suite(
+        tasks=tasks,
+        tier=tier,
+        limit=limit,
+        arms=arms,
         harness=harness,
         model=model,
-        effort=effort_flag,
-        lib_dir=library,
+        effort=effort,
+        repeats=repeats,
+        workdir=workdir,
+        lib_dir=lib_dir,
+        allow_reference_workflows=allow_reference_workflows,
         max_repairs=max_repairs,
         exec_timeout_s=exec_timeout_s,
         agent_timeout_s=agent_timeout_s,
-        budget_usd=max_budget_usd,
+        max_budget_usd=max_budget_usd,
         run_variant=run_variant,
         run_optimize=run_optimize,
+        resume=resume,
     )
-    root = base / condition.tag()
-    root.mkdir(parents=True, exist_ok=True)
-    condition.write_manifest(root)
-
-    print(
-        f"running {len(task_list)} task(s) × {len(arm_list)} arm(s) × {n_reps} rep(s) "
-        f"with {harness}/{model} into {root}\n"
-        f"node library visible to the agent: {library}\n"
-        f"{'reusing' if resume else 'ignoring'} results already finished there\n",
-        flush=True,
-    )
-
-    frames = []
     t0 = time.time()
 
-    rep_dirs = {}
-    for rep in range(1, n_reps + 1):
-        # Always ``rep_NNN``, even for a single repetition.  A first run with
-        # repeats=1 that wrote straight into the root could not be extended by a
-        # later repeats=5: it would look for rep_001, find nothing, and pay for
-        # all five instead of the four that are new.
-        rep_dir = root / f"rep_{rep:03d}"
-        rep_dir.mkdir(parents=True, exist_ok=True)
-        rep_dirs[rep] = rep_dir
-
-    from concurrent.futures import ThreadPoolExecutor as _ThreadPool
-
     if task_executor is None:
-        pool = _ThreadPool(max_workers=workers)
+        pool = _ThreadPool(max_workers=max(1, int(max_workers)))
         owned = True
     else:
         pool = task_executor
@@ -286,23 +223,23 @@ def _BenchmarkSuiteCore(
             harness=harness,
             model=model,
             max_repairs=max_repairs,
-            workdir=str(rep_dirs[rep]),
+            workdir=str(plan.rep_dirs[rep]),
             exec_timeout_s=exec_timeout_s,
             max_budget_usd=max_budget_usd,
             agent_timeout_s=agent_timeout_s,
             arm=arm,
-            lib_dir=library,
+            lib_dir=plan.library,
             run_variant=run_variant,
             run_optimize=run_optimize,
             verbose=verbose,
-            effort=effort_flag,
+            effort=plan.effort,
             save_chat=save_chat,
             resume=resume,
         )
         sweep = IterToDataFrame(
             node=template,
             input_label="task",
-            values=task_list,
+            values=plan.tasks,
             executor=pool,
             debug=False,
             store=False,
@@ -314,7 +251,7 @@ def _BenchmarkSuiteCore(
         # The directory name, which is what aggregate_repeats puts in this
         # column when it reads the run back — so the column means the same
         # thing whether the frame came from here or from re-reading the run.
-        return rep, part.assign(rep=rep_dirs[rep].name)
+        return rep, part.assign(rep=plan.rep_dirs[rep].name)
 
     # The cells are launched together rather than one repetition at a time, so
     # `pool` sees every (task, arm, repetition) at once.  Running them in series
@@ -322,8 +259,8 @@ def _BenchmarkSuiteCore(
     # leave the cluster idle between repetitions; `pool` is still what bounds
     # the real concurrency.  This outer pool only holds blocking calls, so it is
     # sized to the number of cells rather than to `max_workers`.
-    cells = [(rep, arm) for rep in rep_dirs for arm in arm_list]
-    per_rep = {rep: [] for rep in rep_dirs}
+    cells = [(rep, arm) for rep in plan.rep_dirs for arm in plan.arms]
+    per_rep = {rep: [] for rep in plan.rep_dirs}
     outer = _ThreadPool(max_workers=max(1, len(cells)))
     try:
         futures = [outer.submit(run_cell, rep, arm) for rep, arm in cells]
@@ -336,36 +273,14 @@ def _BenchmarkSuiteCore(
         if owned:
             pool.shutdown(wait=True)
 
-    for rep, rep_frames in sorted(per_rep.items()):
-        if not rep_frames:
-            continue
-        rep_dir = rep_dirs[rep]
-        # One results.csv per repetition, which is the layout
-        # ``aggregate_repeats`` reads back; the combined file goes to the root.
-        rep_df = aggregate.expand_measured(pd.concat(rep_frames, ignore_index=True))
-        rep_df.to_csv(rep_dir / "results.csv", index=False)
-        frames.append(rep_df)
-
-    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
-    root.mkdir(parents=True, exist_ok=True)
-    df.to_csv(root / "results.csv", index=False)
-    warn_if_the_harness_never_ran(df)
-
-    stats = aggregate.summarize(df, max_repairs=max_repairs)
-    summary = aggregate.format_summary(stats, df)
-    print(f"\n{summary}", flush=True)
-    print(
-        f"\n{len(df)} row(s) in {time.time() - t0:.0f} s → {root / 'results.csv'}",
-        flush=True,
+    df, stats, summary = aggregate.write_suite_results(
+        per_rep,
+        rep_dirs=plan.rep_dirs,
+        root=plan.root,
+        max_repairs=max_repairs,
+        started=t0,
     )
-
-    if n_reps > 1:
-        from aiflow_evals.bench_stats import aggregate_repeats
-
-        stats = aggregate_repeats(root)
-
-    repair_budget = int(max_repairs)
-    return df, stats, summary, str(root), repair_budget
+    return df, stats, summary, str(plan.root), int(max_repairs)
 
 
 @group_node("df", "stats", "summary", "run_dir", "repair_budget")

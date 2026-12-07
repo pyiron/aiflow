@@ -3,7 +3,8 @@
 :func:`summarize` reduces a results frame to per-arm statistics,
 :func:`format_summary` writes them up as text (with the run's provenance from
 its ``freeze_manifest.json``), and :func:`task_table` lists the tasks one per
-row.  Statistics over repeated runs are in :mod:`aiflow_evals.bench_stats`.
+row; :func:`write_suite_results` writes a suite run's tables and prints its
+summary.  Statistics over repeated runs are in :mod:`aiflow_evals.bench_stats`.
 """
 
 from __future__ import annotations
@@ -648,7 +649,7 @@ def warn_if_the_harness_never_ran(df) -> str:
     return banner
 
 
-def _workdir_of_runs(df) -> str:
+def workdir_of_runs(df) -> str:
     """The work dir every row of *df* ran in, from its ``task_dir`` column.
 
     ``task_dir`` is ``<workdir>/<config_tag>/rep_NNN/<arm>/<task>``, so the work
@@ -680,3 +681,47 @@ def _workdir_of_runs(df) -> str:
             f"rows ran in {len(roots)} work dirs {sorted(roots)}; wire `workdir`"
         )
     return roots.pop()
+
+
+def write_suite_results(per_rep, *, rep_dirs, root, max_repairs, started):
+    """Write a suite run's results and print its summary.
+
+    *per_rep* maps each repetition to its result frames.  Each repetition gets
+    a ``results.csv`` in its ``rep_NNN`` directory and *root* the combined one.
+    Returns ``(df, stats, summary)``; with more than one repetition, *stats*
+    are those of :func:`~aiflow_evals.bench_stats.aggregate_repeats`.
+    """
+    import time
+
+    import pandas as pd
+
+    frames = []
+    for rep, rep_frames in sorted(per_rep.items()):
+        if not rep_frames:
+            continue
+        rep_dir = rep_dirs[rep]
+        # One results.csv per repetition, which is the layout
+        # ``aggregate_repeats`` reads back; the combined file goes to the root.
+        rep_df = expand_measured(pd.concat(rep_frames, ignore_index=True))
+        rep_df.to_csv(rep_dir / "results.csv", index=False)
+        frames.append(rep_df)
+
+    df = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    root.mkdir(parents=True, exist_ok=True)
+    df.to_csv(root / "results.csv", index=False)
+    warn_if_the_harness_never_ran(df)
+
+    stats = summarize(df, max_repairs=max_repairs)
+    summary = format_summary(stats, df)
+    print(f"\n{summary}", flush=True)
+    print(
+        f"\n{len(df)} row(s) in {time.time() - started:.0f} s → {root / 'results.csv'}",
+        flush=True,
+    )
+
+    if len(rep_dirs) > 1:
+        from aiflow_evals.bench_stats import aggregate_repeats
+
+        stats = aggregate_repeats(root)
+
+    return df, stats, summary

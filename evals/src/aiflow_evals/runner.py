@@ -3,11 +3,13 @@
 The loop (:func:`aiflow.ai.loop.run_loop`) runs in a session of any harness;
 :func:`judged` keeps the ladder's per-tier verdicts, and :func:`record_loop`
 turns the loop's turns and verdicts into a :class:`~aiflow_evals.outcomes.BenchOutcome`.
+:func:`plan_suite` decides what a whole suite run will run, and where.
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 
 from aiflow.ai.loop import Artifact
@@ -20,6 +22,7 @@ from aiflow_evals import (
 )
 from aiflow_evals.arm_setup import (
     ARM_ARTIFACT,
+    ARMS,
     NODE_LIBRARY_ROOT,
     arm_policy,
     arm_prompt_set,
@@ -31,6 +34,7 @@ from aiflow_evals.chat_logs import write_chat_logs
 from aiflow_evals.condition import (
     build_condition,
     default_workdir,
+    library_for,
     slugify,
     task_dirname,
 )
@@ -42,7 +46,7 @@ from aiflow_evals.ladder import (
     count_node_reuse,
 )
 from aiflow_evals.outcomes import BenchOutcome
-from aiflow_evals.task_suite import expect_of, spec_of, tier_of
+from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
 
 
 def harness_problem(name: str) -> str:
@@ -289,7 +293,6 @@ def run_cell(
     import dataclasses
     import datetime
     import time
-    from pathlib import Path
 
     from aiflow.ai.harness import HarnessSettings, get_harness
     from aiflow.ai.loop import Followup, run_loop
@@ -408,3 +411,119 @@ def run_cell(
     # a run that never reached the agent is retried rather than frozen.
     outcomes.save_outcome(scratch, out)
     return out
+
+
+@dataclass(frozen=True)
+class SuitePlan:
+    """Everything a suite run decides before its first cell starts."""
+
+    tasks: list[str]
+    arms: list[str]
+    effort: str
+    library: str
+    root: Path
+    rep_dirs: dict[int, Path]
+
+
+def plan_suite(
+    *,
+    tasks,
+    tier,
+    limit,
+    arms,
+    harness,
+    model,
+    effort,
+    repeats,
+    workdir,
+    lib_dir,
+    allow_reference_workflows,
+    max_repairs,
+    exec_timeout_s,
+    agent_timeout_s,
+    max_budget_usd,
+    run_variant,
+    run_optimize,
+    resume,
+) -> SuitePlan:
+    """Resolve a suite run's tasks, arms and library, refuse a harness that
+    cannot run, and lay out its run directory: the condition's manifest under
+    ``<workdir>/<condition tag>`` and one ``rep_NNN`` directory per repetition.
+    """
+    task_list = [
+        t
+        for t in (list(tasks) if tasks else get_tasks(tier=tier, limit=limit))
+        if str(t).strip()
+    ]
+    if not task_list:
+        raise ValueError(
+            "no tasks to run — check `tier`/`limit`, or wire a non-empty `tasks` list"
+        )
+
+    # Fail in a second rather than producing a tidy report full of zeros: every
+    # task would come back `no_file` without a harness, which looks like a result.
+    problem = harness_problem(harness)
+    if problem:
+        raise RuntimeError(
+            f"the `{harness}` harness cannot run here, so no task could reach the "
+            "agent — refusing to start, because the run would report 0 % for "
+            f"the harness rather than for aiflow: {problem}"
+        )
+
+    arm_list = list(ARMS) if arms == "both" else [arms]
+    effort_flag = "" if effort in (None, "", "default") else effort
+    n_reps = max(1, int(repeats))
+    base = Path(workdir).resolve() if workdir else default_workdir()
+
+    # Inside the work dir rather than node-local /tmp, so every Slurm compute
+    # node that picks up a WorkflowAgent task can read it.
+    library = str(
+        library_for(True, base)
+        if allow_reference_workflows
+        else lib_dir or library_for(False, base)
+    )
+    # One directory per condition under `workdir`, so a Sonnet run and an Opus
+    # run of the same suite cannot land on top of each other — and, with
+    # `resume`, cannot be mistaken for each other's finished work.
+    condition = build_condition(
+        harness=harness,
+        model=model,
+        effort=effort_flag,
+        lib_dir=library,
+        max_repairs=max_repairs,
+        exec_timeout_s=exec_timeout_s,
+        agent_timeout_s=agent_timeout_s,
+        budget_usd=max_budget_usd,
+        run_variant=run_variant,
+        run_optimize=run_optimize,
+    )
+    root = base / condition.tag()
+    root.mkdir(parents=True, exist_ok=True)
+    condition.write_manifest(root)
+
+    print(
+        f"running {len(task_list)} task(s) × {len(arm_list)} arm(s) × {n_reps} rep(s) "
+        f"with {harness}/{model} into {root}\n"
+        f"node library visible to the agent: {library}\n"
+        f"{'reusing' if resume else 'ignoring'} results already finished there\n",
+        flush=True,
+    )
+
+    rep_dirs = {}
+    for rep in range(1, n_reps + 1):
+        # Always ``rep_NNN``, even for a single repetition.  A first run with
+        # repeats=1 that wrote straight into the root could not be extended by a
+        # later repeats=5: it would look for rep_001, find nothing, and pay for
+        # all five instead of the four that are new.
+        rep_dir = root / f"rep_{rep:03d}"
+        rep_dir.mkdir(parents=True, exist_ok=True)
+        rep_dirs[rep] = rep_dir
+
+    return SuitePlan(
+        tasks=task_list,
+        arms=arm_list,
+        effort=effort_flag,
+        library=library,
+        root=root,
+        rep_dirs=rep_dirs,
+    )
