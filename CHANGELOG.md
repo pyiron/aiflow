@@ -367,6 +367,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The GUI warns when a workflow's name differs from its file name.**  Opening
+  or restoring `<name>.py` whose `Workflow("...")` is not `<name>` logs a
+  warning, since the workflow would be saved and restored under another name.
 - **One generate → validate → repair loop above the harness interface.**
   `aiflow.ai.loop.run_loop` drives a harness `Session` through generate,
   repair, an optional layout optimization and follow-up requests for one
@@ -548,6 +551,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A sweep cell run on a queue keeps who ran it, when, and for how long.**  A
+  cell never goes through `Node.run` on the client, so its check-point and
+  completed rows had no user, start time or cpu time.  The cell is now stamped
+  when it is submitted, and when it is collected it takes the user and start
+  time from its check-point row and the job's runtime from the executor's cache
+  directory (`remote_cache.stamp_submission`, `carry_over_provenance`).
 - **A node restored from the database runs with its stored literal inputs.**
   `restore_node_from_database` put the stored value back into an input port
   that stayed not ready, so the GUI showed `temperature = 300.0` while the node
