@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **`aiflow_evals` is split into modules with one responsibility each.**
+  `workflow_bench` is now only the command line (`python -m
+  aiflow_evals.workflow_bench` is unchanged); what it held moved to
+  `task_suite`, `arm_setup`, `condition` (the run-directory layout:
+  `default_workdir`, `task_dirname`, `slugify`, `MANIFEST_NAME`), `ladder`,
+  `runner`, `outcomes`, `chat_logs`, `aggregate` and `writeup`, and it no
+  longer re-exports names from `aiflow.ai.validation` and
+  `aiflow.ai.node_library`.  `aiflow_evals.nodes` is a package (`setup`,
+  `agent`, `report`, `suite`) whose nodes delegate to those modules and to
+  `plots` / `plot_style`; the public nodes are still importable from
+  `aiflow_evals.nodes`, `_BenchmarkSuiteCore` from `aiflow_evals.nodes.suite`,
+  and `warn_if_the_harness_never_ran` moved to `aggregate`.  Every node's
+  module path changed, so cached benchmark results computed by these nodes are
+  not reused.  `ValidateWorkflow` returns one `verdict` (a `Verdict`
+  dataclass node, which splits it into the former twelve ports) instead of
+  twelve outputs.
 - **The benchmark runs the assistant's loop through any harness.**  The evals
   (`aiflow-evals`) no longer drive the `claude` CLI: `WorkflowAgent` opens a
   session of the harness named by the new `harness` port (`--harness` on the
@@ -453,6 +469,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ReadJSON` and `WriteJSON`.
 
 ### Removed
+- `aiflow.ai.claude_cli`, the `claude -p` driver (`run_claude_code`,
+  `ClaudeRun`, `claude_bin`, `AGENT_TOOLS`, `ISOLATION_ARGS`, …) and the
+  `AIFLOW_CLAUDE_BIN` variable it read: the assistant and the benchmark run on
+  the harnesses (`aiflow.ai.harness`).
 - Unused code: `Workflow.get_node_groups`, `GroupNode.get_input_port`,
   `get_output_port` and `as_subgraph`, `Port.set_input_value`, `Node._get_value`,
   `EmptyListField`, the `DataNumber` and `OptionalDataNumber` aliases (use
