@@ -43,6 +43,7 @@ with every option of the ``workflow_bench --run`` CLI exposed as a port:
     bench = RunBenchmarkSuite(
         tier="atomistic_hard",
         arms="both",            # or just "aiflow" / "scratch"
+        harness="claude",       # or "deepagents", with model="openai:gpt-5"
         model="opus",
         max_repairs=3,
         repeats=5,              # error bars; one repetition has none
@@ -113,18 +114,14 @@ from aiflow_evals.nodes import (
     BenchmarkSuite,
     BenchSettings,
     BenchWorkDir,
-    GenerateWorkflow,
     NodeLibraryMirror,
-    OptimizeWorkflow,
     PlotBenchmark,
-    RepairWorkflow,
     RunBenchmarkSuite,
     StackResults,
     SummarizeBenchmark,
     TaskList,
     TaskSuite,
     ValidateWorkflow,
-    VaryWorkflow,
     WorkflowAgent,
     warn_if_the_harness_never_ran,
 )
@@ -138,18 +135,14 @@ __all__ = [
     "BenchmarkSuite",
     "BenchSettings",
     "BenchWorkDir",
-    "GenerateWorkflow",
     "NodeLibraryMirror",
-    "OptimizeWorkflow",
     "PlotBenchmark",
-    "RepairWorkflow",
     "RunBenchmarkSuite",
     "StackResults",
     "SummarizeBenchmark",
     "TaskList",
     "TaskSuite",
     "ValidateWorkflow",
-    "VaryWorkflow",
     "WorkflowAgent",
     "warn_if_the_harness_never_ran",
 ]
@@ -176,6 +169,7 @@ wf.tasks_scratch = ArmTasks(
 )
 
 wf.agent_aiflow = WorkflowAgent(
+    harness=wf.settings.outputs.harness,
     model=wf.settings.outputs.model,
     max_repairs=wf.settings.outputs.max_repairs,
     workdir=wf.workdir,
@@ -191,6 +185,7 @@ wf.agent_aiflow = WorkflowAgent(
 )
 
 wf.agent_scratch = WorkflowAgent(
+    harness=wf.settings.outputs.harness,
     model=wf.settings.outputs.model,
     max_repairs=wf.settings.outputs.max_repairs,
     workdir=wf.workdir,

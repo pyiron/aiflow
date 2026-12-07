@@ -6,6 +6,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **The benchmark runs the assistant's loop through any harness.**  The evals
+  (`aiflow-evals`) no longer drive the `claude` CLI: `WorkflowAgent` opens a
+  session of the harness named by the new `harness` port (`--harness` on the
+  command line, default `claude`) and runs `aiflow.ai.loop.run_loop`, the aiflow
+  arm with the assistant's own `assistant` prompt set and the scratch arm with
+  `aiflow_evals/prompts/scratch/`.  `model` is free text on every node and on
+  the command line (`--model openai:gpt-5` with `--harness deepagents`); the
+  `model_other` ports are gone, and `BENCHMARK_GRID_LABELS` sweeps `model`.
+  `GenerateWorkflow`, `RepairWorkflow`, `VaryWorkflow`, `OptimizeWorkflow`, the
+  benchmark's own aiflow-arm prompts, `RUN_CONFIG_KEYS`, `run_config_tag`,
+  `write_freeze_manifest` and `update_freeze_manifest_model_id` are gone.  A
+  run is identified by `aiflow_evals.condition.RunCondition` (harness and
+  version, model, effort, prompt-set digests, digests of the guides, of the
+  text added to each task and of the library, file access, budgets and
+  switches): its tag names the run directory
+  (`<harness>-<model>_<digest>`) and its `freeze_manifest.json` is written
+  beside every result.  Result columns: `harness` is new, `model_id_actual` is
+  `model_id`, `*_tokens_cache_created` is `*_tokens_cache_write`, and cost and
+  cache-token columns are empty when the harness cannot report them;
+  `optimize_attempted` is set only when the optimization turn ran (the loop
+  skips it for a workflow without C1/C2 violations).  A scored task's result
+  contract, and for the aiflow arm the pointer to `POTENTIALS.md`, are appended
+  to the task text.  Chat logs
+  are one `chat_<kind>_<n>.jsonl` of neutral events per turn.  The work
+  directory defaults to `bench_runs` under aiflow's AI storage instead of the
+  current directory, `--budget-usd` and `--agent-timeout` set the per-turn
+  limits, a generation turn that times out is no longer retried, and the
+  manifest no longer records the digest of `SummarizeBenchmark`'s prompt (it
+  describes the run, not a report written later).  Results of earlier runs are
+  not reused (`OUTCOME_SCHEMA` 2).
 - **The graph save format is one versioned document, written and read in one
   place.**  `Graph.to_dict()` / `Graph.from_dict()` and `GroupNode.to_dict()` /
   `GroupNode.from_dict()` replace `__getstate__` / `__setstate__` as the way to

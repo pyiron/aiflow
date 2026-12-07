@@ -68,11 +68,11 @@ _NUMERIC_COLS = [
     "gen_cost_usd",
     "gen_tokens_in",
     "gen_tokens_out",
-    "gen_tokens_cache_created",
+    "gen_tokens_cache_write",
     "gen_tokens_cache_read",
     "total_tokens_in",
     "total_tokens_out",
-    "total_tokens_cache_created",
+    "total_tokens_cache_write",
     "total_tokens_cache_read",
     "num_turns",
     "c1_violations",
@@ -134,7 +134,7 @@ def aggregate_repeats(parent_dir: Path | str) -> pd.DataFrame:
         row: dict = dict(zip(group_cols, keys))
         row["n_reps"] = len(sub)
 
-        for col in ("tier", "scored", "model_id_actual"):
+        for col in ("tier", "scored", "model_id"):
             if col in sub.columns:
                 vals = sub[col].dropna().unique()
                 row[col] = (

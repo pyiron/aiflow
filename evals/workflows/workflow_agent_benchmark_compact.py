@@ -75,10 +75,10 @@ wf.benchmark = RunBenchmarkSuite(
     tier="generic",
     limit=1,
     arms="both",
+    harness="claude",
     model="sonnet",
     max_repairs=3,
     repeats=1,  # increase for error bars; each extra rep reruns all tasks
-    workdir="bench_runs",
     max_workers=3,
     verbose=True,
 )
@@ -106,9 +106,9 @@ wf_group.benchmark = BenchmarkSuite(
     tier="generic",
     limit=1,
     arms="both",
+    harness="claude",
     model="sonnet",
     max_repairs=3,
-    path="bench_runs",
     max_workers=3,
     verbose=True,
 )
