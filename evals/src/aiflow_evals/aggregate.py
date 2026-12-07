@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any
 
 from aiflow.ai.validation import STAGES
-from aiflow_evals.condition import MANIFEST_NAME
+from aiflow_evals.condition import (
+    MANIFEST_NAME,
+)
 
 #: Per-task token columns summed by :func:`summarize`, in billing order.  They
 #: are kept apart rather than pre-summed because the three input kinds are
@@ -610,3 +612,71 @@ def task_table(df):
     )
     columns = [c for c in TASK_TABLE_COLUMNS if c in out.columns] + measured
     return out[columns].reset_index(drop=True)
+
+
+def warn_if_the_harness_never_ran(df) -> str:
+    """Shout when every row failed before the agent started, and return the text.
+
+    A benchmark that could not start the agent still produces a perfectly
+    formatted report full of zeros, which reads as "aiflow scored 0 %" when it
+    actually means "this harness is broken".  The distinction is the
+    ``agent_error`` column, so it is checked here rather than left to the eye.
+    """
+    if df is None or not len(df) or "final_stage" not in df:
+        return ""
+    if not (df["final_stage"] == "no_file").all():
+        return ""
+    reasons = sorted(
+        {str(e).strip() for e in df.get("agent_error", []) if str(e).strip()}
+    )
+    if not reasons:
+        return ""
+    banner = "\n".join(
+        [
+            "!" * 78,
+            "  NOT A RESULT: every task failed before the agent ran.",
+            f"  {len(df)} row(s), all `no_file`, blamed on the harness.",
+            "",
+            *(f"    {r}" for r in reasons),
+            "",
+            "  Fix the above and re-run; the 0 % below measures this harness,",
+            "  not aiflow.",
+            "!" * 78,
+        ]
+    )
+    print(banner, flush=True)
+    return banner
+
+
+def _workdir_of_runs(df) -> str:
+    """The work dir every row of *df* ran in, from its ``task_dir`` column.
+
+    ``task_dir`` is ``<workdir>/<config_tag>/rep_NNN/<arm>/<task>``, so the work
+    dir is three levels above the task.  Several models give several config
+    tags under one work dir, so the rows still agree on it.
+    """
+    from pathlib import Path
+
+    if "task_dir" not in df.columns:
+        raise ValueError("next_to_runs needs a `task_dir` column — wire `workdir`")
+    roots = set()
+    for task_dir in df["task_dir"].dropna().astype(str):
+        if not task_dir.strip():
+            continue
+        path = Path(task_dir)
+        if len(path.parents) < 4 or not path.parents[1].name.startswith("rep_"):
+            raise ValueError(
+                f"task_dir {task_dir!r} is not <workdir>/<tag>/rep_NNN/<arm>/<task> "
+                "— rows not from RunSingleBenchmark; wire `workdir` instead"
+            )
+        roots.add(str(path.parents[3]))
+    if not roots:
+        # Every cell failed before the agent made a directory; nothing to anchor
+        # the file to, and the failure is the news, not the missing CSV.
+        print("no row has a task_dir — results.csv not written")
+        return ""
+    if len(roots) != 1:
+        raise ValueError(
+            f"rows ran in {len(roots)} work dirs {sorted(roots)}; wire `workdir`"
+        )
+    return roots.pop()

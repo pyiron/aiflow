@@ -1559,7 +1559,7 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
         ]
     )
 
-    banner = bench_nodes.warn_if_the_harness_never_ran(df)
+    banner = ag.warn_if_the_harness_never_ran(df)
 
     assert "NOT A RESULT" in banner
     assert "`claude` not found" in banner
@@ -1580,7 +1580,7 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
     ],
 )
 def test_the_not_a_result_banner_stays_quiet_on_real_results(bench_nodes, rows):
-    assert bench_nodes.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
+    assert ag.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
 
 
 @pytest.mark.slow

@@ -107,6 +107,7 @@ attempt, the raw ``chat_*.jsonl`` per agent turn (``save_chat=True``), and the
 # the callers and notebooks that still import them from here.
 from aiflow.core import Workflow
 from aiflow.core.stdlib.executors import ThreadPoolExecutor
+from aiflow_evals.aggregate import warn_if_the_harness_never_ran
 from aiflow_evals.nodes import (
     AggregateRepeats,
     ArmTasks,
@@ -123,7 +124,6 @@ from aiflow_evals.nodes import (
     TaskSuite,
     ValidateWorkflow,
     WorkflowAgent,
-    warn_if_the_harness_never_ran,
 )
 from aiflow_evals.sweeps import IterToDataFrame
 
