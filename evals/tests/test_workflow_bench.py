@@ -22,6 +22,7 @@ from aiflow.ai.harness import Usage
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import chat_logs as cl
 from aiflow_evals import ladder as ld
 from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
@@ -982,7 +983,7 @@ _GEN_EVENTS = [
 def test_render_chat_log_turns_the_event_stream_into_prose(tmp_path):
     log = _chat_log(tmp_path / "chat_generate_0.jsonl", _GEN_EVENTS)
 
-    text = wb.render_chat_log([log], title="aiflow: compute a barrier")
+    text = cl.render_chat_log([log], title="aiflow: compute a barrier")
 
     assert "aiflow: compute a barrier" in text
     # Both what it said and what it was thinking — the point of the link.
@@ -1008,7 +1009,7 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
         turn = Turn(text, (Event("text", text),), Usage(cost_usd=0.01), "m-1")
         return TurnRecord(kind, cycle, turn, stage)
 
-    written = wb.write_chat_logs(
+    written = cl.write_chat_logs(
         tmp_path,
         [
             record("generate", 0, "first draft", "executes_fail"),
@@ -1024,7 +1025,7 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
         "chat_followup_0.jsonl",
         "chat_followup_repair_1.jsonl",
     ]
-    text = wb.render_chat_log(written)
+    text = cl.render_chat_log(written)
     for said in (
         "first draft",
         "fixed it",
@@ -1035,13 +1036,13 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
 
 
 def test_render_chat_log_notes_a_log_it_cannot_read(tmp_path):
-    text = wb.render_chat_log([tmp_path / "gone.jsonl"])
+    text = cl.render_chat_log([tmp_path / "gone.jsonl"])
 
     assert "cannot read gone.jsonl" in text
 
 
 def test_render_chat_log_notes_an_empty_log(tmp_path):
-    text = wb.render_chat_log([_chat_log(tmp_path / "chat_generate_0.jsonl", [])])
+    text = cl.render_chat_log([_chat_log(tmp_path / "chat_generate_0.jsonl", [])])
 
     assert "no events recorded" in text
 
@@ -1050,7 +1051,7 @@ def test_a_truncated_log_line_does_not_sink_the_transcript(tmp_path):
     log = tmp_path / "chat_generate_0.jsonl"
     log.write_text(json.dumps(_GEN_EVENTS[1]) + '\n{"kind": "te', encoding="utf-8")
 
-    text = wb.render_chat_log([log])
+    text = cl.render_chat_log([log])
 
     # A run killed mid-write leaves half a line; the rest is still readable.
     assert "Reading the node index first." in text
@@ -1067,7 +1068,7 @@ def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
     _said("chat_followup_0.jsonl", "the follow-up edit")
     _said("chat_followup_repair_1.jsonl", "the follow-up's repair")
 
-    written = wb.write_reasoning_digest(tmp_path, "aiflow: a task")
+    written = cl.write_reasoning_digest(tmp_path, "aiflow: a task")
 
     assert written == str(tmp_path / "reasoning.md")
     text = pathlib.Path(written).read_text()
@@ -1088,7 +1089,7 @@ def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
 
 def test_a_run_that_kept_no_chat_logs_gets_no_transcript(tmp_path):
     # save_chat=False is a legitimate, cheaper configuration — not an error.
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
     assert not (tmp_path / "reasoning.md").exists()
 
 
@@ -1100,7 +1101,7 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
     monkeypatch.setattr(pathlib.Path, "write_text", no_write)
 
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -3757,7 +3758,7 @@ def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "error_attempt_0.txt").write_text("TRIGGER-ZERO")
     (tmp_path / "error_attempt_1.txt").write_text("RESULT-ONE")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     repair = text.split("── repair 1")[1]
     assert repair.index("TRIGGER-ZERO") < repair.index("RESULT-ONE")
     assert "Error that triggered this repair:" in repair
@@ -3793,18 +3794,18 @@ def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "workflow_attempt_0.py").write_text("a = 1\n")
     (tmp_path / "workflow_attempt_1.py").write_text("a = 2\n")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     assert "-a = 1" in text and "+a = 2" in text
 
 
 def test_harness_check_marks_passed_failed_and_unreached_tiers():
-    assert wb._harness_check("complete") == (
+    assert cl._harness_check("complete") == (
         "Harness check: syntax ✓ imports ✓ run ✓ plausible ✓ save/reload ✓ → complete"
     )
-    assert wb._harness_check("executes_fail") == (
+    assert cl._harness_check("executes_fail") == (
         "Harness check: syntax ✓ imports ✓ run ✗ plausible – save/reload – → executes_fail"
     )
-    assert wb._harness_check("") == ""
+    assert cl._harness_check("") == ""
 
 
 def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
@@ -3813,7 +3814,7 @@ def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
         ("chat_repair_1.jsonl", "repair", "complete"),
     ):
         _chat_log(tmp_path / name, [{"turn": {"kind": kind, "stage": stage}}])
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     gen, repair = text.split("── repair 1")
     assert "run ✗" in gen.split("── generate 0")[1]
     assert "→ complete" in repair

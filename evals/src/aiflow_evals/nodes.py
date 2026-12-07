@@ -67,7 +67,14 @@ import pandas as pd
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
-from aiflow_evals import aggregate, arm_setup, outcomes, task_suite, workflow_bench
+from aiflow_evals import (
+    aggregate,
+    arm_setup,
+    chat_logs,
+    outcomes,
+    task_suite,
+    workflow_bench,
+)
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
@@ -82,12 +89,13 @@ from aiflow_evals.arm_setup import (
     task_text,
     write_node_index,
 )
+from aiflow_evals.chat_logs import write_chat_logs
 from aiflow_evals.condition import build_condition, library_for
 from aiflow_evals.ladder import arm_artifact, validate_workflow_file
 from aiflow_evals.outcomes import BenchOutcome
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
-from aiflow_evals.workflow_bench import judged, record_loop, slugify, write_chat_logs
+from aiflow_evals.workflow_bench import judged, record_loop, slugify
 
 # ── Local node definitions ──────────────────────
 
@@ -817,7 +825,7 @@ def WorkflowAgent(
     out.total_seconds = round(time.time() - t0, 1)
     if save_chat:
         write_chat_logs(scratch, result.records)
-    out.reasoning_path = workflow_bench.write_reasoning_digest(
+    out.reasoning_path = chat_logs.write_reasoning_digest(
         scratch, f"{arm}: {task}", outcome=dataclasses.asdict(out)
     )
     # The record a later run resumes from.  Harness failures write nothing, so
