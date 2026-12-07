@@ -23,6 +23,7 @@ from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
 from aiflow_evals import chat_logs as cl
+from aiflow_evals import condition as cn
 from aiflow_evals import ladder as ld
 from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
@@ -1226,7 +1227,7 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
     node.run()
     out = node.outputs.result.value
 
-    assert out.task_dir == str(tmp_path / "aiflow" / wb.task_dirname("anything"))
+    assert out.task_dir == str(tmp_path / "aiflow" / cn.task_dirname("anything"))
     assert out.session_id == harness.sessions[0].id
     assert out.exec_timeout_s == 120
     assert out.started_utc.endswith("+00:00")
@@ -2711,15 +2712,15 @@ def test_two_tasks_that_start_alike_get_different_directories():
     a = "Build a bcc Fe supercell, relax it with EMT, and report the lattice constant"
     b = "Build a bcc Fe supercell, relax it with EMT, and report the cohesive energy"
 
-    assert wb.slugify(a) == wb.slugify(b), "precondition: the slugs do collide"
-    assert wb.task_dirname(a) != wb.task_dirname(b)
+    assert cn.slugify(a) == cn.slugify(b), "precondition: the slugs do collide"
+    assert cn.task_dirname(a) != cn.task_dirname(b)
     # The readable part survives — the hash disambiguates, it does not replace.
-    assert wb.task_dirname(a).startswith(wb.slugify(a))
+    assert cn.task_dirname(a).startswith(cn.slugify(a))
 
 
 def test_a_task_directory_name_ignores_incidental_whitespace():
     task = "Compute the mean of a vector"
-    assert wb.task_dirname(task) == wb.task_dirname(f"  {task}\n")
+    assert cn.task_dirname(task) == cn.task_dirname(f"  {task}\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -2959,7 +2960,7 @@ def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(harness, [good])
 
-    stale_dir = tmp_path / "aiflow" / wb.task_dirname("anything")
+    stale_dir = tmp_path / "aiflow" / cn.task_dirname("anything")
     stale_dir.mkdir(parents=True)
     (stale_dir / "workflow.py").write_text("raise RuntimeError('wreckage')\n")
 

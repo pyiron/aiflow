@@ -76,9 +76,7 @@ Command line
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -111,7 +109,6 @@ from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
     normalise_error,
     write_verdict,
 )
-from aiflow.core.settings import storage_paths
 from aiflow_evals.aggregate import format_summary, summarize
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
@@ -119,21 +116,12 @@ from aiflow_evals.arm_setup import (
     ARMS,
     DEFAULT_HARNESS,
 )
+from aiflow_evals.condition import default_workdir
 from aiflow_evals.ladder import (
     _validate_child_scratch,
 )
 from aiflow_evals.runner import harness_problem
 from aiflow_evals.task_suite import TASK_SUITE, get_tasks
-
-
-def default_workdir() -> Path:
-    """Where runs go unless told otherwise: ``bench_runs`` in the AI storage.
-
-    Outside the repository on purpose: an agent working inside it could read
-    the task suite, its ranges and earlier results.
-    """
-    return storage_paths().ai / "bench_runs"
-
 
 #: Asks for a readable write-up of a finished run.  Unlike the generation and
 #: repair prompts this one is not part of the measurement — it describes a
@@ -186,29 +174,6 @@ describe a figure you have not placed:
 SUMMARY_NO_FIGURE_RULE = (
     "No figures accompany this report, so do not refer the reader to one."
 )
-
-
-def slugify(text: str, max_len: int = 40) -> str:
-    """Filesystem-safe stub of a task prompt, for naming scratch directories."""
-    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
-    return slug[:max_len] or "task"
-
-
-def task_hash(task: str, n: int = 6) -> str:
-    """Short digest of a task prompt, insensitive to surrounding whitespace."""
-    return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:n]
-
-
-def task_dirname(task: str, max_len: int = 40) -> str:
-    """Directory name for one task: a readable slug plus a disambiguating hash.
-
-    :func:`slugify` truncates at *max_len*, and the suite's prompts are long
-    enough that most of them reach that ceiling.  Two tasks opening with the
-    same forty characters would share a directory, and the second would be
-    graded on the ``workflow.py`` the first one left behind — a silent wrong
-    number rather than an error.  The hash is taken from the whole prompt.
-    """
-    return f"{slugify(task, max_len)}_{task_hash(task)}"
 
 
 # --------------------------------------------------------------------------- #

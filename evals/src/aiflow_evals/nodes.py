@@ -91,13 +91,18 @@ from aiflow_evals.arm_setup import (
     write_node_index,
 )
 from aiflow_evals.chat_logs import write_chat_logs
-from aiflow_evals.condition import build_condition, library_for
+from aiflow_evals.condition import (
+    build_condition,
+    default_workdir,
+    library_for,
+    slugify,
+    task_dirname,
+)
 from aiflow_evals.ladder import arm_artifact, validate_workflow_file
 from aiflow_evals.outcomes import BenchOutcome
 from aiflow_evals.runner import judged, record_loop
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
-from aiflow_evals.workflow_bench import slugify
 
 # ── Local node definitions ──────────────────────
 
@@ -195,7 +200,7 @@ def BenchWorkDir(path: str = ""):
     """
     from pathlib import Path
 
-    return str(Path(path).resolve() if path else workflow_bench.default_workdir())
+    return str(Path(path).resolve() if path else default_workdir())
 
 
 @as_function_node(
@@ -735,8 +740,8 @@ def WorkflowAgent(
         run_optimize=run_optimize,
     )
     tag = condition.tag()
-    root = Path(workdir) if workdir else workflow_bench.default_workdir()
-    scratch = root.resolve() / arm / workflow_bench.task_dirname(task)
+    root = Path(workdir) if workdir else default_workdir()
+    scratch = root.resolve() / arm / task_dirname(task)
     scratch.mkdir(parents=True, exist_ok=True)
     label = f"[{arm}/{slugify(task, 24)}]"
 
@@ -2308,7 +2313,7 @@ def _BenchmarkSuiteCore(
     effort_flag = "" if effort in (None, "", "default") else effort
     n_reps = max(1, int(repeats))
     workers = max(1, int(max_workers))
-    base = Path(workdir).resolve() if workdir else workflow_bench.default_workdir()
+    base = Path(workdir).resolve() if workdir else default_workdir()
 
     # Inside the work dir rather than node-local /tmp, so every Slurm compute
     # node that picks up a WorkflowAgent task can read it.
@@ -2540,7 +2545,7 @@ def RunSingleBenchmark(
             )
         actual_task = suite[task_index]
 
-    base = Path(workdir).resolve() if workdir else workflow_bench.default_workdir()
+    base = Path(workdir).resolve() if workdir else default_workdir()
     # The reference condition is the real repository whatever lib_dir says,
     # so a mirror wired in for the clean condition cannot contradict it.
     library = str(

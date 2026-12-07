@@ -8,6 +8,10 @@ that is not a field cannot change the tag, and every field does.
 
 :func:`build_condition` is the one place a condition is made from the settings
 of a run, reading the prompts, guides and library a run actually hands out.
+
+The run directory is laid out as ``<work dir>/<tag>/rep_NNN/<arm>/<task>``:
+:func:`default_workdir` is the work dir and :func:`task_dirname` a task's
+directory name.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -24,8 +29,9 @@ from typing import Any
 
 from aiflow.ai.harness import get_harness
 from aiflow.ai.loop import WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, PromptSet
+from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.core.settings import storage_paths
 from aiflow_evals import aggregate, arm_setup
-from aiflow_evals import workflow_bench as wb
 
 
 @dataclass(frozen=True)
@@ -108,7 +114,7 @@ class RunCondition:
         digest = hashlib.sha256(
             json.dumps(self.manifest(), sort_keys=True).encode()
         ).hexdigest()[:10]
-        return f"{wb.slugify(self.harness, 12)}-{wb.slugify(self.model, 24)}_{digest}"
+        return f"{slugify(self.harness, 12)}-{slugify(self.model, 24)}_{digest}"
 
     def write_manifest(self, directory: str | Path) -> Path:
         """Write :meth:`manifest` to ``freeze_manifest.json`` in *directory*."""
@@ -166,7 +172,7 @@ def library_digest(lib_dir: str | Path) -> str:
     index = arm_setup.build_node_index(root) if root.is_dir() else ""
     parts = [
         ("library", _tree_digest(root).encode()),
-        (wb.NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
+        (NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
         (arm_setup.POTENTIALS_NAME, arm_setup.build_potential_index().encode()),
     ]
     if arm_setup.uses_reference_workflows(lib_dir):
@@ -255,3 +261,35 @@ def library_for(allow_reference_workflows: bool, workdir: str | Path) -> Path:
         # Already there: the same content, built by an earlier run.
         shutil.rmtree(staging, ignore_errors=True)
     return final / built.name
+
+
+def default_workdir() -> Path:
+    """Where runs go unless told otherwise: ``bench_runs`` in the AI storage.
+
+    Outside the repository on purpose: an agent working inside it could read
+    the task suite, its ranges and earlier results.
+    """
+    return storage_paths().ai / "bench_runs"
+
+
+def slugify(text: str, max_len: int = 40) -> str:
+    """Filesystem-safe stub of a task prompt, for naming scratch directories."""
+    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    return slug[:max_len] or "task"
+
+
+def task_hash(task: str, n: int = 6) -> str:
+    """Short digest of a task prompt, insensitive to surrounding whitespace."""
+    return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:n]
+
+
+def task_dirname(task: str, max_len: int = 40) -> str:
+    """Directory name for one task: a readable slug plus a disambiguating hash.
+
+    :func:`slugify` truncates at *max_len*, and the suite's prompts are long
+    enough that most of them reach that ceiling.  Two tasks opening with the
+    same forty characters would share a directory, and the second would be
+    graded on the ``workflow.py`` the first one left behind — a silent wrong
+    number rather than an error.  The hash is taken from the whole prompt.
+    """
+    return f"{slugify(task, max_len)}_{task_hash(task)}"

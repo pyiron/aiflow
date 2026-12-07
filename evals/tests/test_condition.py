@@ -17,8 +17,8 @@ import pytest
 from aiflow.ai.loop import PromptSet, load_prompt_set
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
+from aiflow_evals import condition as cn
 from aiflow_evals import condition as condition_module
-from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import (
     RunCondition,
     build_condition,
@@ -303,7 +303,7 @@ def test_the_reference_condition_reads_the_live_library(tmp_path):
 def test_runs_go_outside_the_repository_by_default(monkeypatch, tmp_path):
     """An agent's workspace never lies inside a checkout it could read."""
     monkeypatch.chdir(ars.AIFLOW_ROOT)
-    default = wb.default_workdir()
+    default = cn.default_workdir()
 
     assert default.is_absolute()
     assert not default.resolve().is_relative_to(ars.AIFLOW_ROOT.resolve())
