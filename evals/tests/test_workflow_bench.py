@@ -20,6 +20,7 @@ import pytest
 
 from aiflow.ai.harness import Usage
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import RunCondition, build_condition
@@ -1514,7 +1515,7 @@ def test_workflow_agent_records_a_missing_file(bench_nodes, harness, tmp_path):
     assert out.blamed_on == "harness", (
         "running out of wall clock says nothing about the framework under test"
     )
-    assert not (pathlib.Path(out.task_dir) / wb.OUTCOME_NAME).exists(), (
+    assert not (pathlib.Path(out.task_dir) / oc.OUTCOME_NAME).exists(), (
         "a turn that never measured anything is retried on resume, not frozen"
     )
 
@@ -2723,7 +2724,7 @@ def test_a_task_directory_name_ignores_incidental_whitespace():
 
 
 def test_a_finished_result_survives_a_round_trip(tmp_path):
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything",
         arm="aiflow",
         run_tag="sonnet_abc123",
@@ -2731,9 +2732,9 @@ def test_a_finished_result_survives_a_round_trip(tmp_path):
         cost_usd=0.27,
         repair_cycles=2,
     )
-    assert wb.save_outcome(tmp_path, out)
+    assert oc.save_outcome(tmp_path, out)
 
-    back = wb.load_outcome(
+    back = oc.load_outcome(
         tmp_path, task="anything", arm="aiflow", run_tag="sonnet_abc123"
     )
     assert back == out
@@ -2745,13 +2746,13 @@ def test_a_harness_failure_is_never_recorded_as_a_result(tmp_path):
     Recording it would freeze one broken afternoon — a missing CLI, an expired
     login — into every run that followed, at no cost and with nothing to notice.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="no_file", blamed_on="harness"
     )
 
-    assert wb.save_outcome(tmp_path, out) is None
-    assert not (tmp_path / wb.OUTCOME_NAME).exists()
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.save_outcome(tmp_path, out) is None
+    assert not (tmp_path / oc.OUTCOME_NAME).exists()
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
@@ -2761,11 +2762,11 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     exactly the quiet drift that makes an extended run disagree with the run it
     extended.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="executes", blamed_on="agent"
     )
-    assert wb.save_outcome(tmp_path, out)
-    assert wb.load_outcome(tmp_path, task="anything").final_stage == "executes"
+    assert oc.save_outcome(tmp_path, out)
+    assert oc.load_outcome(tmp_path, task="anything").final_stage == "executes"
 
 
 @pytest.mark.parametrize(
@@ -2777,9 +2778,9 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     ],
 )
 def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
-    wb.save_outcome(
+    oc.save_outcome(
         tmp_path,
-        wb.BenchOutcome(
+        oc.BenchOutcome(
             task="anything",
             arm="aiflow",
             run_tag="sonnet_abc123",
@@ -2788,7 +2789,7 @@ def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
     )
     query = dict(task="anything", arm="aiflow", run_tag="sonnet_abc123")
     query.update(mismatch)
-    assert wb.load_outcome(tmp_path, **query) is None
+    assert oc.load_outcome(tmp_path, **query) is None
 
 
 @pytest.mark.parametrize(
@@ -2807,8 +2808,8 @@ def test_an_unreadable_record_costs_a_rerun_rather_than_an_error(tmp_path, corru
     A raise here would abort a whole suite over one unreadable file, and a
     lenient parse would put a number in the results table that no run produced.
     """
-    (tmp_path / wb.OUTCOME_NAME).write_text(corrupt)
-    assert wb.load_outcome(tmp_path) is None
+    (tmp_path / oc.OUTCOME_NAME).write_text(corrupt)
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
@@ -2818,12 +2819,12 @@ def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
     — and a defaulted zero is indistinguishable from a measured zero once it
     reaches the statistics.
     """
-    wb.save_outcome(tmp_path, wb.BenchOutcome(task="anything", final_stage="complete"))
-    blob = json.loads((tmp_path / wb.OUTCOME_NAME).read_text())
+    oc.save_outcome(tmp_path, oc.BenchOutcome(task="anything", final_stage="complete"))
+    blob = json.loads((tmp_path / oc.OUTCOME_NAME).read_text())
     blob["outcome"].pop("cost_usd")
-    (tmp_path / wb.OUTCOME_NAME).write_text(json.dumps(blob))
+    (tmp_path / oc.OUTCOME_NAME).write_text(json.dumps(blob))
 
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.load_outcome(tmp_path) is None
 
 
 # --------------------------------------------------------------------------- #

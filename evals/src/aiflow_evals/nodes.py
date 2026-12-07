@@ -67,8 +67,9 @@ import pandas as pd
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
-from aiflow_evals import task_suite, workflow_bench
+from aiflow_evals import outcomes, task_suite, workflow_bench
 from aiflow_evals.condition import build_condition, library_for
+from aiflow_evals.outcomes import BenchOutcome
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
 from aiflow_evals.workflow_bench import (
@@ -78,7 +79,6 @@ from aiflow_evals.workflow_bench import (
     ARMS,
     DEFAULT_HARNESS,
     NODE_LIBRARY_ROOT,
-    BenchOutcome,
     arm_artifact,
     arm_policy,
     arm_prompt_set,
@@ -743,7 +743,7 @@ def WorkflowAgent(
     # what keeps reuse honest: a record measured under any other condition is
     # not reused.
     if resume:
-        cached = workflow_bench.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
+        cached = outcomes.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
         if cached is not None:
             say("system", f"reusing finished result ({cached.final_stage})")
             return cached
@@ -826,7 +826,7 @@ def WorkflowAgent(
     )
     # The record a later run resumes from.  Harness failures write nothing, so
     # a run that never reached the agent is retried rather than frozen.
-    workflow_bench.save_outcome(scratch, out)
+    outcomes.save_outcome(scratch, out)
     return out
 
 
