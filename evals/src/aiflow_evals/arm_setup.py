@@ -158,7 +158,7 @@ def build_node_library_mirror(
     Returns
     -------
     Path
-        Directory to hand to ``--add-dir``.
+        Directory to give the agent as a readable root of its policy.
     """
     if allow_reference_workflows:
         return NODE_LIBRARY_ROOT
@@ -179,13 +179,13 @@ def build_node_library_mirror(
 
 @functools.lru_cache(maxsize=1)
 def scratch_lib_dirs() -> tuple[str, ...]:
-    """Package sources the scratch arm may read, one ``--add-dir`` each.
+    """Package sources the scratch arm may read, each a readable root.
 
     The scratch arm needs to read the third-party stack it has to drive by
     hand — the counterpart of the aiflow arm's access to the node library.
     Granting the whole of :data:`SITE_PACKAGES` is the obvious way to do that
     and it is wrong, because the aiflow stack is installed into that same
-    directory: one ``--add-dir`` also hands over :data:`SCRATCH_HIDDEN`, which
+    directory: that one readable root also hands over :data:`SCRATCH_HIDDEN`, which
     includes ``aiflow`` (the framework this arm exists to do without) and
     ``aiflow.ai`` (the harness — the task suite and the ``plausible``-tier
     ranges a solution is graded against).  Neither needs an import to read, so

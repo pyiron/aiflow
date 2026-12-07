@@ -15,7 +15,7 @@ from aiflow_evals import (
     aggregate,
     runner,
 )
-from aiflow_evals.aggregate import _workdir_of_runs, warn_if_the_harness_never_ran
+from aiflow_evals.aggregate import warn_if_the_harness_never_ran, workdir_of_runs
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
@@ -77,7 +77,7 @@ def ValidateWorkflow(
     arm: Literal["aiflow", "scratch"] | None = "aiflow",
     task: str = "",
     expect_json: str = "",
-):
+) -> Verdict:
     """Run the five-tier validation ladder on a generated file.
 
     Tier 1 parses the source; tiers 2-5 run in an isolated child process with a
@@ -285,7 +285,7 @@ def StackResults(
     warn_if_the_harness_never_ran(df)
 
     if next_to_runs:
-        workdir = _workdir_of_runs(df)
+        workdir = workdir_of_runs(df)
     if workdir:
         target = Path(workdir).resolve()
         target.mkdir(parents=True, exist_ok=True)

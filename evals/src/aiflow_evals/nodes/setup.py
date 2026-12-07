@@ -94,7 +94,7 @@ def NodeLibraryMirror(allow_reference_workflows: bool = False, dest: str = ""):
     Returns
     -------
     lib_dir : str
-        Directory to hand the agent via ``--add-dir``.
+        Directory to give the agent as a readable root of its policy.
     """
     from pathlib import Path
 
