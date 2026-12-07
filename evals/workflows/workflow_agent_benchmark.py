@@ -1,11 +1,11 @@
 """
 Agentic workflow-generation benchmark — aiflow vs. from scratch
 ===============================================================
-Takes a list of plain-English tasks and has **Claude Code** solve each one
-twice: once as an aiflow workflow, and once as a plain-Python program with the
+Takes a list of plain-English tasks and has an agent solve each one twice:
+once as an aiflow workflow, and once as a plain-Python program with the
 framework taken away.  Both arms then climb the same five-tier validation
-ladder, get the same repair budget and the same model, so the difference between
-the two columns is the effect of aiflow itself.
+ladder, get the same repair budget and the same model, so the difference
+between the two columns is the effect of aiflow itself.
 
 ==== ============ ======================================= =============================
 tier name         aiflow arm                              scratch arm
@@ -17,10 +17,10 @@ tier name         aiflow arm                              scratch arm
 5    roundtrip    ``Workflow.load(wf.save())`` agrees     fresh-process re-run agrees
 ==== ============ ======================================= =============================
 
-The generating agent runs headless (``claude -p``) with Read/Grep/Glob/Write but
-**no Bash**, so it cannot run what it writes.  Every repair is therefore driven
-by this workflow and is explicitly counted — the ``repair_cycles`` column means
-what it says.
+The agent runs in a session of any registered harness (``claude`` by default),
+which gives it file tools but no tool that runs code, so it cannot run what it
+writes.  Every repair is therefore driven by the benchmark and is explicitly
+counted — the ``repair_cycles`` column means what it says.
 
 The loop lives inside the higher-order ``WorkflowAgent`` node, so the outer
 graph stays a DAG and the whole task suite can be swept with
