@@ -24,6 +24,7 @@ from typing import Any
 
 from aiflow.ai.harness import get_harness
 from aiflow.ai.loop import WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, PromptSet
+from aiflow_evals import aggregate
 from aiflow_evals import workflow_bench as wb
 
 
@@ -111,7 +112,7 @@ class RunCondition:
 
     def write_manifest(self, directory: str | Path) -> Path:
         """Write :meth:`manifest` to ``freeze_manifest.json`` in *directory*."""
-        path = Path(directory) / wb.MANIFEST_NAME
+        path = Path(directory) / aggregate.MANIFEST_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.manifest(), indent=2), encoding="utf-8")
         return path

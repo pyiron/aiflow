@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from aiflow.ai.harness import Usage
+from aiflow_evals import aggregate as ag
 from aiflow_evals import bench_stats as bs
 from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
@@ -603,7 +604,7 @@ def _two_arm_results():
 
 
 def test_summarize_reports_ladder_and_repair_curve():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
@@ -624,7 +625,7 @@ def test_summarize_reports_ladder_and_repair_curve():
 
 
 def test_summarize_adds_one_row_per_tier():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
 
     assert set(stats["group"]) == {"overall", "generic", "aiflow_nodes", "atomistic"}
     generic = stats[stats["group"] == "generic"].iloc[0]
@@ -633,7 +634,7 @@ def test_summarize_adds_one_row_per_tier():
 
 
 def test_summarize_splits_the_two_arms():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     groups = set(stats["group"])
 
     assert {"arm=aiflow", "arm=scratch"} <= groups
@@ -649,7 +650,7 @@ def test_summarize_splits_the_two_arms():
 
 
 def test_summarize_scores_plausibility_over_scored_tasks_only():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 8 rows, of which 2 (one atomistic per arm) carry an acceptance range.
@@ -664,13 +665,13 @@ def test_summarize_scores_plausibility_over_scored_tasks_only():
 
 
 def test_summarize_omits_the_arm_rows_for_a_single_arm_run():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     assert not any(str(g).startswith("arm=") for g in stats["group"])
 
 
 def test_format_summary_prints_the_arm_comparison():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "aiflow vs. from scratch" in text
     assert "mean LOC" in text
@@ -679,13 +680,13 @@ def test_format_summary_prints_the_arm_comparison():
 
 
 def test_summarize_handles_an_empty_frame():
-    assert len(wb.summarize(pd.DataFrame())) == 0
-    assert wb.format_summary(pd.DataFrame()) == "no results"
+    assert len(ag.summarize(pd.DataFrame())) == 0
+    assert ag.format_summary(pd.DataFrame()) == "no results"
 
 
 def test_format_summary_mentions_every_tier():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     for stage in wb.STAGES:
         assert stage in text
@@ -702,37 +703,37 @@ def test_a_report_without_a_repair_budget_still_reports():
     """A cached group run can restore with its budget port left at None."""
     df = _synthetic_results()
 
-    stats = wb.summarize(df, max_repairs=None)
+    stats = ag.summarize(df, max_repairs=None)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "executes_le_3_repairs_pct" in overall.index
-    assert "no results" not in wb.format_summary(stats, df)
+    assert "no results" not in ag.format_summary(stats, df)
 
 
 def test_the_missing_budget_is_read_off_the_data_when_it_exceeds_the_default():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(None, df) == 7
-    assert "executes_le_7_repairs_pct" in wb.summarize(df, max_repairs=None).columns
+    assert ag.resolve_max_repairs(None, df) == 7
+    assert "executes_le_7_repairs_pct" in ag.summarize(df, max_repairs=None).columns
 
 
 def test_a_stated_budget_always_wins_over_the_data():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(2, df) == 2
-    assert wb.resolve_max_repairs("2", df) == 2
+    assert ag.resolve_max_repairs(2, df) == 2
+    assert ag.resolve_max_repairs("2", df) == 2
 
 
 def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
-    assert wb.resolve_max_repairs(None, None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs("soon", None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs(None, pd.DataFrame()) == wb.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs("soon", None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, pd.DataFrame()) == ag.DEFAULT_MAX_REPAIRS
     assert (
-        wb.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
-        == wb.DEFAULT_MAX_REPAIRS
+        ag.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
+        == ag.DEFAULT_MAX_REPAIRS
     )
 
 
@@ -742,7 +743,7 @@ def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
 
 
 def test_summarize_sums_the_token_budget():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 1 + 2 + 3 + 4 = 10 turns' worth of the per-turn fixture numbers.
@@ -760,7 +761,7 @@ def test_summarize_sums_the_token_budget():
 
 
 def test_summarize_reports_cost_per_completed_task():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # $2.00 spent over four tasks, but only three of them produced anything.
@@ -773,16 +774,16 @@ def test_cost_per_solved_task_is_undefined_when_nothing_was_solved():
     df = _synthetic_results()
     df["final_stage"] = "executes_fail"
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_complete"] == 0
     assert overall["cost_per_solved_task"] != overall["cost_per_solved_task"]  # NaN
 
 
 def test_summarize_still_works_without_any_token_columns():
-    df = _synthetic_results().drop(columns=list(wb.TOKEN_COLUMNS) + ["num_turns"])
+    df = _synthetic_results().drop(columns=list(ag.TOKEN_COLUMNS) + ["num_turns"])
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "tokens_total" not in overall.index
@@ -791,7 +792,7 @@ def test_summarize_still_works_without_any_token_columns():
 
 def test_format_summary_shows_what_the_run_consumed():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens used (all turns)" in text
     assert "143,000" in text
@@ -803,7 +804,7 @@ def test_format_summary_shows_what_the_run_consumed():
 
 def test_the_arm_comparison_compares_token_cost_too():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens/task" in text
     assert "from cache" in text
@@ -822,7 +823,7 @@ def test_the_report_finds_the_manifest_from_a_task_directory(make_condition, tmp
     make_condition().write_manifest(run)
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    assert wb.find_freeze_manifest(df) == run / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == run / "freeze_manifest.json"
 
 
 def test_the_manifest_beside_a_result_is_found_first(make_condition, tmp_path):
@@ -833,7 +834,7 @@ def test_the_manifest_beside_a_result_is_found_first(make_condition, tmp_path):
     make_condition(model="haiku").write_manifest(task_dir)
     df = pd.DataFrame({"task_dir": ["", str(task_dir)]})
 
-    assert wb.find_freeze_manifest(df) == task_dir / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == task_dir / "freeze_manifest.json"
 
 
 def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path):
@@ -844,7 +845,7 @@ def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path
     df["task_dir"] = str(run / "aiflow" / "a_task")
     df["model_id"] = "claude-sonnet-4-5-20250929"
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "Provenance:" in text
     for field in dataclasses.fields(RunCondition):
@@ -858,7 +859,7 @@ def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path
 def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
     df = _synthetic_results()  # task_dir points nowhere on this machine
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "no freeze_manifest.json" in text
     assert "cannot be reproduced" in text
@@ -867,9 +868,9 @@ def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
 def test_a_frame_without_task_dirs_asks_for_no_provenance():
     df = _synthetic_results().drop(columns=["task_dir"])
 
-    assert wb.find_freeze_manifest(df) is None
-    assert "no freeze_manifest.json" in wb.format_summary(
-        wb.summarize(df, max_repairs=3), df
+    assert ag.find_freeze_manifest(df) is None
+    assert "no freeze_manifest.json" in ag.format_summary(
+        ag.summarize(df, max_repairs=3), df
     )
 
 
@@ -879,7 +880,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
     (run / "freeze_manifest.json").write_text("{not json")
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    lines = wb.format_provenance(df)
+    lines = ag.format_provenance(df)
 
     assert any("unreadable" in line for line in lines)
 
@@ -892,7 +893,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
 def test_task_table_keeps_one_row_per_task_with_its_evidence():
     df = _synthetic_results()
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == len(df)
     # The two columns the GUI turns into links; renaming either breaks them.
@@ -913,7 +914,7 @@ def test_task_table_keeps_one_row_per_task_with_its_evidence():
 
 
 def test_task_table_drops_the_columns_a_reader_does_not_click():
-    tasks = wb.task_table(_synthetic_results())
+    tasks = ag.task_table(_synthetic_results())
 
     for noisy in ("syntax_ok_first", "n_reused_nodes", "loc", "model"):
         assert noisy not in tasks.columns
@@ -923,10 +924,10 @@ def test_task_table_renders_an_older_results_csv():
     # A frame saved before the audit columns existed must still produce a table.
     df = _synthetic_results().drop(
         columns=["reasoning_path", "session_id", "task_dir", "num_turns"]
-        + list(wb.TOKEN_COLUMNS)
+        + list(ag.TOKEN_COLUMNS)
     )
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == 4
     assert "workflow_path" in tasks.columns
@@ -934,11 +935,11 @@ def test_task_table_renders_an_older_results_csv():
 
 
 def test_task_table_of_nothing_is_an_empty_table_not_an_error():
-    tasks = wb.task_table(pd.DataFrame())
+    tasks = ag.task_table(pd.DataFrame())
 
     assert len(tasks) == 0
     assert "workflow_path" in tasks.columns
-    assert wb.task_table(None) is not None
+    assert ag.task_table(None) is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -1413,7 +1414,7 @@ def test_an_unpriced_turn_leaves_the_cost_unknown(bench_nodes, harness, tmp_path
 
     assert out.cost_usd is None and out.gen_cost_usd is None
     assert out.total_tokens_cache_read is None
-    stats = wb.summarize(pd.DataFrame([dataclasses.asdict(out)])).iloc[0]
+    stats = ag.summarize(pd.DataFrame([dataclasses.asdict(out)])).iloc[0]
     assert math.isnan(stats["cost_usd"])
 
 
@@ -1841,7 +1842,7 @@ def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
             },
         ]
     )
-    row = wb.summarize(df).iloc[0]
+    row = ag.summarize(df).iloc[0]
 
     assert row["n_variants"] == 1
     assert row["variant_ok_pct"] == 100.0
@@ -2347,8 +2348,8 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     # The condition that names the directory is the one recorded beside it
     # and beside every result.
-    manifests = [run_dir / wb.MANIFEST_NAME] + [
-        pathlib.Path(d) / wb.MANIFEST_NAME for d in df["task_dir"]
+    manifests = [run_dir / ag.MANIFEST_NAME] + [
+        pathlib.Path(d) / ag.MANIFEST_NAME for d in df["task_dir"]
     ]
     for path in manifests:
         condition = RunCondition.from_manifest(json.loads(path.read_text()))
@@ -2936,7 +2937,7 @@ def test_a_result_from_another_condition_is_not_resumed_in_the_same_directory(
     assert result.model == change.get("model", "sonnet")
     assert again.outputs.result.value == result
     recorded = json.loads(
-        (pathlib.Path(result.task_dir) / wb.MANIFEST_NAME).read_text()
+        (pathlib.Path(result.task_dir) / ag.MANIFEST_NAME).read_text()
     )
     assert RunCondition.from_manifest(recorded).tag() == result.run_tag
 
@@ -3447,7 +3448,7 @@ def test_the_results_table_links_both_the_solution_and_the_variant():
     linked = dict(gu.LINK_COLUMNS)
     assert linked["workflow_path"] == "workflow"
     assert linked["variant_path"] == "variant"
-    assert {"workflow_path", "variant_path"} <= set(wb.TASK_TABLE_COLUMNS)
+    assert {"workflow_path", "variant_path"} <= set(ag.TASK_TABLE_COLUMNS)
 
 
 # --------------------------------------------------------------------------- #
@@ -3462,7 +3463,7 @@ def test_the_measured_quantity_becomes_a_column():
             "measured_json": ['{"barrier_eV": 0.71}', '{"a0_angstrom": 3.52}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["measured_a0_angstrom"].iloc[1] == 3.52
@@ -3483,7 +3484,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
             "variant_measured_json": ['{"barrier_eV": 0.93}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["variant_measured_barrier_eV"].iloc[0] == 0.93
@@ -3496,7 +3497,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
 def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
     """A malformed blob must never take the rest of the table down with it."""
     df = pd.DataFrame({"measured_json": ['{"barrier_eV": 0.71}', blob]})
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert pd.isna(out["measured_barrier_eV"].iloc[1])
@@ -3504,8 +3505,8 @@ def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
 
 def test_expand_measured_leaves_a_frame_without_measurements_alone():
     df = pd.DataFrame({"task": ["a"], "cost_usd": [0.1]})
-    assert wb.expand_measured(df).equals(df)
-    assert wb.expand_measured(pd.DataFrame()).empty
+    assert ag.expand_measured(df).equals(df)
+    assert ag.expand_measured(pd.DataFrame()).empty
 
 
 def test_the_task_table_carries_the_physical_result():
@@ -3513,7 +3514,7 @@ def test_the_task_table_carries_the_physical_result():
     df = _synthetic_results()
     df["measured_json"] = '{"barrier_eV": 0.71}'
 
-    table = wb.task_table(df)
+    table = ag.task_table(df)
 
     assert "measured_barrier_eV" in table.columns
     assert table["measured_barrier_eV"].iloc[0] == 0.71
@@ -3864,7 +3865,7 @@ def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_p
     assert (session.settings.budget_usd, session.settings.timeout_s) == (0.5, 90)
     (root,) = [p for p in tmp_path.iterdir() if p.name != "mirrors"]
     condition = RunCondition.from_manifest(
-        json.loads((root / wb.MANIFEST_NAME).read_text())
+        json.loads((root / ag.MANIFEST_NAME).read_text())
     )
     assert condition.tag() == root.name
     assert (condition.harness, condition.model) == ("fake", "openai:gpt-5")
@@ -3953,7 +3954,7 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
     assert out.run_tag == tag
     task_dir = pathlib.Path(out.task_dir)
     assert task_dir.parent.parent == tmp_path / "runs" / tag / "rep_003"
-    recorded = json.loads((task_dir / wb.MANIFEST_NAME).read_text())
+    recorded = json.loads((task_dir / ag.MANIFEST_NAME).read_text())
     assert RunCondition.from_manifest(recorded).max_repairs == 2
 
 
@@ -4092,14 +4093,14 @@ def test_summary_splits_a_multi_model_frame_by_model():
             "repair_cycles": [0, 3, 1, 0],
         }
     )
-    stats = wb.summarize(df, max_repairs=3)
+    stats = ag.summarize(df, max_repairs=3)
     groups = set(stats["group"])
     assert {"model=opus", "model=sonnet"} <= groups
     assert "model=opus/arm=scratch" in groups
     row = stats[stats["group"] == "model=sonnet"].iloc[0]
     assert row["executes_final_pct"] == 50.0
 
-    text = wb.format_summary(stats, df)
+    text = ag.format_summary(stats, df)
     assert "Per model:" in text
     per_tier = text.split("Per tier:")[1]
     assert "model=" not in per_tier
@@ -4115,7 +4116,7 @@ def test_single_model_frames_get_no_model_groups():
             "executes_ok": [True],
         }
     )
-    assert not any(str(g).startswith("model=") for g in wb.summarize(df)["group"])
+    assert not any(str(g).startswith("model=") for g in ag.summarize(df)["group"])
 
 
 def test_a_wired_input_label_hides_nothing(bench_nodes):

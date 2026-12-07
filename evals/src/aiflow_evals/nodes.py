@@ -67,7 +67,7 @@ import pandas as pd
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
-from aiflow_evals import outcomes, task_suite, workflow_bench
+from aiflow_evals import aggregate, outcomes, task_suite, workflow_bench
 from aiflow_evals.condition import build_condition, library_for
 from aiflow_evals.outcomes import BenchOutcome
 from aiflow_evals.sweeps import IterToDataFrame
@@ -909,7 +909,7 @@ def StackResults(
     # One column per physical quantity, here rather than in the report, so the
     # numbers reach `results.csv` too — a result that only exists inside a JSON
     # string in a DataFrame cannot be analysed after the run.
-    df = workflow_bench.expand_measured(df)
+    df = aggregate.expand_measured(df)
     warn_if_the_harness_never_ran(df)
 
     if next_to_runs:
@@ -947,10 +947,10 @@ def BenchmarkReport(df: pd.DataFrame = None, max_repairs: int = 3):
         in the GUI renders both as clickable links — the workflow opens as a
         canvas tab, the transcript in the file view.
     """
-    max_repairs = workflow_bench.resolve_max_repairs(max_repairs, df)
-    stats = workflow_bench.summarize(df, max_repairs=max_repairs)
-    summary = workflow_bench.format_summary(stats, df)
-    tasks = workflow_bench.task_table(df)
+    max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
+    stats = aggregate.summarize(df, max_repairs=max_repairs)
+    summary = aggregate.format_summary(stats, df)
+    tasks = aggregate.task_table(df)
     print(summary)
     return summary, stats, tasks
 
@@ -995,10 +995,10 @@ def SingleBenchmarkReport(result=None, max_repairs: int = 3):
         else dict(vars(result))
     )
     df = pd.DataFrame([row])
-    max_repairs = workflow_bench.resolve_max_repairs(max_repairs, df)
-    stats = workflow_bench.summarize(df, max_repairs=max_repairs)
-    summary = workflow_bench.format_summary(stats, df)
-    tasks = workflow_bench.task_table(df)
+    max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
+    stats = aggregate.summarize(df, max_repairs=max_repairs)
+    summary = aggregate.format_summary(stats, df)
+    tasks = aggregate.task_table(df)
     print(summary)
     return summary, stats, tasks
 
@@ -1237,8 +1237,8 @@ def PlotBenchmark(df: pd.DataFrame = None, max_repairs: int = 3):
     -------
     figure, failures, cost, reliability, reuse : matplotlib.figure.Figure
     """
-    max_repairs = workflow_bench.resolve_max_repairs(max_repairs, df)
-    stats = workflow_bench.summarize(df, max_repairs=max_repairs)
+    max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
+    stats = aggregate.summarize(df, max_repairs=max_repairs)
     overall = _overall(stats)
     arms = _arms_of(df)
 
@@ -2058,15 +2058,13 @@ def SummarizeBenchmark(
 
     with tempfile.TemporaryDirectory(prefix="bench_summary_") as tmp:
         work = Path(tmp)
-        text = str(summary).strip() or workflow_bench.format_summary(stats, df)
+        text = str(summary).strip() or aggregate.format_summary(stats, df)
         (work / "summary.txt").write_text(text)
         (work / "stats.md").write_text(
             stats.to_markdown(index=False) if have_stats else "no per-group statistics"
         )
         (work / "provenance.txt").write_text(
-            "\n".join(workflow_bench.format_provenance(df))
-            if have_rows
-            else "unrecorded"
+            "\n".join(aggregate.format_provenance(df)) if have_rows else "unrecorded"
         )
 
         if figures:
@@ -2424,9 +2422,7 @@ def _BenchmarkSuiteCore(
         rep_dir = rep_dirs[rep]
         # One results.csv per repetition, which is the layout
         # ``aggregate_repeats`` reads back; the combined file goes to the root.
-        rep_df = workflow_bench.expand_measured(
-            pd.concat(rep_frames, ignore_index=True)
-        )
+        rep_df = aggregate.expand_measured(pd.concat(rep_frames, ignore_index=True))
         rep_df.to_csv(rep_dir / "results.csv", index=False)
         frames.append(rep_df)
 
@@ -2435,8 +2431,8 @@ def _BenchmarkSuiteCore(
     df.to_csv(root / "results.csv", index=False)
     warn_if_the_harness_never_ran(df)
 
-    stats = workflow_bench.summarize(df, max_repairs=max_repairs)
-    summary = workflow_bench.format_summary(stats, df)
+    stats = aggregate.summarize(df, max_repairs=max_repairs)
+    summary = aggregate.format_summary(stats, df)
     print(f"\n{summary}", flush=True)
     print(
         f"\n{len(df)} row(s) in {time.time() - t0:.0f} s → {root / 'results.csv'}",

@@ -15,6 +15,7 @@ import pathlib
 import pytest
 
 from aiflow.ai.loop import PromptSet, load_prompt_set
+from aiflow_evals import aggregate as ag
 from aiflow_evals import condition as condition_module
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import (
@@ -79,7 +80,7 @@ def test_the_manifest_reads_back_as_the_condition(make_condition, tmp_path, over
     path = condition.write_manifest(tmp_path)
     back = RunCondition.from_manifest(json.loads(path.read_text()))
 
-    assert path.name == wb.MANIFEST_NAME
+    assert path.name == ag.MANIFEST_NAME
     assert back == condition and back.tag() == condition.tag()
 
 
@@ -257,7 +258,7 @@ def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
     node.run()
     out = node.outputs.result.value
 
-    recorded = json.loads((pathlib.Path(out.task_dir) / wb.MANIFEST_NAME).read_text())
+    recorded = json.loads((pathlib.Path(out.task_dir) / ag.MANIFEST_NAME).read_text())
     condition = RunCondition.from_manifest(recorded)
     assert (condition.harness, condition.model, condition.effort) == (
         "fake",
