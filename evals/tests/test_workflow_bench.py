@@ -84,6 +84,7 @@ def test_scratch_ladder_passes_a_clean_solution():
         ("scratch_good.py", "scratch", BARRIER),
         ("scratch_no_main.py", "scratch", BARRIER),
         ("good.py", "aiflow", None),
+        ("implausible.py", "aiflow", BARRIER),
         ("runtime_error.py", "aiflow", None),
     ],
 )
@@ -2062,8 +2063,10 @@ WORKFLOW_FILES = sorted((EVALS_ROOT / "workflows").glob("*.py"))
 
 def test_the_benchmark_workflow_files_are_found():
     # An empty glob would turn the parametrized test below into a skip.
-    assert {"workflow_agent_benchmark", "workflow_agent_benchmark_compact"} <= {
-        p.stem for p in WORKFLOW_FILES
+    assert {p.stem for p in WORKFLOW_FILES} == {
+        "workflow_agent_benchmark",
+        "workflow_agent_benchmark_compact",
+        "workflow_agent_benchmark_repeating",
     }
 
 
@@ -2173,6 +2176,18 @@ def test_the_compact_canvas_wf_is_three_wired_nodes(bench_nodes):
     for sink in ("report", "figure"):
         assert ("benchmark", sink, "df") in wiring
         assert ("benchmark", sink, "max_repairs") in wiring
+
+
+def test_the_repeating_canvas_runs_the_suite_on_slurm_into_the_report(bench_nodes):
+    repeating = _load_workflow("workflow_agent_benchmark_repeating")
+    graph = repeating.wf._graph
+
+    assert set(graph.nodes) == {"slurm", "suite", "report", "figure"}
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+    assert ("slurm", "suite", "task_executor") in wiring
+    for sink in ("report", "figure"):
+        assert ("suite", sink, "df") in wiring
+        assert ("suite", sink, "max_repairs") in wiring
 
 
 def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
