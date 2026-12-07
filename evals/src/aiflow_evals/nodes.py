@@ -83,17 +83,11 @@ from aiflow_evals.arm_setup import (
     write_node_index,
 )
 from aiflow_evals.condition import build_condition, library_for
+from aiflow_evals.ladder import arm_artifact, validate_workflow_file
 from aiflow_evals.outcomes import BenchOutcome
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
-from aiflow_evals.workflow_bench import (
-    arm_artifact,
-    judged,
-    record_loop,
-    slugify,
-    validate_workflow_file,
-    write_chat_logs,
-)
+from aiflow_evals.workflow_bench import judged, record_loop, slugify, write_chat_logs
 
 # ── Local node definitions ──────────────────────
 

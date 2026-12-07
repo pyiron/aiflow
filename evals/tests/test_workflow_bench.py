@@ -22,6 +22,7 @@ from aiflow.ai.harness import Usage
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import ladder as ld
 from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
@@ -54,7 +55,7 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 @pytest.mark.slow
 def test_scratch_ladder_passes_a_clean_solution():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
     )
 
@@ -71,7 +72,7 @@ def test_scratch_ladder_passes_a_clean_solution():
 
 @pytest.mark.slow
 def test_scratch_constructs_tier_requires_a_callable_main():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
     )
 
@@ -80,7 +81,7 @@ def test_scratch_constructs_tier_requires_a_callable_main():
 
 
 def test_scratch_constructs_tier_rejects_the_framework_statically():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_uses_aiflow.py",
         timeout_s=120,
         arm="scratch",
@@ -95,7 +96,7 @@ def test_scratch_constructs_tier_rejects_the_framework_statically():
 
 @pytest.mark.slow
 def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_nondeterministic.py",
         timeout_s=120,
         arm="scratch",
@@ -108,22 +109,22 @@ def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
 
 
 def test_check_no_framework_imports_names_the_offender():
-    assert wb.check_no_framework_imports("import numpy as np") == (True, "")
-    assert wb.check_no_framework_imports("from ase.build import bulk") == (True, "")
+    assert ld.check_no_framework_imports("import numpy as np") == (True, "")
+    assert ld.check_no_framework_imports("from ase.build import bulk") == (True, "")
 
-    ok, why = wb.check_no_framework_imports("import aiflow_nodes.atomistic")
+    ok, why = ld.check_no_framework_imports("import aiflow_nodes.atomistic")
     assert not ok and "aiflow_nodes" in why
 
-    ok, why = wb.check_no_framework_imports("from aiflow.core import Workflow")
+    ok, why = ld.check_no_framework_imports("from aiflow.core import Workflow")
     assert not ok and "aiflow" in why
 
     # A module whose name merely starts with a forbidden one is fine.
-    assert wb.check_no_framework_imports("import corefoundation")[0]
+    assert ld.check_no_framework_imports("import corefoundation")[0]
 
 
 def test_count_loc_ignores_blanks_and_comments():
     source = "import os\n\n# a comment\n\n   \nx = 1\n    # indented comment\ny = 2\n"
-    assert wb.count_loc(source) == 3
+    assert ld.count_loc(source) == 3
 
 
 # --------------------------------------------------------------------------- #
@@ -299,7 +300,7 @@ def test_blame_skips_third_party_frames_and_names_the_library_node():
         '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
         "ImportError: cannot import name 'M3GNetCalculator'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "library"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "library"
 
 
 def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
@@ -309,14 +310,14 @@ def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
         "    path = resource_path.join(filename)\n"
         "AttributeError: 'str' object has no attribute 'join'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "agent"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "agent"
 
 
 def test_blame_of_a_wrong_number_is_the_agents_even_without_a_traceback():
     assert (
-        wb.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
+        ld.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
     )
-    assert wb.blame_error("") == "", "a task that passed is nobody's fault"
+    assert ld.blame_error("") == "", "a task that passed is nobody's fault"
 
 
 # --------------------------------------------------------------------------- #
@@ -338,17 +339,17 @@ def test_count_node_reuse_separates_imported_from_defined():
         "def helper():\n"  # undecorated → not a node
         "    return 1\n"
     )
-    assert wb.count_node_reuse(source) == (3, 2)
+    assert ld.count_node_reuse(source) == (3, 2)
 
 
 def test_count_node_reuse_survives_broken_source():
-    assert wb.count_node_reuse("def f(:") == (0, 0)
+    assert ld.count_node_reuse("def f(:") == (0, 0)
 
 
 @pytest.mark.slow
 def test_count_node_reuse_on_the_good_fixture():
     # The fixture is self-contained: both of its nodes are defined in the file.
-    reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
+    reused, new = ld.count_node_reuse((FIXTURES / "good.py").read_text())
     assert (reused, new) == (0, 2)
 
 
@@ -1354,12 +1355,12 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
 
     harness.respond = respond
     # The optimizer only runs on a workflow with violations to fix.
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
 
     def with_violations(*args, **kwargs):
         return dataclasses.replace(real(*args, **kwargs), c1_violations=1)
 
-    monkeypatch.setattr(wb, "validate_workflow_file", with_violations)
+    monkeypatch.setattr(ld, "validate_workflow_file", with_violations)
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1392,7 +1393,7 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     # is numbered from 1 again, like the main task's.
     task_dir = pathlib.Path(out.task_dir)
     assert pathlib.Path(out.workflow_path).read_text() == good
-    assert out.loc == wb.count_loc(good)
+    assert out.loc == ld.count_loc(good)
     assert pathlib.Path(out.optimized_path).read_text() == sources[2]
     assert pathlib.Path(out.variant_path).read_text() == sources[4]
     assert (task_dir / "workflow_attempt_1.py").read_text() == good
@@ -1698,11 +1699,11 @@ def test_variant_prompt_is_the_same_shape_in_both_arms():
 
 def test_count_edit_measures_the_diff_not_the_length():
     before = "a\nb\nc\n"
-    assert wb.count_edit(before, before) == 0
-    assert wb.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
-    assert wb.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
+    assert ld.count_edit(before, before) == 0
+    assert ld.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
+    assert ld.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
     # A rewrite that happens to preserve the line count is not a small edit.
-    assert wb.count_edit(before, "x\ny\nz\n") == 6
+    assert ld.count_edit(before, "x\ny\nz\n") == 6
 
 
 @pytest.mark.slow
@@ -1754,13 +1755,13 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
     good = (FIXTURES / "good.py").read_text()
     task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     seen = []
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
 
     def record(path, timeout_s=300, arm="aiflow", expect=None, **kwargs):
         seen.append(expect)
         return real(path, timeout_s=timeout_s, arm=arm, expect={}, **kwargs)
 
-    monkeypatch.setattr(wb, "validate_workflow_file", record)
+    monkeypatch.setattr(ld, "validate_workflow_file", record)
     monkeypatch.setattr(
         ts, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
     )
@@ -1912,9 +1913,9 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     seen = []
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    real_validate = wb.validate_workflow_file
+    real_validate = ld.validate_workflow_file
     monkeypatch.setattr(
-        wb,
+        ld,
         "validate_workflow_file",
         lambda path, timeout_s=300, **kw: (
             seen.append(timeout_s) or real_validate(path, timeout_s=timeout_s, **kw)
@@ -3393,9 +3394,9 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     good = (FIXTURES / "good.py").read_text()
     _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
     # The optimizer only runs on a workflow with violations to fix.
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
     monkeypatch.setattr(
-        wb,
+        ld,
         "validate_workflow_file",
         lambda *a, **kw: dataclasses.replace(real(*a, **kw), c2_violations=2),
     )
