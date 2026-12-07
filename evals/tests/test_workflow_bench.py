@@ -3683,7 +3683,7 @@ def test_no_executor_wired_uses_thread_pool(
         return p
 
     monkeypatch.setattr(
-        bench_nodes, "ThreadPoolExecutor", _tracking_pool, raising=False
+        bench_nodes.suite, "ThreadPoolExecutor", _tracking_pool, raising=False
     )
 
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
@@ -3732,7 +3732,7 @@ def test_the_mirror_lands_inside_workdir_not_tmp(
     monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    bench_nodes._BenchmarkSuiteCore(
+    bench_nodes.suite._BenchmarkSuiteCore(
         tasks=["anything"],
         arms="aiflow",
         max_repairs=0,
@@ -4027,7 +4027,7 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
         captured["dest"] = dest
         return pathlib.Path(dest or "/tmp") / "aiflow_nodes"
 
-    monkeypatch.setattr(bench_nodes, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(bench_nodes.setup, "build_node_library_mirror", fake_mirror)
     mirror = bench_nodes.NodeLibraryMirror(dest="rel/runs")
     mirror.run()
     assert captured["dest"] == tmp_path / "rel" / "runs"
