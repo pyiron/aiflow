@@ -123,59 +123,6 @@ from aiflow_evals.ladder import (
 from aiflow_evals.runner import harness_problem
 from aiflow_evals.task_suite import TASK_SUITE, get_tasks
 
-#: Asks for a readable write-up of a finished run.  Unlike the generation and
-#: repair prompts this one is not part of the measurement — it describes a
-#: result rather than producing one — so it is not part of the run's
-#: :class:`~aiflow_evals.condition.RunCondition`.
-SUMMARY_PROMPT = """\
-You are writing the summary of a finished benchmark of agentic workflow
-generation. The benchmark compares two arms: `aiflow`, where the agent wires
-nodes from the `aiflow_nodes` library into a workflow, and `scratch`, where it
-writes plain Python with that framework forbidden. A task is scored by how far
-it climbs a validation ladder: {stages} — reaching `complete` means it
-survived the whole ladder.
-
-Read these files in the working directory:
-
-- `summary.txt` — the formatted headline statistics
-- `stats.md` — one row per group (overall, per tier, per arm, per arm x tier)
-- `provenance.txt` — what the run was made with, or a note that it is unrecorded
-
-Write `SUMMARY.md`: a short report for someone who did not run the benchmark.
-
-Requirements:
-
-1. Start with a single `# ` heading, then lead with the result — the one or two
-   sentences a reader would keep. Do not open with method or caveats.
-2. Use `##` sections. Keep it under {max_words} words. Prose and short tables;
-   no bullet-point soup.
-3. Quote the numbers you are given. Never invent, round misleadingly, or infer a
-   figure that is not in the files — if something is not measured, say so.
-4. {figure_rule}
-5. Say plainly how much to trust it. A run of one repetition cannot separate a
-   real difference between the arms from noise; a run whose failures are blamed
-   on the harness measured the harness. Call that out when the numbers show it,
-   in the body rather than in a disclaimer at the end.
-6. End with a short "What to look at next" section naming the concrete follow-up
-   the numbers point to.
-
-Reply with a one-line confirmation only; `SUMMARY.md` is the deliverable.
-"""
-
-#: Inserted into :data:`SUMMARY_PROMPT` when figures were supplied.  Kept
-#: separate so a run with no figures does not instruct the model to place
-#: markers it has nowhere to put.
-SUMMARY_FIGURE_RULE = """Place each of these figures where it belongs in the \
-narrative by putting its marker on a line of its own. The markers are replaced \
-with the rendered image, so do not write any other image syntax, and do not \
-describe a figure you have not placed:
-{figures}"""
-
-SUMMARY_NO_FIGURE_RULE = (
-    "No figures accompany this report, so do not refer the reader to one."
-)
-
-
 # --------------------------------------------------------------------------- #
 #  Command line                                                                #
 # --------------------------------------------------------------------------- #

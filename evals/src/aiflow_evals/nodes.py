@@ -75,6 +75,7 @@ from aiflow_evals import (
     runner,
     task_suite,
     workflow_bench,
+    writeup,
 )
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
@@ -111,6 +112,14 @@ from aiflow_evals.plots import (
 from aiflow_evals.runner import judged, record_loop
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
+from aiflow_evals.writeup import (
+    FIGURE_CAPTIONS,
+    FIGURE_MARKER,
+    _compose_report,
+    _figure_png,
+    _note,
+    _write_summary_files,
+)
 
 # ── Local node definitions ──────────────────────
 
@@ -1077,53 +1086,6 @@ def PlotBenchmark(df: pd.DataFrame = None, max_repairs: int = 3):
     return headline, failures, cost, reliability, reuse
 
 
-# ── Turning a finished run into something a person reads ────────────────────
-
-#: Marker the summary agent places in its text, and the node replaces with the
-#: rendered image.  The indirection is the point: the model decides *where* each
-#: figure belongs in the narrative without ever handling a base64 blob.
-FIGURE_MARKER = "{{figure:%s}}"
-
-#: One line per figure, told to the agent so it can choose placements sensibly.
-#: Keys are also the port names of :func:`PlotBenchmark`, in the order an
-#: unplaced figure is appended.
-FIGURE_CAPTIONS = {
-    "figure": "the headline — ladder pass rates, the repair-budget curve and "
-    "the arm comparison",
-    "failures": "where tasks stopped on the ladder, and who each failure is blamed on",
-    "cost": "cost per attempt and per solved task, cost against wall clock, "
-    "and how the repair budget was spent",
-    "reliability": "per-task pass rate with 95 % Wilson intervals, hardest task first",
-    "reuse": "pass rate by arm and tier, and how many graph nodes were reused "
-    "from the library rather than written fresh",
-}
-
-
-def _figure_png(fig, dpi: int = 100) -> bytes:
-    """Render a Figure to PNG bytes without disturbing it.
-
-    ``bbox_inches="tight"`` matches what the GUI does when it captures a Figure
-    port, so what lands in the report is what the canvas would have shown.
-    """
-    import io
-
-    buf = io.BytesIO()
-    fig.savefig(
-        buf, format="png", dpi=dpi, bbox_inches="tight", facecolor=fig.get_facecolor()
-    )
-    return buf.getvalue()
-
-
-def _note(title: str, *lines: str) -> str:
-    """A markdown note explaining why there is no report.
-
-    Starts with a ``# `` heading because the GUI decides whether a string is
-    markdown by looking at its first characters; without one this renders as
-    preformatted text with its quotes showing.
-    """
-    return "\n\n".join((f"# {title}", *lines)) + "\n"
-
-
 @as_function_node(["report", "path"])
 def SummarizeBenchmark(
     summary: str = "",
@@ -1245,11 +1207,11 @@ def SummarizeBenchmark(
                 f"- `{FIGURE_MARKER % name}` — {FIGURE_CAPTIONS[name]}"
                 for name in figures
             )
-            figure_rule = workflow_bench.SUMMARY_FIGURE_RULE.format(figures=listing)
+            figure_rule = writeup.SUMMARY_FIGURE_RULE.format(figures=listing)
         else:
-            figure_rule = workflow_bench.SUMMARY_NO_FIGURE_RULE
+            figure_rule = writeup.SUMMARY_NO_FIGURE_RULE
 
-        prompt = workflow_bench.SUMMARY_PROMPT.format(
+        prompt = writeup.SUMMARY_PROMPT.format(
             stages=" → ".join(workflow_bench.STAGES),
             max_words=int(max_words),
             figure_rule=figure_rule,
@@ -1303,82 +1265,6 @@ def SummarizeBenchmark(
         run_dir, report, _compose_report(body, linked), figures, say
     )
     return report, path
-
-
-def _compose_report(raw: str, images: dict) -> str:
-    """Substitute the markers the model placed, and append the ones it did not.
-
-    A figure that was computed and then silently dropped is one the reader is
-    entitled to assume does not exist, so an unplaced figure goes to the end
-    rather than nowhere.
-    """
-    out, placed = raw, set()
-    for name, image in images.items():
-        marker = FIGURE_MARKER % name
-        if marker in out:
-            out = out.replace(marker, image)
-            placed.add(name)
-
-    missing = [n for n in images if n not in placed]
-    if missing:
-        out += "\n\n## Figures\n\n" + "\n\n".join(
-            f"**{n}** — {FIGURE_CAPTIONS[n]}\n\n{images[n]}" for n in missing
-        )
-    # The GUI decides whether a string is markdown from its first characters.
-    if not out.lstrip().startswith("#"):
-        out = f"# Benchmark summary\n\n{out}"
-    return out
-
-
-def _write_summary_files(run_dir, body, markdown_body, figures, say) -> str:
-    """Write the portable copies beside the results; never fail the node for it.
-
-    Two forms, because they are read in different places: ``summary.html`` is
-    self-contained and opens anywhere, while ``summary.md`` with sibling PNGs is
-    what a repository or a paper draft wants.
-    """
-    import html as html_mod
-    from pathlib import Path
-
-    if not str(run_dir).strip():
-        return ""
-    try:
-        root = Path(run_dir).resolve()
-        if figures:
-            figure_dir = root / "figures"
-            figure_dir.mkdir(parents=True, exist_ok=True)
-            for name, fig in figures.items():
-                (figure_dir / f"{name}.png").write_bytes(_figure_png(fig, dpi=150))
-        root.mkdir(parents=True, exist_ok=True)
-        (root / "summary.md").write_text(markdown_body)
-
-        try:
-            import markdown as markdown_mod
-
-            rendered = markdown_mod.markdown(body, extensions=["tables", "fenced_code"])
-        except Exception:
-            # No converter available: the text is still readable, which matters
-            # more than it being pretty.
-            rendered = f"<pre>{html_mod.escape(body)}</pre>"
-        (root / "summary.html").write_text(
-            "<!doctype html><meta charset='utf-8'>"
-            "<title>Benchmark summary</title>"
-            "<style>body{max-width:52rem;margin:3rem auto;padding:0 1rem;"
-            "font:16px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif;"
-            "color:#0b0b0b;background:#fcfcfb}"
-            "img{max-width:100%;height:auto;display:block;margin:1.5rem 0}"
-            "table{border-collapse:collapse}td,th{border:1px solid #e1e0d9;"
-            "padding:.3rem .6rem;text-align:left}"
-            "code{background:#f0efec;padding:.1rem .3rem;border-radius:3px}"
-            "</style>\n" + rendered
-        )
-        say(f"wrote {root / 'summary.html'}")
-        return str(root / "summary.html")
-    except OSError as exc:
-        # The report itself is already in hand; losing the copy on disk must not
-        # cost the caller the thing they asked for.
-        say(f"could not write the summary files: {exc}")
-        return ""
 
 
 # ── The whole suite in one node ─────────────────────────────────────────────
