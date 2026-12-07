@@ -183,11 +183,12 @@ python -m pytest tests/unit/core/test_execution.py -v
 
 - Bare `pytest` collects the directories in `testpaths` of `pytest.ini`;
   CI and the pre-push hook name none themselves, so a new test directory
-  needs no other change.  `testpaths` is `tests` (~1,830 tests, ~40 s,
-  ~15 s without `slow`), `docs`, whose ```` ```python ```` blocks are
-  tests (see "Docs"), and `evals/tests` (~230 tests, ~10 s without
-  `slow`).  `pythonpath` puts `src` and `evals/src` first, so the tests
-  import this checkout's `aiflow` and `aiflow_evals`, also from a worktree.
+  needs no other change.  `testpaths` is `tests` (~3,840 tests, ~110 s,
+  ~50 s without `slow`), `docs`, whose ```` ```python ```` blocks are
+  tests (see "Docs"), and `evals/tests` (~280 tests, ~3 s without
+  `slow`); times are with a warm disk.  `pythonpath` puts `src` and
+  `evals/src` first, so the tests import this checkout's `aiflow` and
+  `aiflow_evals`, also from a worktree.
 - Mark a test `@pytest.mark.slow` when it takes more than ~0.3 s (child
   processes, real timeouts).  The pre-push hook runs the same tests
   without them; `git push --no-verify` skips it once.  Markers must be
