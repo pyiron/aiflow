@@ -20,6 +20,7 @@ import pytest
 
 from aiflow.ai.harness import Usage
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import RunCondition, build_condition
 
@@ -128,30 +129,30 @@ def test_count_loc_ignores_blanks_and_comments():
 
 
 def test_get_tasks_by_tier_and_limit():
-    everything = wb.get_tasks("all")
-    assert len(everything) == sum(len(v) for v in wb.TASK_SUITE.values())
-    assert wb.get_tasks("generic", limit=2) == wb.TASK_SUITE["generic"][:2]
-    assert len(wb.get_tasks("all", limit=3)) == 3
+    everything = ts.get_tasks("all")
+    assert len(everything) == sum(len(v) for v in ts.TASK_SUITE.values())
+    assert ts.get_tasks("generic", limit=2) == ts.TASK_SUITE["generic"][:2]
+    assert len(ts.get_tasks("all", limit=3)) == 3
 
 
 def test_get_tasks_rejects_unknown_tier():
     with pytest.raises(ValueError, match="Unknown tier"):
-        wb.get_tasks("nonsense")
+        ts.get_tasks("nonsense")
 
 
 def test_tier_of_round_trips_and_falls_back():
-    assert wb.tier_of(wb.TASK_SUITE["atomistic"][0]) == "atomistic"
-    assert wb.tier_of("something the user typed") == "custom"
+    assert ts.tier_of(ts.TASK_SUITE["atomistic"][0]) == "atomistic"
+    assert ts.tier_of("something the user typed") == "custom"
 
 
 def test_task_suite_is_a_faithful_view_of_the_specs():
-    assert set(wb.TASK_SUITE) == set(wb.TASK_SPECS)
-    for tier, specs in wb.TASK_SPECS.items():
-        assert wb.TASK_SUITE[tier] == [s.prompt for s in specs]
+    assert set(ts.TASK_SUITE) == set(ts.TASK_SPECS)
+    for tier, specs in ts.TASK_SPECS.items():
+        assert ts.TASK_SUITE[tier] == [s.prompt for s in specs]
 
 
 def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
-    specs = wb.TASK_SPECS["atomistic_hard"]
+    specs = ts.TASK_SPECS["atomistic_hard"]
     assert len(specs) >= 5
 
     for spec in specs:
@@ -166,19 +167,19 @@ def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
 
 
 def test_spec_and_expect_lookup_by_prompt():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    spec = wb.spec_of(task)
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    spec = ts.spec_of(task)
 
     assert spec is not None and spec.prompt == task
-    assert wb.expect_of(task) == spec.expect
-    assert wb.spec_of("a task nobody curated") is None
-    assert wb.expect_of("a task nobody curated") == {}
+    assert ts.expect_of(task) == spec.expect
+    assert ts.spec_of("a task nobody curated") is None
+    assert ts.expect_of("a task nobody curated") == {}
 
 
 def test_easy_atomistic_tier_survived_the_addition():
     """The old tier stays as a low-difficulty anchor for the ladder."""
-    assert len(wb.TASK_SPECS["atomistic"]) == 4
-    assert all(not s.expect for s in wb.TASK_SPECS["atomistic"])
+    assert len(ts.TASK_SPECS["atomistic"]) == 4
+    assert all(not s.expect for s in ts.TASK_SPECS["atomistic"])
 
 
 # --------------------------------------------------------------------------- #
@@ -422,8 +423,8 @@ def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
 
 
 def test_the_task_text_tells_both_arms_where_to_put_the_answer():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    expect = wb.expect_of(task)
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    expect = ts.expect_of(task)
     name = next(iter(expect))
 
     aiflow = wb.task_text(task, "aiflow", expect)
@@ -1159,7 +1160,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     filled with the library's values, and nothing of the benchmark's own."""
     from aiflow.ai.loop import library_prompt_values, load_prompt_set
 
-    task = wb.TASK_SUITE["atomistic_hard"][0]
+    task = ts.TASK_SUITE["atomistic_hard"][0]
     _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
     monkeypatch.setattr(wb, "build_potential_index", lambda: "# potentials\n")
 
@@ -1174,7 +1175,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     node.run()
     out = node.outputs.result.value
 
-    timeout = str(wb.spec_of(task).timeout_s)
+    timeout = str(ts.spec_of(task).timeout_s)
     values = {
         **library_prompt_values(wb.arm_library(wb.NODE_LIBRARY_ROOT)),
         "timeout": timeout,
@@ -1184,7 +1185,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     assert generate == assistant.render(
         "generate",
         **values,
-        task=wb.task_text(task, "aiflow", wb.expect_of(task), potentials=True),
+        task=wb.task_text(task, "aiflow", ts.expect_of(task), potentials=True),
     )
     assert f"./{wb.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
     assert repair == assistant.render(
@@ -1332,9 +1333,9 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     every turn is charged to exactly one phase, and the totals are the loop's."""
     good = (FIXTURES / "good.py").read_text()
     broken = (FIXTURES / "runtime_error.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
-    monkeypatch.setattr(wb, "variant_of", lambda _: ("Now for palladium.", {}))
+    monkeypatch.setattr(ts, "variant_of", lambda _: ("Now for palladium.", {}))
     # generate (broken) → repair (good) → optimize (good) → follow-up (broken)
     # → follow-up repair (good); each turn costs its own amount.
     sources = [broken, good, good + "# optimized\n", broken, good + "# varied\n"]
@@ -1668,9 +1669,9 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
 
 def test_every_hard_task_asks_a_second_question(bench_nodes):
     """The claim is about the second question; every hard task has to pose one."""
-    for spec in wb.TASK_SPECS["atomistic_hard"]:
+    for spec in ts.TASK_SPECS["atomistic_hard"]:
         assert spec.variant, f"no follow-up edit for {spec.prompt[:50]!r}"
-        variant, expect = wb.variant_of(spec.prompt)
+        variant, expect = ts.variant_of(spec.prompt)
         assert variant == spec.variant
         # A variant that keeps a range must keep one that is actually right for
         # it; where the physics moves, the range is dropped rather than faked.
@@ -1707,12 +1708,12 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
 ):
     good = (FIXTURES / "good.py").read_text()
     scratch_good = (FIXTURES / "scratch_good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     # The real task's ranges would fail these stand-in fixtures; the follow-up
     # machinery is what is under test here, not the physics.
     monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
     monkeypatch.setattr(
-        wb, "variant_of", lambda t: (wb.TASK_SPECS["atomistic_hard"][0].variant, {})
+        ts, "variant_of", lambda t: (ts.TASK_SPECS["atomistic_hard"][0].variant, {})
     )
 
     for arm, source in (("aiflow", good), ("scratch", scratch_good)):
@@ -1748,7 +1749,7 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
 ):
     """Copper does not melt at aluminium's temperature."""
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     seen = []
     real = wb.validate_workflow_file
 
@@ -1758,7 +1759,7 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
 
     monkeypatch.setattr(wb, "validate_workflow_file", record)
     monkeypatch.setattr(
-        wb, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
+        ts, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
     )
     _scripted_agent(harness, [good, good + "# copper\n"])
 
@@ -1766,13 +1767,13 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
         task=task, workdir=str(tmp_path), exec_timeout_s=120, verbose=False
     ).run()
 
-    assert seen == [wb.expect_of(task), {"t_K": (1, 2)}]
+    assert seen == [ts.expect_of(task), {"t_K": (1, 2)}]
 
 
 @pytest.mark.slow
 def test_the_follow_up_can_be_switched_off(bench_nodes, harness, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [good])
     monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
 
@@ -1797,7 +1798,7 @@ def test_a_task_that_never_passed_gets_no_follow_up(
 ):
     """The follow-up asks "now change it"; there has to be an *it*."""
     broken = (FIXTURES / "runtime_error.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [broken])
     monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
 
@@ -1917,7 +1918,7 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
         ),
     )
 
-    task = wb.TASK_SUITE["atomistic_hard"][0]
+    task = ts.TASK_SUITE["atomistic_hard"][0]
     node = bench_nodes.WorkflowAgent(
         task=task,
         workdir=str(tmp_path),
@@ -1927,7 +1928,7 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     )
     node.run()
 
-    assert seen and seen[0] == wb.spec_of(task).timeout_s > 30
+    assert seen and seen[0] == ts.spec_of(task).timeout_s > 30
 
 
 @pytest.mark.slow
@@ -2412,7 +2413,7 @@ def test_task_suite_node_returns_the_curated_tasks(bench_nodes):
     node = bench_nodes.TaskSuite(tier="generic", limit=2)
     node.run()
 
-    assert node.outputs.tasks.value == wb.TASK_SUITE["generic"][:2]
+    assert node.outputs.tasks.value == ts.TASK_SUITE["generic"][:2]
 
 
 def test_task_list_node_drops_blank_slots(bench_nodes):
@@ -3358,7 +3359,7 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
     _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         verbose=False,
@@ -3397,7 +3398,7 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     )
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_optimize=True,
@@ -3424,7 +3425,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_variant=False,
@@ -3894,7 +3895,7 @@ def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
 def test_benchmark_grid_without_indices_takes_the_whole_tier(bench_nodes):
     grid = bench_nodes.BenchmarkGrid(tier="generic")
     grid.run()
-    n = len(wb.get_tasks(tier="generic", limit=0))
+    n = len(ts.get_tasks(tier="generic", limit=0))
     assert [c["task_index"] for c in grid.outputs.cells.value] == list(range(n))
 
 

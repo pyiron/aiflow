@@ -67,9 +67,10 @@ import pandas as pd
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
-from aiflow_evals import workflow_bench
+from aiflow_evals import task_suite, workflow_bench
 from aiflow_evals.condition import build_condition, library_for
 from aiflow_evals.sweeps import IterToDataFrame
+from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
 from aiflow_evals.workflow_bench import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
@@ -83,14 +84,10 @@ from aiflow_evals.workflow_bench import (
     arm_prompt_set,
     arm_prompt_values,
     build_node_library_mirror,
-    expect_of,
-    get_tasks,
     judged,
     record_loop,
     slugify,
-    spec_of,
     task_text,
-    tier_of,
     validate_workflow_file,
     write_chat_logs,
     write_node_index,
@@ -107,7 +104,7 @@ def TaskSuite(
 ):
     """Return the curated benchmark tasks for one difficulty tier.
 
-    The suite lives in ``aiflow_evals.workflow_bench.TASK_SUITE`` and is graded by
+    The suite lives in ``aiflow_evals.task_suite.TASK_SUITE`` and is graded by
     how much of aiflow a task forces the agent to understand:
 
     ``generic``
@@ -769,7 +766,7 @@ def WorkflowAgent(
     # rather than failing it on a timeout meant for two-second toy graphs.
     timeout_s = max(exec_timeout_s, spec.timeout_s if spec else 0)
     expect = expect_of(task)
-    variant, variant_expect = workflow_bench.variant_of(task)
+    variant, variant_expect = task_suite.variant_of(task)
 
     out = BenchOutcome(
         task=task,
