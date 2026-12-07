@@ -9,6 +9,7 @@ wilson_ci(k, n)          — Wilson score 95% CI for a proportion
 aggregate_repeats(dir)   — merge rep_*/results.csv and compute per-cell statistics
 repair_curve(df, ...)    — cumulative P(complete | ≤k repairs) with CI
 format_repair_curve(df)  — render repair_curve output as a text table
+compare_arms(df)         — per task and arm, and per arm: the spread over repetitions
 """
 
 from __future__ import annotations
@@ -252,3 +253,92 @@ def format_repair_curve(curve_df: pd.DataFrame, label: str = "") -> str:
             f"  95% CI {ci}"
         )
     return "\n".join(lines)
+
+
+def compare_arms(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Per-task and per-arm statistics over repeated runs: the LLM's own noise.
+
+    A model does not answer the same way twice, so one run per task cannot
+    separate a difference between arms from chance.  Run every task several
+    times and this reports how much a single task varies, which is what a
+    difference between arms has to be larger than.
+
+    Parameters
+    ----------
+    df :
+        A results frame with one row per run (``task``, ``arm``,
+        ``final_stage``, ``stage_first``, ``repair_cycles``, ``cost_usd``,
+        ``total_seconds``, and ``measured_json`` if the tasks report numbers).
+
+    Returns
+    -------
+    per_task :
+        One row per ``(task, arm)``: runs, passes, ``pass_rate``,
+        ``first_try_rate`` (passed with no repair), mean and standard
+        deviation of repairs and cost, mean time, and for every numeric
+        quantity the tasks measured ``measured_<name>_mean`` / ``_std``.  The
+        standard deviations are ``NaN`` for a single run.
+    per_arm :
+        One row per arm: runs, passes, ``pass_rate`` with a Wilson 95 %
+        interval, ``first_try_rate``, ``n_unstable_tasks`` (tasks passed in
+        some runs and failed in others — the direct measure of noise), mean
+        repairs and total cost.  The interval treats the runs as independent,
+        which repetitions of one task are not quite; read it as a guide.
+    """
+    from aiflow_evals import workflow_bench
+
+    if df is None or not len(df):
+        return pd.DataFrame(), pd.DataFrame()
+    missing = [c for c in ("task", "arm", "final_stage") if c not in df.columns]
+    if missing:
+        raise ValueError(f"compare_arms needs the column(s) {', '.join(missing)}")
+
+    runs = workflow_bench.expand_measured(df).copy()
+    runs["passed"] = runs["final_stage"] == "complete"
+    runs["first_try"] = runs.get("stage_first", "") == "complete"
+    measured = [
+        c
+        for c in runs.columns
+        if c.startswith(workflow_bench.MEASURED_PREFIX)
+        and c != "measured_json"
+        and pd.api.types.is_numeric_dtype(runs[c])
+    ]
+
+    spec = {"n_runs": ("passed", "size"), "n_passed": ("passed", "sum")}
+    spec["pass_rate"] = ("passed", "mean")
+    spec["first_try_rate"] = ("first_try", "mean")
+    for column, name in (
+        ("repair_cycles", "repairs"),
+        ("cost_usd", "cost"),
+        ("total_seconds", "seconds"),
+    ):
+        if column in runs.columns:
+            spec[f"{name}_mean"] = (column, "mean")
+            if name != "seconds":
+                spec[f"{name}_std"] = (column, "std")
+    for column in measured:
+        spec[f"{column}_mean"] = (column, "mean")
+        spec[f"{column}_std"] = (column, "std")
+    per_task = runs.groupby(["task", "arm"], sort=False).agg(**spec).reset_index()
+
+    rows = []
+    for arm, group in runs.groupby("arm", sort=False):
+        n, k = len(group), int(group["passed"].sum())
+        low, high = wilson_ci(k, n)
+        rate = group.groupby("task", sort=False)["passed"].mean()
+        row = {
+            "arm": arm,
+            "n_runs": n,
+            "n_passed": k,
+            "pass_rate": k / n,
+            "ci_low": low,
+            "ci_high": high,
+            "first_try_rate": float(group["first_try"].mean()),
+            "n_unstable_tasks": int(((rate > 0) & (rate < 1)).sum()),
+        }
+        if "repair_cycles" in group.columns:
+            row["repairs_mean"] = float(group["repair_cycles"].mean())
+        if "cost_usd" in group.columns:
+            row["cost_total"] = float(group["cost_usd"].sum())
+        rows.append(row)
+    return per_task, pd.DataFrame(rows)

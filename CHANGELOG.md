@@ -32,7 +32,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ExpandOutcomes` node, and applied by `StackResults`) turns a sweep's `result`
   column into the usual one column per field.  The canvas
   `workflows/workflow_agent_benchmark_stored.py` in the aiflow_nodes checkout runs and checks all this,
-  free of charge by default, with `BenchCell` (its `synthetic` port switches to the real agent; `RepeatTasks` runs every task `repeats` times), `SyntheticTask` and `CheckRecords`.  Code that read
+  free of charge by default, with `BenchCell` (its `synthetic` port switches to the real agent; `RepeatTasks` runs every task `repeats` times in the arms you pick, `aiflow`, `scratch` or `both`, and `SelectTasks` chooses the set of tasks, a curated tier or a custom list, by index and limit; `CompareArms` reports the spread over the repetitions per task and arm), `SyntheticTask` and `CheckRecords`.  Code that read
   `node.outputs.result.value` as a `BenchOutcome` must parse it, and the changed
   nodes hash differently, so earlier cached results are recomputed.
 - **One distribution, `aiflow`.** The four packages are now subpackages:

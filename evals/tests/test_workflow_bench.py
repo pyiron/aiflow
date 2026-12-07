@@ -8,6 +8,7 @@ timeout — because that is what turns a generated file into a benchmark number.
 
 import hashlib
 import json
+import math
 import pathlib
 import re
 import runpy
@@ -2005,6 +2006,7 @@ def test_the_stored_canvas_checks_its_records_and_restores_them_on_rerun(
     assert table["task_dir"].nunique() == 6, (
         "every repetition has a directory of its own"
     )
+    assert set(table["arm"]) == {"aiflow"}, "the default costs one arm"
 
     shutil.rmtree(tmp_path / "bench_runs")
     second = _load_stored_canvas().wf
@@ -2015,6 +2017,25 @@ def test_the_stored_canvas_checks_its_records_and_restores_them_on_rerun(
     # back, and the stored records — timestamps included — are unchanged.
     assert not (tmp_path / "bench_runs").exists()
     assert second.checked.outputs.checked.value.equals(checked)
+
+
+def test_the_stored_canvas_compares_both_arms_with_the_same_settings(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+
+    wf = _load_stored_canvas().wf
+    wf.cells.inputs.arms.value = "both"
+    wf.cells.inputs.repeats.value = 2
+    wf.run()
+
+    table = wf.results.outputs.df.value
+    assert table.groupby("arm").size().to_dict() == {"aiflow": 4, "scratch": 4}
+    assert wf.checked.outputs.checked.value["restored_ok"].all()
+    names = _artifact_names(wf)
+    for arm, stem in (("aiflow", "workflow"), ("scratch", "solution")):
+        mine = [n for n, a in zip(names, wf.sweep.outputs.df.value["arm"]) if a == arm]
+        assert all(f"{stem}_attempt_0.py" in n for n in mine)
 
 
 @needs_library
@@ -2039,6 +2060,215 @@ def test_the_stored_canvas_runs_the_real_agent_when_synthetic_is_switched_off(
     assert set(checked["final_stage"]) == {"complete"}
     assert set(wf.results.outputs.df.value["model"]) == {"sonnet"}
     assert sorted(wf.results.outputs.df.value["rep"]) == [1, 1, 2, 2]
+    assert set(wf.results.outputs.df.value["arm"]) == {"aiflow"}
+
+
+def _artifact_names(wf):
+    """Artifact names of each stored record of the canvas's sweep."""
+    return [
+        set(json.loads(v)["artifacts"]) for v in wf.sweep.outputs.df.value["result"]
+    ]
+
+
+@needs_library
+def test_the_stored_canvas_runs_the_scratch_arm_when_asked(
+    bench_nodes, monkeypatch, tmp_path
+):
+    attempts = _recording_agent(
+        monkeypatch, bench_nodes, [(FIXTURES / "scratch_good.py").read_text()]
+    )
+    monkeypatch.chdir(tmp_path)
+
+    wf = _load_stored_canvas().wf
+    wf.cell.inputs.synthetic.value = False
+    wf.cell.inputs.max_repairs.value = 0
+    wf.cells.inputs.repeats.value = 1
+    wf.cells.inputs.arms.value = "scratch"
+    wf.run()
+
+    assert attempts["n"] == 2
+    table = wf.results.outputs.df.value
+    assert set(table["arm"]) == {"scratch"}
+    assert set(table["final_stage"]) == {"complete"}
+    assert all("solution_attempt_0.py" in names for names in _artifact_names(wf))
+
+
+def _runs(rows):
+    """A results frame from ``(task, arm, final_stage, repairs, cost, measured)``."""
+    return pd.DataFrame(
+        {
+            "task": [r[0] for r in rows],
+            "arm": [r[1] for r in rows],
+            "stage_first": [
+                "complete" if r[2] == "complete" and r[3] == 0 else "x" for r in rows
+            ],
+            "final_stage": [r[2] for r in rows],
+            "repair_cycles": [r[3] for r in rows],
+            "cost_usd": [r[4] for r in rows],
+            "total_seconds": [10.0] * len(rows),
+            "measured_json": [json.dumps(r[5]) if r[5] else "" for r in rows],
+        }
+    )
+
+
+def test_the_comparison_reports_the_spread_over_repetitions_per_task_and_arm():
+    df = _runs(
+        [
+            ("t", "aiflow", "complete", 0, 1.0, {"v": 1.0}),
+            ("t", "aiflow", "complete", 2, 3.0, {"v": 3.0}),
+            ("t", "aiflow", "executes_fail", 3, 2.0, {}),
+            ("t", "scratch", "complete", 0, 1.0, {"v": 5.0}),
+            ("t", "scratch", "complete", 0, 1.0, {"v": 5.0}),
+        ]
+    )
+
+    per_task, _ = bs.compare_arms(df)
+    aiflow = per_task[per_task["arm"] == "aiflow"].iloc[0]
+    scratch = per_task[per_task["arm"] == "scratch"].iloc[0]
+
+    assert (aiflow["n_runs"], aiflow["n_passed"]) == (3, 2)
+    assert aiflow["pass_rate"] == pytest.approx(2 / 3)
+    assert aiflow["first_try_rate"] == pytest.approx(1 / 3)
+    assert aiflow["repairs_mean"] == pytest.approx(5 / 3)
+    assert aiflow["cost_std"] == pytest.approx(1.0)
+    assert aiflow["measured_v_mean"] == pytest.approx(2.0)
+    assert aiflow["measured_v_std"] == pytest.approx(math.sqrt(2.0))
+    assert scratch["pass_rate"] == 1.0 and scratch["cost_std"] == 0.0
+
+
+def test_the_arm_summary_counts_the_tasks_a_model_gets_right_only_sometimes():
+    df = _runs(
+        [
+            ("steady", "aiflow", "complete", 0, 1.0, None),
+            ("steady", "aiflow", "complete", 0, 1.0, None),
+            ("flaky", "aiflow", "complete", 1, 1.0, None),
+            ("flaky", "aiflow", "executes_fail", 3, 1.0, None),
+            ("steady", "scratch", "executes_fail", 3, 1.0, None),
+            ("steady", "scratch", "executes_fail", 3, 1.0, None),
+        ]
+    )
+
+    _, per_arm = bs.compare_arms(df)
+    aiflow = per_arm.set_index("arm").loc["aiflow"]
+    scratch = per_arm.set_index("arm").loc["scratch"]
+
+    assert (aiflow["n_runs"], aiflow["n_passed"], aiflow["n_unstable_tasks"]) == (
+        4,
+        3,
+        1,
+    )
+    assert aiflow["pass_rate"] == pytest.approx(0.75)
+    low, high = bs.wilson_ci(3, 4)
+    assert (aiflow["ci_low"], aiflow["ci_high"]) == pytest.approx((low, high))
+    assert scratch["n_unstable_tasks"] == 0 and scratch["pass_rate"] == 0.0
+
+
+def test_a_single_run_has_no_spread_to_report():
+    per_task, _ = bs.compare_arms(_runs([("t", "aiflow", "complete", 0, 1.0, None)]))
+
+    assert pd.isna(per_task["cost_std"].iloc[0])
+
+
+def test_the_comparison_of_nothing_is_empty_and_of_a_foreign_frame_is_an_error():
+    per_task, per_arm = bs.compare_arms(pd.DataFrame())
+    assert per_task.empty and per_arm.empty
+    with pytest.raises(ValueError, match="final_stage"):
+        bs.compare_arms(pd.DataFrame({"task": ["a"], "arm": ["aiflow"]}))
+
+
+def test_the_stored_canvas_compares_the_arms_it_ran(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+
+    wf = _load_stored_canvas().wf
+    wf.cells.inputs.arms.value = "both"
+    wf.cells.inputs.repeats.value = 2
+    wf.run()
+
+    per_task = wf.comparison.outputs.per_task.value
+    per_arm = wf.comparison.outputs.per_arm.value
+    assert len(per_task) == 4, "2 tasks x 2 arms"
+    assert set(per_task["n_runs"]) == {2}
+    assert sorted(per_arm["arm"]) == ["aiflow", "scratch"]
+    assert set(per_arm["n_runs"]) == {4}
+
+
+def _select(bench_nodes, **ports):
+    node = bench_nodes.SelectTasks(**ports)
+    node.run()
+    return node.outputs.tasks.value
+
+
+@pytest.mark.parametrize("source", [*wb.TASK_SUITE, "all"])
+def test_select_tasks_gives_the_prompts_of_the_chosen_set(bench_nodes, source):
+    assert _select(bench_nodes, source=source) == wb.get_tasks(source)
+
+
+def test_select_tasks_custom_takes_the_typed_tasks_and_drops_blanks(bench_nodes):
+    tasks = _select(
+        bench_nodes, source="custom", task_1="first", task_3="third", task_5="fifth"
+    )
+
+    assert tasks == ["first", "third", "fifth"]
+
+
+def test_select_tasks_picks_a_subset_by_index_and_then_limits_it(bench_nodes):
+    full = wb.get_tasks("atomistic_hard")
+
+    assert _select(bench_nodes, source="atomistic_hard", task_indices="0,3") == [
+        full[0],
+        full[3],
+    ]
+    assert _select(bench_nodes, source="atomistic_hard", task_indices="1-3,2,5") == [
+        full[i] for i in (1, 2, 3, 5)
+    ]
+    assert _select(
+        bench_nodes, source="atomistic_hard", task_indices="4,1,2", limit=2
+    ) == [full[4], full[1]]
+
+
+def test_select_tasks_indices_count_within_the_custom_set(bench_nodes):
+    tasks = _select(
+        bench_nodes,
+        source="custom",
+        task_1="a",
+        task_2="",
+        task_3="c",
+        task_indices="1",
+    )
+
+    assert tasks == ["c"]
+
+
+@pytest.mark.parametrize(
+    "ports, error",
+    [
+        ({"source": "generic", "task_indices": "7"}, IndexError),
+        ({"source": "custom"}, ValueError),
+        ({"source": "generic", "task_indices": ","}, ValueError),
+    ],
+    ids=["index-out-of-range", "custom-set-empty", "empty-selection"],
+)
+def test_select_tasks_refuses_a_selection_that_would_sweep_nothing(
+    bench_nodes, ports, error
+):
+    with pytest.raises(error):
+        bench_nodes.SelectTasks(**ports).run()
+
+
+def test_the_stored_canvas_switches_task_set_through_the_select_node(
+    monkeypatch, tmp_path
+):
+    monkeypatch.chdir(tmp_path)
+
+    wf = _load_stored_canvas().wf
+    wf.tasks.inputs.source.value = "generic"
+    wf.tasks.inputs.limit.value = 1
+    wf.cells.inputs.repeats.value = 2
+    wf.run()
+
+    table = wf.results.outputs.df.value
+    assert set(table["task"]) == {wb.get_tasks("generic")[0]}
+    assert sorted(table["rep"]) == [1, 2]
 
 
 def test_repeat_tasks_makes_every_task_run_the_requested_number_of_times(bench_nodes):
@@ -2046,11 +2276,22 @@ def test_repeat_tasks_makes_every_task_run_the_requested_number_of_times(bench_n
     node.run()
 
     assert node.outputs.cells.value == [
-        {"task": "a", "rep": 1},
-        {"task": "a", "rep": 2},
-        {"task": "b", "rep": 1},
-        {"task": "b", "rep": 2},
+        {"task": "a", "rep": 1, "arm": "aiflow"},
+        {"task": "a", "rep": 2, "arm": "aiflow"},
+        {"task": "b", "rep": 1, "arm": "aiflow"},
+        {"task": "b", "rep": 2, "arm": "aiflow"},
     ]
+
+
+@pytest.mark.parametrize(
+    "arms, expected",
+    [("aiflow", ["aiflow"]), ("scratch", ["scratch"]), ("both", ["aiflow", "scratch"])],
+)
+def test_repeat_tasks_runs_each_task_in_the_chosen_arms(bench_nodes, arms, expected):
+    node = bench_nodes.RepeatTasks(tasks=["a"], repeats=1, arms=arms)
+    node.run()
+
+    assert [c["arm"] for c in node.outputs.cells.value] == expected
 
 
 def test_repeat_tasks_needs_at_least_one_run(bench_nodes):

@@ -40,7 +40,7 @@ Entry points
 
 Building blocks
 ---------------
-``TaskSuite``, ``TaskList``, ``ArmTasks``
+``TaskSuite``, ``TaskList``, ``SelectTasks``, ``ArmTasks``
     Where the tasks come from, and which arm sees them.
 ``BenchSettings``, ``BenchConfig``, ``NodeLibraryMirror``, ``BenchWorkDir``
     The settings both arms must share — as ports, or as one dataclass for
@@ -356,6 +356,66 @@ def TaskList(
         Non-empty task strings, in order.
     """
     return [t for t in [task_1, task_2, task_3, task_4, task_5] if t.strip()]
+
+
+@as_function_node("tasks")
+def SelectTasks(
+    source: Literal[
+        "generic", "aiflow_nodes", "atomistic", "atomistic_hard", "all", "custom"
+    ]
+    | None = "generic",
+    task_indices: str = "",
+    limit: int = 0,
+    task_1: str = "",
+    task_2: str = "",
+    task_3: str = "",
+    task_4: str = "",
+    task_5: str = "",
+):
+    """Choose which set of tasks to run, and which of them.
+
+    One node in place of rewiring ``TaskSuite`` or ``TaskList``: the dropdown
+    ``source`` is a curated tier, ``"all"`` of them, or ``"custom"`` for the
+    tasks typed into ``task_1`` … ``task_5``.  ``task_indices`` and ``limit``
+    then narrow it, so one hard task of ``atomistic_hard`` can be run without
+    editing a list.  The order is: the set, then ``task_indices``, then
+    ``limit``.
+
+    Parameters
+    ----------
+    source : str
+        The set of tasks (dropdown); see ``TaskSuite`` for the tiers.
+    task_indices : str
+        Which tasks of the set: ``""`` for all, else ``"0,3,5"``, ``"0-4"`` or a
+        mix such as ``"0-2,7"``, counted from zero within the set (for
+        ``"custom"``, within the non-empty tasks).  Repeats are dropped; the
+        order you give is the order that runs.
+    limit : int
+        Keep the first *n* of what remains; ``0`` means no limit.
+    task_1 … task_5 : str
+        The custom tasks, used when ``source="custom"``; empty ones are dropped.
+
+    Returns
+    -------
+    tasks : list[str]
+        The task prompts, ready to wire into ``RepeatTasks.tasks`` or
+        ``IterToDataFrame.values``.
+    """
+    if source == "custom":
+        pool = [t for t in (task_1, task_2, task_3, task_4, task_5) if t.strip()]
+    else:
+        pool = get_tasks(tier=source, limit=0)
+    indices = _parse_indices(task_indices, len(pool))
+    tasks = [pool[i] for i in indices]
+    if limit and limit > 0:
+        tasks = tasks[:limit]
+    if not tasks:
+        raise ValueError(
+            f"no tasks selected from {source!r}"
+            + (" — type at least one task_n" if source == "custom" else "")
+        )
+    print(f"{source}: {len(tasks)} of {len(pool)} tasks")
+    return tasks
 
 
 @as_inp_dataclass_node
@@ -1569,7 +1629,11 @@ def ExpandOutcomes(df: pd.DataFrame = None, column: str = "result"):
 
 
 @as_function_node("result")
-def SyntheticTask(task: str = "", workdir: str = "bench_runs/stored_demo"):
+def SyntheticTask(
+    task: str = "",
+    arm: Literal["aiflow", "scratch"] | None = "aiflow",
+    workdir: str = "bench_runs/stored_demo",
+):
     """Stand-in for ``WorkflowAgent`` that calls no model.
 
     Writes the files a finished task leaves behind — an attempt snapshot, the
@@ -1581,6 +1645,9 @@ def SyntheticTask(task: str = "", workdir: str = "bench_runs/stored_demo"):
     ----------
     task : str
         The task prompt; the swept port.
+    arm : str
+        Which arm the record claims to be from; it names the artifact files as
+        the real arm does (``workflow_*`` or ``solution_*``).
     workdir : str
         Where the task directory is made.
 
@@ -1594,18 +1661,19 @@ def SyntheticTask(task: str = "", workdir: str = "bench_runs/stored_demo"):
 
     from aiflow_evals import workflow_bench as wb
 
-    task_dir = Path(workdir).resolve() / "aiflow" / wb.task_dirname(task)
+    stem = Path(wb.ARM_ARTIFACT[arm]).stem
+    task_dir = Path(workdir).resolve() / arm / wb.task_dirname(task)
     task_dir.mkdir(parents=True, exist_ok=True)
-    (task_dir / "workflow_attempt_0.py").write_text("wf = None  # first attempt\n")
-    (task_dir / "workflow_attempt_1.py").write_text("wf = None  # repaired\n")
+    (task_dir / f"{stem}_attempt_0.py").write_text("x = None  # first attempt\n")
+    (task_dir / f"{stem}_attempt_1.py").write_text("x = None  # repaired\n")
     (task_dir / "error_attempt_0.txt").write_text("constructs: no module-level wf\n")
     (task_dir / "error_attempt_1.txt").write_text("")
     (task_dir / "chat_gen.jsonl").write_text('{"type": "assistant"}\n')
-    (task_dir / "reasoning.md").write_text(f"# aiflow: {task}\n")
+    (task_dir / "reasoning.md").write_text(f"# {arm}: {task}\n")
     outcome = wb.BenchOutcome(
         task=task,
         tier=wb.tier_of(task),
-        arm="aiflow",
+        arm=arm,
         model="synthetic",
         stage_first="constructs_fail",
         final_stage="complete",
@@ -1621,6 +1689,7 @@ def SyntheticTask(task: str = "", workdir: str = "bench_runs/stored_demo"):
 def BenchCell(
     task: str = "",
     rep: int = 1,
+    arm: Literal["aiflow", "scratch"] | None = "aiflow",
     synthetic: bool = True,
     model: Literal["sonnet", "opus", "fable"] | None = "sonnet",
     max_repairs: int = 3,
@@ -1644,6 +1713,9 @@ def BenchCell(
         gets its own ``rep_NNN/`` directory and is a different cell for
         storage, so it is measured afresh instead of reusing the first run's
         result.
+    arm : str
+        ``"aiflow"`` writes a workflow, ``"scratch"`` plain Python with the
+        framework forbidden; the third swept port.
     synthetic : bool
         ``True`` for the free stand-in, ``False`` for the real agent.
     model : str
@@ -1664,12 +1736,15 @@ def BenchCell(
 
     if synthetic:
         cell = SyntheticTask(
-            task=task, workdir=str(Path(workdir) / f"rep_{max(1, int(rep)):03d}")
+            task=task,
+            arm=arm,
+            workdir=str(Path(workdir) / f"rep_{max(1, int(rep)):03d}"),
         )
     else:
         cell = RunSingleBenchmark(
             task=task,
             rep=rep,
+            arm=arm,
             model=model,
             workdir=workdir,
             config=BenchConfig(max_repairs=max_repairs, run_variant=run_variant).run(),
@@ -1679,33 +1754,77 @@ def BenchCell(
 
 
 @as_function_node("cells")
-def RepeatTasks(tasks: list = None, repeats: int = 3):
-    """Every task *repeats* times, as the cells of a sweep.
+def RepeatTasks(
+    tasks: list = None,
+    repeats: int = 3,
+    arms: Literal["aiflow", "scratch", "both"] | None = "aiflow",
+):
+    """Every task *repeats* times in each chosen arm, as the cells of a sweep.
 
     An LLM does not give the same answer twice, so one run of a task says little
     about the framework: the spread over repetitions is the noise a difference
     between arms or models has to beat.  Wire ``cells`` into
-    ``IterToDataFrame.values`` and type ``"task,rep"`` into its ``input_label``.
+    ``IterToDataFrame.values`` and type ``"task,rep,arm"`` into its
+    ``input_label``.
 
     Parameters
     ----------
     tasks : list[str]
         The task prompts.
     repeats : int
-        Runs per task, numbered from 1.
+        Runs per task and arm, numbered from 1.
+    arms : str
+        ``"aiflow"``, ``"scratch"`` or ``"both"``.  Comparing the arms needs
+        the same ``model``, ``max_repairs`` and ``repeats`` on both, which one
+        ``BenchCell`` template gives; ``"both"`` doubles the number of runs.
 
     Returns
     -------
     cells : list[dict]
-        ``{"task", "rep"}`` per run, task by task.
+        ``{"task", "rep", "arm"}`` per run, task by task.
     """
     if int(repeats) < 1:
         raise ValueError(f"repeats must be at least 1, got {repeats}")
+    arm_list = list(workflow_bench.ARMS) if arms == "both" else [arms]
     return [
-        {"task": task, "rep": rep}
+        {"task": task, "rep": rep, "arm": arm}
         for task in (tasks or [])
         for rep in range(1, int(repeats) + 1)
+        for arm in arm_list
     ]
+
+
+@as_function_node(["per_task", "per_arm"])
+def CompareArms(df: pd.DataFrame = None):
+    """How much a task varies over repetitions, and how the arms compare.
+
+    A model does not answer the same way twice, so one run per task cannot tell
+    a difference between arms from chance.  With every task run several times
+    (``RepeatTasks``) this reports the spread: ``per_task`` for each
+    ``(task, arm)`` has the pass rate, repairs and cost with their standard
+    deviations over the runs, and the mean and spread of any number the task
+    measured; ``per_arm`` has the pass rate with a confidence interval and the
+    number of tasks that pass in some runs and fail in others.  The statistics
+    are ``bench_stats.compare_arms``.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        The results table, from ``ExpandOutcomes`` or ``StackResults``.
+
+    Returns
+    -------
+    per_task : pd.DataFrame
+        One row per task and arm.
+    per_arm : pd.DataFrame
+        One row per arm.
+    """
+    from aiflow_evals.bench_stats import compare_arms
+
+    per_task, per_arm = compare_arms(df)
+    if len(per_arm):
+        print(per_arm.round(3).to_string(index=False))
+    return per_task, per_arm
 
 
 @as_function_node("checked")
@@ -3847,6 +3966,7 @@ __all__ = [
     # Task sources and gating
     "TaskSuite",
     "TaskList",
+    "SelectTasks",
     "ArmTasks",
     # Shared configuration
     "BenchSettings",
@@ -3866,6 +3986,7 @@ __all__ = [
     "SyntheticTask",
     "BenchCell",
     "RepeatTasks",
+    "CompareArms",
     "CheckRecords",
     "warn_if_the_harness_never_ran",
 ]
