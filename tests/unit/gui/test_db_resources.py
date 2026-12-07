@@ -22,10 +22,11 @@ import pytest
 from aiflow.core import Workflow
 from aiflow.core.remote_cache import resources_for
 from aiflow.database.instance_database.node import store_node_in_database
+from fixtures.memory_db import MemoryDB
 from fixtures.nodes import Add
 
 
-class FakeDB:
+class FakeDB(MemoryDB):
     """Enough of a database for the panel: rows in, DataFrame out."""
 
     def __init__(self):
@@ -33,8 +34,8 @@ class FakeDB:
             NodeData,
         )
 
+        super().__init__()
         self.NodeData = NodeData
-        self.rows = {}
         self.order = []
 
     def create(self, node_data):
