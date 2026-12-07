@@ -19,6 +19,8 @@ import pandas as pd
 import pytest
 
 from aiflow.ai.harness import Usage
+from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.ai.validation import STAGE_HINTS, STAGES, _short_traceback, normalise_error
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
@@ -375,7 +377,7 @@ def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
     assert "42 seconds" in gen
     assert "must NOT call `wf.run()`" in gen
 
-    hint = wb.STAGE_HINTS["executes"]
+    hint = STAGE_HINTS["executes"]
     fix = _render(
         "aiflow",
         "repair",
@@ -404,13 +406,13 @@ def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
         "scratch",
         "repair",
         stage="plausible",
-        stage_hint=wb.STAGE_HINTS["plausible"],
+        stage_hint=STAGE_HINTS["plausible"],
         error="Implausible result: `barrier_eV` = 4000",
     )
     assert "plausible" in fix
     assert "4000" in fix
     assert "`main()` returned, but the physical result" in fix
-    assert wb.STAGE_HINTS["plausible"] not in fix
+    assert STAGE_HINTS["plausible"] not in fix
 
 
 def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
@@ -480,7 +482,7 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     """``core`` is the framework this arm exists without; ``aiflow.ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
-    ``aiflow_evals/workflow_bench.py`` needs no import and hands over the
+    ``aiflow_evals/task_suite.py`` needs no import and hands over the
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
@@ -680,7 +682,7 @@ def test_format_summary_prints_the_arm_comparison():
 
     assert "aiflow vs. from scratch" in text
     assert "mean LOC" in text
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
 
 
@@ -693,7 +695,7 @@ def test_format_summary_mentions_every_tier():
     df = _synthetic_results()
     text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
     assert "<= 1 repair(s)" in text
     assert "sonnet" in text
@@ -1199,8 +1201,8 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
         "repair",
         **values,
         stage="executes",
-        stage_hint=wb.STAGE_HINTS["executes"],
-        error=wb.normalise_error(out.first_error),
+        stage_hint=STAGE_HINTS["executes"],
+        error=normalise_error(out.first_error),
     )
     assert ars.arm_prompt_set("aiflow").sha256 == assistant.sha256
 
@@ -1637,7 +1639,7 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
             verbose=False,
         ).run()
 
-    indexes = list(pathlib.Path(tmp_path).rglob(wb.NODE_INDEX_NAME))
+    indexes = list(pathlib.Path(tmp_path).rglob(NODE_INDEX_NAME))
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
     assert "## aiflow_nodes." in indexes[0].read_text()
@@ -3782,7 +3784,7 @@ def test_short_traceback_keeps_the_header_and_the_exception():
     try:
         deep(60)
     except ValueError:
-        tb = wb._short_traceback(limit=800)
+        tb = _short_traceback(limit=800)
         assert len(tb) <= 800
         assert tb.startswith("Traceback (most recent call last):")
         assert tb.rstrip().endswith("ValueError: the real cause")

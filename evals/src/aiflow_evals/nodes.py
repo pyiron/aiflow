@@ -65,6 +65,7 @@ from typing import Literal
 
 import pandas as pd
 
+from aiflow.ai.validation import STAGES
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
 from aiflow_evals import (
@@ -74,7 +75,6 @@ from aiflow_evals import (
     outcomes,
     runner,
     task_suite,
-    workflow_bench,
     writeup,
 )
 from aiflow_evals.arm_setup import (
@@ -1212,7 +1212,7 @@ def SummarizeBenchmark(
             figure_rule = writeup.SUMMARY_NO_FIGURE_RULE
 
         prompt = writeup.SUMMARY_PROMPT.format(
-            stages=" → ".join(workflow_bench.STAGES),
+            stages=" → ".join(STAGES),
             max_words=int(max_words),
             figure_rule=figure_rule,
         )

@@ -47,23 +47,25 @@ which the ladder runs again.  The pass rate answers "can it write this once";
 the variant answers "what does it cost to change it", which is the question a
 graph is supposed to answer better than a script.
 
-Both arms get the same harness, model, wall clock (:data:`AGENT_TIMEOUT_S`) and
-spend cap (:data:`AGENT_BUDGET_USD`).  The aiflow arm runs the assistant's own
-``assistant`` prompt set, so a benchmark number describes what ships; the
-scratch arm has its own prompt set (``aiflow_evals/prompts/scratch``).  What
-the aiflow arm gets on top is ``NODE_INDEX.md``, a generated catalogue of the
-node library (:func:`build_node_index`), and ``POTENTIALS.md``, seeded into its
-working directory: the arm is meant to be tested on composing a library, not on
-grepping 73 MB of it.
+Both arms get the same harness, model, wall clock
+(:data:`~aiflow_evals.arm_setup.AGENT_TIMEOUT_S`) and spend cap
+(:data:`~aiflow_evals.arm_setup.AGENT_BUDGET_USD`).  The aiflow arm runs the
+assistant's own ``assistant`` prompt set, so a benchmark number describes what
+ships; the scratch arm has its own prompt set (``aiflow_evals/prompts/scratch``).
+What the aiflow arm gets on top is ``NODE_INDEX.md``, a generated catalogue of
+the node library (:func:`~aiflow_evals.arm_setup.build_node_index`), and
+``POTENTIALS.md``, seeded into its working directory: the arm is meant to be
+tested on composing a library, not on grepping 73 MB of it.
 
 Everything that changes a measurement is a field of
 :class:`aiflow_evals.condition.RunCondition`; the run tag that names a run's
 directory, and the ``freeze_manifest.json`` beside every result, come from it.
 
-This module holds everything benchmark-specific that can be tested without an
-LLM.  What it shares with the GUI assistant — the loop, the prompts of the
-aiflow arm, the validation ladder, the node index — lives in :mod:`aiflow.ai`.
-The GUI-loadable workflow that wires it into aiflow nodes lives in
+This module is the benchmark's command line; the parts it runs are the other
+modules of :mod:`aiflow_evals`.  What the benchmark shares with the GUI
+assistant — the loop, the prompts of the aiflow arm, the validation ladder,
+the node index — lives in :mod:`aiflow.ai`.  The GUI-loadable workflow that
+wires it into aiflow nodes lives in
 ``evals/workflows/workflow_agent_benchmark.py``.
 
 Command line
@@ -81,32 +83,11 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 
-from aiflow.ai.node_library import (  # noqa: F401  (re-exported for the harness)
-    DEFAULT_EXCLUDE,
-    NODE_DECORATORS,
-    NODE_INDEX_NAME,
-    NodeLibrary,
-    _decorator_name,
-    _module_nodes,
-    registered_libraries,
-)
-from aiflow.ai.validation import (  # noqa: F401  (re-exported for the harness)
-    STAGE_HINTS,
+from aiflow.ai.validation import (
     STAGES,
-    ValidationResult,
-    _import_workflow_module,
-    _jsonable,
-    _results_equal,
     _short_traceback,
     _validate_child,
-    add_child_arguments,
-    check_plausible,
-    check_syntax,
-    count_c1_violations,
-    count_c2_violations,
-    extract_named_results_aiflow,
     failed_verdict,
-    normalise_error,
     write_verdict,
 )
 from aiflow_evals.aggregate import format_summary, summarize
