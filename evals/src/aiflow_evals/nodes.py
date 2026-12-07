@@ -100,10 +100,8 @@ from aiflow_evals.condition import (
 )
 from aiflow_evals.ladder import arm_artifact, validate_workflow_file
 from aiflow_evals.outcomes import BenchOutcome
+from aiflow_evals.plot_style import SURFACE, _arms_of, _overall
 from aiflow_evals.plots import (
-    SURFACE,
-    _arms_of,
-    _overall,
     _plot_cost,
     _plot_failures,
     _plot_headline,

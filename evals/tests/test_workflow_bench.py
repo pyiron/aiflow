@@ -26,7 +26,7 @@ from aiflow_evals import chat_logs as cl
 from aiflow_evals import condition as cn
 from aiflow_evals import ladder as ld
 from aiflow_evals import outcomes as oc
-from aiflow_evals import plots as pl
+from aiflow_evals import plot_style as ps
 from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import RunCondition, build_condition
@@ -3160,12 +3160,12 @@ def test_the_palette_is_the_one_that_was_validated(bench_nodes):
     Re-ordering or substituting a hue is a real change — it has to go back
     through `validate_palette.js`, not through someone's eye.
     """
-    assert pl.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
-    assert pl.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
+    assert ps.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
+    assert ps.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
     # Ordered stages need one hue light->dark, and at least as many steps as
     # there are rungs to colour.
-    assert len(pl.LADDER_RAMP) >= len(pl.FINAL_STAGES)
-    assert pl.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
+    assert len(ps.LADDER_RAMP) >= len(ps.FINAL_STAGES)
+    assert ps.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
 
 
 # --------------------------------------------------------------------------- #
