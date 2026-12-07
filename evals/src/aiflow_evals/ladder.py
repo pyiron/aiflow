@@ -3,7 +3,7 @@
 Tiers 2–5 run in a child process with a hard timeout, started as
 ``python -m aiflow_evals.workflow_bench --validate FILE`` (:data:`CHILD_MODULE`):
 the aiflow arm's ladder is :mod:`aiflow.ai.validation`'s, the scratch arm's is
-:func:`_validate_child_scratch`.  :func:`arm_artifact` hands an arm's ladder to
+:func:`validate_child_scratch`.  :func:`arm_artifact` hands an arm's ladder to
 the loop.  Static measures of a solution (node reuse, lines of code, the size of
 an edit) and :func:`blame_error`, which attributes a failure, are here too.
 """
@@ -133,7 +133,7 @@ def arm_artifact(arm: str, timeout_s: int, expect: dict | None) -> Artifact:
 # ---- child-process side ---------------------------------------------------- #
 
 
-def _validate_child_scratch(
+def validate_child_scratch(
     path: Path,
     expect: dict | None = None,
     stop_after: str = "roundtrip",

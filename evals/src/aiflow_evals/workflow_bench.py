@@ -99,7 +99,7 @@ from aiflow_evals.arm_setup import (
 )
 from aiflow_evals.condition import default_workdir
 from aiflow_evals.ladder import (
-    _validate_child_scratch,
+    validate_child_scratch,
 )
 from aiflow_evals.runner import harness_problem
 from aiflow_evals.task_suite import TASK_SUITE, get_tasks
@@ -245,9 +245,7 @@ def _main(argv: list[str]) -> int:
     if args.validate:
         try:
             expect = json.loads(args.expect) if args.expect else {}
-            child = (
-                _validate_child_scratch if args.arm == "scratch" else _validate_child
-            )
+            child = validate_child_scratch if args.arm == "scratch" else _validate_child
             verdict = child(Path(args.validate), expect, args.stop_after)
         except BaseException:
             verdict = failed_verdict(_short_traceback())

@@ -23,15 +23,15 @@ from aiflow_evals.plot_style import (
     INK_SECONDARY,
     LADDER_RAMP,
     SURFACE,
-    _arm_color,
-    _arms_of,
-    _headroom,
-    _label_bars,
-    _label_segment,
-    _new_figure,
-    _overall,
-    _style,
-    _unavailable,
+    arm_color,
+    arms_of,
+    headroom,
+    label_bars,
+    label_segment,
+    mark_unavailable,
+    new_figure,
+    overall_row,
+    style_axes,
 )
 
 
@@ -52,13 +52,13 @@ def _plot_headline(df, stats, overall, arms, max_repairs):
     )
     n_panels = 3 if arm_rows is not None and len(arm_rows) > 1 else 2
 
-    fig = _new_figure(figsize=(5.5 * n_panels, 4))
+    fig = new_figure(figsize=(5.5 * n_panels, 4))
     axes = fig.subplots(1, n_panels)
     ax_l, ax_m = axes[0], axes[1]
 
     if overall is None:
         for ax in axes:
-            _unavailable(ax, "no results yet — run the benchmark first")
+            mark_unavailable(ax, "no results yet — run the benchmark first")
         fig.tight_layout()
         return fig
 
@@ -78,7 +78,7 @@ def _plot_headline(df, stats, overall, arms, max_repairs):
     ax_l.set_xticks(x)
     ax_l.set_xticklabels(stages, rotation=20, ha="right")
     ax_l.set_ylim(0, 105)
-    _style(ax_l, "Validation ladder", ylabel="tasks passing (%)")
+    style_axes(ax_l, "Validation ladder", ylabel="tasks passing (%)")
     ax_l.legend(frameon=False, fontsize=8)
 
     # The interval is the point of repeating a run, so the curve carries it.
@@ -93,13 +93,13 @@ def _plot_headline(df, stats, overall, arms, max_repairs):
                 x + (i - (len(arm_rows) - 1) / 2) * width,
                 [row.get(f"{s}_final_pct", np.nan) for s in stages],
                 width=width,
-                color=_arm_color(arm),
+                color=arm_color(arm),
                 label=f"{arm} (n={int(row['n_tasks'])})",
             )
         ax_r.set_xticks(x)
         ax_r.set_xticklabels(stages, rotation=20, ha="right")
         ax_r.set_ylim(0, 105)
-        _style(
+        style_axes(
             ax_r,
             f"aiflow vs. from scratch (<= {max_repairs} repairs)",
             ylabel="tasks passing (%)",
@@ -139,7 +139,7 @@ def _repair_curve_panel(ax, df, arms, max_repairs, overall):
         if curve is None or not len(curve):
             continue
         drew = True
-        color = _arm_color(arm) if arm else LADDER_RAMP[4]
+        color = arm_color(arm) if arm else LADDER_RAMP[4]
         rate = curve["rate"] * 100
         ax.plot(
             curve["k"],
@@ -174,7 +174,7 @@ def _repair_curve_panel(ax, df, arms, max_repairs, overall):
 
     ax.set_xticks(ks)
     ax.set_ylim(0, 105)
-    _style(
+    style_axes(
         ax,
         "Success vs. repair budget",
         xlabel="repair cycles allowed",
@@ -193,12 +193,12 @@ def _plot_failures(df, stats, arms):
     """
     import numpy as np
 
-    fig = _new_figure(figsize=(13, 4.2))
+    fig = new_figure(figsize=(13, 4.2))
     ax_l, ax_r = fig.subplots(1, 2)
 
     if df is None or not len(df) or "final_stage" not in getattr(df, "columns", ()):
-        _unavailable(ax_l, "no results yet — run the benchmark first")
-        _unavailable(ax_r, "no results yet — run the benchmark first")
+        mark_unavailable(ax_l, "no results yet — run the benchmark first")
+        mark_unavailable(ax_r, "no results yet — run the benchmark first")
         fig.tight_layout()
         return fig
 
@@ -228,14 +228,16 @@ def _plot_failures(df, stats, arms):
                 linewidth=2,
                 label=stage if i == 0 else None,
             )
-            _label_segment(ax_l, left, i, share, share, on_dark=step >= 3)
+            label_segment(ax_l, left, i, share, share, on_dark=step >= 3)
             left += share
 
     ax_l.set_yticks(y)
     ax_l.set_yticklabels(rows)
     ax_l.set_xlim(0, 100)
     ax_l.set_ylim(-0.6, len(rows) - 0.4)
-    _style(ax_l, "Where tasks stopped on the ladder", xlabel="tasks (%)", grid_axis="x")
+    style_axes(
+        ax_l, "Where tasks stopped on the ladder", xlabel="tasks (%)", grid_axis="x"
+    )
     handles, labels = ax_l.get_legend_handles_labels()
     if handles:
         ax_l.legend(
@@ -251,7 +253,7 @@ def _plot_failures(df, stats, arms):
     # Who is to blame — identity, so categorical slots, every bar labelled
     # because slot 3 sits under the 3:1 contrast bar.
     if "blamed_on" not in df.columns:
-        _unavailable(ax_r, "this run recorded no blame attribution")
+        mark_unavailable(ax_r, "this run recorded no blame attribution")
     else:
         width = 0.8 / max(len(BLAME_KINDS), 1)
         x = np.arange(len(rows))
@@ -274,11 +276,11 @@ def _plot_failures(df, stats, arms):
                 color=color,
                 label=kind,
             )
-            _label_bars(ax_r, bars, counts)
+            label_bars(ax_r, bars, counts)
         ax_r.set_xticks(x)
         ax_r.set_xticklabels(rows)
-        _style(ax_r, "Failures by who is answerable", ylabel="tasks")
-        _headroom(ax_r)
+        style_axes(ax_r, "Failures by who is answerable", ylabel="tasks")
+        headroom(ax_r)
         ax_r.legend(frameon=False, fontsize=8, loc="upper left", ncol=3)
 
         notes = []
@@ -312,12 +314,12 @@ def _plot_cost(df, stats, arms, max_repairs):
     """
     import numpy as np
 
-    fig = _new_figure(figsize=(16, 4.2))
+    fig = new_figure(figsize=(16, 4.2))
     ax_l, ax_m, ax_r = fig.subplots(1, 3)
 
     if df is None or not len(df) or "cost_usd" not in getattr(df, "columns", ()):
         for ax in (ax_l, ax_m, ax_r):
-            _unavailable(ax, "this run recorded no cost")
+            mark_unavailable(ax, "this run recorded no cost")
         fig.tight_layout()
         return fig
 
@@ -341,12 +343,12 @@ def _plot_cost(df, stats, arms, max_repairs):
     b2 = ax_l.bar(
         x + 0.2, per_solved, width=0.4, color=LADDER_RAMP[5], label="per task solved"
     )
-    _label_bars(ax_l, b1, per_task, fmt="${:.2f}")
-    _label_bars(ax_l, b2, per_solved, fmt="${:.2f}")
+    label_bars(ax_l, b1, per_task, fmt="${:.2f}")
+    label_bars(ax_l, b2, per_solved, fmt="${:.2f}")
     ax_l.set_xticks(x)
     ax_l.set_xticklabels(rows)
-    _style(ax_l, "Cost of an attempt vs. cost of an answer", ylabel="USD")
-    _headroom(ax_l, 1.45)
+    style_axes(ax_l, "Cost of an attempt vs. cost of an answer", ylabel="USD")
+    headroom(ax_l, 1.45)
     ax_l.legend(frameon=False, fontsize=8, loc="upper left")
     if any(np.isnan(per_solved)):
         ax_l.text(
@@ -361,7 +363,7 @@ def _plot_cost(df, stats, arms, max_repairs):
 
     # Panel 2 — one point per task; two series at most, so colour is safe here.
     if "total_seconds" not in df.columns:
-        _unavailable(ax_m, "this run recorded no wall-clock time")
+        mark_unavailable(ax_m, "this run recorded no wall-clock time")
     else:
         for arm in rows:
             sub = df if arm == "all tasks" else df[df["arm"].astype(str) == arm]
@@ -369,13 +371,13 @@ def _plot_cost(df, stats, arms, max_repairs):
                 sub["total_seconds"],
                 sub["cost_usd"],
                 s=60,
-                color=_arm_color(arm),
+                color=arm_color(arm),
                 label=str(arm),
                 edgecolor=SURFACE,
                 linewidth=2,
                 zorder=3,
             )
-        _style(
+        style_axes(
             ax_m, "Cost against wall clock, per task", xlabel="seconds", ylabel="USD"
         )
         if len(rows) > 1:
@@ -384,7 +386,7 @@ def _plot_cost(df, stats, arms, max_repairs):
     # Panel 3 — emphasis, not two categorical hues: solved is the point and
     # unsolved is the context it has to be read against.
     if "repair_cycles" not in df.columns:
-        _unavailable(ax_r, "this run recorded no repair cycles")
+        mark_unavailable(ax_r, "this run recorded no repair cycles")
     else:
         ks = list(range(int(max_repairs) + 1))
         solved_mask = (
@@ -414,7 +416,7 @@ def _plot_cost(df, stats, arms, max_repairs):
             linewidth=2,
         )
         ax_r.set_xticks(ks)
-        _style(
+        style_axes(
             ax_r,
             "How the repair budget was spent",
             xlabel="repair cycles used",
@@ -440,15 +442,15 @@ def _plot_reliability(df, arms):
 
     from aiflow_evals.bench_stats import wilson_ci
 
-    fig = _new_figure(figsize=(11, 5.5))
+    fig = new_figure(figsize=(11, 5.5))
     ax = fig.subplots()
 
     if df is None or not len(df) or "task" not in getattr(df, "columns", ()):
-        _unavailable(ax, "no results yet — run the benchmark first")
+        mark_unavailable(ax, "no results yet — run the benchmark first")
         fig.tight_layout()
         return fig
     if "final_stage" not in df.columns:
-        _unavailable(ax, "this run recorded no per-task outcome")
+        mark_unavailable(ax, "this run recorded no per-task outcome")
         fig.tight_layout()
         return fig
 
@@ -463,7 +465,7 @@ def _plot_reliability(df, arms):
             cells[(str(task), arm)] = (k / n if n else float("nan"), lo, hi, n)
 
     if not cells:
-        _unavailable(ax, "no tasks to report")
+        mark_unavailable(ax, "no tasks to report")
         fig.tight_layout()
         return fig
 
@@ -493,7 +495,7 @@ def _plot_reliability(df, arms):
             y + offset,
             rates,
             height=height,
-            color=_arm_color(arm),
+            color=arm_color(arm),
             label=str(arm),
             edgecolor=SURFACE,
             linewidth=2,
@@ -514,7 +516,7 @@ def _plot_reliability(df, arms):
         [t[:52] + ("…" if len(t) > 52 else "") for t in tasks], fontsize=8
     )
     ax.set_xlim(0, 105)
-    _style(
+    style_axes(
         ax,
         "Pass rate per task, hardest first",
         xlabel="repetitions reaching complete (%)",
@@ -562,12 +564,12 @@ def _plot_reuse(df, stats, arms):
     import numpy as np
     from matplotlib.colors import LinearSegmentedColormap
 
-    fig = _new_figure(figsize=(13, 4.4))
+    fig = new_figure(figsize=(13, 4.4))
     ax_l, ax_r = fig.subplots(1, 2)
 
     if df is None or not len(df):
-        _unavailable(ax_l, "no results yet — run the benchmark first")
-        _unavailable(ax_r, "no results yet — run the benchmark first")
+        mark_unavailable(ax_l, "no results yet — run the benchmark first")
+        mark_unavailable(ax_r, "no results yet — run the benchmark first")
         fig.tight_layout()
         return fig
 
@@ -577,7 +579,7 @@ def _plot_reuse(df, stats, arms):
     # Magnitude on a grid: one hue light→dark, with the value in every cell so
     # the chart carries its own table and needs no colour bar.
     if not tiers or "final_stage" not in df.columns:
-        _unavailable(ax_l, "this run recorded no tiers to compare")
+        mark_unavailable(ax_l, "this run recorded no tiers to compare")
     else:
         cmap = LinearSegmentedColormap.from_list("aiflow_blue", LADDER_RAMP)
         grid = np.full((len(rows), len(tiers)), np.nan)
@@ -618,10 +620,10 @@ def _plot_reuse(df, stats, arms):
         ax_l.set_yticklabels(rows)
         # Row 0 on top, matching the panel beside it.
         ax_l.set_ylim(len(rows), 0)
-        _style(ax_l, "Tasks reaching complete, by arm and tier", grid_axis=None)
+        style_axes(ax_l, "Tasks reaching complete, by arm and tier", grid_axis=None)
 
     if {"n_reused_nodes", "n_new_nodes"} - set(df.columns):
-        _unavailable(ax_r, "this run recorded no node provenance")
+        mark_unavailable(ax_r, "this run recorded no node provenance")
     else:
         y = np.arange(len(rows))
         for i, arm in enumerate(rows):
@@ -665,7 +667,7 @@ def _plot_reuse(df, stats, arms):
         # Top-down, matching the heatmap beside it: the same two arms listed in
         # opposite orders on one figure is a misreading waiting to happen.
         ax_r.set_ylim(len(rows) - 0.4, -0.6)
-        _style(
+        style_axes(
             ax_r, "Where the graph nodes came from", xlabel="nodes (%)", grid_axis="x"
         )
         handles, labels = ax_r.get_legend_handles_labels()
@@ -693,8 +695,8 @@ def plot_benchmark(
     describes them."""
     max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
     stats = aggregate.summarize(df, max_repairs=max_repairs)
-    overall = _overall(stats)
-    arms = _arms_of(df)
+    overall = overall_row(stats)
+    arms = arms_of(df)
 
     headline = _plot_headline(df, stats, overall, arms, max_repairs)
     failures = _plot_failures(df, stats, arms)

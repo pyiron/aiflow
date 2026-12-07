@@ -56,7 +56,7 @@ FINAL_STAGES = (
 )
 
 
-def _new_figure(*args, **kwargs):
+def new_figure(*args, **kwargs):
     """A Figure that pyplot does not hold a reference to.
 
     ``plt.subplots`` registers every figure in a global list that is only
@@ -70,7 +70,7 @@ def _new_figure(*args, **kwargs):
     return Figure(*args, **kwargs)
 
 
-def _style(ax, title="", xlabel="", ylabel="", grid_axis="y"):
+def style_axes(ax, title="", xlabel="", ylabel="", grid_axis="y"):
     """Recessive hairline chrome — solid, one shade off the surface, never dashed.
 
     Dashing a gridline makes it read as a threshold or a projection when it is
@@ -93,7 +93,7 @@ def _style(ax, title="", xlabel="", ylabel="", grid_axis="y"):
     return ax
 
 
-def _unavailable(ax, why: str):
+def mark_unavailable(ax, why: str):
     """Say why a panel is empty rather than drawing an empty one.
 
     An axes with no marks reads as a measured zero, and an output port left at
@@ -115,11 +115,11 @@ def _unavailable(ax, why: str):
     return ax
 
 
-def _arm_color(arm) -> str:
+def arm_color(arm) -> str:
     return ARM_COLORS.get(str(arm), LADDER_RAMP[4])
 
 
-def _arms_of(df) -> list:
+def arms_of(df) -> list:
     """The arms present, in a fixed order, so colours never shuffle."""
     if df is None or not len(df) or "arm" not in getattr(df, "columns", ()):
         return []
@@ -128,7 +128,7 @@ def _arms_of(df) -> list:
     return known + sorted(present - set(known))
 
 
-def _overall(stats):
+def overall_row(stats):
     """The ``overall`` row, or ``None`` when there is nothing to summarise."""
     if stats is None or not len(stats) or "group" not in getattr(stats, "columns", ()):
         return None
@@ -136,7 +136,7 @@ def _overall(stats):
     return rows.iloc[0] if len(rows) else None
 
 
-def _label_bars(ax, bars, values, fmt="{:.0f}", horizontal=False, suffix=""):
+def label_bars(ax, bars, values, fmt="{:.0f}", horizontal=False, suffix=""):
     """Direct-label a bar series at its end, outside the mark.
 
     Selective by construction: this is used on the short series where the value
@@ -170,7 +170,7 @@ def _label_bars(ax, bars, values, fmt="{:.0f}", horizontal=False, suffix=""):
             )
 
 
-def _label_segment(ax, x, y, width, value, on_dark: bool, min_width=7.0):
+def label_segment(ax, x, y, width, value, on_dark: bool, min_width=7.0):
     """Label a stacked segment only when the text fits inside it with padding.
 
     A label clipped by its own segment is worse than no label: the value stays
@@ -192,7 +192,7 @@ def _label_segment(ax, x, y, width, value, on_dark: bool, min_width=7.0):
     )
 
 
-def _headroom(ax, factor=1.22):
+def headroom(ax, factor=1.22):
     """Leave room above the tallest bar so the legend never sits on the data."""
     top = max((p.get_height() for p in ax.patches), default=0)
     if top > 0:
