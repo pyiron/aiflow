@@ -70,37 +70,22 @@ from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group
 from aiflow.core.stdlib import ThreadPoolExecutor
 from aiflow_evals import (
     aggregate,
-    arm_setup,
-    chat_logs,
-    outcomes,
     runner,
-    task_suite,
     writeup,
 )
 from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
-    ARM_ARTIFACT,
     ARMS,
     DEFAULT_HARNESS,
-    NODE_LIBRARY_ROOT,
-    arm_policy,
-    arm_prompt_set,
-    arm_prompt_values,
     build_node_library_mirror,
-    task_text,
-    write_node_index,
 )
-from aiflow_evals.chat_logs import write_chat_logs
 from aiflow_evals.condition import (
     build_condition,
     default_workdir,
     library_for,
-    slugify,
-    task_dirname,
 )
-from aiflow_evals.ladder import arm_artifact, validate_workflow_file
-from aiflow_evals.outcomes import BenchOutcome
+from aiflow_evals.ladder import validate_workflow_file
 from aiflow_evals.plot_style import SURFACE, _arms_of, _overall
 from aiflow_evals.plots import (
     _plot_cost,
@@ -109,9 +94,8 @@ from aiflow_evals.plots import (
     _plot_reliability,
     _plot_reuse,
 )
-from aiflow_evals.runner import judged, record_loop
 from aiflow_evals.sweeps import IterToDataFrame
-from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
+from aiflow_evals.task_suite import expect_of, get_tasks
 from aiflow_evals.writeup import (
     FIGURE_CAPTIONS,
     FIGURE_MARKER,
@@ -734,128 +718,24 @@ def WorkflowAgent(
         A dataclass with every measured field.  ``IterToDataFrame`` expands it
         into one DataFrame column per field.
     """
-    import dataclasses
-    import datetime
-    import time
-    from pathlib import Path
-
-    from aiflow.ai.harness import HarnessSettings, get_harness
-    from aiflow.ai.loop import Followup, run_loop
-
-    t0 = time.time()
-    effort = effort or None
-    condition = build_condition(
+    return runner.run_cell(
+        task=task,
         harness=harness,
         model=model,
-        effort=effort,
-        lib_dir=lib_dir,
         max_repairs=max_repairs,
+        workdir=workdir,
         exec_timeout_s=exec_timeout_s,
+        max_budget_usd=max_budget_usd,
         agent_timeout_s=agent_timeout_s,
-        budget_usd=max_budget_usd,
+        arm=arm,
+        lib_dir=lib_dir,
         run_variant=run_variant,
         run_optimize=run_optimize,
+        verbose=verbose,
+        effort=effort,
+        save_chat=save_chat,
+        resume=resume,
     )
-    tag = condition.tag()
-    root = Path(workdir) if workdir else default_workdir()
-    scratch = root.resolve() / arm / task_dirname(task)
-    scratch.mkdir(parents=True, exist_ok=True)
-    label = f"[{arm}/{slugify(task, 24)}]"
-
-    def say(role, text="", **meta):
-        if verbose and text:
-            print(f"{label} {' '.join(str(text).split())[:200]}", flush=True)
-
-    # A finished result is a measurement, not a cache of convenience: rerunning
-    # it would cost an agent turn and return a *different* number.  The tag is
-    # what keeps reuse honest: a record measured under any other condition is
-    # not reused.
-    if resume:
-        cached = outcomes.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
-        if cached is not None:
-            say("system", f"reusing finished result ({cached.final_stage})")
-            return cached
-
-    # No reusable record, so whatever is in here is the wreckage of a run that
-    # did not finish.  An agent that finds a half-written artifact reads it as
-    # its own work, so it goes, and so do the transcripts of the old turns.
-    for stale in [scratch / ARM_ARTIFACT[arm], *scratch.glob("chat_*.jsonl")]:
-        stale.unlink(missing_ok=True)
-    potentials = None
-    if arm == "aiflow":
-        write_node_index(lib_dir or NODE_LIBRARY_ROOT, scratch)
-        # aiflow only: the catalogue is what the library's GetPotential sees,
-        # so the scratch arm must not get it for free.
-        potentials = arm_setup.write_potential_index(scratch)
-    condition.write_manifest(scratch)
-
-    spec = spec_of(task)
-    # A hard task states how long its physics legitimately takes; honour that
-    # rather than failing it on a timeout meant for two-second toy graphs.
-    timeout_s = max(exec_timeout_s, spec.timeout_s if spec else 0)
-    expect = expect_of(task)
-    variant, variant_expect = task_suite.variant_of(task)
-
-    out = BenchOutcome(
-        task=task,
-        tier=tier_of(task),
-        harness=harness,
-        model=model,
-        arm=arm,
-        scored=bool(expect),
-        task_dir=str(scratch),
-        run_tag=tag,
-        started_utc=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
-        exec_timeout_s=timeout_s,
-    )
-    if run_variant and variant:
-        out.variant = variant
-    verdicts = []
-    followups = (
-        [
-            Followup(
-                task_text(variant, arm, variant_expect),
-                judged(arm_artifact(arm, timeout_s, variant_expect), verdicts),
-            )
-        ]
-        if run_variant and variant
-        else []
-    )
-    session = get_harness(harness).open(
-        arm_policy(arm, scratch, lib_dir),
-        HarnessSettings(
-            model, effort, timeout_s=agent_timeout_s, budget_usd=max_budget_usd
-        ),
-    )
-    try:
-        result = run_loop(
-            task_text(task, arm, expect, potentials=potentials is not None),
-            session,
-            arm_prompt_set(arm),
-            judged(arm_artifact(arm, timeout_s, expect), verdicts),
-            workspace=scratch,
-            max_repairs=max_repairs,
-            stop_after="roundtrip",
-            values=arm_prompt_values(arm, lib_dir or NODE_LIBRARY_ROOT, timeout_s),
-            optimize=run_optimize and arm == "aiflow",
-            followups=followups,
-            emit=say,
-        )
-    finally:
-        session.close()
-    # Read after the turns: a harness may only settle on an id once one ran.
-    out.session_id = session.id
-    record_loop(out, result, verdicts, scratch, max_repairs)
-    out.total_seconds = round(time.time() - t0, 1)
-    if save_chat:
-        write_chat_logs(scratch, result.records)
-    out.reasoning_path = chat_logs.write_reasoning_digest(
-        scratch, f"{arm}: {task}", outcome=dataclasses.asdict(out)
-    )
-    # The record a later run resumes from.  Harness failures write nothing, so
-    # a run that never reached the agent is retried rather than frozen.
-    outcomes.save_outcome(scratch, out)
-    return out
 
 
 def _workdir_of_runs(df) -> str:

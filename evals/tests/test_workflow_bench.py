@@ -29,6 +29,7 @@ from aiflow_evals import condition as cn
 from aiflow_evals import ladder as ld
 from aiflow_evals import outcomes as oc
 from aiflow_evals import plot_style as ps
+from aiflow_evals import runner as rn
 from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import RunCondition, build_condition
@@ -1343,7 +1344,7 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     good = (FIXTURES / "good.py").read_text()
     broken = (FIXTURES / "runtime_error.py").read_text()
     task = ts.TASK_SPECS["atomistic_hard"][0].prompt
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
     monkeypatch.setattr(ts, "variant_of", lambda _: ("Now for palladium.", {}))
     # generate (broken) → repair (good) → optimize (good) → follow-up (broken)
     # → follow-up repair (good); each turn costs its own amount.
@@ -1720,7 +1721,7 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
     task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     # The real task's ranges would fail these stand-in fixtures; the follow-up
     # machinery is what is under test here, not the physics.
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
     monkeypatch.setattr(
         ts, "variant_of", lambda t: (ts.TASK_SPECS["atomistic_hard"][0].variant, {})
     )
@@ -1784,7 +1785,7 @@ def test_the_follow_up_can_be_switched_off(bench_nodes, harness, monkeypatch, tm
     good = (FIXTURES / "good.py").read_text()
     task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [good])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1809,7 +1810,7 @@ def test_a_task_that_never_passed_gets_no_follow_up(
     broken = (FIXTURES / "runtime_error.py").read_text()
     task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [broken])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -3351,7 +3352,7 @@ def _agent_that_then_varies(harness, good, monkeypatch, bench_nodes):
         )
 
     harness.respond = respond
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
 
 @pytest.mark.slow
@@ -3431,7 +3432,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     """Nothing edits the file, so there is nothing to snapshot around."""
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(harness, [good])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=ts.TASK_SPECS["atomistic_hard"][0].prompt,

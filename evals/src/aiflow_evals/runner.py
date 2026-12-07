@@ -12,14 +12,37 @@ from pathlib import Path
 
 from aiflow.ai.loop import Artifact
 from aiflow.ai.validation import ValidationResult
-from aiflow_evals.arm_setup import ARM_ARTIFACT
+from aiflow_evals import (
+    arm_setup,
+    chat_logs,
+    outcomes,
+    task_suite,
+)
+from aiflow_evals.arm_setup import (
+    ARM_ARTIFACT,
+    NODE_LIBRARY_ROOT,
+    arm_policy,
+    arm_prompt_set,
+    arm_prompt_values,
+    task_text,
+    write_node_index,
+)
+from aiflow_evals.chat_logs import write_chat_logs
+from aiflow_evals.condition import (
+    build_condition,
+    default_workdir,
+    slugify,
+    task_dirname,
+)
 from aiflow_evals.ladder import (
+    arm_artifact,
     blame_error,
     count_edit,
     count_loc,
     count_node_reuse,
 )
 from aiflow_evals.outcomes import BenchOutcome
+from aiflow_evals.task_suite import expect_of, spec_of, tier_of
 
 
 def harness_problem(name: str) -> str:
@@ -236,4 +259,152 @@ def record_loop(
             out.variant_ok = done.stage == "complete"
             out.variant_diff_loc = count_edit(current, done.code)
             out.variant_path = keep("variant", done.code)
+    return out
+
+
+def run_cell(
+    *,
+    task,
+    harness,
+    model,
+    max_repairs,
+    workdir,
+    exec_timeout_s,
+    max_budget_usd,
+    agent_timeout_s,
+    arm,
+    lib_dir,
+    run_variant,
+    run_optimize,
+    verbose,
+    effort,
+    save_chat,
+    resume,
+):
+    """Run one task in one arm and measure it.
+
+    The body of :func:`aiflow_evals.nodes.WorkflowAgent`, whose docstring
+    describes the arguments.
+    """
+    import dataclasses
+    import datetime
+    import time
+    from pathlib import Path
+
+    from aiflow.ai.harness import HarnessSettings, get_harness
+    from aiflow.ai.loop import Followup, run_loop
+
+    t0 = time.time()
+    effort = effort or None
+    condition = build_condition(
+        harness=harness,
+        model=model,
+        effort=effort,
+        lib_dir=lib_dir,
+        max_repairs=max_repairs,
+        exec_timeout_s=exec_timeout_s,
+        agent_timeout_s=agent_timeout_s,
+        budget_usd=max_budget_usd,
+        run_variant=run_variant,
+        run_optimize=run_optimize,
+    )
+    tag = condition.tag()
+    root = Path(workdir) if workdir else default_workdir()
+    scratch = root.resolve() / arm / task_dirname(task)
+    scratch.mkdir(parents=True, exist_ok=True)
+    label = f"[{arm}/{slugify(task, 24)}]"
+
+    def say(role, text="", **meta):
+        if verbose and text:
+            print(f"{label} {' '.join(str(text).split())[:200]}", flush=True)
+
+    # A finished result is a measurement, not a cache of convenience: rerunning
+    # it would cost an agent turn and return a *different* number.  The tag is
+    # what keeps reuse honest: a record measured under any other condition is
+    # not reused.
+    if resume:
+        cached = outcomes.load_outcome(scratch, task=task, arm=arm, run_tag=tag)
+        if cached is not None:
+            say("system", f"reusing finished result ({cached.final_stage})")
+            return cached
+
+    # No reusable record, so whatever is in here is the wreckage of a run that
+    # did not finish.  An agent that finds a half-written artifact reads it as
+    # its own work, so it goes, and so do the transcripts of the old turns.
+    for stale in [scratch / ARM_ARTIFACT[arm], *scratch.glob("chat_*.jsonl")]:
+        stale.unlink(missing_ok=True)
+    potentials = None
+    if arm == "aiflow":
+        write_node_index(lib_dir or NODE_LIBRARY_ROOT, scratch)
+        # aiflow only: the catalogue is what the library's GetPotential sees,
+        # so the scratch arm must not get it for free.
+        potentials = arm_setup.write_potential_index(scratch)
+    condition.write_manifest(scratch)
+
+    spec = spec_of(task)
+    # A hard task states how long its physics legitimately takes; honour that
+    # rather than failing it on a timeout meant for two-second toy graphs.
+    timeout_s = max(exec_timeout_s, spec.timeout_s if spec else 0)
+    expect = expect_of(task)
+    variant, variant_expect = task_suite.variant_of(task)
+
+    out = BenchOutcome(
+        task=task,
+        tier=tier_of(task),
+        harness=harness,
+        model=model,
+        arm=arm,
+        scored=bool(expect),
+        task_dir=str(scratch),
+        run_tag=tag,
+        started_utc=datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        exec_timeout_s=timeout_s,
+    )
+    if run_variant and variant:
+        out.variant = variant
+    verdicts = []
+    followups = (
+        [
+            Followup(
+                task_text(variant, arm, variant_expect),
+                judged(arm_artifact(arm, timeout_s, variant_expect), verdicts),
+            )
+        ]
+        if run_variant and variant
+        else []
+    )
+    session = get_harness(harness).open(
+        arm_policy(arm, scratch, lib_dir),
+        HarnessSettings(
+            model, effort, timeout_s=agent_timeout_s, budget_usd=max_budget_usd
+        ),
+    )
+    try:
+        result = run_loop(
+            task_text(task, arm, expect, potentials=potentials is not None),
+            session,
+            arm_prompt_set(arm),
+            judged(arm_artifact(arm, timeout_s, expect), verdicts),
+            workspace=scratch,
+            max_repairs=max_repairs,
+            stop_after="roundtrip",
+            values=arm_prompt_values(arm, lib_dir or NODE_LIBRARY_ROOT, timeout_s),
+            optimize=run_optimize and arm == "aiflow",
+            followups=followups,
+            emit=say,
+        )
+    finally:
+        session.close()
+    # Read after the turns: a harness may only settle on an id once one ran.
+    out.session_id = session.id
+    record_loop(out, result, verdicts, scratch, max_repairs)
+    out.total_seconds = round(time.time() - t0, 1)
+    if save_chat:
+        write_chat_logs(scratch, result.records)
+    out.reasoning_path = chat_logs.write_reasoning_digest(
+        scratch, f"{arm}: {task}", outcome=dataclasses.asdict(out)
+    )
+    # The record a later run resumes from.  Harness failures write nothing, so
+    # a run that never reached the agent is retried rather than frozen.
+    outcomes.save_outcome(scratch, out)
     return out
