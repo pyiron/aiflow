@@ -1,12 +1,14 @@
-"""The generate → validate → repair loop behind the GUI's AI panel.
+"""The workflow assistant behind the GUI's AI panel: ``AssistantSession``.
 
-Every test here drives the loop with a scripted fake backend, so what is under
-test is the harness — how many repairs it spends, what it tells the user, when
-it gives up, what it applies to the canvas — and never a model's output.  The
-validation ladder itself is real: the fixtures are genuinely broken or genuinely
-working workflow modules.
+Every run here goes through a scripted harness (``fixtures/fake_harness.py``),
+registered by replacing the harness lookup, so what is under test is the
+session — which harness, prompts, policy and tools it runs the loop with, and
+what it puts on the canvas — and never a model's output.  The loop itself is
+tested in ``test_loop.py``.  The validation ladder is real: the fixtures are
+genuinely broken or genuinely working workflow modules.
 """
 
+import contextvars
 import json
 import pathlib
 import re
@@ -14,12 +16,23 @@ import threading
 
 import pytest
 
+from aiflow.ai import AssistantSession, WorkflowHost
 from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
+from aiflow.ai.graph_tools import TOOL_SPECS, GraphToolContext
+from aiflow.ai.loop import (
+    WORKFLOW_GUIDE,
+    library_prompt_values,
+    load_prompt_set,
+)
+from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary
 from aiflow.ai.settings import AssistantConfig
-from aiflow.ai.workflow_assistant import Reply, run_assistant
+from aiflow.ai.validation import STAGE_HINTS
 from aiflow.core import settings
-from fixtures.openai_endpoint import openai_endpoint
+from fixtures.fake_harness import FakeHarness, FileOp, Script
+
+#: Stands in for the kernel's contextvars, such as ipykernel's ``shell_parent``.
+KERNEL = contextvars.ContextVar("kernel")
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
@@ -28,28 +41,43 @@ def fixture(name: str) -> str:
     return (FIXTURES / name).read_text()
 
 
-class ScriptedBackend:
-    """Hands out prepared replies, one per turn, and records what it was asked."""
+def write(code: str, text: str = "ok") -> Script:
+    """A turn that writes *code* to ``workflow.py``."""
+    return Script(text=text, ops=(FileOp("write", "workflow.py", code),))
 
-    def __init__(self, *replies):
-        self.replies = [
-            r if isinstance(r, Reply) else Reply(text="ok", code=r) for r in replies
-        ]
-        self.turn = 0
-        self.repairs: list[tuple[str, str]] = []
 
-    def _next(self) -> Reply:
-        reply = self.replies[min(self.turn, len(self.replies) - 1)]
-        self.turn += 1
-        return reply
+class ScriptedHarness(FakeHarness):
+    """A fake harness whose sessions play *scripts*, one per turn, and which
+    remembers the ``call_tool`` it was opened with."""
 
-    def generate(self, task: str) -> Reply:
-        self.task = task
-        return self._next()
+    def __init__(self, *scripts: Script):
+        super().__init__()
+        self.scripts = scripts
+        self.call_tool = None
 
-    def repair(self, stage: str, error: str) -> Reply:
-        self.repairs.append((stage, error))
-        return self._next()
+    def open(self, policy, settings, tools=(), call_tool=None, env=None):
+        session = super().open(policy, settings, tools, call_tool, env)
+        session.script(*self.scripts)
+        self.call_tool = call_tool
+        return session
+
+
+@pytest.fixture
+def install(monkeypatch, register_node_libraries):
+    """``install(**harnesses)`` makes exactly *harnesses* the installed ones.
+
+    No node library plugin is registered either, so a session composes from
+    the host's ``nodes_path`` or from nothing.
+    """
+    register_node_libraries()
+
+    def install(**harnesses):
+        monkeypatch.setattr(
+            "aiflow.ai.harness.available_harnesses", lambda: dict(harnesses)
+        )
+
+    install()
+    return install
 
 
 class Recorder:
@@ -65,317 +93,275 @@ class Recorder:
         return "\n".join(c for _, c, _ in self.messages)
 
 
-CONSTRUCTS = AssistantConfig(verify="constructs", max_repairs=3)
-EXECUTES = AssistantConfig(verify="executes", max_repairs=3)
+def session_on(host_dir, harness, install, nodes_path=None, **config):
+    """An ``AssistantSession`` on a ``WorkflowHost``, configured to run on
+    *harness*.  A second harness is installed, and listed first, so a session
+    that took any installed harness instead would take the wrong one."""
+    install(decoy=FakeHarness(), fake=harness)
+    said = Recorder()
+    host = WorkflowHost(workflow_dir=host_dir, nodes_path=nodes_path, emit=said)
+    config = AssistantConfig(**{"harness": "fake", "verify": "constructs", **config})
+    return host, AssistantSession(host, config), said
 
 
 # --------------------------------------------------------------------------- #
-#  Self-healing                                                                #
+#  A run: the configured harness, the assistant's prompts, the shared loop     #
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.slow
-def test_a_workflow_that_passes_first_time_costs_no_repairs():
-    backend = ScriptedBackend(fixture("good.py"))
-    emit = Recorder()
-
-    result = run_assistant("build something", EXECUTES, backend, emit=emit)
-
-    assert result.stage == "complete"
-    assert result.repair_cycles == 0
-    assert backend.repairs == []
-    assert "Attempt 0: passed." in emit.text()
-
-
-@pytest.mark.slow
-def test_broken_code_is_repaired_and_the_second_attempt_is_accepted():
-    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
-    emit = Recorder()
-
-    result = run_assistant("build something", EXECUTES, backend, emit=emit)
-
-    assert result.stage == "complete"
-    assert result.repair_cycles == 1
-    assert result.code == fixture("good.py")
-    # The repair turn is told which tier failed, so it gets the right hint.
-    assert backend.repairs[0][0] == "syntax"
-    assert "Repair 1/3" in emit.text()
-
-
-@pytest.mark.slow
-def test_the_repair_turn_is_told_the_tier_that_actually_failed():
-    backend = ScriptedBackend(fixture("runtime_error.py"), fixture("good.py"))
-
-    run_assistant("build something", EXECUTES, backend)
-
-    stage, error = backend.repairs[0]
-    assert stage == "executes"
-    assert "deliberate failure inside the node body" in error
-
-
-def test_it_gives_up_at_the_repair_budget_and_reports_the_last_error():
-    backend = ScriptedBackend(fixture("bad_syntax.py"))  # never improves
-    emit = Recorder()
-    config = AssistantConfig(verify="executes", max_repairs=2)
-
-    result = run_assistant("build something", config, backend, emit=emit)
-
-    assert result.repair_cycles == 2
-    assert result.stage == "syntax_fail"
-    assert not result.applied
-    assert "Gave up after 2 repair cycles" in emit.text()
-    # The user still gets the code, so nothing is silently thrown away — as a
-    # code field the chat renders as a listing, not as fenced text.
-    assert any(extra.get("code") for _, _, extra in emit.messages)
-
-
-def test_zero_repairs_means_one_attempt_and_no_repair_turn():
-    backend = ScriptedBackend(fixture("bad_syntax.py"))
-    config = AssistantConfig(verify="executes", max_repairs=0)
-
-    result = run_assistant("build something", config, backend)
-
-    assert result.repair_cycles == 0
-    assert backend.repairs == []
-    assert result.stage == "syntax_fail"
-
-
-def test_a_repair_turn_that_returns_no_code_stops_the_loop():
-    backend = ScriptedBackend(
-        fixture("bad_syntax.py"), Reply(text="I am not sure how to fix this.")
+def test_a_session_runs_the_loop_on_the_configured_harness_and_fills_the_canvas(
+    tmp_path, install, toy_library
+):
+    harness = ScriptedHarness(
+        write(fixture("bad_syntax.py")), write(fixture("good.py"))
     )
-    emit = Recorder()
+    host, session, said = session_on(
+        tmp_path, harness, install, nodes_path=str(toy_library), model="m-1"
+    )
+    attributes = set(vars(host))
 
-    result = run_assistant("build something", EXECUTES, backend, emit=emit)
+    result = session.run("a grid and its sum")
 
-    assert result.repair_cycles == 1
-    assert "produced no code" in emit.text()
-
-
-# --------------------------------------------------------------------------- #
-#  The verify switch                                                           #
-# --------------------------------------------------------------------------- #
-
-
-def test_verify_constructs_accepts_a_workflow_it_never_runs():
-    # runtime_error.py builds and then fails in wf.run(); "check only" passes it.
-    backend = ScriptedBackend(fixture("runtime_error.py"))
-    emit = Recorder()
-
-    result = run_assistant("build something", CONSTRUCTS, backend, emit=emit)
-
-    assert result.stage == "complete"
-    assert result.repair_cycles == 0
-    assert "will not be run" in emit.text()
-
-
-@pytest.mark.slow
-def test_verify_executes_rejects_the_same_workflow():
-    backend = ScriptedBackend(fixture("runtime_error.py"))
-    config = AssistantConfig(verify="executes", max_repairs=0)
-
-    assert run_assistant("build something", config, backend).stage == "executes_fail"
-
-
-def test_verify_constructs_still_rejects_code_that_cannot_be_imported():
-    backend = ScriptedBackend(fixture("no_wf.py"))
-    config = AssistantConfig(verify="constructs", max_repairs=0)
-
-    result = run_assistant("build something", config, backend)
-
-    assert result.stage == "constructs_fail"
-
-
-# --------------------------------------------------------------------------- #
-#  Stopping                                                                    #
-# --------------------------------------------------------------------------- #
+    assert result.stage == "complete", said.text()
+    assert result.repair_cycles == 1 and result.applied
+    assert sorted(host.graph.nodes) == ["grid", "total"]
+    # The session keeps its state to itself; nothing is written onto the host.
+    assert set(vars(host)) == attributes
+    # One session, with the configured model and limits, working in the run's
+    # directory.
+    (agent,) = harness.sessions
+    assert agent.closed
+    assert agent.policy.workspace == session.session_dir
+    assert (agent.settings.model, agent.settings.timeout_s) == (
+        "m-1",
+        session.config.agent_timeout_s,
+    )
+    assert agent.settings.budget_usd == session.config.max_budget_usd
+    # The assistant's own prompts, for the library on the host.
+    values = {
+        **library_prompt_values(NodeLibrary(name="toy_nodes", root=toy_library)),
+        "timeout": str(session.config.exec_timeout_s),
+    }
+    prompts = load_prompt_set("assistant")
+    assert agent.prompts[0] == prompts.render(
+        "generate", task="a grid and its sum", **values
+    )
+    # The repair turn names the failed tier; only the error text is the
+    # validator's own.
+    head, tail = prompts.render(
+        "repair",
+        stage="syntax",
+        stage_hint=STAGE_HINTS["syntax"],
+        error="\0",
+        **values,
+    ).split("\0")
+    assert agent.prompts[1].startswith(head) and agent.prompts[1].endswith(tail)
 
 
-def test_cancel_ends_the_loop_before_the_next_repair():
-    cancel = threading.Event()
-    cancel.set()
-    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
-    emit = Recorder()
+def test_edit_mode_starts_from_the_code_of_the_canvas(tmp_path, install):
+    harness = ScriptedHarness(write(fixture("good.py")))
+    host, session, said = session_on(tmp_path, harness, install, mode="edit")
+    host.add_node("aiflow.core.stdlib.utilities.Range", "mine")
+    canvas_code = GraphToolContext(host).call("get_workflow_code", {})
 
-    result = run_assistant(
-        "build something", EXECUTES, backend, emit=emit, cancel=cancel
+    result = session.run("add a sum")
+
+    assert result.stage == "complete", said.text()
+    (agent,) = harness.sessions
+    values = {**library_prompt_values(None), "timeout": str(300)}
+    assert agent.prompts[0] == load_prompt_set("assistant").render(
+        "edit", task="add a sum", code=canvas_code, **values
     )
 
-    assert result.cancelled
-    assert result.repair_cycles == 0
-    assert backend.repairs == []
-    assert "Stopped." in emit.text()
+
+def test_edit_mode_on_an_empty_canvas_writes_a_new_workflow(tmp_path, install):
+    harness = ScriptedHarness()  # writes nothing; only the prompt matters
+    _, session, said = session_on(tmp_path, harness, install, mode="edit")
+
+    session.run("a grid")
+
+    (agent,) = harness.sessions
+    assert "nothing to edit" in said.text()
+    assert agent.prompts[0].startswith(
+        load_prompt_set("assistant").templates["generate"][:40]
+    )
 
 
-def test_a_cancelled_run_does_not_touch_the_canvas():
+@pytest.mark.parametrize("use_tools", [True, False])
+def test_the_graph_tools_are_offered_only_when_enabled_and_act_on_the_host(
+    tmp_path, install, use_tools
+):
+    harness = ScriptedHarness()
+    host, session, _ = session_on(tmp_path, harness, install, use_tools=use_tools)
+    host.add_node("aiflow.core.stdlib.utilities.Range", "before")
+
+    session.run("x")
+
+    (agent,) = harness.sessions
+    if use_tools:
+        assert agent.tools == TOOL_SPECS
+        assert "before" in harness.call_tool("list_nodes", {})
+    else:
+        assert agent.tools == ()
+        assert harness.call_tool is None
+
+
+def test_a_graph_tool_runs_in_the_context_of_the_run_whatever_thread_calls_it(
+    tmp_path, install
+):
+    """A harness calls tools from threads of its own, which start with an empty
+    context; the kernel keeps what a widget update needs in contextvars."""
+    seen = []
+
     class Canvas:
-        calls = []
+        graph = None
+        canvas_written = False
 
         def call(self, name, args=None):
-            self.calls.append(name)
-            return "applied"
+            seen.append(KERNEL.get("lost"))
+            return "ok"
 
-    cancel = threading.Event()
-    cancel.set()
-    canvas = Canvas()
-    # Fails first, so the loop reaches the cancel check before it could apply.
-    backend = ScriptedBackend(fixture("bad_syntax.py"))
+    harness = ScriptedHarness()
+    _, session, _ = session_on(tmp_path, harness, install)
+    session.ctx = Canvas()
+    KERNEL.set("the run's")
+    session.run("x")
 
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas, cancel=cancel)
+    caller = threading.Thread(target=harness.call_tool, args=("list_nodes", {}))
+    caller.start()
+    caller.join()
 
-    assert result.cancelled
-    assert canvas.calls == []
+    assert seen == ["the run's"]
+
+
+def test_the_agent_reads_the_library_and_the_guides_and_writes_only_its_workspace(
+    tmp_path, install, toy_library, register_node_libraries
+):
+    guide = tmp_path / "library_guide" / "toy_guide.md"
+    guide.parent.mkdir()
+    guide.write_text("# toy nodes\n")
+    library = NodeLibrary(name="toy_nodes", root=toy_library, guide=guide)
+    register_node_libraries(library)
+    harness = ScriptedHarness()
+    _, session, _ = session_on(tmp_path / "workflows", harness, install)
+
+    session.run("x")
+
+    policy = harness.sessions[0].policy
+    index = session.session_dir / NODE_INDEX_NAME
+    assert "Bulk(" in index.read_text()
+    for readable in (toy_library / "structure.py", guide, WORKFLOW_GUIDE, index):
+        assert policy.check("read", readable) == "", readable
+    for refused in (toy_library / "structure.py", guide, WORKFLOW_GUIDE):
+        assert policy.check("write", refused) != "", refused
+    assert policy.check("read", tmp_path / "elsewhere.txt") != ""
+    assert policy.check("write", "workflow.py") == ""
+
+
+def test_a_harness_that_cannot_run_is_reported_not_raised(tmp_path, install):
+    host, session, said = session_on(tmp_path, ScriptedHarness(), install)
+    decoy = FakeHarness()
+    install(decoy=decoy)  # the configured harness is gone; another is not it
+
+    result = session.run("x")
+
+    assert decoy.sessions == []
+    assert result.stage == "error"
+    assert "The assistant failed" in said.text()
+    assert "fake" in result.error
 
 
 # --------------------------------------------------------------------------- #
-#  Delivery                                                                    #
+#  Delivery: the canvas is the last rung of the ladder                         #
 # --------------------------------------------------------------------------- #
 
 
-@pytest.mark.slow
-def test_a_passing_workflow_is_applied_to_the_canvas():
-    class Canvas:
-        def __init__(self):
-            self.applied = None
+class PickyCanvas:
+    """A canvas that turns down code with a ``from __future__`` import, and
+    stores and reads back all but code using *unstorable*.
 
-        def call(self, name, args=None):
-            assert name == "apply_workflow_code"
-            self.applied = args["code"]
-            return "Applied. The canvas now holds 2 nodes and 1 connections."
-
-    canvas = Canvas()
-
-    result = run_assistant(
-        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas
-    )
-
-    assert result.applied
-    assert canvas.applied == fixture("good.py")
-
-
-@pytest.mark.slow
-def test_a_canvas_that_turns_the_workflow_down_gets_a_repair_turn():
-    """The canvas is the last rung of the ladder, not an epilogue to it.
-
-    It has its own importer, so code that validated as a file can still be
-    rejected there — and that has to reach the model, which is the only thing
-    that can fix it.
+    Standing in for the real canvas, which has its own importer, and for the
+    real round trip, where the file is written from the graph: whatever the
+    source leaned on but the graph does not carry is gone by the time it is
+    read back.
     """
 
-    class PickyCanvas:
-        def __init__(self):
-            self.refusals = 0
+    canvas_written = False
+    graph = None
 
-        def call(self, name, args=None):
-            if "from __future__" in args["code"]:
-                self.refusals += 1
-                return (
-                    "Error: the code could not be turned into a graph. Check "
-                    "the Log panel; the canvas is unchanged."
-                )
-            return "Applied. The canvas now holds 2 nodes and 1 connections."
-
-    canvas = PickyCanvas()
-    rejected = "from __future__ import annotations\n" + fixture("good.py")
-    backend = ScriptedBackend(rejected, fixture("good.py"))
-    emit = Recorder()
-
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
-
-    assert canvas.refusals == 1
-    assert result.repair_cycles == 1
-    assert result.applied
-    assert result.stage == "complete"
-    # The model is told what actually went wrong, and where.
-    assert backend.repairs[0][0] == "apply"
-    assert "could not be turned into a graph" in backend.repairs[0][1]
-    assert "failed at apply" in emit.text()
-
-
-class ReloadCanvas:
-    """A ctx that applies anything and reloads all but what it is told to refuse.
-
-    Standing in for the real round trip, where the file is written from the
-    graph: whatever the source leaned on but the graph does not carry is gone
-    by the time it is read back.
-    """
-
-    def __init__(self, refuse: str = ""):
-        self.refuse = refuse
+    def __init__(self, unstorable: str = ""):
+        self.unstorable = unstorable
         self.code = ""
+        self.refusals = 0
         self.roundtrips = 0
 
     def call(self, name, args=None):
+        assert name == "apply_workflow_code"
+        if "from __future__" in args["code"]:
+            self.refusals += 1
+            return (
+                "Error: the code could not be turned into a graph. Check "
+                "the Log panel; the canvas is unchanged."
+            )
         self.code = args["code"]
         return "Applied. The canvas now holds 2 nodes and 1 connections."
 
     def roundtrip_canvas(self):
         self.roundtrips += 1
-        if self.refuse and self.refuse in self.code:
-            return f"NameError: name '{self.refuse}' is not defined"
+        if self.unstorable and self.unstorable in self.code:
+            return f"NameError: name '{self.unstorable}' is not defined"
         return ""
 
 
-@pytest.mark.slow
-def test_a_workflow_that_does_not_survive_being_stored_gets_a_repair_turn():
-    """Storing loses whatever the graph does not carry, so the loop checks.
-
-    The user meets the workflow again through the stored file; a workflow that
-    only works before it has been saved is not finished.
-    """
-    canvas = ReloadCanvas(refuse="CONSTANT")
-    backend = ScriptedBackend("CONSTANT = 1\n" + fixture("good.py"), fixture("good.py"))
-    emit = Recorder()
-
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
-
-    assert canvas.roundtrips == 2
-    assert result.repair_cycles == 1
-    assert result.stage == "complete"
-    assert backend.repairs[0][0] == "reload"
-    assert "is not defined" in backend.repairs[0][1]
-    assert "failed at reload" in emit.text()
+def run_on(canvas, tmp_path, install, *scripts):
+    harness = ScriptedHarness(*scripts)
+    _, session, said = session_on(tmp_path, harness, install, use_tools=False)
+    session.ctx = canvas
+    return session.run("x"), harness.sessions[0], said
 
 
-@pytest.mark.slow
-def test_a_workflow_that_survives_being_stored_says_so():
-    canvas = ReloadCanvas()
-    emit = Recorder()
+def test_a_canvas_that_turns_the_workflow_down_gets_a_repair_turn(tmp_path, install):
+    """Code that validated as a file can still be rejected by the canvas, and
+    that has to reach the model, which is the only thing that can fix it."""
+    canvas = PickyCanvas()
+    rejected = "from __future__ import annotations\n" + fixture("good.py")
 
-    result = run_assistant(
-        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas, emit=emit
+    result, agent, said = run_on(
+        canvas, tmp_path, install, write(rejected), write(fixture("good.py"))
     )
 
-    assert result.stage == "complete"
-    assert canvas.roundtrips == 1
-    assert "Stored and read back" in emit.text()
+    assert (canvas.refusals, result.repair_cycles) == (1, 1)
+    assert result.stage == "complete" and result.applied
+    assert "could not be turned into a graph" in agent.prompts[1]
+    assert "failed at apply" in said.text()
 
 
-@pytest.mark.slow
-def test_a_canvas_filled_by_an_earlier_attempt_is_not_stored_again():
-    """The round trip belongs to the code that was just applied, nothing else.
+def test_a_workflow_that_does_not_survive_being_stored_gets_a_repair_turn(
+    tmp_path, install
+):
+    """The user meets the workflow again through the stored file; a workflow
+    that only works before it has been saved is not finished."""
+    canvas = PickyCanvas(unstorable="CONSTANT")
 
-    A later attempt that never reaches the canvas has nothing new to store, and
-    re-storing what is there would blame this workflow for the last one.
-    """
-    canvas = ReloadCanvas(refuse="CONSTANT")
-    # Applies and fails the round trip; the repair then fails before the canvas.
-    backend = ScriptedBackend(
-        "CONSTANT = 1\n" + fixture("good.py"), fixture("bad_syntax.py")
+    result, agent, said = run_on(
+        canvas,
+        tmp_path,
+        install,
+        write("CONSTANT = 1\n" + fixture("good.py")),
+        write(fixture("good.py")),
     )
 
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=Recorder())
+    assert (canvas.roundtrips, result.repair_cycles) == (2, 1)
+    assert result.stage == "complete"
+    assert "is not defined" in agent.prompts[1]
+    assert "failed at reload" in said.text()
+    assert "Stored and read back" in said.text()
 
-    assert result.stage == "syntax_fail"
-    assert canvas.roundtrips == 1
 
-
-@pytest.mark.slow
 @pytest.mark.parametrize("answer", ["decline", "stop"])
-def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
-    from aiflow.ai.graph_tools import GraphToolContext
-    from aiflow.ai.headless import WorkflowHost
-
+def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(
+    tmp_path, install, answer
+):
     def confirm(pending):
         if answer == "decline":
             canvas.resolve(pending.id, False)
@@ -388,128 +374,32 @@ def test_an_apply_the_user_did_not_approve_is_not_reported_as_applied(answer):
     mine = host.graph
     canvas = GraphToolContext(host, confirm=confirm)
 
-    result = run_assistant(
-        "x", EXECUTES, ScriptedBackend(fixture("good.py")), ctx=canvas
-    )
+    result, agent, _ = run_on(canvas, tmp_path, install, write(fixture("good.py")))
 
     assert result.stage == "complete"
     assert not result.applied
+    assert len(agent.prompts) == 1  # a refusal by the user is not repaired
     assert host.graph is mine
     assert list(host.graph.nodes) == ["mine"]
 
 
-class ToolCanvas:
-    """A ctx whose ``apply_workflow_code`` behaves like the real one.
+@pytest.mark.parametrize(
+    "written, fate",
+    [
+        (True, "The canvas holds what the assistant put there."),
+        (False, "The canvas was left untouched."),
+    ],
+)
+def test_a_run_that_gives_up_says_what_became_of_the_canvas(
+    tmp_path, install, written, fate
+):
+    canvas = PickyCanvas()
+    canvas.canvas_written = written  # as when a graph tool has filled it
 
-    Standing in for a model that delivers by calling the tool rather than by
-    writing the file the prompt asks for.
-    """
+    result, _, said = run_on(canvas, tmp_path, install, Script(text="no file"))
 
-    def __init__(self):
-        self.applied_code = ""
-        self.canvas_written = False
-        self.calls: list[str] = []
-
-    def call(self, name, args=None):
-        self.calls.append(name)
-        if name == "apply_workflow_code":
-            self.applied_code = args["code"]
-            self.canvas_written = True
-        return "Applied. The canvas now holds 2 nodes and 1 connections."
-
-
-@pytest.mark.slow
-def test_a_workflow_handed_over_by_tool_is_still_put_through_the_ladder():
-    """The tool route is the one that skips the checks, so the loop reclaims it."""
-    canvas = ToolCanvas()
-
-    class ToolOnlyBackend:
-        def generate(self, task):
-            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
-            return Reply(text="Done — it is on your canvas.", code="")
-
-        def repair(self, stage, error):
-            self.repaired = (stage, error)
-            return Reply(text="Fixed.", code=fixture("good.py"))
-
-    backend = ToolOnlyBackend()
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas)
-
-    assert result.stage == "complete"
-    # Running it is exactly what the tool route never did.
-    assert backend.repaired[0] == "executes"
-    assert result.code == fixture("good.py")
-
-
-@pytest.mark.slow
-def test_a_turn_that_delivers_nothing_is_not_credited_with_the_one_before():
-    canvas = ToolCanvas()
-
-    class StopsTalking:
-        def __init__(self):
-            self.turns = 0
-
-        def generate(self, task):
-            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
-            return Reply(text="on the canvas", code="")
-
-        def repair(self, stage, error):
-            self.turns += 1
-            return Reply(text="", code="")
-
-    backend = StopsTalking()
-    emit = Recorder()
-    result = run_assistant("x", EXECUTES, backend, ctx=canvas, emit=emit)
-
-    # Without clearing it, the stale applied code would be re-checked forever.
-    assert backend.turns == 1
-    assert result.stage == "executes_fail"
-    assert "The repair turn produced no code." in emit.text()
-
-
-@pytest.mark.slow
-def test_the_canvas_is_not_called_untouched_when_a_tool_has_already_filled_it():
-    canvas = ToolCanvas()
-
-    class ToolOnlyBackend:
-        def generate(self, task):
-            canvas.call("apply_workflow_code", {"code": fixture("runtime_error.py")})
-            return Reply(text="done", code="")
-
-        def repair(self, stage, error):
-            return Reply(text="", code="")
-
-    emit = Recorder()
-    run_assistant("x", EXECUTES, ToolOnlyBackend(), ctx=canvas, emit=emit)
-
-    assert "the canvas holds it as the assistant left it" in emit.text()
-
-
-def test_a_backend_that_produces_nothing_is_reported_not_raised():
-    emit = Recorder()
-
-    result = run_assistant(
-        "x",
-        EXECUTES,
-        ScriptedBackend(Reply(text="", error="claude CLI not found")),
-        emit=emit,
-    )
-
-    assert result.stage == "no_code"
-    assert "claude CLI not found" in result.error
-    assert "No workflow was produced" in emit.text()
-
-
-@pytest.mark.slow
-def test_each_attempt_is_snapshotted_for_later_inspection(tmp_path):
-    backend = ScriptedBackend(fixture("bad_syntax.py"), fixture("good.py"))
-
-    run_assistant("x", EXECUTES, backend, session_dir=tmp_path)
-
-    assert (tmp_path / "workflow_attempt_0.py").read_text() == fixture("bad_syntax.py")
-    assert (tmp_path / "workflow_attempt_1.py").read_text() == fixture("good.py")
-    assert "SyntaxError" in (tmp_path / "error_attempt_0.txt").read_text()
-    assert (tmp_path / "error_attempt_1.txt").read_text() == ""
+    assert result.stage != "complete"
+    assert fate in said.text()
 
 
 # --------------------------------------------------------------------------- #
@@ -517,25 +407,55 @@ def test_each_attempt_is_snapshotted_for_later_inspection(tmp_path):
 # --------------------------------------------------------------------------- #
 
 
-def test_config_rejects_an_unknown_backend_mode_or_verify_level():
-    for bad in ({"backend": "telepathy"}, {"mode": "improvise"}, {"verify": "vibes"}):
+def test_config_rejects_an_unknown_mode_or_verify_level():
+    for bad in ({"mode": "improvise"}, {"verify": "vibes"}):
         with pytest.raises(ValueError):
             AssistantConfig(**bad)
 
 
-def test_config_from_dict_drops_unknown_keys_and_repairs_bad_values():
+@pytest.mark.parametrize(
+    "stored, harness, model",
+    [
+        pytest.param({"harness": "fake", "model": "m"}, "fake", "m", id="known"),
+        pytest.param({"harness": "telepathy", "model": "m"}, "claude", "sonnet", id="unknown"),
+        pytest.param({"backend": "claude_code", "model": "opus"}, "claude", "opus", id="old-claude_code"),
+        pytest.param({"backend": "openai", "model": "openai-gpt-oss-120b"}, "claude", "sonnet", id="old-openai"),
+        pytest.param({"harness": "claude", "model": "m"}, "claude", "m", id="default-not-installed"),
+        pytest.param({"model": "m"}, "claude", "m", id="no-harness"),
+        pytest.param({"harness": ["claude"], "model": "m"}, "claude", "m", id="not-a-name"),
+        pytest.param({}, "claude", "sonnet", id="empty"),
+    ],
+)  # fmt: skip
+def test_settings_naming_a_harness_that_is_not_installed_load_with_the_default(
+    install, stored, harness, model
+):
+    """Settings files outlive the code that wrote them: an engine that is not
+    installed, or one from before the harnesses, falls back to the default,
+    and a model chosen for another engine does not come along (``claude_code``
+    is what the ``claude`` harness was called before)."""
+    install(fake=FakeHarness())
+
+    config = AssistantConfig.from_dict({**stored, "mode": "edit"})
+
+    assert (config.harness, config.model) == (harness, model)
+    assert config.mode == "edit"  # the rest of the settings is kept
+
+
+def test_config_from_dict_drops_unknown_keys_and_repairs_bad_values(install):
     config = AssistantConfig.from_dict(
-        {"backend": "openai", "verify": "vibes", "max_repairs": 5, "colour": "blue"}
+        {"verify": "vibes", "max_repairs": 5, "colour": "blue"}
     )
 
-    assert config.backend == "openai"  # kept
     assert config.verify == "executes"  # invalid → default
     assert config.max_repairs == 5  # kept
     assert not hasattr(config, "colour")  # dropped
 
 
-def test_config_round_trips_through_a_dict():
-    config = AssistantConfig(backend="openai", mode="edit", verify="constructs")
+def test_config_round_trips_through_a_dict(install):
+    install(fake=FakeHarness())
+    config = AssistantConfig(
+        harness="fake", model="m", mode="edit", verify="constructs"
+    )
 
     assert AssistantConfig.from_dict(config.to_dict()) == config
 
@@ -544,21 +464,24 @@ def test_a_negative_repair_budget_is_clamped():
     assert AssistantConfig(max_repairs=-3).max_repairs == 0
 
 
-def test_config_falls_back_to_defaults_when_there_is_no_settings_file():
+def test_config_falls_back_to_defaults_when_there_is_no_settings_file(install):
     assert ai_settings.load_config() == AssistantConfig()
     assert ai_settings.get_api_base() == ai_settings.DEFAULT_API_BASE
 
 
-def test_config_and_endpoint_are_saved_and_read_back_without_losing_each_other():
+def test_config_and_endpoint_are_saved_and_read_back_without_losing_each_other(
+    install,
+):
     """Both live in the ``ai`` section; saving one must keep the other."""
-    config = AssistantConfig(backend="openai", mode="edit", max_repairs=1)
+    install(fake=FakeHarness())
+    config = AssistantConfig(harness="fake", model="m", mode="edit", max_repairs=1)
     url = "https://llm.example.org/v1"
 
     ai_settings.save_config(config)
     ai_settings.set_api_base(url)
     assert (ai_settings.load_config(), ai_settings.get_api_base()) == (config, url)
 
-    changed = AssistantConfig(model="opus")
+    changed = AssistantConfig(harness="fake", model="other")
     ai_settings.save_config(changed)
     assert (ai_settings.load_config(), ai_settings.get_api_base()) == (changed, url)
 
@@ -578,310 +501,41 @@ def test_a_saved_endpoint_wins_over_the_environment(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-#  The Claude Code backend                                                     #
+#  Models                                                                      #
 # --------------------------------------------------------------------------- #
-#
-#  The CLI is replaced, but everything around it is real — including how the
-#  reply object is read, which is the part that only shows up at runtime.
 
 
-@pytest.fixture
-def fake_claude(monkeypatch):
-    """Stands in for the CLI and records how it was called."""
-    from aiflow.ai import claude_cli
-    from aiflow.ai.claude_cli import ClaudeRun
+def test_the_models_offered_are_the_harness_s_own(install):
+    install(fake=FakeHarness())
 
-    calls = []
-
-    def run_claude_code(prompt, workdir, **kwargs):
-        calls.append({"prompt": prompt, "workdir": pathlib.Path(workdir), **kwargs})
-        # The agent's deliverable is the file it leaves behind, not its reply.
-        (pathlib.Path(workdir) / "workflow.py").write_text(
-            'from aiflow.core import Workflow\nwf = Workflow("demo")\n'
-        )
-        return ClaudeRun(text="Built it.", session_id="s-1", cost_usd=0.12)
-
-    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
-    return calls
+    assert wa.available_models("fake") == ["fake-model"]
 
 
-def test_the_agents_reply_and_its_file_both_come_back(tmp_path, fake_claude):
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
-    reply = backend.generate("build something")
-
-    assert reply.text == "Built it."
-    assert 'wf = Workflow("demo")' in reply.code
-    assert reply.error == ""
-    assert reply.cost_usd == 0.12
-
-
-def test_a_repair_turn_continues_the_same_session(tmp_path, fake_claude):
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
-    backend.generate("build something")
-    backend.repair("executes_fail", "ValueError: bad port")
-
-    assert fake_claude[0]["resume"] is None
-    assert fake_claude[1]["resume"] == "s-1"  # it still remembers what it wrote
-    assert "bad port" in fake_claude[1]["prompt"]
-
-
-def test_edit_mode_hands_the_agent_the_current_canvas_to_change(tmp_path, fake_claude):
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    current = 'from aiflow.core import Workflow\nwf = Workflow("mine")\n'
-    backend = ClaudeCodeBackend(
-        AssistantConfig(mode="edit"), workdir=tmp_path, current_code=current
-    )
-    backend.generate("add a sweep")
-
-    # It is both in the prompt and on disk, so the agent edits rather than rewrites.
-    assert 'Workflow("mine")' in fake_claude[0]["prompt"]
-    assert (tmp_path / "workflow.py").read_text() != ""
-
-
-def test_the_node_index_is_seeded_next_to_the_workflow(
-    tmp_path, fake_claude, toy_library
+@pytest.mark.parametrize(
+    "model, status, effective",
+    [
+        pytest.param("fake-model", "ok", "fake-model", id="listed"),
+        pytest.param("fake-model-2026", "unchecked", "fake-model-2026", id="unlisted"),
+        pytest.param("", "replaced", "fake-model", id="empty"),
+    ],
+)
+def test_the_model_check_says_what_will_be_sent_and_how_sure_it_is(
+    install, model, status, effective
 ):
-    from aiflow.ai.node_library import NODE_INDEX_NAME, resolve_library
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
+    install(fake=FakeHarness())
 
-    library = resolve_library(toy_library)
-    backend = ClaudeCodeBackend(
-        AssistantConfig(), workdir=tmp_path / "w", library=library
-    )
-    backend.generate("x")
+    verdict = wa.check_model(AssistantConfig(harness="fake", model=model))
 
-    index = (tmp_path / "w" / NODE_INDEX_NAME).read_text()
-    assert "## toy_nodes.structure" in index and "Bulk(" in index
-    # The agent may read the library, and is pointed at it and at the index.
-    assert str(toy_library) in fake_claude[0]["add_dirs"]
-    assert NODE_INDEX_NAME in fake_claude[0]["prompt"]
-    assert "importable as `toy_nodes`" in fake_claude[0]["prompt"]
+    assert (verdict["status"], verdict["effective"]) == (status, effective)
+    # It says what it was reached for, so the panel can spot a stale answer.
+    assert (verdict["harness"], verdict["model"]) == ("fake", model)
 
 
-def test_the_guides_ship_inside_the_package():
-    # The agent is told to read these paths, so they must exist in an
-    # installed wheel too, not only in a source checkout.
-    package = pathlib.Path(wa.__file__).resolve().parents[1]
-    for guide in (wa.WORKFLOW_GUIDE, wa.WORKFLOW_OPT_GUIDE):
-        assert guide.is_file()
-        assert guide.is_relative_to(package)
+def test_a_harness_that_is_not_installed_fails_the_model_check(install):
+    verdict = wa.check_model(AssistantConfig(harness="fake", model="m"))
 
-
-def test_without_a_node_library_the_agent_writes_its_own_nodes(tmp_path, fake_claude):
-    """No library is a supported setup: nothing is seeded or pointed at."""
-    from aiflow.ai.node_library import NODE_INDEX_NAME
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    backend = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path, library=None)
-    backend.generate("x")
-    backend.repair("executes_fail", "boom")
-
-    assert not (tmp_path / NODE_INDEX_NAME).exists()
-    generate, repair = (call["prompt"] for call in fake_claude)
-    assert NODE_INDEX_NAME not in generate and NODE_INDEX_NAME not in repair
-    assert "No node library is configured" in generate
-    assert "write every node the workflow needs yourself" in generate
-    assert fake_claude[0]["add_dirs"] == (str(wa.GUIDES_DIR),)
-
-
-def test_the_library_guide_is_handed_to_the_agent(tmp_path, fake_claude, toy_library):
-    from aiflow.ai.node_library import NodeLibrary
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    guide = tmp_path / "guides" / "toy_guide.md"
-    guide.parent.mkdir()
-    guide.write_text("# toy nodes\n")
-    library = NodeLibrary(
-        name="toy_nodes", root=toy_library, guide=guide, description="toy physics"
-    )
-
-    ClaudeCodeBackend(
-        AssistantConfig(), workdir=tmp_path / "w", library=library
-    ).generate("x")
-
-    assert str(guide) in fake_claude[0]["prompt"]
-    assert "toy physics" in fake_claude[0]["prompt"]
-    assert str(guide.parent) in fake_claude[0]["add_dirs"]
-
-
-def test_the_graph_tools_are_offered_only_when_the_bridge_is_up(tmp_path, fake_claude):
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
-    assert fake_claude[0]["allowed_tools"] is None
-
-    config_file = tmp_path / "mcp.json"
-    ClaudeCodeBackend(
-        AssistantConfig(),
-        workdir=tmp_path,
-        mcp_config=config_file,
-        env={"AIFLOW_TOOL_SOCKET": "/tmp/s"},
-    ).generate("x")
-    assert fake_claude[1]["mcp_config"] == config_file
-    assert fake_claude[1]["allowed_tools"] == "mcp__aiflow"
-    assert fake_claude[1]["env"] == {"AIFLOW_TOOL_SOCKET": "/tmp/s"}
-
-
-def test_a_failed_run_is_reported_as_an_error_not_as_a_reply(tmp_path, monkeypatch):
-    from aiflow.ai import claude_cli
-    from aiflow.ai.claude_cli import ClaudeRun
-    from aiflow.ai.workflow_assistant import ClaudeCodeBackend
-
-    monkeypatch.setattr(
-        claude_cli,
-        "run_claude_code",
-        lambda *a, **k: ClaudeRun(
-            is_error=True, error="`claude` CLI not found on PATH"
-        ),
-    )
-
-    reply = ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path).generate("x")
-
-    assert "not found on PATH" in reply.error
-    assert reply.code == ""
-
-
-def test_a_claude_run_carries_every_field_the_backend_reads():
-    """Guards the field names, which no amount of stubbing can check."""
-    from aiflow.ai.claude_cli import ClaudeRun
-
-    run = ClaudeRun()
-    for attribute in ("text", "session_id", "cost_usd", "is_error", "error"):
-        assert hasattr(run, attribute)
-
-
-# --------------------------------------------------------------------------- #
-#  Model / backend pairing                                                     #
-# --------------------------------------------------------------------------- #
-
-
-def test_switching_engine_does_not_carry_the_other_engine_s_model_along():
-    """One settings file serves both engines, so the model has to be adapted.
-
-    Sending "sonnet" to an OpenAI-compatible endpoint (or a GPT model name to
-    Claude Code) is a 404 the user cannot do anything about.
-    """
-    assert (
-        wa._model_for(AssistantConfig(backend="openai", model="sonnet"))
-        == ai_settings.DEFAULT_OPENAI_MODEL
-    )
-    assert (
-        wa._model_for(
-            AssistantConfig(backend="claude_code", model="openai-gpt-oss-120b")
-        )
-        == "sonnet"
-    )
-
-
-def test_a_model_the_backend_can_use_is_passed_through_untouched():
-    assert (
-        wa._model_for(AssistantConfig(backend="openai", model="gpt-4o-mini"))
-        == "gpt-4o-mini"
-    )
-    assert (
-        wa._model_for(AssistantConfig(backend="claude_code", model="claude-opus-5"))
-        == "claude-opus-5"
-    )
-
-
-def test_an_empty_model_falls_back_to_the_backend_s_default():
-    assert wa._model_for(AssistantConfig(backend="claude_code", model="")) == "sonnet"
-    assert (
-        wa._model_for(AssistantConfig(backend="openai", model=""))
-        == ai_settings.DEFAULT_OPENAI_MODEL
-    )
-
-
-def test_the_claude_model_list_is_known_without_asking_anyone(monkeypatch):
-    """Opening the panel must not cost a network call."""
-    monkeypatch.setattr(
-        "openai.OpenAI",
-        lambda **kw: pytest.fail("the Claude list is fixed; nothing to fetch"),
-    )
-    assert "sonnet" in wa.available_models("claude_code")
-
-
-def test_the_openai_model_list_is_fetched_only_when_asked_for(monkeypatch):
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b", "a-model"]))
-
-    # Without a refresh the panel gets the default, not the endpoint's list.
-    assert wa.available_models("openai") == [ai_settings.DEFAULT_OPENAI_MODEL]
-    assert wa.available_models("openai", refresh=True) == ["a-model", "qwen3-32b"]
-    # Cached: the next open shows the fetched list without asking again.
-    assert wa.available_models("openai") == ["a-model", "qwen3-32b"]
-
-
-def test_a_model_the_engine_lists_is_reported_as_available():
-    verdict = wa.check_model(AssistantConfig(backend="claude_code", model="opus"))
-
-    assert verdict["status"] == "ok"
-    assert verdict["effective"] == "opus"
-    # The panel is one round trip behind the typing and has to spot a stale answer.
-    assert verdict["model"] == "opus" and verdict["backend"] == "claude_code"
-
-
-def test_a_silent_substitution_is_the_one_thing_always_worth_reporting():
-    """`_model_for` swaps a model the engine cannot use; saying so is the point."""
-    verdict = wa.check_model(AssistantConfig(backend="claude_code", model="gpt-4o"))
-
-    assert verdict["status"] == "replaced"
-    assert verdict["effective"] == "sonnet"
-    assert "gpt-4o" in verdict["message"] and "sonnet" in verdict["message"]
-
-
-def test_an_empty_model_says_which_one_will_stand_in_for_it():
-    assert wa.check_model(AssistantConfig(model=""))["status"] == "replaced"
-
-
-def test_a_full_claude_id_is_unchecked_rather_than_called_wrong(monkeypatch):
-    """Claude Code has no models endpoint, so there is nothing to check against.
-
-    A hardcoded list of full ids would go stale and start calling working
-    models invalid, which is worse than admitting the limit.
-    """
-    verdict = wa.check_model(
-        AssistantConfig(backend="claude_code", model="claude-haiku-4-5-20251001")
-    )
-
-    assert verdict["status"] == "unchecked"
-    assert verdict["effective"] == "claude-haiku-4-5-20251001"
-
-
-def test_a_model_the_endpoint_has_listed_and_does_not_have_is_invalid(monkeypatch):
-    """Once the endpoint has enumerated what it serves, absence is an answer."""
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr("openai.OpenAI", openai_endpoint(["qwen3-32b"]))
-    config = AssistantConfig(backend="openai", model="gpt-4o-mini")
-
-    # Before the list is fetched there is nothing to be sure about.
-    assert wa.check_model(config)["status"] == "unchecked"
-
-    wa.available_models("openai", refresh=True)
-    verdict = wa.check_model(config)
     assert verdict["status"] == "invalid"
-    assert "gpt-4o-mini" in verdict["message"]
-    assert (
-        wa.check_model(AssistantConfig(backend="openai", model="qwen3-32b"))["status"]
-        == "ok"
-    )
-
-
-def test_a_failed_model_lookup_is_reported_rather_than_swallowed(monkeypatch):
-    """The user clicked refresh, so they get to hear why it did not work."""
-    monkeypatch.setattr(wa, "_openai_models", ())
-    monkeypatch.setattr(
-        "openai.OpenAI", openai_endpoint(error=RuntimeError("no api key"))
-    )
-
-    with pytest.raises(RuntimeError, match="no api key"):
-        wa.available_models("openai", refresh=True)
-    assert wa.available_models("openai") == [ai_settings.DEFAULT_OPENAI_MODEL]
+    assert "fake" in verdict["message"]
 
 
 # --------------------------------------------------------------------------- #
@@ -917,184 +571,6 @@ def test_two_runs_in_the_same_second_get_their_own_directories():
     first, second = wa._session_dir(), wa._session_dir()
 
     assert first != second
-
-
-# --------------------------------------------------------------------------- #
-#  Code extraction                                                             #
-# --------------------------------------------------------------------------- #
-
-
-def test_the_workflow_block_is_picked_out_of_a_chatty_reply():
-    reply = (
-        "Here is a helper first:\n"
-        "```python\nimport numpy as np\n```\n"
-        "and the workflow:\n"
-        '```python\nfrom aiflow.core import Workflow\nwf = Workflow("demo")\n```\n'
-        "Hope that helps!"
-    )
-
-    code = wa._extract_code(reply)
-
-    assert code.startswith("from aiflow.core import Workflow")
-    assert "numpy" not in code
-
-
-def test_prose_that_merely_mentions_a_workflow_is_not_treated_as_code():
-    assert wa._extract_code("You should write wf = Workflow('demo') yourself.") == ""
-
-
-def test_an_unlabelled_fence_still_counts():
-    assert wa._extract_code("```\nwf = 1\n```") == "wf = 1"
-
-
-def test_one_line_error_shows_the_exception_not_the_first_frame():
-    error = 'Traceback (most recent call last):\n  File "x.py", line 1\nValueError: bad port\n'
-
-    assert wa._one_line(error) == "ValueError: bad port"
-    assert wa._one_line("") == "no error message"
-
-
-# --------------------------------------------------------------------------- #
-#  Progress: what the user sees while the agent works                          #
-# --------------------------------------------------------------------------- #
-
-
-def test_a_tool_call_is_described_by_the_thing_it_acts_on():
-    """`Read(NODE_INDEX.md)` says more than `Read` and far less than the JSON."""
-    lines = wa.describe_stream_event(
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {"type": "text", "text": "Let me look at the node index."},
-                    {
-                        "type": "tool_use",
-                        "id": "t1",
-                        "name": "Read",
-                        "input": {"file_path": "NODE_INDEX.md"},
-                    },
-                ]
-            },
-        }
-    )
-
-    assert lines[0] == ("Let me look at the node index.", {})
-    assert lines[1][0] == "Read(NODE_INDEX.md)"
-    assert lines[1][1] == {"tool": "Read", "status": "running"}
-
-
-def test_thinking_blocks_are_shown_and_long_ones_are_trimmed():
-    lines = wa.describe_stream_event(
-        {
-            "type": "assistant",
-            "message": {"content": [{"type": "thinking", "thinking": "x" * 5000}]},
-        }
-    )
-
-    assert len(lines) == 1
-    assert len(lines[0][0]) <= 800
-    assert lines[0][0].endswith("…")
-
-
-def test_a_failing_tool_is_reported_under_the_name_that_failed():
-    names: dict = {}
-    wa.describe_stream_event(
-        {
-            "type": "assistant",
-            "message": {
-                "content": [
-                    {"type": "tool_use", "id": "t7", "name": "add_edge", "input": {}}
-                ]
-            },
-        },
-        names,
-    )
-
-    lines = wa.describe_stream_event(
-        {
-            "type": "user",
-            "message": {
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "t7",
-                        "is_error": True,
-                        "content": "no output port 'atoms'",
-                    }
-                ]
-            },
-        },
-        names,
-    )
-
-    assert lines == [
-        (
-            "add_edge failed: no output port 'atoms'",
-            {"tool": "add_edge", "status": "error"},
-        )
-    ]
-
-
-def test_a_successful_tool_result_is_not_repeated_back():
-    """The tool line already said it; the result is usually a wall of text."""
-    lines = wa.describe_stream_event(
-        {
-            "type": "user",
-            "message": {
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": "t7",
-                        "content": "…600 lines of node index…",
-                    }
-                ]
-            },
-        }
-    )
-
-    assert lines == []
-
-
-def test_the_final_result_event_is_left_to_the_loop_to_report():
-    assert wa.describe_stream_event({"type": "result", "subtype": "success"}) == []
-
-
-def test_the_backend_streams_its_progress_into_the_chat(tmp_path, fake_claude):
-    """With a chat attached the agent narrates; without one it stays quiet."""
-    seen = []
-    backend = wa.ClaudeCodeBackend(
-        AssistantConfig(),
-        workdir=tmp_path,
-        emit=lambda role, content, **extra: seen.append((role, content)),
-    )
-    backend.generate("build something")
-
-    listener = fake_claude[0]["on_event"]
-    assert listener is not None
-    listener(
-        {
-            "type": "assistant",
-            "message": {"content": [{"type": "text", "text": "Reading the index."}]},
-        }
-    )
-    assert ("thinking", "Reading the index.") in seen
-
-    quiet = wa.ClaudeCodeBackend(AssistantConfig(), workdir=tmp_path)
-    quiet.generate("build something")
-    assert fake_claude[1]["on_event"] is None
-
-
-def test_stop_reaches_the_agent_while_it_is_still_talking(tmp_path, fake_claude):
-    """A run that stops between turns is minutes too late for a 15-minute turn."""
-    cancel = threading.Event()
-    wa.ClaudeCodeBackend(
-        AssistantConfig(), workdir=tmp_path, emit=lambda *a, **k: None, cancel=cancel
-    ).generate("x")
-
-    should_stop = fake_claude[0]["should_stop"]
-    assert should_stop() is False
-    cancel.set()
-    assert should_stop() is True
 
 
 # --------------------------------------------------------------------------- #
@@ -1308,83 +784,3 @@ def test_a_chat_whose_workdir_is_gone_is_not_an_error(ai_storage):
     )
 
     assert wa.conversation_entries()[0]["workflows"] == 0
-
-
-# --------------------------------------------------------------------------- #
-#  A whole session on a host without Jupyter                                   #
-# --------------------------------------------------------------------------- #
-
-
-def _session_on_a_plain_host(tmp_path, **config):
-    from aiflow.ai import AssistantSession, WorkflowHost
-
-    said = Recorder()
-    host = WorkflowHost(workflow_dir=tmp_path, emit=said)
-    config = AssistantConfig(verify="constructs", **config)
-    return host, AssistantSession(host, config), said
-
-
-def test_a_session_builds_its_workflow_on_any_host(tmp_path, monkeypatch):
-    """``AssistantSession`` needs nothing of its host beyond ``AssistantHost``:
-    on a ``WorkflowHost``, which has nothing else, the workflow still lands."""
-    monkeypatch.setattr(
-        wa, "make_backend", lambda *a, **k: ScriptedBackend(fixture("good.py"))
-    )
-    host, session, said = _session_on_a_plain_host(
-        tmp_path, backend="openai", use_tools=False
-    )
-
-    attributes = set(vars(host))
-
-    result = session.run("a grid and its sum")
-
-    assert result.stage == "complete", said.text()
-    # The session keeps its state to itself; nothing is written onto the host.
-    assert set(vars(host)) == attributes
-    assert session.ctx.host is host
-    assert session.session_dir.is_dir()
-    assert sorted(host.graph.nodes) == ["grid", "total"]
-    assert not any(extra.get("status") == "error" for _, _, extra in said.messages)
-
-
-def test_a_claude_code_session_serves_the_host_s_tools_while_it_runs(
-    tmp_path, monkeypatch
-):
-    from aiflow.ai import claude_cli
-    from aiflow.ai.claude_cli import ClaudeRun
-    from aiflow.ai.tool_bridge import call_over_bridge
-
-    seen = {}
-
-    def run_claude_code(prompt, workdir, **kwargs):
-        env = kwargs["env"]
-        seen["env"] = env
-        # The agent reaches the host's graph through the bridge …
-        seen["during"] = call_over_bridge(
-            "list_nodes",
-            {},
-            address=env["AIFLOW_TOOL_SOCKET"],
-            token=env["AIFLOW_TOOL_TOKEN"],
-        )
-        (pathlib.Path(workdir) / "workflow.py").write_text(fixture("good.py"))
-        return ClaudeRun(text="Done.", session_id="s-1")
-
-    monkeypatch.setattr(claude_cli, "run_claude_code", run_claude_code)
-    host, session, said = _session_on_a_plain_host(tmp_path, backend="claude_code")
-    host.add_node("aiflow.core.stdlib.utilities.Range", "before")
-    attributes = set(vars(host))
-
-    result = session.run("a grid and its sum")
-
-    assert result.stage == "complete", said.text()
-    assert set(vars(host)) == attributes
-    assert "before" in seen["during"]
-    # … and not once the run is over.
-    after = call_over_bridge(
-        "list_nodes",
-        {},
-        address=seen["env"]["AIFLOW_TOOL_SOCKET"],
-        token=seen["env"]["AIFLOW_TOOL_TOKEN"],
-        connect_timeout=1,
-    )
-    assert after.startswith("Error: the aiflow canvas is not reachable"), after

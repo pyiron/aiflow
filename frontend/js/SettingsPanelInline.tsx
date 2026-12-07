@@ -86,7 +86,8 @@ export interface SettingsStatus {
   slot?: string;
   slots?: Record<string, SecretStatus>;
   openai_base_url?: string;
-  claude_cli?: string;
+  /** Each installed engine, with why it cannot run ("" when it can) */
+  harnesses?: Record<string, string>;
   keyring_writable?: boolean;
 }
 
@@ -862,39 +863,43 @@ export default function SettingsPanelInline({
             <StatusLine status={slots["openai_api_key"]} />
           </div>
 
-          <div style={{ marginBottom: "12px" }}>
-            <label style={labelStyle}>Endpoint (base URL)</label>
-            <div style={{ display: "flex", gap: "6px" }}>
-              <input
-                type="text"
-                value={baseUrl}
-                onChange={(e) => {
-                  setBaseUrlTouched(true);
-                  setBaseUrl(e.target.value);
-                }}
-                placeholder="https://…/v1"
-                style={monoInput}
-                {...focusProps}
-              />
-              <button
-                type="button"
-                style={smallButton}
-                onClick={() => {
-                  sendCommand?.(
-                    "set_ai_endpoint",
-                    JSON.stringify({ openai_base_url: baseUrl.trim() }),
-                  );
-                  setBaseUrlTouched(false);
-                }}
-              >
-                Apply
-              </button>
+          {/* Only the Deep Agents engine talks to an OpenAI-compatible endpoint. */}
+          {creds?.harnesses?.deepagents !== undefined && (
+            <div style={{ marginBottom: "12px" }}>
+              <label style={labelStyle}>Endpoint (base URL)</label>
+              <div style={{ display: "flex", gap: "6px" }}>
+                <input
+                  type="text"
+                  value={baseUrl}
+                  onChange={(e) => {
+                    setBaseUrlTouched(true);
+                    setBaseUrl(e.target.value);
+                  }}
+                  placeholder="https://…/v1"
+                  style={monoInput}
+                  {...focusProps}
+                />
+                <button
+                  type="button"
+                  style={smallButton}
+                  onClick={() => {
+                    sendCommand?.(
+                      "set_ai_endpoint",
+                      JSON.stringify({ openai_base_url: baseUrl.trim() }),
+                    );
+                    setBaseUrlTouched(false);
+                  }}
+                >
+                  Apply
+                </button>
+              </div>
+              <div style={hintStyle}>
+                Any OpenAI-compatible service, for the Deep Agents engine&apos;s{" "}
+                <code style={{ color: FORM.code }}>openai:</code> models. Takes
+                effect on the next request — no kernel restart.
+              </div>
             </div>
-            <div style={hintStyle}>
-              Any OpenAI-compatible service. Takes effect on the next request —
-              no kernel restart.
-            </div>
-          </div>
+          )}
 
           <div>
             <label style={labelStyle}>Anthropic API key</label>
@@ -935,11 +940,12 @@ export default function SettingsPanelInline({
             </div>
             <StatusLine status={slots["anthropic_api_key"]} />
             <div style={{ ...hintStyle, marginTop: "3px" }}>
-              Handed to the <code style={{ color: FORM.code }}>claude</code> CLI
-              for the Claude Code backend.{" "}
-              {creds?.claude_cli
-                ? `Found at ${creds.claude_cli}.`
-                : "Not found on PATH — the Claude Code backend will not start."}
+              Used by the Claude Code engine.{" "}
+              {creds?.harnesses?.claude === undefined
+                ? "That engine is not installed (the ai extra)."
+                : creds.harnesses.claude
+                  ? `It cannot run: ${creds.harnesses.claude}.`
+                  : "It is ready."}
             </div>
           </div>
 

@@ -33,7 +33,7 @@ A complete file looks like this; every section and every entry is optional:
     "database": "alice", "user": "alice", "table_name": "nodes"
   },
   "ai": {
-    "assistant": {"backend": "claude_code", "model": "sonnet"},
+    "assistant": {"harness": "claude", "model": "sonnet"},
     "openai_base_url": ""
   },
   "gui": {
@@ -101,7 +101,7 @@ print(storage_paths().data)  # <home>/my_project_data/.storage
 
 ## Secrets
 
-Three secrets are stored: the API keys of the two assistant backends and the
+Three secrets are stored: the two API keys the assistant's engines use and the
 instance database's password.  Every part of aiflow looks a secret up in the
 same order, and the first place that holds it wins:
 
@@ -124,7 +124,7 @@ same order, and the first place that holds it wins:
 The database password is stored per connection, so two databases never share
 one.  The settings panel shows for each secret whether it is set and where it
 was found, never its value.  A secret saved in the panel is used by the
-assistant, the `claude` CLI and the database connection alike.
+assistant's engines and the database connection alike.
 
 ## Database
 
@@ -151,7 +151,7 @@ and runs a workflow on it with `Workflow(name, store=db)` or
 
 ## Assistant
 
-The `ai` section holds the assistant's options (`assistant`: backend, model,
+The `ai` section holds the assistant's options (`assistant`: harness, model,
 mode and limits), which you choose in the AI panel, and the OpenAI-compatible
 endpoint (`openai_base_url`), which you set in the settings panel.  Both are
 read each time the assistant uses them:
@@ -159,9 +159,25 @@ read each time the assistant uses them:
 ```python
 from aiflow.ai import settings
 
-print(settings.load_config().backend)
+print(settings.load_config().harness)
 print(settings.get_api_base())  # the endpoint, else OPENAI_API_BASE, else the default
 ```
+
+`harness` names the engine the assistant runs on; the AI panel's **Engine**
+list offers the ones that are installed:
+
+| Harness | Engine | Installed with | Models |
+|---|---|---|---|
+| `claude` (the default) | Claude Code, through the Claude Agent SDK | the `ai` extra (and so `gui`) | Claude Code's aliases (`sonnet`, `opus`, `haiku`, `fable`) or full model ids; it signs in with the Anthropic API key or Claude Code's own login |
+| `deepagents` | LangChain Deep Agents | the `deepagents` extra (and so `all`) | `"provider:model"`: `anthropic:<model>` with the Anthropic API key, or `openai:<model>` on the OpenAI-compatible endpoint with the OpenAI-compatible API key |
+
+The OpenAI-compatible endpoint is used only by the `deepagents` harness's
+`openai:` models, so the settings panel offers it only when that harness is
+installed.  An engine becomes available after aiflow is installed again with
+its extra (`pip install -e ".[all]"`): the harnesses are found through the
+package's entry points.  A settings file naming an engine that is not
+installed, or written before there were harnesses (`"backend": ...`), loads
+with the default engine.
 
 ## GUI settings
 
@@ -370,7 +386,8 @@ The panel is one form, always editable, in sections:
 - **Paths**: workflow path, nodes path, additional workflow paths
 - **Node catalog**: the URL of the remote node catalog
 - **Database**: the instance database connection and its password
-- **AI credentials**: the API keys and the OpenAI-compatible endpoint
+- **AI credentials**: the API keys, whether the Claude Code engine can run,
+  and the OpenAI-compatible endpoint (with the Deep Agents engine)
 
 ### Saving Settings
 

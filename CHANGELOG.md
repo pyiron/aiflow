@@ -36,6 +36,30 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   manifest no longer records the digest of `SummarizeBenchmark`'s prompt (it
   describes the run, not a report written later).  Results of earlier runs are
   not reused (`OUTCOME_SCHEMA` 2).
+- **The workflow assistant runs on the harnesses.**  `AssistantSession` (the
+  GUI's AI panel and `WorkflowHost`) opens the harness named in the new
+  `AssistantConfig.harness` setting (`"claude"`, the default, or `"deepagents"`)
+  and runs `aiflow.ai.loop.run_loop` with the `assistant` prompt set; the
+  panel's engine list is the installed harnesses.  The setting replaces
+  `AssistantConfig.backend`: a settings file with `"backend"` (or a harness that
+  is not installed) loads with the default harness, and keeps its model only if
+  it was chosen for that harness.  `available_models(harness_name)` and
+  `check_model(config)` answer for the configured harness.  The
+  OpenAI-compatible endpoint and key now serve the `deepagents` harness's
+  `openai:` models; the stored key keeps its slot.  Removed:
+  `workflow_assistant.Backend`, `Reply`, `ClaudeCodeBackend`, `OpenAIBackend`,
+  `make_backend`, `run_assistant`, `CLAUDE_MODELS` (a harness lists its
+  own, `Harness.models()`), the `refresh` argument of `available_models`,
+  `describe_stream_event` and
+  `progress_listener` (re-exports), the `ASSISTANT_*_PROMPT` and
+  `OPENAI_SYSTEM_PROMPT` constants, `settings.BACKENDS`,
+  `graph_tools.openai_tool_schema`, `GraphToolContext.applied_code`, and the
+  modules `aiflow.ai.tool_bridge` and `aiflow.ai.mcp_graph_server` (graph
+  tools reach the agent through the harness).  `AssistantResult` reports
+  `usage` instead of `cost_usd`, `text` and `attempts`, and a run whose agent
+  wrote no file ends with stage `"no_file"` (was `"no_code"`).  The `ai` extra no longer installs `openai`,
+  `mcp` or `anyio`.  Re-install aiflow (`pip install -e ".[all]"`) so the GUI
+  finds the harnesses' entry points.
 - **The graph save format is one versioned document, written and read in one
   place.**  `Graph.to_dict()` / `Graph.from_dict()` and `GroupNode.to_dict()` /
   `GroupNode.from_dict()` replace `__getstate__` / `__setstate__` as the way to

@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import tempfile
 import time
@@ -24,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from aiflow.ai import settings as ai_settings
+from aiflow.ai.validation import _kill_group
 
 #: Default ceilings for a single agent turn, in seconds and US dollars.
 AGENT_TIMEOUT_S = 1800
@@ -683,17 +683,3 @@ def _stream_claude(
         state["timed_out"],
         state["stopped"],
     )
-
-
-def _kill_group(proc: subprocess.Popen) -> None:
-    """Terminate the child *and* anything it spawned."""
-    for sig in (signal.SIGTERM, signal.SIGKILL):
-        try:
-            os.killpg(os.getpgid(proc.pid), sig)
-        except (ProcessLookupError, PermissionError):
-            return
-        try:
-            proc.wait(timeout=5)
-            return
-        except subprocess.TimeoutExpired:
-            continue

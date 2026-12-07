@@ -14,6 +14,7 @@ import threading
 
 import pytest
 
+from aiflow.ai import loop
 from aiflow.ai.harness import HarnessSettings, Policy, Usage
 from aiflow.ai.loop import (
     TEMPLATE_KINDS,
@@ -630,6 +631,15 @@ def test_a_file_left_by_an_earlier_turn_is_not_judged_again(tmp_path):
 def test_the_assistant_prompt_set_ships_every_template():
     assert PROMPTS.id == "assistant"
     assert set(PROMPTS.templates) == set(TEMPLATE_KINDS)
+
+
+def test_the_guides_the_prompts_point_at_ship_inside_the_package():
+    # The agent is told to read these paths, so they must exist in an
+    # installed wheel too, not only in a source checkout.
+    package = pathlib.Path(loop.__file__).resolve().parents[1]
+    for guide in (loop.WORKFLOW_GUIDE, loop.WORKFLOW_OPT_GUIDE):
+        assert guide.is_file()
+        assert guide.is_relative_to(package)
 
 
 def test_the_prompts_name_capabilities_not_a_harness_s_tools():

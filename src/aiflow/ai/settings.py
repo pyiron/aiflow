@@ -1,7 +1,7 @@
 """The assistant's settings and keys: the ``ai`` section of the config file.
 
 The section holds the assistant's configuration and the OpenAI-compatible
-endpoint::
+endpoint that the ``deepagents`` harness sends ``openai:`` models to::
 
     "ai": {"assistant": {...AssistantConfig...}, "openai_base_url": "..."}
 
@@ -31,10 +31,14 @@ ANTHROPIC_API_KEY = secrets.SecretSlot("anthropic", "api_key", ("ANTHROPIC_API_K
 #: Endpoint used when neither the config file nor the environment names one.
 DEFAULT_API_BASE = "https://chat-ai.academiccloud.de/v1"
 
-#: Model the ``openai`` backend uses when none, or a Claude model, is configured.
+#: The model the default endpoint serves, as the ``deepagents`` harness offers it.
 DEFAULT_OPENAI_MODEL = "openai-gpt-oss-120b"
 
-BACKENDS = ("claude_code", "openai")
+#: The harness the assistant runs on unless the settings name another.
+DEFAULT_HARNESS = "claude"
+
+#: What settings from before the harnesses call a harness (their ``backend``).
+_BACKEND_NAMES = {"claude_code": "claude"}
 MODES = ("create", "edit")
 VERIFY_LEVELS = ("constructs", "executes")
 
@@ -43,7 +47,8 @@ VERIFY_LEVELS = ("constructs", "executes")
 class AssistantConfig:
     """Everything the user can change about how the assistant works."""
 
-    backend: str = "claude_code"
+    #: The name of the harness to run on, see :func:`aiflow.ai.harness.get_harness`.
+    harness: str = DEFAULT_HARNESS
     model: str = "sonnet"
     mode: str = "create"
     #: ``"executes"`` proves the workflow runs; ``"constructs"`` never runs it.
@@ -55,14 +60,12 @@ class AssistantConfig:
     exec_timeout_s: int = 300
     #: Seconds one LLM turn gets.
     agent_timeout_s: int = 900
-    #: Hard spend cap per LLM turn (Claude Code only).
+    #: Spend cap per LLM turn, for harnesses that can price one.
     max_budget_usd: float = 2.0
     #: After a successful workflow, ask the model to fix C1/C2 layout violations.
     optimize: bool = True
 
     def __post_init__(self):
-        if self.backend not in BACKENDS:
-            raise ValueError(f"backend must be one of {BACKENDS}, got {self.backend!r}")
         if self.mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
         if self.verify not in VERIFY_LEVELS:
@@ -80,11 +83,24 @@ class AssistantConfig:
 
         Settings files outlive the code that wrote them, so an unknown or
         invalid field falls back to its default instead of refusing to load.
+        A harness that is not installed falls back to the default one, and a
+        model is kept only with the harness it was chosen for.
         """
+        from aiflow.ai.harness import available_harnesses
+
+        data = data or {}
         known = set(cls.__dataclass_fields__)
-        clean = {k: v for k, v in (data or {}).items() if k in known}
+        clean = {k: v for k, v in data.items() if k in known}
+        chosen_for = data.get("harness", data.get("backend"))
+        if not isinstance(chosen_for, str):
+            chosen_for = None
+        chosen_for = _BACKEND_NAMES.get(chosen_for, chosen_for)
+        harness = clean.get("harness")
+        if not isinstance(harness, str) or harness not in available_harnesses():
+            clean.pop("harness", None)
+        if chosen_for not in (None, clean.get("harness", DEFAULT_HARNESS)):
+            clean.pop("model", None)
         for field_name, allowed in (
-            ("backend", BACKENDS),
             ("mode", MODES),
             ("verify", VERIFY_LEVELS),
         ):
@@ -123,7 +139,7 @@ def get_api_key() -> str | None:
 
 
 def get_anthropic_api_key() -> str | None:
-    """The Anthropic key for the ``claude`` CLI, or ``None``."""
+    """The Anthropic API key, or ``None``."""
     return secrets.get(ANTHROPIC_API_KEY)[0]
 
 

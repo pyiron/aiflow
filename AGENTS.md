@@ -52,7 +52,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
-| `ai` | Workflow assistant, Claude CLI driver, MCP graph server |
+| `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the Claude CLI driver the evals still use |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
 - `evals/` is a separate distribution, `aiflow-evals` (`aiflow_evals`): the

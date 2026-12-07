@@ -70,12 +70,6 @@ def test_tool_names_are_unique():
     assert len(TOOLS_BY_NAME) == len(TOOL_SPECS)
 
 
-def test_openai_schema_wraps_every_tool():
-    schema = gt.openai_tool_schema()
-    assert {t["function"]["name"] for t in schema} == set(TOOLS_BY_NAME)
-    assert all(t["type"] == "function" for t in schema)
-
-
 # --------------------------------------------------------------------------- #
 #  Building a graph through the tools                                          #
 # --------------------------------------------------------------------------- #
@@ -283,14 +277,13 @@ def test_applying_code_leaves_it_where_the_validation_loop_looks(host, tmp_path)
     """Delivering through the tool must not be a way round the ladder.
 
     ``apply_workflow_code`` puts a workflow on the canvas without anything
-    having built or run it, so the source is kept for the assistant loop and
-    mirrored into the ``workflow.py`` the repair turn is told to fix.
+    having built or run it, so the source is mirrored into the ``workflow.py``
+    the assistant loop judges and the repair turn is told to fix.
     """
     ctx = GraphToolContext(host, auto_approve=True, session_dir=tmp_path)
 
     ctx.call("apply_workflow_code", {"code": WORKFLOW_CODE})
 
-    assert ctx.applied_code == WORKFLOW_CODE
     assert ctx.canvas_written
     assert (tmp_path / "workflow.py").read_text() == WORKFLOW_CODE
 
@@ -332,7 +325,6 @@ def test_code_that_could_not_be_applied_is_not_offered_to_the_loop(host, tmp_pat
 
     ctx.call("apply_workflow_code", {"code": "this is not a workflow at all"})
 
-    assert ctx.applied_code == ""
     assert not ctx.canvas_written
     assert not (tmp_path / "workflow.py").exists()
 

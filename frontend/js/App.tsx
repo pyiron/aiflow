@@ -2260,14 +2260,11 @@ function AppInner({ model, dbg }: AppProps) {
     },
     [sendCommand],
   );
-  // Ask the engine which models it offers.  On demand rather than on open:
-  // the answer is a network round trip for the OpenAI-compatible endpoint.
-  const handleRefreshModels = useCallback(
-    (backend: string) => {
-      sendCommand(CMD.AI_LIST_MODELS, JSON.stringify({ backend }));
-    },
-    [sendCommand],
-  );
+  // Ask the engines again which models they offer: a list can change with
+  // the settings, such as the OpenAI-compatible endpoint.
+  const handleRefreshModels = useCallback(() => {
+    sendCommand(CMD.AI_LIST_MODELS, "{}");
+  }, [sendCommand]);
   const handleSaveConversation = useCallback(
     (name: string) => {
       sendCommand(CMD.AI_SAVE_CONVERSATION, JSON.stringify({ name }));

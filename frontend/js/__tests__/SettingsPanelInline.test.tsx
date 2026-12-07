@@ -330,12 +330,43 @@ describe("SettingsPanelInline — secrets", () => {
         message: "",
         slots: {},
         keyring_writable: false,
-        claude_cli: "",
+        harnesses: {},
       },
     });
     expect(screen.getByText(/No usable keyring backend/)).toBeInTheDocument();
     expect(screen.getByText(/plain text/)).toBeInTheDocument();
   });
+
+  const withEngines = (harnesses: Record<string, string>) =>
+    renderPanel({
+      settingsStatus: {
+        kind: "credentials",
+        status: "ok",
+        message: "",
+        slots: {},
+        harnesses,
+      },
+    });
+
+  it.each([
+    [{ claude: "" }, /It is ready\./],
+    [{ claude: "no Claude credentials" }, /It cannot run: no Claude credentials\./],
+    [{}, /That engine is not installed/],
+  ])("says whether the Claude Code engine can run (%j)", (harnesses, line) => {
+    withEngines(harnesses);
+    expect(screen.getByText(line)).toBeInTheDocument();
+  });
+
+  it.each([
+    [{ claude: "", deepagents: "" }, true],
+    [{ claude: "" }, false],
+  ])(
+    "offers the OpenAI-compatible endpoint only with the Deep Agents engine (%j)",
+    (harnesses, shown) => {
+      withEngines(harnesses);
+      expect(!!screen.queryByText("Endpoint (base URL)")).toBe(shown);
+    },
+  );
 });
 
 describe("SettingsPanelInline — database", () => {

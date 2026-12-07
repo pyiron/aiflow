@@ -47,14 +47,10 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# aiflow.ai.mcp_graph_server registers its handlers the mcp 2.x way
-# (Server(on_*=...)) and runs them with anyio.  The claude harness
-# (aiflow.ai.harnesses.claude) is the Claude Agent SDK, tested on 0.2.190.
+# The claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK,
+# tested on 0.2.190.
 ai = [
     "keyring",
-    "openai",
-    "mcp>=2",
-    "anyio",
     "claude-agent-sdk>=0.2.190,<0.3",
 ]
 # The PostgreSQL instance database.
@@ -98,6 +94,7 @@ all = ["aiflow[gui,deepagents]"]
 test = [
     "pytest",
     "pytest-markdown-docs==0.9.2",  # pytest.ini passes its option; docs/conftest.py uses its private runner API
+    "mcp>=2",  # mcp.Client in tests/unit/ai/test_claude_harness.py; the SDK allows mcp 1
 ]
 dev = [
     {include-group = "test"},

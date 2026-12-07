@@ -18,7 +18,7 @@ PACKAGES = {
     "aiflow.core": None,
     "aiflow.core.stdlib": None,
     "aiflow.database": None,
-    "aiflow.ai": "openai",
+    "aiflow.ai": "keyring",
     "aiflow.gui": "anywidget",
 }
 
