@@ -8,6 +8,10 @@ that is not a field cannot change the tag, and every field does.
 
 :func:`build_condition` is the one place a condition is made from the settings
 of a run, reading the prompts, guides and library a run actually hands out.
+
+The run directory is laid out as ``<work dir>/<tag>/rep_NNN/<arm>/<task>``:
+:func:`default_workdir` is the work dir and :func:`task_dirname` a task's
+directory name.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 from collections.abc import Mapping
@@ -24,7 +29,12 @@ from typing import Any
 
 from aiflow.ai.harness import get_harness
 from aiflow.ai.loop import WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, PromptSet
-from aiflow_evals import workflow_bench as wb
+from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.core.settings import storage_paths
+from aiflow_evals import arm_setup
+
+#: The record of the condition a task ran under, in its task directory.
+MANIFEST_NAME = "freeze_manifest.json"
 
 
 @dataclass(frozen=True)
@@ -54,7 +64,7 @@ class RunCondition:
         ``POTENTIALS.md``.
     policy :
         Both arms' file access in words, without host paths
-        (:func:`aiflow_evals.workflow_bench.describe_policy`).
+        (:func:`aiflow_evals.arm_setup.describe_policy`).
     max_repairs, exec_timeout_s, agent_timeout_s, budget_usd :
         The repair budget, the validation timeout, and the agent's wall clock
         and spend cap per turn.
@@ -107,11 +117,11 @@ class RunCondition:
         digest = hashlib.sha256(
             json.dumps(self.manifest(), sort_keys=True).encode()
         ).hexdigest()[:10]
-        return f"{wb.slugify(self.harness, 12)}-{wb.slugify(self.model, 24)}_{digest}"
+        return f"{slugify(self.harness, 12)}-{slugify(self.model, 24)}_{digest}"
 
     def write_manifest(self, directory: str | Path) -> Path:
         """Write :meth:`manifest` to ``freeze_manifest.json`` in *directory*."""
-        path = Path(directory) / wb.MANIFEST_NAME
+        path = Path(directory) / MANIFEST_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(self.manifest(), indent=2), encoding="utf-8")
         return path
@@ -139,13 +149,13 @@ def _tree_digest(root: Path) -> str:
     """The content of every file under *root*, by path relative to it.
 
     Leaves out what the mirror and the node index leave out
-    (:data:`~aiflow_evals.workflow_bench.MIRROR_EXCLUDE`), such as the
+    (:data:`~aiflow_evals.arm_setup.MIRROR_EXCLUDE`), such as the
     ``__pycache__`` a run's own imports write into the live library."""
     files = (
         sorted(
             p
             for p in root.rglob("*")
-            if p.is_file() and not wb.MIRROR_EXCLUDE_SET.intersection(p.parts)
+            if p.is_file() and not arm_setup.MIRROR_EXCLUDE_SET.intersection(p.parts)
         )
         if root.is_dir()
         else []
@@ -158,31 +168,36 @@ def library_digest(lib_dir: str | Path) -> str:
 
     Independent of where *lib_dir* lies, so two copies of one library give one
     digest: the node index names its own root, which is left out.  The live
-    library also covers :data:`~aiflow_evals.workflow_bench.REFERENCE_WORKFLOWS`,
+    library also covers :data:`~aiflow_evals.arm_setup.REFERENCE_WORKFLOWS`,
     which the reference condition lets the agent read.
     """
     root = Path(lib_dir).resolve()
-    index = wb.build_node_index(root) if root.is_dir() else ""
+    index = arm_setup.build_node_index(root) if root.is_dir() else ""
     parts = [
         ("library", _tree_digest(root).encode()),
-        (wb.NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
-        (wb.POTENTIALS_NAME, wb.build_potential_index().encode()),
+        (NODE_INDEX_NAME, index.replace(str(root), "<library>").encode()),
+        (arm_setup.POTENTIALS_NAME, arm_setup.build_potential_index().encode()),
     ]
-    if wb.uses_reference_workflows(lib_dir):
-        parts.append(("workflows", _tree_digest(wb.REFERENCE_WORKFLOWS).encode()))
+    if arm_setup.uses_reference_workflows(lib_dir):
+        parts.append(
+            ("workflows", _tree_digest(arm_setup.REFERENCE_WORKFLOWS).encode())
+        )
     return _digest(parts)
 
 
 def task_text_digest() -> str:
     """What the benchmark adds to a task before the agent reads it
-    (:func:`~aiflow_evals.workflow_bench.task_text`)."""
-    texts = [*sorted(wb.RESULT_CONTRACT.items()), ("potentials", wb.POTENTIALS_NOTE)]
+    (:func:`~aiflow_evals.arm_setup.task_text`)."""
+    texts = [
+        *sorted(arm_setup.RESULT_CONTRACT.items()),
+        ("potentials", arm_setup.POTENTIALS_NOTE),
+    ]
     return _digest((name, text.encode()) for name, text in texts)
 
 
 def guides_digest(guides=None) -> str:
     """The guides the aiflow arm is pointed at; *guides* replaces the list."""
-    paths = guides or (WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, wb.NODE_GUIDE)
+    paths = guides or (WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, arm_setup.NODE_GUIDE)
     return _digest((Path(p).name, _file_bytes(Path(p))) for p in paths)
 
 
@@ -207,7 +222,7 @@ def build_condition(
     reference condition.  *prompt_sets* (``arm -> PromptSet``) and *guides*
     replace what the arms use, for a caller that hands out something else.
     """
-    sets = prompt_sets or {arm: wb.arm_prompt_set(arm) for arm in wb.ARMS}
+    sets = prompt_sets or {arm: arm_setup.arm_prompt_set(arm) for arm in arm_setup.ARMS}
     return RunCondition(
         harness=harness,
         harness_version=get_harness(harness).version(),
@@ -216,15 +231,15 @@ def build_condition(
         prompt_sets={arm: (ps.id, ps.sha256) for arm, ps in sorted(sets.items())},
         guides_sha256=guides_digest(guides),
         task_text_sha256=task_text_digest(),
-        library_sha256=library_digest(lib_dir or wb.NODE_LIBRARY_ROOT),
-        policy=wb.describe_policy(lib_dir),
+        library_sha256=library_digest(lib_dir or arm_setup.NODE_LIBRARY_ROOT),
+        policy=arm_setup.describe_policy(lib_dir),
         max_repairs=int(max_repairs),
         exec_timeout_s=int(exec_timeout_s),
         agent_timeout_s=int(agent_timeout_s),
         budget_usd=None if budget_usd is None else float(budget_usd),
         run_variant=bool(run_variant),
         run_optimize=bool(run_optimize),
-        allow_reference_workflows=wb.uses_reference_workflows(lib_dir),
+        allow_reference_workflows=arm_setup.uses_reference_workflows(lib_dir),
     )
 
 
@@ -237,11 +252,11 @@ def library_for(allow_reference_workflows: bool, workdir: str | Path) -> Path:
     run that is still reading it.  On shared storage, Slurm jobs reach it too.
     """
     if allow_reference_workflows:
-        return wb.NODE_LIBRARY_ROOT
+        return arm_setup.NODE_LIBRARY_ROOT
     mirrors = Path(workdir).resolve() / "mirrors"
     mirrors.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".staging-", dir=mirrors))
-    built = wb.build_node_library_mirror(False, dest=staging)
+    built = arm_setup.build_node_library_mirror(False, dest=staging)
     final = mirrors / library_digest(built)[:16]
     try:
         staging.rename(final)
@@ -249,3 +264,35 @@ def library_for(allow_reference_workflows: bool, workdir: str | Path) -> Path:
         # Already there: the same content, built by an earlier run.
         shutil.rmtree(staging, ignore_errors=True)
     return final / built.name
+
+
+def default_workdir() -> Path:
+    """Where runs go unless told otherwise: ``bench_runs`` in the AI storage.
+
+    Outside the repository on purpose: an agent working inside it could read
+    the task suite, its ranges and earlier results.
+    """
+    return storage_paths().ai / "bench_runs"
+
+
+def slugify(text: str, max_len: int = 40) -> str:
+    """Filesystem-safe stub of a task prompt, for naming scratch directories."""
+    slug = re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+    return slug[:max_len] or "task"
+
+
+def task_hash(task: str, n: int = 6) -> str:
+    """Short digest of a task prompt, insensitive to surrounding whitespace."""
+    return hashlib.sha256(" ".join(task.split()).encode()).hexdigest()[:n]
+
+
+def task_dirname(task: str, max_len: int = 40) -> str:
+    """Directory name for one task: a readable slug plus a disambiguating hash.
+
+    :func:`slugify` truncates at *max_len*, and the suite's prompts are long
+    enough that most of them reach that ceiling.  Two tasks opening with the
+    same forty characters would share a directory, and the second would be
+    graded on the ``workflow.py`` the first one left behind — a silent wrong
+    number rather than an error.  The hash is taken from the whole prompt.
+    """
+    return f"{slugify(task, max_len)}_{task_hash(task)}"

@@ -19,7 +19,19 @@ import pandas as pd
 import pytest
 
 from aiflow.ai.harness import Usage
+from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
+from aiflow.core import Workflow
+from aiflow_evals import aggregate as ag
+from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
+from aiflow_evals import chat_logs as cl
+from aiflow_evals import condition as cn
+from aiflow_evals import ladder as ld
+from aiflow_evals import outcomes as oc
+from aiflow_evals import plot_style as ps
+from aiflow_evals import runner as rn
+from aiflow_evals import task_suite as ts
 from aiflow_evals import workflow_bench as wb
 from aiflow_evals.condition import RunCondition, build_condition
 
@@ -29,7 +41,7 @@ FIXTURES = EVALS_ROOT.parent / "tests" / "unit" / "fixtures" / "bench_workflows"
 
 #: For tests that read the real node library, which aiflow's CI does not install.
 needs_library = pytest.mark.skipif(
-    not wb.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
+    not ars.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
 )
 
 
@@ -50,7 +62,7 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 @pytest.mark.slow
 def test_scratch_ladder_passes_a_clean_solution():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
     )
 
@@ -66,8 +78,51 @@ def test_scratch_ladder_passes_a_clean_solution():
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("fixture", "arm", "expect"),
+    [
+        ("scratch_good.py", "scratch", BARRIER),
+        ("scratch_no_main.py", "scratch", BARRIER),
+        ("good.py", "aiflow", None),
+        ("implausible.py", "aiflow", BARRIER),
+        ("runtime_error.py", "aiflow", None),
+    ],
+)
+def test_the_validate_node_reports_the_ladders_verdict_as_one_splittable_value(
+    bench_nodes, fixture, arm, expect
+):
+    path = FIXTURES / fixture
+    ladder = ld.validate_workflow_file(path, timeout_s=120, arm=arm, expect=expect)
+    wf = Workflow("validate")
+    wf.validate = bench_nodes.ValidateWorkflow(
+        path=str(path),
+        timeout_s=120,
+        arm=arm,
+        expect_json=json.dumps(expect) if expect else "",
+    )
+    wf.fields = bench_nodes.Verdict(input=wf.validate.outputs.verdict)
+    wf.run()
+
+    split = {name: port.value for name, port in wf.fields.outputs.items()}
+    assert split == {
+        "stage": ladder.stage,
+        "syntax_ok": ladder.syntax_ok,
+        "constructs_ok": ladder.constructs_ok,
+        "executes_ok": ladder.executes_ok,
+        "plausible_ok": ladder.plausible_ok,
+        "roundtrip_ok": ladder.roundtrip_ok,
+        "error": ladder.error,
+        "n_nodes": ladder.n_nodes,
+        "n_edges": ladder.n_edges,
+        "measured_json": json.dumps(ladder.measured),
+        "c1_violations": ladder.c1_violations,
+        "c2_violations": ladder.c2_violations,
+    }
+
+
+@pytest.mark.slow
 def test_scratch_constructs_tier_requires_a_callable_main():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
     )
 
@@ -76,7 +131,7 @@ def test_scratch_constructs_tier_requires_a_callable_main():
 
 
 def test_scratch_constructs_tier_rejects_the_framework_statically():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_uses_aiflow.py",
         timeout_s=120,
         arm="scratch",
@@ -91,7 +146,7 @@ def test_scratch_constructs_tier_rejects_the_framework_statically():
 
 @pytest.mark.slow
 def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
-    result = wb.validate_workflow_file(
+    result = ld.validate_workflow_file(
         FIXTURES / "scratch_nondeterministic.py",
         timeout_s=120,
         arm="scratch",
@@ -104,22 +159,22 @@ def test_scratch_roundtrip_tier_catches_a_non_reproducible_answer():
 
 
 def test_check_no_framework_imports_names_the_offender():
-    assert wb.check_no_framework_imports("import numpy as np") == (True, "")
-    assert wb.check_no_framework_imports("from ase.build import bulk") == (True, "")
+    assert ld.check_no_framework_imports("import numpy as np") == (True, "")
+    assert ld.check_no_framework_imports("from ase.build import bulk") == (True, "")
 
-    ok, why = wb.check_no_framework_imports("import aiflow_nodes.atomistic")
+    ok, why = ld.check_no_framework_imports("import aiflow_nodes.atomistic")
     assert not ok and "aiflow_nodes" in why
 
-    ok, why = wb.check_no_framework_imports("from aiflow.core import Workflow")
+    ok, why = ld.check_no_framework_imports("from aiflow.core import Workflow")
     assert not ok and "aiflow" in why
 
     # A module whose name merely starts with a forbidden one is fine.
-    assert wb.check_no_framework_imports("import corefoundation")[0]
+    assert ld.check_no_framework_imports("import corefoundation")[0]
 
 
 def test_count_loc_ignores_blanks_and_comments():
     source = "import os\n\n# a comment\n\n   \nx = 1\n    # indented comment\ny = 2\n"
-    assert wb.count_loc(source) == 3
+    assert ld.count_loc(source) == 3
 
 
 # --------------------------------------------------------------------------- #
@@ -128,30 +183,30 @@ def test_count_loc_ignores_blanks_and_comments():
 
 
 def test_get_tasks_by_tier_and_limit():
-    everything = wb.get_tasks("all")
-    assert len(everything) == sum(len(v) for v in wb.TASK_SUITE.values())
-    assert wb.get_tasks("generic", limit=2) == wb.TASK_SUITE["generic"][:2]
-    assert len(wb.get_tasks("all", limit=3)) == 3
+    everything = ts.get_tasks("all")
+    assert len(everything) == sum(len(v) for v in ts.TASK_SUITE.values())
+    assert ts.get_tasks("generic", limit=2) == ts.TASK_SUITE["generic"][:2]
+    assert len(ts.get_tasks("all", limit=3)) == 3
 
 
 def test_get_tasks_rejects_unknown_tier():
     with pytest.raises(ValueError, match="Unknown tier"):
-        wb.get_tasks("nonsense")
+        ts.get_tasks("nonsense")
 
 
 def test_tier_of_round_trips_and_falls_back():
-    assert wb.tier_of(wb.TASK_SUITE["atomistic"][0]) == "atomistic"
-    assert wb.tier_of("something the user typed") == "custom"
+    assert ts.tier_of(ts.TASK_SUITE["atomistic"][0]) == "atomistic"
+    assert ts.tier_of("something the user typed") == "custom"
 
 
 def test_task_suite_is_a_faithful_view_of_the_specs():
-    assert set(wb.TASK_SUITE) == set(wb.TASK_SPECS)
-    for tier, specs in wb.TASK_SPECS.items():
-        assert wb.TASK_SUITE[tier] == [s.prompt for s in specs]
+    assert set(ts.TASK_SUITE) == set(ts.TASK_SPECS)
+    for tier, specs in ts.TASK_SPECS.items():
+        assert ts.TASK_SUITE[tier] == [s.prompt for s in specs]
 
 
 def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
-    specs = wb.TASK_SPECS["atomistic_hard"]
+    specs = ts.TASK_SPECS["atomistic_hard"]
     assert len(specs) >= 5
 
     for spec in specs:
@@ -166,19 +221,19 @@ def test_every_hard_atomistic_task_is_scored_and_gets_time_to_run():
 
 
 def test_spec_and_expect_lookup_by_prompt():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    spec = wb.spec_of(task)
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    spec = ts.spec_of(task)
 
     assert spec is not None and spec.prompt == task
-    assert wb.expect_of(task) == spec.expect
-    assert wb.spec_of("a task nobody curated") is None
-    assert wb.expect_of("a task nobody curated") == {}
+    assert ts.expect_of(task) == spec.expect
+    assert ts.spec_of("a task nobody curated") is None
+    assert ts.expect_of("a task nobody curated") == {}
 
 
 def test_easy_atomistic_tier_survived_the_addition():
     """The old tier stays as a low-difficulty anchor for the ladder."""
-    assert len(wb.TASK_SPECS["atomistic"]) == 4
-    assert all(not s.expect for s in wb.TASK_SPECS["atomistic"])
+    assert len(ts.TASK_SPECS["atomistic"]) == 4
+    assert all(not s.expect for s in ts.TASK_SPECS["atomistic"])
 
 
 # --------------------------------------------------------------------------- #
@@ -189,7 +244,7 @@ def test_easy_atomistic_tier_survived_the_addition():
 @pytest.mark.slow
 @needs_library
 def test_mirror_keeps_the_library(tmp_path):
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert mirror.is_dir()
     assert (mirror / "atomistic").is_dir()
@@ -204,18 +259,18 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     # in, the agent's generated index advertises BenchSettings, WorkflowAgent
     # and RunBenchmarkSuite as nodes to compose with — the experiment showing
     # up in its own subject matter.
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert not (mirror / "benchmark.py").exists()
-    index = wb.build_node_index(mirror)
+    index = ars.build_node_index(mirror)
     for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
         assert leaked not in index, f"{leaked} is harness machinery, not a library node"
 
 
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     assert (
-        wb.build_node_library_mirror(allow_reference_workflows=True)
-        == wb.NODE_LIBRARY_ROOT
+        ars.build_node_library_mirror(allow_reference_workflows=True)
+        == ars.NODE_LIBRARY_ROOT
     )
 
 
@@ -227,13 +282,13 @@ def test_only_the_contaminated_case_reads_the_reference_workflows(
     """The example workflows solve benchmark tasks; a clean arm never sees them."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
-    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
-    mirror = wb.build_node_library_mirror(dest=tmp_path / "mirror")
-    live = wb.build_node_library_mirror(allow_reference_workflows=True)
+    monkeypatch.setattr(ars, "REFERENCE_WORKFLOWS", workflows)
+    mirror = ars.build_node_library_mirror(dest=tmp_path / "mirror")
+    live = ars.build_node_library_mirror(allow_reference_workflows=True)
 
-    assert str(workflows) not in wb.arm_dirs("aiflow", mirror)
-    assert str(workflows) in wb.arm_dirs("aiflow", live)
-    assert str(workflows) not in wb.arm_dirs("scratch")
+    assert str(workflows) not in ars.arm_dirs("aiflow", mirror)
+    assert str(workflows) in ars.arm_dirs("aiflow", live)
+    assert str(workflows) not in ars.arm_dirs("scratch")
 
 
 # --------------------------------------------------------------------------- #
@@ -272,7 +327,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
 @pytest.mark.slow
 @needs_library
 def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
-    index = wb.build_node_index(wb.NODE_LIBRARY_ROOT)
+    index = ars.build_node_index(ars.NODE_LIBRARY_ROOT)
 
     for probe in ("RunLammpsCalculation", "ListPotentials", "Bulk", "GRACE"):
         assert probe in index, f"{probe} is missing — the agent would grep for it"
@@ -290,12 +345,12 @@ def test_blame_skips_third_party_frames_and_names_the_library_node():
         "Traceback (most recent call last):\n"
         '  File "/tmp/run/workflow.py", line 12, in <module>\n'
         "    wf.run()\n"
-        f'  File "{wb.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
+        f'  File "{ars.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
         "    from matgl.ext.ase import M3GNetCalculator\n"
         '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
         "ImportError: cannot import name 'M3GNetCalculator'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "library"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "library"
 
 
 def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
@@ -305,14 +360,14 @@ def test_blame_points_at_the_agent_when_the_bug_is_in_its_own_file():
         "    path = resource_path.join(filename)\n"
         "AttributeError: 'str' object has no attribute 'join'\n"
     )
-    assert wb.blame_error(error, "/tmp/run/workflow.py") == "agent"
+    assert ld.blame_error(error, "/tmp/run/workflow.py") == "agent"
 
 
 def test_blame_of_a_wrong_number_is_the_agents_even_without_a_traceback():
     assert (
-        wb.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
+        ld.blame_error("melting_temperature_K=4200 outside (700.0, 1300.0)") == "agent"
     )
-    assert wb.blame_error("") == "", "a task that passed is nobody's fault"
+    assert ld.blame_error("") == "", "a task that passed is nobody's fault"
 
 
 # --------------------------------------------------------------------------- #
@@ -334,17 +389,17 @@ def test_count_node_reuse_separates_imported_from_defined():
         "def helper():\n"  # undecorated → not a node
         "    return 1\n"
     )
-    assert wb.count_node_reuse(source) == (3, 2)
+    assert ld.count_node_reuse(source) == (3, 2)
 
 
 def test_count_node_reuse_survives_broken_source():
-    assert wb.count_node_reuse("def f(:") == (0, 0)
+    assert ld.count_node_reuse("def f(:") == (0, 0)
 
 
 @pytest.mark.slow
 def test_count_node_reuse_on_the_good_fixture():
     # The fixture is self-contained: both of its nodes are defined in the file.
-    reused, new = wb.count_node_reuse((FIXTURES / "good.py").read_text())
+    reused, new = ld.count_node_reuse((FIXTURES / "good.py").read_text())
     assert (reused, new) == (0, 2)
 
 
@@ -355,8 +410,8 @@ def test_count_node_reuse_on_the_good_fixture():
 
 def _render(arm, template, lib_dir=None, timeout_s=42, **own):
     """Template *template* of *arm*'s prompt set, filled as the agent node fills it."""
-    values = wb.arm_prompt_values(arm, lib_dir or wb.NODE_LIBRARY_ROOT, timeout_s)
-    return wb.arm_prompt_set(arm).render(template, **{**values, **own})
+    values = ars.arm_prompt_values(arm, lib_dir or ars.NODE_LIBRARY_ROOT, timeout_s)
+    return ars.arm_prompt_set(arm).render(template, **{**values, **own})
 
 
 def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
@@ -367,7 +422,7 @@ def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
     assert "42 seconds" in gen
     assert "must NOT call `wf.run()`" in gen
 
-    hint = wb.STAGE_HINTS["executes"]
+    hint = STAGE_HINTS["executes"]
     fix = _render(
         "aiflow",
         "repair",
@@ -396,13 +451,13 @@ def test_scratch_prompts_forbid_the_framework_and_ask_for_main():
         "scratch",
         "repair",
         stage="plausible",
-        stage_hint=wb.STAGE_HINTS["plausible"],
+        stage_hint=STAGE_HINTS["plausible"],
         error="Implausible result: `barrier_eV` = 4000",
     )
     assert "plausible" in fix
     assert "4000" in fix
     assert "`main()` returned, but the physical result" in fix
-    assert wb.STAGE_HINTS["plausible"] not in fix
+    assert STAGE_HINTS["plausible"] not in fix
 
 
 def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
@@ -416,50 +471,50 @@ def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
         "request": "r",
         "violations": "v",
     }
-    for arm in wb.ARMS:
+    for arm in ars.ARMS:
         for template in ("generate", "edit", "repair", "optimize", "followup"):
             assert _render(arm, template, **loop_values)
 
 
 def test_the_task_text_tells_both_arms_where_to_put_the_answer():
-    task = wb.TASK_SUITE["atomistic_hard"][0]
-    expect = wb.expect_of(task)
+    task = ts.TASK_SUITE["atomistic_hard"][0]
+    expect = ts.expect_of(task)
     name = next(iter(expect))
 
-    aiflow = wb.task_text(task, "aiflow", expect)
-    scratch = wb.task_text(task, "scratch", expect)
+    aiflow = ars.task_text(task, "aiflow", expect)
+    scratch = ars.task_text(task, "scratch", expect)
 
     assert aiflow.startswith(task.strip()) and scratch.startswith(task.strip())
     assert f"`{name}`" in aiflow and f"`{name}`" in scratch
     assert "labelled exactly" in aiflow and "`main()`" in scratch
     # Unscored tasks get no contract at all rather than an empty one.
-    assert wb.task_text("do anything", "aiflow", {}) == "do anything"
-    pointed = wb.task_text("do anything", "aiflow", {}, potentials=True)
-    assert f"`./{wb.POTENTIALS_NAME}`" in pointed
+    assert ars.task_text("do anything", "aiflow", {}) == "do anything"
+    pointed = ars.task_text("do anything", "aiflow", {}, potentials=True)
+    assert f"`./{ars.POTENTIALS_NAME}`" in pointed
 
 
 def test_file_access_differs_by_arm(tmp_path):
     mirror = tmp_path / "mirror"
-    aiflow = wb.arm_policy("aiflow", tmp_path / "ws", mirror)
-    scratch = wb.arm_policy("scratch", tmp_path / "ws", mirror)
+    aiflow = ars.arm_policy("aiflow", tmp_path / "ws", mirror)
+    scratch = ars.arm_policy("scratch", tmp_path / "ws", mirror)
 
     aiflow_dirs = {str(d) for d in aiflow.readable}
     scratch_dirs = {str(d) for d in scratch.readable}
 
     assert str(mirror) in aiflow_dirs
-    assert str(wb.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
+    assert str(ars.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
         "the mirror replaces the real repo"
     )
-    assert str(wb.AIFLOW_GUIDES_DIR) in aiflow_dirs
+    assert str(ars.AIFLOW_GUIDES_DIR) in aiflow_dirs
 
-    assert scratch_dirs == set(wb.scratch_lib_dirs()), (
+    assert scratch_dirs == set(ars.scratch_lib_dirs()), (
         "the scratch arm may read the third-party stack, and nothing of aiflow"
     )
-    assert str(wb.SITE_PACKAGES) not in scratch_dirs, (
+    assert str(ars.SITE_PACKAGES) not in scratch_dirs, (
         "granting site-packages wholesale also grants core/ and pyiron_ai/, "
         "which live in it"
     )
-    guide = wb.AIFLOW_GUIDES_DIR / "llm_workflow_guide.md"
+    guide = ars.AIFLOW_GUIDES_DIR / "llm_workflow_guide.md"
     assert aiflow.check("read", str(guide)) == ""
     assert scratch.check("read", str(guide)), "the scratch arm reads no aiflow guide"
     for policy in (aiflow, scratch):
@@ -472,19 +527,19 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     """``core`` is the framework this arm exists without; ``aiflow.ai`` is the key.
 
     The import gate only inspects the file the agent writes.  Reading
-    ``aiflow_evals/workflow_bench.py`` needs no import and hands over the
+    ``aiflow_evals/task_suite.py`` needs no import and hands over the
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
-    granted = wb.scratch_lib_dirs()
+    granted = ars.scratch_lib_dirs()
     assert granted, "the scratch arm must be able to read something"
     for root in granted:
         top = pathlib.Path(root).name
-        assert top not in wb.SCRATCH_HIDDEN
-        assert pathlib.Path(root).parent == wb.SITE_PACKAGES
+        assert top not in ars.SCRATCH_HIDDEN
+        assert pathlib.Path(root).parent == ars.SITE_PACKAGES
 
-    for pkg in wb.SCRATCH_HIDDEN:
-        installed = wb.SITE_PACKAGES / pkg
+    for pkg in ars.SCRATCH_HIDDEN:
+        installed = ars.SITE_PACKAGES / pkg
         if not installed.is_dir():
             continue
         assert not any(
@@ -494,22 +549,22 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
 
 
 def test_the_scratch_arm_can_still_read_the_stack_it_has_to_drive():
-    granted = {pathlib.Path(d).name for d in wb.scratch_lib_dirs()}
+    granted = {pathlib.Path(d).name for d in ars.scratch_lib_dirs()}
     for pkg in ("numpy", "ase"):
-        if (wb.SITE_PACKAGES / pkg).is_dir():
+        if (ars.SITE_PACKAGES / pkg).is_dir():
             assert pkg in granted
 
 
 def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
     """A package the prompt offers but the grant omits is wasted wall clock."""
-    template = wb.arm_prompt_set("scratch").templates["generate"]
+    template = ars.arm_prompt_set("scratch").templates["generate"]
     offered = set(
         re.findall(r"`([a-z_]+)`", template.split("3. Use ONLY")[1].split("\n4.")[0])
     )
     offered -= {"main", "aiflow", "core", "aiflow_nodes"}
     assert offered, "the prompt should still name the stack"
-    assert offered <= set(wb.SCRATCH_PACKAGES), (
-        f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
+    assert offered <= set(ars.SCRATCH_PACKAGES), (
+        f"named in the prompt but not granted: {sorted(offered - set(ars.SCRATCH_PACKAGES))}"
     )
 
 
@@ -518,15 +573,15 @@ def test_the_scratch_prompts_name_the_real_roots():
         _render("scratch", "generate", task="do a thing"),
         _render("scratch", "repair", stage="syntax", stage_hint="", error="boom"),
     ):
-        for root in wb.scratch_lib_dirs():
+        for root in ars.scratch_lib_dirs():
             assert root in text
 
 
 def test_both_arms_are_isolated_from_the_operators_agent_setup(tmp_path):
     """Otherwise the aiflow score depends on where the kernel was started:
     the repo's own agent instructions state rules the benchmark measures."""
-    for arm in wb.ARMS:
-        assert wb.arm_policy(arm, tmp_path).isolated
+    for arm in ars.ARMS:
+        assert ars.arm_policy(arm, tmp_path).isolated
 
 
 # --------------------------------------------------------------------------- #
@@ -601,7 +656,7 @@ def _two_arm_results():
 
 
 def test_summarize_reports_ladder_and_repair_curve():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
@@ -622,7 +677,7 @@ def test_summarize_reports_ladder_and_repair_curve():
 
 
 def test_summarize_adds_one_row_per_tier():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
 
     assert set(stats["group"]) == {"overall", "generic", "aiflow_nodes", "atomistic"}
     generic = stats[stats["group"] == "generic"].iloc[0]
@@ -631,7 +686,7 @@ def test_summarize_adds_one_row_per_tier():
 
 
 def test_summarize_splits_the_two_arms():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     groups = set(stats["group"])
 
     assert {"arm=aiflow", "arm=scratch"} <= groups
@@ -647,7 +702,7 @@ def test_summarize_splits_the_two_arms():
 
 
 def test_summarize_scores_plausibility_over_scored_tasks_only():
-    stats = wb.summarize(_two_arm_results(), max_repairs=3)
+    stats = ag.summarize(_two_arm_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 8 rows, of which 2 (one atomistic per arm) carry an acceptance range.
@@ -662,30 +717,30 @@ def test_summarize_scores_plausibility_over_scored_tasks_only():
 
 
 def test_summarize_omits_the_arm_rows_for_a_single_arm_run():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     assert not any(str(g).startswith("arm=") for g in stats["group"])
 
 
 def test_format_summary_prints_the_arm_comparison():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "aiflow vs. from scratch" in text
     assert "mean LOC" in text
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
 
 
 def test_summarize_handles_an_empty_frame():
-    assert len(wb.summarize(pd.DataFrame())) == 0
-    assert wb.format_summary(pd.DataFrame()) == "no results"
+    assert len(ag.summarize(pd.DataFrame())) == 0
+    assert ag.format_summary(pd.DataFrame()) == "no results"
 
 
 def test_format_summary_mentions_every_tier():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
-    for stage in wb.STAGES:
+    for stage in STAGES:
         assert stage in text
     assert "<= 1 repair(s)" in text
     assert "sonnet" in text
@@ -700,37 +755,37 @@ def test_a_report_without_a_repair_budget_still_reports():
     """A cached group run can restore with its budget port left at None."""
     df = _synthetic_results()
 
-    stats = wb.summarize(df, max_repairs=None)
+    stats = ag.summarize(df, max_repairs=None)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "executes_le_3_repairs_pct" in overall.index
-    assert "no results" not in wb.format_summary(stats, df)
+    assert "no results" not in ag.format_summary(stats, df)
 
 
 def test_the_missing_budget_is_read_off_the_data_when_it_exceeds_the_default():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(None, df) == 7
-    assert "executes_le_7_repairs_pct" in wb.summarize(df, max_repairs=None).columns
+    assert ag.resolve_max_repairs(None, df) == 7
+    assert "executes_le_7_repairs_pct" in ag.summarize(df, max_repairs=None).columns
 
 
 def test_a_stated_budget_always_wins_over_the_data():
     df = _synthetic_results()
     df.loc[0, "repair_cycles"] = 7
 
-    assert wb.resolve_max_repairs(2, df) == 2
-    assert wb.resolve_max_repairs("2", df) == 2
+    assert ag.resolve_max_repairs(2, df) == 2
+    assert ag.resolve_max_repairs("2", df) == 2
 
 
 def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
-    assert wb.resolve_max_repairs(None, None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs("soon", None) == wb.DEFAULT_MAX_REPAIRS
-    assert wb.resolve_max_repairs(None, pd.DataFrame()) == wb.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs("soon", None) == ag.DEFAULT_MAX_REPAIRS
+    assert ag.resolve_max_repairs(None, pd.DataFrame()) == ag.DEFAULT_MAX_REPAIRS
     assert (
-        wb.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
-        == wb.DEFAULT_MAX_REPAIRS
+        ag.resolve_max_repairs(None, pd.DataFrame({"task": ["a"]}))
+        == ag.DEFAULT_MAX_REPAIRS
     )
 
 
@@ -740,7 +795,7 @@ def test_an_unusable_budget_and_no_data_fall_back_to_the_default():
 
 
 def test_summarize_sums_the_token_budget():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # 1 + 2 + 3 + 4 = 10 turns' worth of the per-turn fixture numbers.
@@ -758,7 +813,7 @@ def test_summarize_sums_the_token_budget():
 
 
 def test_summarize_reports_cost_per_completed_task():
-    stats = wb.summarize(_synthetic_results(), max_repairs=3)
+    stats = ag.summarize(_synthetic_results(), max_repairs=3)
     overall = stats[stats["group"] == "overall"].iloc[0]
 
     # $2.00 spent over four tasks, but only three of them produced anything.
@@ -771,16 +826,16 @@ def test_cost_per_solved_task_is_undefined_when_nothing_was_solved():
     df = _synthetic_results()
     df["final_stage"] = "executes_fail"
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_complete"] == 0
     assert overall["cost_per_solved_task"] != overall["cost_per_solved_task"]  # NaN
 
 
 def test_summarize_still_works_without_any_token_columns():
-    df = _synthetic_results().drop(columns=list(wb.TOKEN_COLUMNS) + ["num_turns"])
+    df = _synthetic_results().drop(columns=list(ag.TOKEN_COLUMNS) + ["num_turns"])
 
-    overall = wb.summarize(df, max_repairs=3).iloc[0]
+    overall = ag.summarize(df, max_repairs=3).iloc[0]
 
     assert overall["n_tasks"] == 4
     assert "tokens_total" not in overall.index
@@ -789,7 +844,7 @@ def test_summarize_still_works_without_any_token_columns():
 
 def test_format_summary_shows_what_the_run_consumed():
     df = _synthetic_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens used (all turns)" in text
     assert "143,000" in text
@@ -801,7 +856,7 @@ def test_format_summary_shows_what_the_run_consumed():
 
 def test_the_arm_comparison_compares_token_cost_too():
     df = _two_arm_results()
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "tokens/task" in text
     assert "from cache" in text
@@ -820,7 +875,7 @@ def test_the_report_finds_the_manifest_from_a_task_directory(make_condition, tmp
     make_condition().write_manifest(run)
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    assert wb.find_freeze_manifest(df) == run / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == run / "freeze_manifest.json"
 
 
 def test_the_manifest_beside_a_result_is_found_first(make_condition, tmp_path):
@@ -831,7 +886,7 @@ def test_the_manifest_beside_a_result_is_found_first(make_condition, tmp_path):
     make_condition(model="haiku").write_manifest(task_dir)
     df = pd.DataFrame({"task_dir": ["", str(task_dir)]})
 
-    assert wb.find_freeze_manifest(df) == task_dir / "freeze_manifest.json"
+    assert ag.find_freeze_manifest(df) == task_dir / "freeze_manifest.json"
 
 
 def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path):
@@ -842,7 +897,7 @@ def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path
     df["task_dir"] = str(run / "aiflow" / "a_task")
     df["model_id"] = "claude-sonnet-4-5-20250929"
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "Provenance:" in text
     for field in dataclasses.fields(RunCondition):
@@ -856,7 +911,7 @@ def test_the_summary_reports_what_the_run_was_made_with(make_condition, tmp_path
 def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
     df = _synthetic_results()  # task_dir points nowhere on this machine
 
-    text = wb.format_summary(wb.summarize(df, max_repairs=3), df)
+    text = ag.format_summary(ag.summarize(df, max_repairs=3), df)
 
     assert "no freeze_manifest.json" in text
     assert "cannot be reproduced" in text
@@ -865,9 +920,9 @@ def test_a_run_with_no_manifest_is_told_so_rather_than_left_looking_fine():
 def test_a_frame_without_task_dirs_asks_for_no_provenance():
     df = _synthetic_results().drop(columns=["task_dir"])
 
-    assert wb.find_freeze_manifest(df) is None
-    assert "no freeze_manifest.json" in wb.format_summary(
-        wb.summarize(df, max_repairs=3), df
+    assert ag.find_freeze_manifest(df) is None
+    assert "no freeze_manifest.json" in ag.format_summary(
+        ag.summarize(df, max_repairs=3), df
     )
 
 
@@ -877,7 +932,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
     (run / "freeze_manifest.json").write_text("{not json")
     df = pd.DataFrame({"task_dir": [str(run / "aiflow" / "a_task")]})
 
-    lines = wb.format_provenance(df)
+    lines = ag.format_provenance(df)
 
     assert any("unreadable" in line for line in lines)
 
@@ -890,7 +945,7 @@ def test_an_unreadable_manifest_is_reported_not_raised(tmp_path):
 def test_task_table_keeps_one_row_per_task_with_its_evidence():
     df = _synthetic_results()
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == len(df)
     # The two columns the GUI turns into links; renaming either breaks them.
@@ -911,7 +966,7 @@ def test_task_table_keeps_one_row_per_task_with_its_evidence():
 
 
 def test_task_table_drops_the_columns_a_reader_does_not_click():
-    tasks = wb.task_table(_synthetic_results())
+    tasks = ag.task_table(_synthetic_results())
 
     for noisy in ("syntax_ok_first", "n_reused_nodes", "loc", "model"):
         assert noisy not in tasks.columns
@@ -921,10 +976,10 @@ def test_task_table_renders_an_older_results_csv():
     # A frame saved before the audit columns existed must still produce a table.
     df = _synthetic_results().drop(
         columns=["reasoning_path", "session_id", "task_dir", "num_turns"]
-        + list(wb.TOKEN_COLUMNS)
+        + list(ag.TOKEN_COLUMNS)
     )
 
-    tasks = wb.task_table(df)
+    tasks = ag.task_table(df)
 
     assert len(tasks) == 4
     assert "workflow_path" in tasks.columns
@@ -932,11 +987,11 @@ def test_task_table_renders_an_older_results_csv():
 
 
 def test_task_table_of_nothing_is_an_empty_table_not_an_error():
-    tasks = wb.task_table(pd.DataFrame())
+    tasks = ag.task_table(pd.DataFrame())
 
     assert len(tasks) == 0
     assert "workflow_path" in tasks.columns
-    assert wb.task_table(None) is not None
+    assert ag.task_table(None) is not None
 
 
 # --------------------------------------------------------------------------- #
@@ -977,7 +1032,7 @@ _GEN_EVENTS = [
 def test_render_chat_log_turns_the_event_stream_into_prose(tmp_path):
     log = _chat_log(tmp_path / "chat_generate_0.jsonl", _GEN_EVENTS)
 
-    text = wb.render_chat_log([log], title="aiflow: compute a barrier")
+    text = cl.render_chat_log([log], title="aiflow: compute a barrier")
 
     assert "aiflow: compute a barrier" in text
     # Both what it said and what it was thinking — the point of the link.
@@ -1003,7 +1058,7 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
         turn = Turn(text, (Event("text", text),), Usage(cost_usd=0.01), "m-1")
         return TurnRecord(kind, cycle, turn, stage)
 
-    written = wb.write_chat_logs(
+    written = cl.write_chat_logs(
         tmp_path,
         [
             record("generate", 0, "first draft", "executes_fail"),
@@ -1019,7 +1074,7 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
         "chat_followup_0.jsonl",
         "chat_followup_repair_1.jsonl",
     ]
-    text = wb.render_chat_log(written)
+    text = cl.render_chat_log(written)
     for said in (
         "first draft",
         "fixed it",
@@ -1030,13 +1085,13 @@ def test_chat_logs_are_written_per_turn_and_read_back(tmp_path):
 
 
 def test_render_chat_log_notes_a_log_it_cannot_read(tmp_path):
-    text = wb.render_chat_log([tmp_path / "gone.jsonl"])
+    text = cl.render_chat_log([tmp_path / "gone.jsonl"])
 
     assert "cannot read gone.jsonl" in text
 
 
 def test_render_chat_log_notes_an_empty_log(tmp_path):
-    text = wb.render_chat_log([_chat_log(tmp_path / "chat_generate_0.jsonl", [])])
+    text = cl.render_chat_log([_chat_log(tmp_path / "chat_generate_0.jsonl", [])])
 
     assert "no events recorded" in text
 
@@ -1045,7 +1100,7 @@ def test_a_truncated_log_line_does_not_sink_the_transcript(tmp_path):
     log = tmp_path / "chat_generate_0.jsonl"
     log.write_text(json.dumps(_GEN_EVENTS[1]) + '\n{"kind": "te', encoding="utf-8")
 
-    text = wb.render_chat_log([log])
+    text = cl.render_chat_log([log])
 
     # A run killed mid-write leaves half a line; the rest is still readable.
     assert "Reading the node index first." in text
@@ -1062,7 +1117,7 @@ def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
     _said("chat_followup_0.jsonl", "the follow-up edit")
     _said("chat_followup_repair_1.jsonl", "the follow-up's repair")
 
-    written = wb.write_reasoning_digest(tmp_path, "aiflow: a task")
+    written = cl.write_reasoning_digest(tmp_path, "aiflow: a task")
 
     assert written == str(tmp_path / "reasoning.md")
     text = pathlib.Path(written).read_text()
@@ -1083,7 +1138,7 @@ def test_the_digest_covers_every_turn_in_the_order_they_happened(tmp_path):
 
 def test_a_run_that_kept_no_chat_logs_gets_no_transcript(tmp_path):
     # save_chat=False is a legitimate, cheaper configuration — not an error.
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
     assert not (tmp_path / "reasoning.md").exists()
 
 
@@ -1095,7 +1150,7 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
     monkeypatch.setattr(pathlib.Path, "write_text", no_write)
 
-    assert wb.write_reasoning_digest(tmp_path) == ""
+    assert cl.write_reasoning_digest(tmp_path) == ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1105,7 +1160,9 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
 @pytest.fixture
 def bench_nodes():
-    return pytest.importorskip("aiflow_evals.nodes")
+    import aiflow_evals.nodes
+
+    return aiflow_evals.nodes
 
 
 #: What each scripted turn reports having cost.
@@ -1117,7 +1174,7 @@ def _scripted_agent(harness, scripted_sources, usage=TURN):
     ``scripted_sources[n]`` (the last one from then on) as its arm's artifact."""
 
     def respond(session, prompt, n):
-        name = wb.ARM_ARTIFACT[session.policy.workspace.parent.name]
+        name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
         source = scripted_sources[min(n, len(scripted_sources) - 1)]
         return harness.Script("ok", (harness.FileOp("write", name, source),), usage)
 
@@ -1159,9 +1216,9 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     filled with the library's values, and nothing of the benchmark's own."""
     from aiflow.ai.loop import library_prompt_values, load_prompt_set
 
-    task = wb.TASK_SUITE["atomistic_hard"][0]
+    task = ts.TASK_SUITE["atomistic_hard"][0]
     _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# potentials\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# potentials\n")
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1174,9 +1231,9 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     node.run()
     out = node.outputs.result.value
 
-    timeout = str(wb.spec_of(task).timeout_s)
+    timeout = str(ts.spec_of(task).timeout_s)
     values = {
-        **library_prompt_values(wb.arm_library(wb.NODE_LIBRARY_ROOT)),
+        **library_prompt_values(ars.arm_library(ars.NODE_LIBRARY_ROOT)),
         "timeout": timeout,
     }
     assistant = load_prompt_set("assistant")
@@ -1184,17 +1241,17 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     assert generate == assistant.render(
         "generate",
         **values,
-        task=wb.task_text(task, "aiflow", wb.expect_of(task), potentials=True),
+        task=ars.task_text(task, "aiflow", ts.expect_of(task), potentials=True),
     )
-    assert f"./{wb.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
+    assert f"./{ars.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
     assert repair == assistant.render(
         "repair",
         **values,
         stage="executes",
-        stage_hint=wb.STAGE_HINTS["executes"],
-        error=wb.normalise_error(out.first_error),
+        stage_hint=STAGE_HINTS["executes"],
+        error=normalise_error(out.first_error),
     )
-    assert wb.arm_prompt_set("aiflow").sha256 == assistant.sha256
+    assert ars.arm_prompt_set("aiflow").sha256 == assistant.sha256
 
 
 @pytest.mark.slow
@@ -1220,7 +1277,7 @@ def test_the_outcome_says_where_to_look_for_the_evidence(
     node.run()
     out = node.outputs.result.value
 
-    assert out.task_dir == str(tmp_path / "aiflow" / wb.task_dirname("anything"))
+    assert out.task_dir == str(tmp_path / "aiflow" / cn.task_dirname("anything"))
     assert out.session_id == harness.sessions[0].id
     assert out.exec_timeout_s == 120
     assert out.started_utc.endswith("+00:00")
@@ -1332,9 +1389,9 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     every turn is charged to exactly one phase, and the totals are the loop's."""
     good = (FIXTURES / "good.py").read_text()
     broken = (FIXTURES / "runtime_error.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
-    monkeypatch.setattr(wb, "variant_of", lambda _: ("Now for palladium.", {}))
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
+    monkeypatch.setattr(ts, "variant_of", lambda _: ("Now for palladium.", {}))
     # generate (broken) → repair (good) → optimize (good) → follow-up (broken)
     # → follow-up repair (good); each turn costs its own amount.
     sources = [broken, good, good + "# optimized\n", broken, good + "# varied\n"]
@@ -1350,12 +1407,12 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
 
     harness.respond = respond
     # The optimizer only runs on a workflow with violations to fix.
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
 
     def with_violations(*args, **kwargs):
         return dataclasses.replace(real(*args, **kwargs), c1_violations=1)
 
-    monkeypatch.setattr(wb, "validate_workflow_file", with_violations)
+    monkeypatch.setattr(ld, "validate_workflow_file", with_violations)
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1388,7 +1445,7 @@ def test_the_usage_columns_are_the_loops_usage_split_by_turn(
     # is numbered from 1 again, like the main task's.
     task_dir = pathlib.Path(out.task_dir)
     assert pathlib.Path(out.workflow_path).read_text() == good
-    assert out.loc == wb.count_loc(good)
+    assert out.loc == ld.count_loc(good)
     assert pathlib.Path(out.optimized_path).read_text() == sources[2]
     assert pathlib.Path(out.variant_path).read_text() == sources[4]
     assert (task_dir / "workflow_attempt_1.py").read_text() == good
@@ -1411,7 +1468,7 @@ def test_an_unpriced_turn_leaves_the_cost_unknown(bench_nodes, harness, tmp_path
 
     assert out.cost_usd is None and out.gen_cost_usd is None
     assert out.total_tokens_cache_read is None
-    stats = wb.summarize(pd.DataFrame([dataclasses.asdict(out)])).iloc[0]
+    stats = ag.summarize(pd.DataFrame([dataclasses.asdict(out)])).iloc[0]
     assert math.isnan(stats["cost_usd"])
 
 
@@ -1513,7 +1570,7 @@ def test_workflow_agent_records_a_missing_file(bench_nodes, harness, tmp_path):
     assert out.blamed_on == "harness", (
         "running out of wall clock says nothing about the framework under test"
     )
-    assert not (pathlib.Path(out.task_dir) / wb.OUTCOME_NAME).exists(), (
+    assert not (pathlib.Path(out.task_dir) / oc.OUTCOME_NAME).exists(), (
         "a turn that never measured anything is retried on resume, not frozen"
     )
 
@@ -1548,7 +1605,7 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
         ]
     )
 
-    banner = bench_nodes.warn_if_the_harness_never_ran(df)
+    banner = ag.warn_if_the_harness_never_ran(df)
 
     assert "NOT A RESULT" in banner
     assert "`claude` not found" in banner
@@ -1569,7 +1626,7 @@ def test_a_run_that_never_reached_the_agent_is_announced_as_not_a_result(bench_n
     ],
 )
 def test_the_not_a_result_banner_stays_quiet_on_real_results(bench_nodes, rows):
-    assert bench_nodes.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
+    assert ag.warn_if_the_harness_never_ran(pd.DataFrame(rows)) == ""
 
 
 @pytest.mark.slow
@@ -1589,15 +1646,15 @@ def test_both_arms_get_the_same_ceilings_and_the_same_isolation(
 
     assert len(harness.sessions) == 2
     for session in harness.sessions:
-        assert session.settings.timeout_s == wb.AGENT_TIMEOUT_S == 1800
-        assert session.settings.budget_usd == wb.AGENT_BUDGET_USD == 4.0
+        assert session.settings.timeout_s == ars.AGENT_TIMEOUT_S == 1800
+        assert session.settings.budget_usd == ars.AGENT_BUDGET_USD == 4.0
         assert session.policy.isolated
         assert session.closed
     aiflow, scratch = harness.sessions
-    assert aiflow.policy == wb.arm_policy(
+    assert aiflow.policy == ars.arm_policy(
         "aiflow", pathlib.Path(aiflow.policy.workspace), ""
     )
-    assert scratch.policy == wb.arm_policy(
+    assert scratch.policy == ars.arm_policy(
         "scratch", pathlib.Path(scratch.policy.workspace)
     )
 
@@ -1614,11 +1671,11 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
         arm = session.policy.workspace.parent.name
         source = good if arm == "aiflow" else scratch_good
         return harness.Script(
-            ops=(harness.FileOp("write", wb.ARM_ARTIFACT[arm], source),)
+            ops=(harness.FileOp("write", ars.ARM_ARTIFACT[arm], source),)
         )
 
     harness.respond = respond
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# LAMMPS potentials\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# LAMMPS potentials\n")
 
     for arm in ("aiflow", "scratch"):
         bench_nodes.WorkflowAgent(
@@ -1629,11 +1686,11 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
             verbose=False,
         ).run()
 
-    indexes = list(pathlib.Path(tmp_path).rglob(wb.NODE_INDEX_NAME))
+    indexes = list(pathlib.Path(tmp_path).rglob(NODE_INDEX_NAME))
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
     assert "## aiflow_nodes." in indexes[0].read_text()
-    potentials = list(pathlib.Path(tmp_path).rglob(wb.POTENTIALS_NAME))
+    potentials = list(pathlib.Path(tmp_path).rglob(ars.POTENTIALS_NAME))
     assert len(potentials) == 1, "the potential list is library knowledge: aiflow only"
     assert potentials[0].parent == indexes[0].parent
 
@@ -1668,9 +1725,9 @@ def test_a_single_node_workflow_is_not_counted_as_composition(
 
 def test_every_hard_task_asks_a_second_question(bench_nodes):
     """The claim is about the second question; every hard task has to pose one."""
-    for spec in wb.TASK_SPECS["atomistic_hard"]:
+    for spec in ts.TASK_SPECS["atomistic_hard"]:
         assert spec.variant, f"no follow-up edit for {spec.prompt[:50]!r}"
-        variant, expect = wb.variant_of(spec.prompt)
+        variant, expect = ts.variant_of(spec.prompt)
         assert variant == spec.variant
         # A variant that keeps a range must keep one that is actually right for
         # it; where the physics moves, the range is dropped rather than faked.
@@ -1694,11 +1751,11 @@ def test_variant_prompt_is_the_same_shape_in_both_arms():
 
 def test_count_edit_measures_the_diff_not_the_length():
     before = "a\nb\nc\n"
-    assert wb.count_edit(before, before) == 0
-    assert wb.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
-    assert wb.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
+    assert ld.count_edit(before, before) == 0
+    assert ld.count_edit(before, "a\nB\nc\n") == 2  # one line swapped
+    assert ld.count_edit(before, "a\nb\nc\nd\n") == 1  # one line appended
     # A rewrite that happens to preserve the line count is not a small edit.
-    assert wb.count_edit(before, "x\ny\nz\n") == 6
+    assert ld.count_edit(before, "x\ny\nz\n") == 6
 
 
 @pytest.mark.slow
@@ -1707,12 +1764,12 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
 ):
     good = (FIXTURES / "good.py").read_text()
     scratch_good = (FIXTURES / "scratch_good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     # The real task's ranges would fail these stand-in fixtures; the follow-up
     # machinery is what is under test here, not the physics.
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
     monkeypatch.setattr(
-        wb, "variant_of", lambda t: (wb.TASK_SPECS["atomistic_hard"][0].variant, {})
+        ts, "variant_of", lambda t: (ts.TASK_SPECS["atomistic_hard"][0].variant, {})
     )
 
     for arm, source in (("aiflow", good), ("scratch", scratch_good)):
@@ -1720,7 +1777,7 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
 
         def respond(session, prompt, n, source=source, seen=seen):
             seen.append(prompt)
-            name = wb.ARM_ARTIFACT[session.policy.workspace.parent.name]
+            name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
             # First turn writes the solution; the follow-up turn edits two lines.
             text = source if len(seen) == 1 else source + "# varied\n# twice\n"
             usage = Usage(cost_usd=0.1, turns=1, seconds=5.0)
@@ -1748,17 +1805,17 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
 ):
     """Copper does not melt at aluminium's temperature."""
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     seen = []
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
 
     def record(path, timeout_s=300, arm="aiflow", expect=None, **kwargs):
         seen.append(expect)
         return real(path, timeout_s=timeout_s, arm=arm, expect={}, **kwargs)
 
-    monkeypatch.setattr(wb, "validate_workflow_file", record)
+    monkeypatch.setattr(ld, "validate_workflow_file", record)
     monkeypatch.setattr(
-        wb, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
+        ts, "variant_of", lambda t: ("Now for copper.", {"t_K": (1, 2)})
     )
     _scripted_agent(harness, [good, good + "# copper\n"])
 
@@ -1766,15 +1823,15 @@ def test_the_follow_up_is_judged_on_its_own_ranges(
         task=task, workdir=str(tmp_path), exec_timeout_s=120, verbose=False
     ).run()
 
-    assert seen == [wb.expect_of(task), {"t_K": (1, 2)}]
+    assert seen == [ts.expect_of(task), {"t_K": (1, 2)}]
 
 
 @pytest.mark.slow
 def test_the_follow_up_can_be_switched_off(bench_nodes, harness, monkeypatch, tmp_path):
     good = (FIXTURES / "good.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [good])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1797,9 +1854,9 @@ def test_a_task_that_never_passed_gets_no_follow_up(
 ):
     """The follow-up asks "now change it"; there has to be an *it*."""
     broken = (FIXTURES / "runtime_error.py").read_text()
-    task = wb.TASK_SPECS["atomistic_hard"][0].prompt
+    task = ts.TASK_SPECS["atomistic_hard"][0].prompt
     _scripted_agent(harness, [broken])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1839,7 +1896,7 @@ def test_summarize_reports_the_edit_cost_over_the_tasks_that_got_one():
             },
         ]
     )
-    row = wb.summarize(df).iloc[0]
+    row = ag.summarize(df).iloc[0]
 
     assert row["n_variants"] == 1
     assert row["variant_ok_pct"] == 100.0
@@ -1908,16 +1965,16 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     seen = []
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    real_validate = wb.validate_workflow_file
+    real_validate = ld.validate_workflow_file
     monkeypatch.setattr(
-        wb,
+        ld,
         "validate_workflow_file",
         lambda path, timeout_s=300, **kw: (
             seen.append(timeout_s) or real_validate(path, timeout_s=timeout_s, **kw)
         ),
     )
 
-    task = wb.TASK_SUITE["atomistic_hard"][0]
+    task = ts.TASK_SUITE["atomistic_hard"][0]
     node = bench_nodes.WorkflowAgent(
         task=task,
         workdir=str(tmp_path),
@@ -1927,7 +1984,7 @@ def test_workflow_agent_honours_a_hard_tasks_own_timeout(
     )
     node.run()
 
-    assert seen and seen[0] == wb.spec_of(task).timeout_s > 30
+    assert seen and seen[0] == ts.spec_of(task).timeout_s > 30
 
 
 @pytest.mark.slow
@@ -1952,8 +2009,8 @@ def test_node_library_mirror_node_hands_over_a_mirror(bench_nodes):
     node.run()
 
     lib = pathlib.Path(node.outputs.lib_dir.value)
-    assert lib.is_dir() and lib != wb.NODE_LIBRARY_ROOT
-    assert str(wb.REFERENCE_WORKFLOWS) not in wb.arm_dirs("aiflow", lib)
+    assert lib.is_dir() and lib != ars.NODE_LIBRARY_ROOT
+    assert str(ars.REFERENCE_WORKFLOWS) not in ars.arm_dirs("aiflow", lib)
 
 
 def test_stack_results_concatenates_the_arms(bench_nodes):
@@ -1999,6 +2056,23 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
     written = pd.read_csv(tmp_path / "run" / "results.csv")
     assert len(written) == 8
     assert set(written["arm"]) == {"aiflow", "scratch"}
+
+
+WORKFLOW_FILES = sorted((EVALS_ROOT / "workflows").glob("*.py"))
+
+
+def test_the_benchmark_workflow_files_are_found():
+    # An empty glob would turn the parametrized test below into a skip.
+    assert {p.stem for p in WORKFLOW_FILES} == {
+        "workflow_agent_benchmark",
+        "workflow_agent_benchmark_compact",
+        "workflow_agent_benchmark_repeating",
+    }
+
+
+@pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda p: p.stem)
+def test_every_benchmark_workflow_file_builds_its_graph(path):
+    assert isinstance(_load_workflow(path.stem).wf, Workflow)
 
 
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
@@ -2104,6 +2178,18 @@ def test_the_compact_canvas_wf_is_three_wired_nodes(bench_nodes):
         assert ("benchmark", sink, "max_repairs") in wiring
 
 
+def test_the_repeating_canvas_runs_the_suite_on_slurm_into_the_report(bench_nodes):
+    repeating = _load_workflow("workflow_agent_benchmark_repeating")
+    graph = repeating.wf._graph
+
+    assert set(graph.nodes) == {"slurm", "suite", "report", "figure"}
+    wiring = {(e.source, e.target, e.targetHandle) for e in graph.edges}
+    assert ("slurm", "suite", "task_executor") in wiring
+    for sink in ("report", "figure"):
+        assert ("suite", sink, "df") in wiring
+        assert ("suite", sink, "max_repairs") in wiring
+
+
 def test_the_compact_canvas_group_survives_expand_and_collapse(bench_nodes):
     # Expanding inlines the group's children into the parent graph by label,
     # so a label shared with a node already on the canvas drops the child and
@@ -2145,9 +2231,9 @@ def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_node
     # only thing that notices when the originals move.
     group = bench_nodes.BenchmarkSuite()
 
-    assert group.inputs.max_budget_usd.value == wb.AGENT_BUDGET_USD
-    assert group.inputs.agent_timeout_s.value == wb.AGENT_TIMEOUT_S
-    assert group.inputs.harness.value == wb.DEFAULT_HARNESS
+    assert group.inputs.max_budget_usd.value == ars.AGENT_BUDGET_USD
+    assert group.inputs.agent_timeout_s.value == ars.AGENT_TIMEOUT_S
+    assert group.inputs.harness.value == ars.DEFAULT_HARNESS
 
 
 def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
@@ -2234,7 +2320,7 @@ def test_the_group_node_sweeps_both_arms(bench_nodes, harness, tmp_path):
 def test_bench_settings_passes_any_harness_and_model_through(bench_nodes):
     node = bench_nodes.BenchSettings(model="sonnet", effort="default")
     node.run()
-    assert node.outputs.harness.value == wb.DEFAULT_HARNESS == "claude"
+    assert node.outputs.harness.value == ars.DEFAULT_HARNESS == "claude"
     assert node.outputs.model.value == "sonnet"
     assert node.outputs.effort.value == "", "'default' leaves it to the harness"
 
@@ -2303,7 +2389,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     def respond(session, prompt, n):
         arm = session.policy.workspace.parent.name
-        write = harness.FileOp("write", wb.ARM_ARTIFACT[arm], sources[arm])
+        write = harness.FileOp("write", ars.ARM_ARTIFACT[arm], sources[arm])
         return harness.Script("ok", (write,), TURN)
 
     harness.respond = respond
@@ -2316,7 +2402,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         repeats=2,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         max_budget_usd=0.75,
         agent_timeout_s=99,
         run_variant=False,
@@ -2345,8 +2431,8 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     # The condition that names the directory is the one recorded beside it
     # and beside every result.
-    manifests = [run_dir / wb.MANIFEST_NAME] + [
-        pathlib.Path(d) / wb.MANIFEST_NAME for d in df["task_dir"]
+    manifests = [run_dir / cn.MANIFEST_NAME] + [
+        pathlib.Path(d) / cn.MANIFEST_NAME for d in df["task_dir"]
     ]
     for path in manifests:
         condition = RunCondition.from_manifest(json.loads(path.read_text()))
@@ -2375,7 +2461,7 @@ def test_run_benchmark_suite_honours_a_single_arm_selection(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2412,7 +2498,7 @@ def test_task_suite_node_returns_the_curated_tasks(bench_nodes):
     node = bench_nodes.TaskSuite(tier="generic", limit=2)
     node.run()
 
-    assert node.outputs.tasks.value == wb.TASK_SUITE["generic"][:2]
+    assert node.outputs.tasks.value == ts.TASK_SUITE["generic"][:2]
 
 
 def test_task_list_node_drops_blank_slots(bench_nodes):
@@ -2705,15 +2791,15 @@ def test_two_tasks_that_start_alike_get_different_directories():
     a = "Build a bcc Fe supercell, relax it with EMT, and report the lattice constant"
     b = "Build a bcc Fe supercell, relax it with EMT, and report the cohesive energy"
 
-    assert wb.slugify(a) == wb.slugify(b), "precondition: the slugs do collide"
-    assert wb.task_dirname(a) != wb.task_dirname(b)
+    assert cn.slugify(a) == cn.slugify(b), "precondition: the slugs do collide"
+    assert cn.task_dirname(a) != cn.task_dirname(b)
     # The readable part survives — the hash disambiguates, it does not replace.
-    assert wb.task_dirname(a).startswith(wb.slugify(a))
+    assert cn.task_dirname(a).startswith(cn.slugify(a))
 
 
 def test_a_task_directory_name_ignores_incidental_whitespace():
     task = "Compute the mean of a vector"
-    assert wb.task_dirname(task) == wb.task_dirname(f"  {task}\n")
+    assert cn.task_dirname(task) == cn.task_dirname(f"  {task}\n")
 
 
 # --------------------------------------------------------------------------- #
@@ -2722,7 +2808,7 @@ def test_a_task_directory_name_ignores_incidental_whitespace():
 
 
 def test_a_finished_result_survives_a_round_trip(tmp_path):
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything",
         arm="aiflow",
         run_tag="sonnet_abc123",
@@ -2730,9 +2816,9 @@ def test_a_finished_result_survives_a_round_trip(tmp_path):
         cost_usd=0.27,
         repair_cycles=2,
     )
-    assert wb.save_outcome(tmp_path, out)
+    assert oc.save_outcome(tmp_path, out)
 
-    back = wb.load_outcome(
+    back = oc.load_outcome(
         tmp_path, task="anything", arm="aiflow", run_tag="sonnet_abc123"
     )
     assert back == out
@@ -2744,13 +2830,13 @@ def test_a_harness_failure_is_never_recorded_as_a_result(tmp_path):
     Recording it would freeze one broken afternoon — a missing CLI, an expired
     login — into every run that followed, at no cost and with nothing to notice.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="no_file", blamed_on="harness"
     )
 
-    assert wb.save_outcome(tmp_path, out) is None
-    assert not (tmp_path / wb.OUTCOME_NAME).exists()
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.save_outcome(tmp_path, out) is None
+    assert not (tmp_path / oc.OUTCOME_NAME).exists()
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
@@ -2760,11 +2846,11 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     exactly the quiet drift that makes an extended run disagree with the run it
     extended.
     """
-    out = wb.BenchOutcome(
+    out = oc.BenchOutcome(
         task="anything", arm="aiflow", final_stage="executes", blamed_on="agent"
     )
-    assert wb.save_outcome(tmp_path, out)
-    assert wb.load_outcome(tmp_path, task="anything").final_stage == "executes"
+    assert oc.save_outcome(tmp_path, out)
+    assert oc.load_outcome(tmp_path, task="anything").final_stage == "executes"
 
 
 @pytest.mark.parametrize(
@@ -2776,9 +2862,9 @@ def test_a_result_the_agent_failed_is_still_a_result(tmp_path):
     ],
 )
 def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
-    wb.save_outcome(
+    oc.save_outcome(
         tmp_path,
-        wb.BenchOutcome(
+        oc.BenchOutcome(
             task="anything",
             arm="aiflow",
             run_tag="sonnet_abc123",
@@ -2787,7 +2873,7 @@ def test_a_record_from_a_different_run_is_not_reused(tmp_path, mismatch):
     )
     query = dict(task="anything", arm="aiflow", run_tag="sonnet_abc123")
     query.update(mismatch)
-    assert wb.load_outcome(tmp_path, **query) is None
+    assert oc.load_outcome(tmp_path, **query) is None
 
 
 @pytest.mark.parametrize(
@@ -2806,8 +2892,8 @@ def test_an_unreadable_record_costs_a_rerun_rather_than_an_error(tmp_path, corru
     A raise here would abort a whole suite over one unreadable file, and a
     lenient parse would put a number in the results table that no run produced.
     """
-    (tmp_path / wb.OUTCOME_NAME).write_text(corrupt)
-    assert wb.load_outcome(tmp_path) is None
+    (tmp_path / oc.OUTCOME_NAME).write_text(corrupt)
+    assert oc.load_outcome(tmp_path) is None
 
 
 def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
@@ -2817,12 +2903,12 @@ def test_a_record_written_before_a_field_existed_is_not_reused(tmp_path):
     — and a defaulted zero is indistinguishable from a measured zero once it
     reaches the statistics.
     """
-    wb.save_outcome(tmp_path, wb.BenchOutcome(task="anything", final_stage="complete"))
-    blob = json.loads((tmp_path / wb.OUTCOME_NAME).read_text())
+    oc.save_outcome(tmp_path, oc.BenchOutcome(task="anything", final_stage="complete"))
+    blob = json.loads((tmp_path / oc.OUTCOME_NAME).read_text())
     blob["outcome"].pop("cost_usd")
-    (tmp_path / wb.OUTCOME_NAME).write_text(json.dumps(blob))
+    (tmp_path / oc.OUTCOME_NAME).write_text(json.dumps(blob))
 
-    assert wb.load_outcome(tmp_path) is None
+    assert oc.load_outcome(tmp_path) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -2934,7 +3020,7 @@ def test_a_result_from_another_condition_is_not_resumed_in_the_same_directory(
     assert result.model == change.get("model", "sonnet")
     assert again.outputs.result.value == result
     recorded = json.loads(
-        (pathlib.Path(result.task_dir) / wb.MANIFEST_NAME).read_text()
+        (pathlib.Path(result.task_dir) / cn.MANIFEST_NAME).read_text()
     )
     assert RunCondition.from_manifest(recorded).tag() == result.run_tag
 
@@ -2953,7 +3039,7 @@ def test_a_workflow_left_by_an_unfinished_run_is_never_graded(
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(harness, [good])
 
-    stale_dir = tmp_path / "aiflow" / wb.task_dirname("anything")
+    stale_dir = tmp_path / "aiflow" / cn.task_dirname("anything")
     stale_dir.mkdir(parents=True)
     (stale_dir / "workflow.py").write_text("raise RuntimeError('wreckage')\n")
 
@@ -2982,7 +3068,7 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
             repeats=repeats,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3020,7 +3106,7 @@ def test_a_different_model_cannot_land_on_an_existing_runs_directory(
             repeats=1,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3152,12 +3238,12 @@ def test_the_palette_is_the_one_that_was_validated(bench_nodes):
     Re-ordering or substituting a hue is a real change — it has to go back
     through `validate_palette.js`, not through someone's eye.
     """
-    assert bench_nodes.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
-    assert bench_nodes.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
+    assert ps.ARM_COLORS == {"aiflow": "#2a78d6", "scratch": "#eb6834"}
+    assert ps.BLAME_COLORS == ("#2a78d6", "#eb6834", "#1baf7a")
     # Ordered stages need one hue light->dark, and at least as many steps as
     # there are rungs to colour.
-    assert len(bench_nodes.LADDER_RAMP) >= len(bench_nodes.FINAL_STAGES)
-    assert bench_nodes.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
+    assert len(ps.LADDER_RAMP) >= len(ps.FINAL_STAGES)
+    assert ps.LADDER_RAMP[0] == "#86b6ef"  # lightest step clearing 2:1
 
 
 # --------------------------------------------------------------------------- #
@@ -3341,7 +3427,7 @@ def _agent_that_then_varies(harness, good, monkeypatch, bench_nodes):
         )
 
     harness.respond = respond
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
 
 @pytest.mark.slow
@@ -3358,7 +3444,7 @@ def test_the_graded_workflow_is_not_the_one_the_variant_edited(
     _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         verbose=False,
@@ -3389,15 +3475,15 @@ def test_the_optimizer_does_not_destroy_the_graded_snapshot(
     good = (FIXTURES / "good.py").read_text()
     _agent_that_then_varies(harness, good, monkeypatch, bench_nodes)
     # The optimizer only runs on a workflow with violations to fix.
-    real = wb.validate_workflow_file
+    real = ld.validate_workflow_file
     monkeypatch.setattr(
-        wb,
+        ld,
         "validate_workflow_file",
         lambda *a, **kw: dataclasses.replace(real(*a, **kw), c2_violations=2),
     )
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_optimize=True,
@@ -3421,10 +3507,10 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     """Nothing edits the file, so there is nothing to snapshot around."""
     good = (FIXTURES / "good.py").read_text()
     _scripted_agent(harness, [good])
-    monkeypatch.setattr(bench_nodes, "expect_of", lambda _: {})
+    monkeypatch.setattr(rn, "expect_of", lambda _: {})
 
     node = bench_nodes.WorkflowAgent(
-        task=wb.TASK_SPECS["atomistic_hard"][0].prompt,
+        task=ts.TASK_SPECS["atomistic_hard"][0].prompt,
         workdir=str(tmp_path),
         exec_timeout_s=120,
         run_variant=False,
@@ -3433,7 +3519,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     node.run()
     out = node.outputs.result.value
 
-    assert out.workflow_path.endswith(wb.ARM_ARTIFACT["aiflow"])
+    assert out.workflow_path.endswith(ars.ARM_ARTIFACT["aiflow"])
     assert out.variant_path == "" and out.optimized_path == ""
 
 
@@ -3445,7 +3531,7 @@ def test_the_results_table_links_both_the_solution_and_the_variant():
     linked = dict(gu.LINK_COLUMNS)
     assert linked["workflow_path"] == "workflow"
     assert linked["variant_path"] == "variant"
-    assert {"workflow_path", "variant_path"} <= set(wb.TASK_TABLE_COLUMNS)
+    assert {"workflow_path", "variant_path"} <= set(ag.TASK_TABLE_COLUMNS)
 
 
 # --------------------------------------------------------------------------- #
@@ -3460,7 +3546,7 @@ def test_the_measured_quantity_becomes_a_column():
             "measured_json": ['{"barrier_eV": 0.71}', '{"a0_angstrom": 3.52}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["measured_a0_angstrom"].iloc[1] == 3.52
@@ -3481,7 +3567,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
             "variant_measured_json": ['{"barrier_eV": 0.93}'],
         }
     )
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert out["variant_measured_barrier_eV"].iloc[0] == 0.93
@@ -3494,7 +3580,7 @@ def test_the_variant_result_is_kept_apart_from_the_primary():
 def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
     """A malformed blob must never take the rest of the table down with it."""
     df = pd.DataFrame({"measured_json": ['{"barrier_eV": 0.71}', blob]})
-    out = wb.expand_measured(df)
+    out = ag.expand_measured(df)
 
     assert out["measured_barrier_eV"].iloc[0] == 0.71
     assert pd.isna(out["measured_barrier_eV"].iloc[1])
@@ -3502,8 +3588,8 @@ def test_an_unreadable_measurement_costs_its_own_row_and_no_more(blob):
 
 def test_expand_measured_leaves_a_frame_without_measurements_alone():
     df = pd.DataFrame({"task": ["a"], "cost_usd": [0.1]})
-    assert wb.expand_measured(df).equals(df)
-    assert wb.expand_measured(pd.DataFrame()).empty
+    assert ag.expand_measured(df).equals(df)
+    assert ag.expand_measured(pd.DataFrame()).empty
 
 
 def test_the_task_table_carries_the_physical_result():
@@ -3511,7 +3597,7 @@ def test_the_task_table_carries_the_physical_result():
     df = _synthetic_results()
     df["measured_json"] = '{"barrier_eV": 0.71}'
 
-    table = wb.task_table(df)
+    table = ag.task_table(df)
 
     assert "measured_barrier_eV" in table.columns
     assert table["measured_barrier_eV"].iloc[0] == 0.71
@@ -3569,7 +3655,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3627,7 +3713,7 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
         repeats=reps,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3672,7 +3758,7 @@ def test_no_executor_wired_uses_thread_pool(
         return p
 
     monkeypatch.setattr(
-        bench_nodes, "ThreadPoolExecutor", _tracking_pool, raising=False
+        bench_nodes.suite, "ThreadPoolExecutor", _tracking_pool, raising=False
     )
 
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
@@ -3684,7 +3770,7 @@ def test_no_executor_wired_uses_thread_pool(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3718,10 +3804,10 @@ def test_the_mirror_lands_inside_workdir_not_tmp(
         (target / "nodes.py").write_text("# a library\n")
         return target
 
-    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
-    bench_nodes._BenchmarkSuiteCore(
+    bench_nodes.suite._BenchmarkSuiteCore(
         tasks=["anything"],
         arms="aiflow",
         max_repairs=0,
@@ -3752,35 +3838,11 @@ def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "error_attempt_0.txt").write_text("TRIGGER-ZERO")
     (tmp_path / "error_attempt_1.txt").write_text("RESULT-ONE")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     repair = text.split("── repair 1")[1]
     assert repair.index("TRIGGER-ZERO") < repair.index("RESULT-ONE")
     assert "Error that triggered this repair:" in repair
     assert "Error after this repair:" in repair
-
-
-def test_short_traceback_keeps_the_header_and_the_exception():
-    # Two functions calling each other: Python 3.12 folds a run of identical
-    # frames into one "[Previous line repeated …]" line, which would leave
-    # nothing to cut.
-    def deep(n):
-        if n == 0:
-            raise ValueError("the real cause")
-        deeper(n - 1)
-
-    def deeper(n):
-        deep(n)
-
-    try:
-        deep(60)
-    except ValueError:
-        tb = wb._short_traceback(limit=800)
-        assert len(tb) <= 800
-        assert tb.startswith("Traceback (most recent call last):")
-        assert tb.rstrip().endswith("ValueError: the real cause")
-        assert "middle frames omitted" in tb
-    else:
-        pytest.fail("deep() did not raise")
 
 
 def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
@@ -3788,18 +3850,18 @@ def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
     (tmp_path / "chat_repair_1.jsonl").write_text("{}\n")
     (tmp_path / "workflow_attempt_0.py").write_text("a = 1\n")
     (tmp_path / "workflow_attempt_1.py").write_text("a = 2\n")
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     assert "-a = 1" in text and "+a = 2" in text
 
 
 def test_harness_check_marks_passed_failed_and_unreached_tiers():
-    assert wb._harness_check("complete") == (
+    assert cl._harness_check("complete") == (
         "Harness check: syntax ✓ imports ✓ run ✓ plausible ✓ save/reload ✓ → complete"
     )
-    assert wb._harness_check("executes_fail") == (
+    assert cl._harness_check("executes_fail") == (
         "Harness check: syntax ✓ imports ✓ run ✗ plausible – save/reload – → executes_fail"
     )
-    assert wb._harness_check("") == ""
+    assert cl._harness_check("") == ""
 
 
 def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
@@ -3808,7 +3870,7 @@ def test_reasoning_digest_reports_the_harness_verdict_after_each_turn(tmp_path):
         ("chat_repair_1.jsonl", "repair", "complete"),
     ):
         _chat_log(tmp_path / name, [{"turn": {"kind": kind, "stage": stage}}])
-    text = pathlib.Path(wb.write_reasoning_digest(tmp_path, "t")).read_text()
+    text = pathlib.Path(cl.write_reasoning_digest(tmp_path, "t")).read_text()
     gen, repair = text.split("── repair 1")
     assert "run ✗" in gen.split("── generate 0")[1]
     assert "→ complete" in repair
@@ -3829,7 +3891,7 @@ def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_p
         target.mkdir(parents=True)
         return target
 
-    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     code = wb._main(
@@ -3862,7 +3924,7 @@ def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_p
     assert (session.settings.budget_usd, session.settings.timeout_s) == (0.5, 90)
     (root,) = [p for p in tmp_path.iterdir() if p.name != "mirrors"]
     condition = RunCondition.from_manifest(
-        json.loads((root / wb.MANIFEST_NAME).read_text())
+        json.loads((root / cn.MANIFEST_NAME).read_text())
     )
     assert condition.tag() == root.name
     assert (condition.harness, condition.model) == ("fake", "openai:gpt-5")
@@ -3894,7 +3956,7 @@ def test_benchmark_grid_is_the_cartesian_product(bench_nodes):
 def test_benchmark_grid_without_indices_takes_the_whole_tier(bench_nodes):
     grid = bench_nodes.BenchmarkGrid(tier="generic")
     grid.run()
-    n = len(wb.get_tasks(tier="generic", limit=0))
+    n = len(ts.get_tasks(tier="generic", limit=0))
     assert [c["task_index"] for c in grid.outputs.cells.value] == list(range(n))
 
 
@@ -3951,7 +4013,7 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
     assert out.run_tag == tag
     task_dir = pathlib.Path(out.task_dir)
     assert task_dir.parent.parent == tmp_path / "runs" / tag / "rep_003"
-    recorded = json.loads((task_dir / wb.MANIFEST_NAME).read_text())
+    recorded = json.loads((task_dir / cn.MANIFEST_NAME).read_text())
     assert RunCondition.from_manifest(recorded).max_repairs == 2
 
 
@@ -3987,7 +4049,7 @@ def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tm
     )
     with pytest.raises(Exception, match="stop here"):
         node.run()
-    assert seen["lib_dir"] == str(wb.NODE_LIBRARY_ROOT)
+    assert seen["lib_dir"] == str(ars.NODE_LIBRARY_ROOT)
 
 
 def test_a_configured_cell_survives_pickling(bench_nodes):
@@ -4016,7 +4078,7 @@ def test_workdir_and_mirror_are_absolute_before_they_reach_a_job(
         captured["dest"] = dest
         return pathlib.Path(dest or "/tmp") / "aiflow_nodes"
 
-    monkeypatch.setattr(bench_nodes, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(bench_nodes.setup, "build_node_library_mirror", fake_mirror)
     mirror = bench_nodes.NodeLibraryMirror(dest="rel/runs")
     mirror.run()
     assert captured["dest"] == tmp_path / "rel" / "runs"
@@ -4090,14 +4152,14 @@ def test_summary_splits_a_multi_model_frame_by_model():
             "repair_cycles": [0, 3, 1, 0],
         }
     )
-    stats = wb.summarize(df, max_repairs=3)
+    stats = ag.summarize(df, max_repairs=3)
     groups = set(stats["group"])
     assert {"model=opus", "model=sonnet"} <= groups
     assert "model=opus/arm=scratch" in groups
     row = stats[stats["group"] == "model=sonnet"].iloc[0]
     assert row["executes_final_pct"] == 50.0
 
-    text = wb.format_summary(stats, df)
+    text = ag.format_summary(stats, df)
     assert "Per model:" in text
     per_tier = text.split("Per tier:")[1]
     assert "model=" not in per_tier
@@ -4113,7 +4175,7 @@ def test_single_model_frames_get_no_model_groups():
             "executes_ok": [True],
         }
     )
-    assert not any(str(g).startswith("model=") for g in wb.summarize(df)["group"])
+    assert not any(str(g).startswith("model=") for g in ag.summarize(df)["group"])
 
 
 def test_a_wired_input_label_hides_nothing(bench_nodes):

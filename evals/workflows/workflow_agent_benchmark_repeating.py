@@ -39,7 +39,8 @@ What to do with it
 
 from aiflow.core import Workflow
 from aiflow.core.stdlib.executors import SlurmExecutor
-from aiflow_evals.nodes import BenchmarkReport, PlotBenchmark, _BenchmarkSuiteCore
+from aiflow_evals.nodes import BenchmarkReport, PlotBenchmark
+from aiflow_evals.nodes.suite import _BenchmarkSuiteCore
 
 wf = Workflow("workflow_agent_benchmark_repeating")
 wf.storage_enabled = True

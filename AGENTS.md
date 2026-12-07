@@ -52,12 +52,14 @@ One distribution, `aiflow` (`src/aiflow/`):
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
-| `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the Claude CLI driver the evals still use |
+| `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the assistant session and its hosts |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
 - `evals/` is a separate distribution, `aiflow-evals` (`aiflow_evals`): the
-  evaluation suite for `aiflow.ai`, i.e. the agentic-workflow benchmark (harness,
-  benchmark nodes, and the graphs in `evals/workflows/`).  Its task suite is
+  evaluation suite for `aiflow.ai`, i.e. the agentic-workflow benchmark (task
+  suite, run conditions, the runner on the shared loop, reports, the benchmark
+  as nodes, and the graphs in `evals/workflows/`; `ARCHITECTURE.md` lists its
+  modules).  Its task suite is
   written for `aiflow_nodes`, the node library in its own repository, which
   registers itself with `aiflow.ai` through the `aiflow.node_libraries` entry
   point.

@@ -15,8 +15,9 @@ import pathlib
 import pytest
 
 from aiflow.ai.loop import PromptSet, load_prompt_set
+from aiflow_evals import arm_setup as ars
 from aiflow_evals import condition as condition_module
-from aiflow_evals import workflow_bench as wb
+from aiflow_evals import nodes
 from aiflow_evals.condition import (
     RunCondition,
     build_condition,
@@ -79,7 +80,7 @@ def test_the_manifest_reads_back_as_the_condition(make_condition, tmp_path, over
     path = condition.write_manifest(tmp_path)
     back = RunCondition.from_manifest(json.loads(path.read_text()))
 
-    assert path.name == wb.MANIFEST_NAME
+    assert path.name == condition_module.MANIFEST_NAME
     assert back == condition and back.tag() == condition.tag()
 
 
@@ -88,7 +89,7 @@ def _build(**overrides):
         harness="claude",
         model="sonnet",
         effort=None,
-        lib_dir=wb.NODE_LIBRARY_ROOT,
+        lib_dir=ars.NODE_LIBRARY_ROOT,
         max_repairs=3,
         exec_timeout_s=300,
         agent_timeout_s=1800,
@@ -107,7 +108,7 @@ def test_the_condition_names_the_prompts_each_arm_runs():
 
     assert condition.prompt_sets == {
         "aiflow": ("assistant", assistant.sha256),
-        "scratch": ("scratch", wb.arm_prompt_set("scratch").sha256),
+        "scratch": ("scratch", ars.arm_prompt_set("scratch").sha256),
     }
     assert condition.harness_version == "0", "read from the harness"
 
@@ -117,7 +118,7 @@ def test_one_changed_character_of_a_prompt_is_a_new_condition():
     templates = dict(assistant.templates)
     templates["repair"] = templates["repair"] + " "
     changed = PromptSet(assistant.id, templates)
-    sets = {"aiflow": changed, "scratch": wb.arm_prompt_set("scratch")}
+    sets = {"aiflow": changed, "scratch": ars.arm_prompt_set("scratch")}
 
     assert _build() == _build(), "the build itself is stable"
     assert _build(prompt_sets=sets).tag() != _build().tag()
@@ -135,7 +136,7 @@ def test_one_changed_character_of_a_guide_is_a_new_condition(
         copy = tmp_path / f"{name}.md"
         copy.write_text(f"the {name}\n")
         copies[name] = copy
-        target = wb if name == "NODE_GUIDE" else condition_module
+        target = ars if name == "NODE_GUIDE" else condition_module
         monkeypatch.setattr(target, name, copy)
     same = _build()
     assert _build() == same
@@ -144,16 +145,16 @@ def test_one_changed_character_of_a_guide_is_a_new_condition(
     assert _build().tag() != same.tag()
 
 
-@pytest.mark.parametrize("text", [*wb.ARMS, "potentials"])
+@pytest.mark.parametrize("text", [*ars.ARMS, "potentials"])
 def test_one_changed_character_of_the_task_text_is_a_new_condition(monkeypatch, text):
     """What the benchmark appends to a task reaches the agent as much as a
-    prompt does (:func:`~aiflow_evals.workflow_bench.task_text`): each arm's
+    prompt does (:func:`~aiflow_evals.arm_setup.task_text`): each arm's
     result contract, and the pointer to the potentials catalogue."""
     same = _build()
     if text == "potentials":
-        monkeypatch.setattr(wb, "POTENTIALS_NOTE", wb.POTENTIALS_NOTE + ".")
+        monkeypatch.setattr(ars, "POTENTIALS_NOTE", ars.POTENTIALS_NOTE + ".")
     else:
-        monkeypatch.setitem(wb.RESULT_CONTRACT, text, wb.RESULT_CONTRACT[text] + ".")
+        monkeypatch.setitem(ars.RESULT_CONTRACT, text, ars.RESULT_CONTRACT[text] + ".")
 
     assert _build().tag() != same.tag()
 
@@ -187,9 +188,9 @@ def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):
 def test_the_seeded_potentials_catalogue_is_part_of_the_library(monkeypatch, tmp_path):
     """It changes with the LAMMPS setup, not with the mirror."""
     lib = _library(tmp_path / "mirror")
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# Al: one potential\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# Al: one potential\n")
     before = library_digest(lib)
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# Al: two potentials\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# Al: two potentials\n")
 
     assert library_digest(lib) != before
 
@@ -222,8 +223,8 @@ def test_the_reference_condition_covers_the_reference_workflows(monkeypatch, tmp
     workflows = tmp_path / "repo" / "workflows"
     workflows.mkdir()
     (workflows / "example.py").write_text("wf = 1\n")
-    monkeypatch.setattr(wb, "NODE_LIBRARY_ROOT", lib)
-    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
+    monkeypatch.setattr(ars, "NODE_LIBRARY_ROOT", lib)
+    monkeypatch.setattr(ars, "REFERENCE_WORKFLOWS", workflows)
     before = library_digest(lib)
     (workflows / "example.py").write_text("wf = 2\n")
 
@@ -234,7 +235,6 @@ def test_the_reference_condition_covers_the_reference_workflows(monkeypatch, tmp
 def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
     """The manifest beside a result is built from the run's own settings, not
     from the module's defaults."""
-    nodes = pytest.importorskip("aiflow_evals.nodes")
     good = (FIXTURES / "bench_workflows" / "good.py").read_text()
     harness.respond = lambda session, prompt, n: harness.Script(
         ops=(harness.FileOp("write", "workflow.py", good),)
@@ -257,7 +257,9 @@ def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
     node.run()
     out = node.outputs.result.value
 
-    recorded = json.loads((pathlib.Path(out.task_dir) / wb.MANIFEST_NAME).read_text())
+    recorded = json.loads(
+        (pathlib.Path(out.task_dir) / condition_module.MANIFEST_NAME).read_text()
+    )
     condition = RunCondition.from_manifest(recorded)
     assert (condition.harness, condition.model, condition.effort) == (
         "fake",
@@ -279,7 +281,7 @@ def test_the_mirror_is_built_once_under_the_work_dir(monkeypatch, tmp_path):
         built.append(dest)
         return _library(pathlib.Path(dest))
 
-    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
 
     first = library_for(False, tmp_path / "runs")
     second = library_for(False, tmp_path / "runs")
@@ -294,14 +296,14 @@ def test_the_mirror_is_built_once_under_the_work_dir(monkeypatch, tmp_path):
 
 
 def test_the_reference_condition_reads_the_live_library(tmp_path):
-    assert library_for(True, tmp_path) == wb.NODE_LIBRARY_ROOT
+    assert library_for(True, tmp_path) == ars.NODE_LIBRARY_ROOT
     assert not (tmp_path / "mirrors").exists()
 
 
 def test_runs_go_outside_the_repository_by_default(monkeypatch, tmp_path):
     """An agent's workspace never lies inside a checkout it could read."""
-    monkeypatch.chdir(wb.AIFLOW_ROOT)
-    default = wb.default_workdir()
+    monkeypatch.chdir(ars.AIFLOW_ROOT)
+    default = condition_module.default_workdir()
 
     assert default.is_absolute()
-    assert not default.resolve().is_relative_to(wb.AIFLOW_ROOT.resolve())
+    assert not default.resolve().is_relative_to(ars.AIFLOW_ROOT.resolve())
