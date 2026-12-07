@@ -78,28 +78,31 @@ def test_scratch_ladder_passes_a_clean_solution():
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    ("fixture", "arm", "expect"),
+    [
+        ("scratch_good.py", "scratch", BARRIER),
+        ("scratch_no_main.py", "scratch", BARRIER),
+        ("good.py", "aiflow", None),
+        ("runtime_error.py", "aiflow", None),
+    ],
+)
 def test_the_validate_node_reports_the_ladders_verdict_as_one_splittable_value(
-    bench_nodes,
+    bench_nodes, fixture, arm, expect
 ):
-    from aiflow.core import Workflow
-
-    path = FIXTURES / "scratch_good.py"
-    ladder = ld.validate_workflow_file(
-        path, timeout_s=120, arm="scratch", expect=BARRIER
-    )
+    path = FIXTURES / fixture
+    ladder = ld.validate_workflow_file(path, timeout_s=120, arm=arm, expect=expect)
     wf = Workflow("validate")
     wf.validate = bench_nodes.ValidateWorkflow(
         path=str(path),
         timeout_s=120,
-        arm="scratch",
-        expect_json=json.dumps(BARRIER),
+        arm=arm,
+        expect_json=json.dumps(expect) if expect else "",
     )
     wf.fields = bench_nodes.Verdict(input=wf.validate.outputs.verdict)
     wf.run()
 
-    verdict = wf.validate.outputs.verdict.value
     split = {name: port.value for name, port in wf.fields.outputs.items()}
-    assert split == dataclasses.asdict(verdict)
     assert split == {
         "stage": ladder.stage,
         "syntax_ok": ladder.syntax_ok,
@@ -2054,9 +2057,17 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
     assert set(written["arm"]) == {"aiflow", "scratch"}
 
 
-@pytest.mark.parametrize(
-    "path", sorted((EVALS_ROOT / "workflows").glob("*.py")), ids=lambda p: p.stem
-)
+WORKFLOW_FILES = sorted((EVALS_ROOT / "workflows").glob("*.py"))
+
+
+def test_the_benchmark_workflow_files_are_found():
+    # An empty glob would turn the parametrized test below into a skip.
+    assert {"workflow_agent_benchmark", "workflow_agent_benchmark_compact"} <= {
+        p.stem for p in WORKFLOW_FILES
+    }
+
+
+@pytest.mark.parametrize("path", WORKFLOW_FILES, ids=lambda p: p.stem)
 def test_every_benchmark_workflow_file_builds_its_graph(path):
     assert isinstance(_load_workflow(path.stem).wf, Workflow)
 
