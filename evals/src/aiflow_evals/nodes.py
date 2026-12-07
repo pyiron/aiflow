@@ -65,11 +65,11 @@ from typing import Literal
 
 import pandas as pd
 
-from aiflow.ai.validation import STAGES
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
 from aiflow_evals import (
     aggregate,
+    plots,
     runner,
     writeup,
 )
@@ -86,24 +86,8 @@ from aiflow_evals.condition import (
     library_for,
 )
 from aiflow_evals.ladder import validate_workflow_file
-from aiflow_evals.plot_style import SURFACE, _arms_of, _overall
-from aiflow_evals.plots import (
-    _plot_cost,
-    _plot_failures,
-    _plot_headline,
-    _plot_reliability,
-    _plot_reuse,
-)
 from aiflow_evals.sweeps import IterToDataFrame
 from aiflow_evals.task_suite import expect_of, get_tasks
-from aiflow_evals.writeup import (
-    FIGURE_CAPTIONS,
-    FIGURE_MARKER,
-    _compose_report,
-    _figure_png,
-    _note,
-    _write_summary_files,
-)
 
 # ── Local node definitions ──────────────────────
 
@@ -948,22 +932,10 @@ def PlotBenchmark(df: pd.DataFrame = None, max_repairs: int = 3):
     -------
     figure, failures, cost, reliability, reuse : matplotlib.figure.Figure
     """
-    max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
-    stats = aggregate.summarize(df, max_repairs=max_repairs)
-    overall = _overall(stats)
-    arms = _arms_of(df)
-
-    headline = _plot_headline(df, stats, overall, arms, max_repairs)
-    failures = _plot_failures(df, stats, arms)
-    cost = _plot_cost(df, stats, arms, max_repairs)
-    reliability = _plot_reliability(df, arms)
-    reuse = _plot_reuse(df, stats, arms)
-
-    for fig in (headline, failures, cost, reliability, reuse):
-        fig.patch.set_facecolor(SURFACE)
-        for ax in fig.axes:
-            ax.set_facecolor(SURFACE)
-    return headline, failures, cost, reliability, reuse
+    return plots.plot_benchmark(
+        df=df,
+        max_repairs=max_repairs,
+    )
 
 
 @as_function_node(["report", "path"])
@@ -1022,129 +994,24 @@ def SummarizeBenchmark(
         The self-contained ``summary.html`` written next to the results, or an
         empty string when no ``run_dir`` was given.
     """
-    import base64
-    import tempfile
-    from pathlib import Path
-
-    from aiflow.ai.harness import HarnessSettings, Policy, get_harness
-
-    figures = {
-        name: fig
-        for name, fig in (
-            ("figure", figure),
-            ("failures", failures),
-            ("cost", cost),
-            ("reliability", reliability),
-            ("reuse", reuse),
-        )
-        if fig is not None
-    }
-
-    def say(msg):
-        if verbose:
-            print(f"[summary] {msg}", flush=True)
-
-    have_rows = df is not None and len(df)
-    have_stats = stats is not None and len(stats)
-    if not have_rows and not have_stats and not str(summary).strip():
-        return (
-            _note(
-                "Nothing to summarise",
-                "No results were wired in, so there is nothing for the agent to "
-                "read and no reason to pay for a turn.",
-                "Wire `summary` and `stats` from `BenchmarkReport`, and `df` from "
-                "`RunBenchmarkSuite`.",
-            ),
-            "",
-        )
-
-    problem = runner.harness_problem(harness)
-    if problem:
-        return (
-            _note(
-                f"The `{harness}` harness is not available, so no summary",
-                "The agent could not be reached, so nothing was written and nothing "
-                "was spent. Reporting a benchmark without the write-up is better "
-                "than reporting a write-up nobody produced.",
-                problem,
-            ),
-            "",
-        )
-
-    with tempfile.TemporaryDirectory(prefix="bench_summary_") as tmp:
-        work = Path(tmp)
-        text = str(summary).strip() or aggregate.format_summary(stats, df)
-        (work / "summary.txt").write_text(text)
-        (work / "stats.md").write_text(
-            stats.to_markdown(index=False) if have_stats else "no per-group statistics"
-        )
-        (work / "provenance.txt").write_text(
-            "\n".join(aggregate.format_provenance(df)) if have_rows else "unrecorded"
-        )
-
-        if figures:
-            listing = "\n".join(
-                f"- `{FIGURE_MARKER % name}` — {FIGURE_CAPTIONS[name]}"
-                for name in figures
-            )
-            figure_rule = writeup.SUMMARY_FIGURE_RULE.format(figures=listing)
-        else:
-            figure_rule = writeup.SUMMARY_NO_FIGURE_RULE
-
-        prompt = writeup.SUMMARY_PROMPT.format(
-            stages=" → ".join(STAGES),
-            max_words=int(max_words),
-            figure_rule=figure_rule,
-        )
-
-        say(f"asking {model} for a write-up of {len(df) if have_rows else 0} row(s)")
-        session = get_harness(harness).open(
-            Policy(work, isolated=True),
-            HarnessSettings(
-                model,
-                effort or None,
-                timeout_s=agent_timeout_s,
-                budget_usd=max_budget_usd,
-            ),
-        )
-        try:
-            turn = session.send(prompt)
-        finally:
-            session.close()
-
-        written = work / "SUMMARY.md"
-        if not written.is_file():
-            return (
-                _note(
-                    "The agent wrote no summary",
-                    f"`{model}` was asked for `SUMMARY.md` and produced nothing.",
-                    f"Reported error: {turn.error or 'none'}",
-                    f"Its reply was: {(turn.text or '').strip()[:400] or '(empty)'}",
-                ),
-                "",
-            )
-        body = written.read_text()
-
-    usage = turn.usage
-    cost = "cost unknown" if usage.cost_usd is None else f"${usage.cost_usd:.3f}"
-    say(f"{len(body.split())} words, {cost}, {usage.seconds:.0f}s")
-
-    # The same text composed twice against two sets of images: base64 for the
-    # panel, which cannot load a file path, and relative links for the copy on
-    # disk, which stays diffable and legible that way.
-    inline = {
-        name: f"![{FIGURE_CAPTIONS[name]}]"
-        f"(data:image/png;base64,{base64.b64encode(_figure_png(fig)).decode()})"
-        for name, fig in figures.items()
-    }
-    linked = {
-        name: f"![{FIGURE_CAPTIONS[name]}](figures/{name}.png)" for name in figures
-    }
-    report = _compose_report(body, inline)
-    path = _write_summary_files(
-        run_dir, report, _compose_report(body, linked), figures, say
+    return writeup.summarize_run(
+        summary=summary,
+        stats=stats,
+        df=df,
+        figure=figure,
+        failures=failures,
+        cost=cost,
+        reliability=reliability,
+        reuse=reuse,
+        run_dir=run_dir,
+        harness=harness,
+        model=model,
+        effort=effort,
+        max_words=max_words,
+        max_budget_usd=max_budget_usd,
+        agent_timeout_s=agent_timeout_s,
+        verbose=verbose,
     )
-    return report, path
 
 
 # ── The whole suite in one node ─────────────────────────────────────────────

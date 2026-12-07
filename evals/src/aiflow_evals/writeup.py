@@ -8,6 +8,12 @@ markdown and HTML.
 
 from __future__ import annotations
 
+from aiflow.ai.validation import STAGES
+from aiflow_evals import (
+    aggregate,
+    runner,
+)
+
 #: Asks for a readable write-up of a finished run.  Unlike the generation and
 #: repair prompts this one is not part of the measurement — it describes a
 #: result rather than producing one — so it is not part of the run's
@@ -181,3 +187,152 @@ def _write_summary_files(run_dir, body, markdown_body, figures, say) -> str:
         # cost the caller the thing they asked for.
         say(f"could not write the summary files: {exc}")
         return ""
+
+
+def summarize_run(
+    *,
+    summary,
+    stats,
+    df,
+    figure,
+    failures,
+    cost,
+    reliability,
+    reuse,
+    run_dir,
+    harness,
+    model,
+    effort,
+    max_words,
+    max_budget_usd,
+    agent_timeout_s,
+    verbose,
+):
+    """Write the run up.
+
+    The body of :func:`aiflow_evals.nodes.SummarizeBenchmark`, whose docstring
+    describes the arguments.
+    """
+    import base64
+    import tempfile
+    from pathlib import Path
+
+    from aiflow.ai.harness import HarnessSettings, Policy, get_harness
+
+    figures = {
+        name: fig
+        for name, fig in (
+            ("figure", figure),
+            ("failures", failures),
+            ("cost", cost),
+            ("reliability", reliability),
+            ("reuse", reuse),
+        )
+        if fig is not None
+    }
+
+    def say(msg):
+        if verbose:
+            print(f"[summary] {msg}", flush=True)
+
+    have_rows = df is not None and len(df)
+    have_stats = stats is not None and len(stats)
+    if not have_rows and not have_stats and not str(summary).strip():
+        return (
+            _note(
+                "Nothing to summarise",
+                "No results were wired in, so there is nothing for the agent to "
+                "read and no reason to pay for a turn.",
+                "Wire `summary` and `stats` from `BenchmarkReport`, and `df` from "
+                "`RunBenchmarkSuite`.",
+            ),
+            "",
+        )
+
+    problem = runner.harness_problem(harness)
+    if problem:
+        return (
+            _note(
+                f"The `{harness}` harness is not available, so no summary",
+                "The agent could not be reached, so nothing was written and nothing "
+                "was spent. Reporting a benchmark without the write-up is better "
+                "than reporting a write-up nobody produced.",
+                problem,
+            ),
+            "",
+        )
+
+    with tempfile.TemporaryDirectory(prefix="bench_summary_") as tmp:
+        work = Path(tmp)
+        text = str(summary).strip() or aggregate.format_summary(stats, df)
+        (work / "summary.txt").write_text(text)
+        (work / "stats.md").write_text(
+            stats.to_markdown(index=False) if have_stats else "no per-group statistics"
+        )
+        (work / "provenance.txt").write_text(
+            "\n".join(aggregate.format_provenance(df)) if have_rows else "unrecorded"
+        )
+
+        if figures:
+            listing = "\n".join(
+                f"- `{FIGURE_MARKER % name}` — {FIGURE_CAPTIONS[name]}"
+                for name in figures
+            )
+            figure_rule = SUMMARY_FIGURE_RULE.format(figures=listing)
+        else:
+            figure_rule = SUMMARY_NO_FIGURE_RULE
+
+        prompt = SUMMARY_PROMPT.format(
+            stages=" → ".join(STAGES),
+            max_words=int(max_words),
+            figure_rule=figure_rule,
+        )
+
+        say(f"asking {model} for a write-up of {len(df) if have_rows else 0} row(s)")
+        session = get_harness(harness).open(
+            Policy(work, isolated=True),
+            HarnessSettings(
+                model,
+                effort or None,
+                timeout_s=agent_timeout_s,
+                budget_usd=max_budget_usd,
+            ),
+        )
+        try:
+            turn = session.send(prompt)
+        finally:
+            session.close()
+
+        written = work / "SUMMARY.md"
+        if not written.is_file():
+            return (
+                _note(
+                    "The agent wrote no summary",
+                    f"`{model}` was asked for `SUMMARY.md` and produced nothing.",
+                    f"Reported error: {turn.error or 'none'}",
+                    f"Its reply was: {(turn.text or '').strip()[:400] or '(empty)'}",
+                ),
+                "",
+            )
+        body = written.read_text()
+
+    usage = turn.usage
+    cost = "cost unknown" if usage.cost_usd is None else f"${usage.cost_usd:.3f}"
+    say(f"{len(body.split())} words, {cost}, {usage.seconds:.0f}s")
+
+    # The same text composed twice against two sets of images: base64 for the
+    # panel, which cannot load a file path, and relative links for the copy on
+    # disk, which stays diffable and legible that way.
+    inline = {
+        name: f"![{FIGURE_CAPTIONS[name]}]"
+        f"(data:image/png;base64,{base64.b64encode(_figure_png(fig)).decode()})"
+        for name, fig in figures.items()
+    }
+    linked = {
+        name: f"![{FIGURE_CAPTIONS[name]}](figures/{name}.png)" for name in figures
+    }
+    report = _compose_report(body, inline)
+    path = _write_summary_files(
+        run_dir, report, _compose_report(body, linked), figures, say
+    )
+    return report, path

@@ -11,6 +11,9 @@ from __future__ import annotations
 import pandas as pd
 
 from aiflow.ai.validation import STAGES
+from aiflow_evals import (
+    aggregate,
+)
 from aiflow_evals.plot_style import (
     BLAME_COLORS,
     BLAME_KINDS,
@@ -21,10 +24,12 @@ from aiflow_evals.plot_style import (
     LADDER_RAMP,
     SURFACE,
     _arm_color,
+    _arms_of,
     _headroom,
     _label_bars,
     _label_segment,
     _new_figure,
+    _overall,
     _style,
     _unavailable,
 )
@@ -677,3 +682,28 @@ def _plot_reuse(df, stats, arms):
 
     fig.tight_layout()
     return fig
+
+
+def plot_benchmark(
+    *,
+    df,
+    max_repairs,
+):
+    """The five figures of :func:`aiflow_evals.nodes.PlotBenchmark`, which
+    describes them."""
+    max_repairs = aggregate.resolve_max_repairs(max_repairs, df)
+    stats = aggregate.summarize(df, max_repairs=max_repairs)
+    overall = _overall(stats)
+    arms = _arms_of(df)
+
+    headline = _plot_headline(df, stats, overall, arms, max_repairs)
+    failures = _plot_failures(df, stats, arms)
+    cost = _plot_cost(df, stats, arms, max_repairs)
+    reliability = _plot_reliability(df, arms)
+    reuse = _plot_reuse(df, stats, arms)
+
+    for fig in (headline, failures, cost, reliability, reuse):
+        fig.patch.set_facecolor(SURFACE)
+        for ax in fig.axes:
+            ax.set_facecolor(SURFACE)
+    return headline, failures, cost, reliability, reuse
