@@ -244,8 +244,6 @@ def AggregateRepeats(run_dir: str = "bench_runs"):
     """
     from pathlib import Path
 
-    import pandas as pd
-
     from aiflow_evals.bench_stats import aggregate_repeats
 
     root = Path(run_dir).resolve()

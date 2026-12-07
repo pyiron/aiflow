@@ -153,8 +153,10 @@ def _BenchmarkSuiteCore(
 ):
     """Implementation node — use ``RunBenchmarkSuite`` on the canvas.
 
-    This private node holds the loop and I/O logic that cannot be expressed as a
-    static DAG.  ``RunBenchmarkSuite`` wraps it in a ``@group_node`` so it is
+    This private node runs the cells, a sweep per arm and repetition, which
+    cannot be expressed as a static DAG; :func:`aiflow_evals.runner.plan_suite`
+    sets the run up and :func:`aiflow_evals.aggregate.write_suite_results`
+    writes its results.  ``RunBenchmarkSuite`` wraps it in a ``@group_node`` so it is
     expandable on the canvas.
 
     Parameters

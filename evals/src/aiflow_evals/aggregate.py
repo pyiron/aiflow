@@ -656,8 +656,6 @@ def workdir_of_runs(df) -> str:
     dir is three levels above the task.  Several models give several config
     tags under one work dir, so the rows still agree on it.
     """
-    from pathlib import Path
-
     if "task_dir" not in df.columns:
         raise ValueError("next_to_runs needs a `task_dir` column — wire `workdir`")
     roots = set()
