@@ -20,6 +20,7 @@ import pytest
 
 from aiflow.ai.harness import Usage
 from aiflow_evals import aggregate as ag
+from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
 from aiflow_evals import outcomes as oc
 from aiflow_evals import task_suite as ts
@@ -32,7 +33,7 @@ FIXTURES = EVALS_ROOT.parent / "tests" / "unit" / "fixtures" / "bench_workflows"
 
 #: For tests that read the real node library, which aiflow's CI does not install.
 needs_library = pytest.mark.skipif(
-    not wb.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
+    not ars.NODE_LIBRARY_ROOT.is_dir(), reason="aiflow_nodes is not installed"
 )
 
 
@@ -192,7 +193,7 @@ def test_easy_atomistic_tier_survived_the_addition():
 @pytest.mark.slow
 @needs_library
 def test_mirror_keeps_the_library(tmp_path):
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert mirror.is_dir()
     assert (mirror / "atomistic").is_dir()
@@ -207,18 +208,18 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     # in, the agent's generated index advertises BenchSettings, WorkflowAgent
     # and RunBenchmarkSuite as nodes to compose with — the experiment showing
     # up in its own subject matter.
-    mirror = wb.build_node_library_mirror(dest=tmp_path)
+    mirror = ars.build_node_library_mirror(dest=tmp_path)
 
     assert not (mirror / "benchmark.py").exists()
-    index = wb.build_node_index(mirror)
+    index = ars.build_node_index(mirror)
     for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
         assert leaked not in index, f"{leaked} is harness machinery, not a library node"
 
 
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
     assert (
-        wb.build_node_library_mirror(allow_reference_workflows=True)
-        == wb.NODE_LIBRARY_ROOT
+        ars.build_node_library_mirror(allow_reference_workflows=True)
+        == ars.NODE_LIBRARY_ROOT
     )
 
 
@@ -230,13 +231,13 @@ def test_only_the_contaminated_case_reads_the_reference_workflows(
     """The example workflows solve benchmark tasks; a clean arm never sees them."""
     workflows = tmp_path / "workflows"
     workflows.mkdir()
-    monkeypatch.setattr(wb, "REFERENCE_WORKFLOWS", workflows)
-    mirror = wb.build_node_library_mirror(dest=tmp_path / "mirror")
-    live = wb.build_node_library_mirror(allow_reference_workflows=True)
+    monkeypatch.setattr(ars, "REFERENCE_WORKFLOWS", workflows)
+    mirror = ars.build_node_library_mirror(dest=tmp_path / "mirror")
+    live = ars.build_node_library_mirror(allow_reference_workflows=True)
 
-    assert str(workflows) not in wb.arm_dirs("aiflow", mirror)
-    assert str(workflows) in wb.arm_dirs("aiflow", live)
-    assert str(workflows) not in wb.arm_dirs("scratch")
+    assert str(workflows) not in ars.arm_dirs("aiflow", mirror)
+    assert str(workflows) in ars.arm_dirs("aiflow", live)
+    assert str(workflows) not in ars.arm_dirs("scratch")
 
 
 # --------------------------------------------------------------------------- #
@@ -275,7 +276,7 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
 @pytest.mark.slow
 @needs_library
 def test_node_index_covers_the_real_library_and_stays_one_read(tmp_path):
-    index = wb.build_node_index(wb.NODE_LIBRARY_ROOT)
+    index = ars.build_node_index(ars.NODE_LIBRARY_ROOT)
 
     for probe in ("RunLammpsCalculation", "ListPotentials", "Bulk", "GRACE"):
         assert probe in index, f"{probe} is missing — the agent would grep for it"
@@ -293,7 +294,7 @@ def test_blame_skips_third_party_frames_and_names_the_library_node():
         "Traceback (most recent call last):\n"
         '  File "/tmp/run/workflow.py", line 12, in <module>\n'
         "    wf.run()\n"
-        f'  File "{wb.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
+        f'  File "{ars.NODE_LIBRARY_ROOT}/atomistic/engine/ase.py", line 21, in M3GNet\n'
         "    from matgl.ext.ase import M3GNetCalculator\n"
         '  File "/opt/env/site-packages/matgl/ext/ase.py", line 3, in <module>\n'
         "ImportError: cannot import name 'M3GNetCalculator'\n"
@@ -358,8 +359,8 @@ def test_count_node_reuse_on_the_good_fixture():
 
 def _render(arm, template, lib_dir=None, timeout_s=42, **own):
     """Template *template* of *arm*'s prompt set, filled as the agent node fills it."""
-    values = wb.arm_prompt_values(arm, lib_dir or wb.NODE_LIBRARY_ROOT, timeout_s)
-    return wb.arm_prompt_set(arm).render(template, **{**values, **own})
+    values = ars.arm_prompt_values(arm, lib_dir or ars.NODE_LIBRARY_ROOT, timeout_s)
+    return ars.arm_prompt_set(arm).render(template, **{**values, **own})
 
 
 def test_prompts_point_the_agent_at_the_guide_and_the_node_library():
@@ -419,7 +420,7 @@ def test_every_template_of_both_arms_renders_with_what_the_loop_supplies():
         "request": "r",
         "violations": "v",
     }
-    for arm in wb.ARMS:
+    for arm in ars.ARMS:
         for template in ("generate", "edit", "repair", "optimize", "followup"):
             assert _render(arm, template, **loop_values)
 
@@ -429,40 +430,40 @@ def test_the_task_text_tells_both_arms_where_to_put_the_answer():
     expect = ts.expect_of(task)
     name = next(iter(expect))
 
-    aiflow = wb.task_text(task, "aiflow", expect)
-    scratch = wb.task_text(task, "scratch", expect)
+    aiflow = ars.task_text(task, "aiflow", expect)
+    scratch = ars.task_text(task, "scratch", expect)
 
     assert aiflow.startswith(task.strip()) and scratch.startswith(task.strip())
     assert f"`{name}`" in aiflow and f"`{name}`" in scratch
     assert "labelled exactly" in aiflow and "`main()`" in scratch
     # Unscored tasks get no contract at all rather than an empty one.
-    assert wb.task_text("do anything", "aiflow", {}) == "do anything"
-    pointed = wb.task_text("do anything", "aiflow", {}, potentials=True)
-    assert f"`./{wb.POTENTIALS_NAME}`" in pointed
+    assert ars.task_text("do anything", "aiflow", {}) == "do anything"
+    pointed = ars.task_text("do anything", "aiflow", {}, potentials=True)
+    assert f"`./{ars.POTENTIALS_NAME}`" in pointed
 
 
 def test_file_access_differs_by_arm(tmp_path):
     mirror = tmp_path / "mirror"
-    aiflow = wb.arm_policy("aiflow", tmp_path / "ws", mirror)
-    scratch = wb.arm_policy("scratch", tmp_path / "ws", mirror)
+    aiflow = ars.arm_policy("aiflow", tmp_path / "ws", mirror)
+    scratch = ars.arm_policy("scratch", tmp_path / "ws", mirror)
 
     aiflow_dirs = {str(d) for d in aiflow.readable}
     scratch_dirs = {str(d) for d in scratch.readable}
 
     assert str(mirror) in aiflow_dirs
-    assert str(wb.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
+    assert str(ars.NODE_LIBRARY_ROOT) not in aiflow_dirs, (
         "the mirror replaces the real repo"
     )
-    assert str(wb.AIFLOW_GUIDES_DIR) in aiflow_dirs
+    assert str(ars.AIFLOW_GUIDES_DIR) in aiflow_dirs
 
-    assert scratch_dirs == set(wb.scratch_lib_dirs()), (
+    assert scratch_dirs == set(ars.scratch_lib_dirs()), (
         "the scratch arm may read the third-party stack, and nothing of aiflow"
     )
-    assert str(wb.SITE_PACKAGES) not in scratch_dirs, (
+    assert str(ars.SITE_PACKAGES) not in scratch_dirs, (
         "granting site-packages wholesale also grants core/ and pyiron_ai/, "
         "which live in it"
     )
-    guide = wb.AIFLOW_GUIDES_DIR / "llm_workflow_guide.md"
+    guide = ars.AIFLOW_GUIDES_DIR / "llm_workflow_guide.md"
     assert aiflow.check("read", str(guide)) == ""
     assert scratch.check("read", str(guide)), "the scratch arm reads no aiflow guide"
     for policy in (aiflow, scratch):
@@ -479,15 +480,15 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
     ``plausible``-tier ranges a solution is graded against, so the grant itself
     has to exclude it.
     """
-    granted = wb.scratch_lib_dirs()
+    granted = ars.scratch_lib_dirs()
     assert granted, "the scratch arm must be able to read something"
     for root in granted:
         top = pathlib.Path(root).name
-        assert top not in wb.SCRATCH_HIDDEN
-        assert pathlib.Path(root).parent == wb.SITE_PACKAGES
+        assert top not in ars.SCRATCH_HIDDEN
+        assert pathlib.Path(root).parent == ars.SITE_PACKAGES
 
-    for pkg in wb.SCRATCH_HIDDEN:
-        installed = wb.SITE_PACKAGES / pkg
+    for pkg in ars.SCRATCH_HIDDEN:
+        installed = ars.SITE_PACKAGES / pkg
         if not installed.is_dir():
             continue
         assert not any(
@@ -497,22 +498,22 @@ def test_the_scratch_arm_cannot_reach_the_aiflow_stack():
 
 
 def test_the_scratch_arm_can_still_read_the_stack_it_has_to_drive():
-    granted = {pathlib.Path(d).name for d in wb.scratch_lib_dirs()}
+    granted = {pathlib.Path(d).name for d in ars.scratch_lib_dirs()}
     for pkg in ("numpy", "ase"):
-        if (wb.SITE_PACKAGES / pkg).is_dir():
+        if (ars.SITE_PACKAGES / pkg).is_dir():
             assert pkg in granted
 
 
 def test_the_scratch_prompt_promises_only_what_the_allowlist_grants():
     """A package the prompt offers but the grant omits is wasted wall clock."""
-    template = wb.arm_prompt_set("scratch").templates["generate"]
+    template = ars.arm_prompt_set("scratch").templates["generate"]
     offered = set(
         re.findall(r"`([a-z_]+)`", template.split("3. Use ONLY")[1].split("\n4.")[0])
     )
     offered -= {"main", "aiflow", "core", "aiflow_nodes"}
     assert offered, "the prompt should still name the stack"
-    assert offered <= set(wb.SCRATCH_PACKAGES), (
-        f"named in the prompt but not granted: {sorted(offered - set(wb.SCRATCH_PACKAGES))}"
+    assert offered <= set(ars.SCRATCH_PACKAGES), (
+        f"named in the prompt but not granted: {sorted(offered - set(ars.SCRATCH_PACKAGES))}"
     )
 
 
@@ -521,15 +522,15 @@ def test_the_scratch_prompts_name_the_real_roots():
         _render("scratch", "generate", task="do a thing"),
         _render("scratch", "repair", stage="syntax", stage_hint="", error="boom"),
     ):
-        for root in wb.scratch_lib_dirs():
+        for root in ars.scratch_lib_dirs():
             assert root in text
 
 
 def test_both_arms_are_isolated_from_the_operators_agent_setup(tmp_path):
     """Otherwise the aiflow score depends on where the kernel was started:
     the repo's own agent instructions state rules the benchmark measures."""
-    for arm in wb.ARMS:
-        assert wb.arm_policy(arm, tmp_path).isolated
+    for arm in ars.ARMS:
+        assert ars.arm_policy(arm, tmp_path).isolated
 
 
 # --------------------------------------------------------------------------- #
@@ -1120,7 +1121,7 @@ def _scripted_agent(harness, scripted_sources, usage=TURN):
     ``scripted_sources[n]`` (the last one from then on) as its arm's artifact."""
 
     def respond(session, prompt, n):
-        name = wb.ARM_ARTIFACT[session.policy.workspace.parent.name]
+        name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
         source = scripted_sources[min(n, len(scripted_sources) - 1)]
         return harness.Script("ok", (harness.FileOp("write", name, source),), usage)
 
@@ -1164,7 +1165,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
 
     task = ts.TASK_SUITE["atomistic_hard"][0]
     _scripted_agent(harness, [(FIXTURES / "runtime_error.py").read_text()])
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# potentials\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# potentials\n")
 
     node = bench_nodes.WorkflowAgent(
         task=task,
@@ -1179,7 +1180,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
 
     timeout = str(ts.spec_of(task).timeout_s)
     values = {
-        **library_prompt_values(wb.arm_library(wb.NODE_LIBRARY_ROOT)),
+        **library_prompt_values(ars.arm_library(ars.NODE_LIBRARY_ROOT)),
         "timeout": timeout,
     }
     assistant = load_prompt_set("assistant")
@@ -1187,9 +1188,9 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
     assert generate == assistant.render(
         "generate",
         **values,
-        task=wb.task_text(task, "aiflow", ts.expect_of(task), potentials=True),
+        task=ars.task_text(task, "aiflow", ts.expect_of(task), potentials=True),
     )
-    assert f"./{wb.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
+    assert f"./{ars.POTENTIALS_NAME}" in generate, "the seeded catalogue is pointed at"
     assert repair == assistant.render(
         "repair",
         **values,
@@ -1197,7 +1198,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
         stage_hint=wb.STAGE_HINTS["executes"],
         error=wb.normalise_error(out.first_error),
     )
-    assert wb.arm_prompt_set("aiflow").sha256 == assistant.sha256
+    assert ars.arm_prompt_set("aiflow").sha256 == assistant.sha256
 
 
 @pytest.mark.slow
@@ -1592,15 +1593,15 @@ def test_both_arms_get_the_same_ceilings_and_the_same_isolation(
 
     assert len(harness.sessions) == 2
     for session in harness.sessions:
-        assert session.settings.timeout_s == wb.AGENT_TIMEOUT_S == 1800
-        assert session.settings.budget_usd == wb.AGENT_BUDGET_USD == 4.0
+        assert session.settings.timeout_s == ars.AGENT_TIMEOUT_S == 1800
+        assert session.settings.budget_usd == ars.AGENT_BUDGET_USD == 4.0
         assert session.policy.isolated
         assert session.closed
     aiflow, scratch = harness.sessions
-    assert aiflow.policy == wb.arm_policy(
+    assert aiflow.policy == ars.arm_policy(
         "aiflow", pathlib.Path(aiflow.policy.workspace), ""
     )
-    assert scratch.policy == wb.arm_policy(
+    assert scratch.policy == ars.arm_policy(
         "scratch", pathlib.Path(scratch.policy.workspace)
     )
 
@@ -1617,11 +1618,11 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
         arm = session.policy.workspace.parent.name
         source = good if arm == "aiflow" else scratch_good
         return harness.Script(
-            ops=(harness.FileOp("write", wb.ARM_ARTIFACT[arm], source),)
+            ops=(harness.FileOp("write", ars.ARM_ARTIFACT[arm], source),)
         )
 
     harness.respond = respond
-    monkeypatch.setattr(wb, "build_potential_index", lambda: "# LAMMPS potentials\n")
+    monkeypatch.setattr(ars, "build_potential_index", lambda: "# LAMMPS potentials\n")
 
     for arm in ("aiflow", "scratch"):
         bench_nodes.WorkflowAgent(
@@ -1636,7 +1637,7 @@ def test_the_aiflow_arm_is_handed_the_node_index_and_the_scratch_arm_is_not(
     assert len(indexes) == 1, "exactly the aiflow arm gets the catalogue"
     assert indexes[0].parent.parent.name == "aiflow"
     assert "## aiflow_nodes." in indexes[0].read_text()
-    potentials = list(pathlib.Path(tmp_path).rglob(wb.POTENTIALS_NAME))
+    potentials = list(pathlib.Path(tmp_path).rglob(ars.POTENTIALS_NAME))
     assert len(potentials) == 1, "the potential list is library knowledge: aiflow only"
     assert potentials[0].parent == indexes[0].parent
 
@@ -1723,7 +1724,7 @@ def test_the_follow_up_edit_is_measured_in_both_arms(
 
         def respond(session, prompt, n, source=source, seen=seen):
             seen.append(prompt)
-            name = wb.ARM_ARTIFACT[session.policy.workspace.parent.name]
+            name = ars.ARM_ARTIFACT[session.policy.workspace.parent.name]
             # First turn writes the solution; the follow-up turn edits two lines.
             text = source if len(seen) == 1 else source + "# varied\n# twice\n"
             usage = Usage(cost_usd=0.1, turns=1, seconds=5.0)
@@ -1955,8 +1956,8 @@ def test_node_library_mirror_node_hands_over_a_mirror(bench_nodes):
     node.run()
 
     lib = pathlib.Path(node.outputs.lib_dir.value)
-    assert lib.is_dir() and lib != wb.NODE_LIBRARY_ROOT
-    assert str(wb.REFERENCE_WORKFLOWS) not in wb.arm_dirs("aiflow", lib)
+    assert lib.is_dir() and lib != ars.NODE_LIBRARY_ROOT
+    assert str(ars.REFERENCE_WORKFLOWS) not in ars.arm_dirs("aiflow", lib)
 
 
 def test_stack_results_concatenates_the_arms(bench_nodes):
@@ -2148,9 +2149,9 @@ def test_the_group_nodes_hardcoded_defaults_still_match_the_constants(bench_node
     # only thing that notices when the originals move.
     group = bench_nodes.BenchmarkSuite()
 
-    assert group.inputs.max_budget_usd.value == wb.AGENT_BUDGET_USD
-    assert group.inputs.agent_timeout_s.value == wb.AGENT_TIMEOUT_S
-    assert group.inputs.harness.value == wb.DEFAULT_HARNESS
+    assert group.inputs.max_budget_usd.value == ars.AGENT_BUDGET_USD
+    assert group.inputs.agent_timeout_s.value == ars.AGENT_TIMEOUT_S
+    assert group.inputs.harness.value == ars.DEFAULT_HARNESS
 
 
 def test_the_group_node_exposes_every_knob_the_canvas_has(bench_nodes):
@@ -2237,7 +2238,7 @@ def test_the_group_node_sweeps_both_arms(bench_nodes, harness, tmp_path):
 def test_bench_settings_passes_any_harness_and_model_through(bench_nodes):
     node = bench_nodes.BenchSettings(model="sonnet", effort="default")
     node.run()
-    assert node.outputs.harness.value == wb.DEFAULT_HARNESS == "claude"
+    assert node.outputs.harness.value == ars.DEFAULT_HARNESS == "claude"
     assert node.outputs.model.value == "sonnet"
     assert node.outputs.effort.value == "", "'default' leaves it to the harness"
 
@@ -2306,7 +2307,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     def respond(session, prompt, n):
         arm = session.policy.workspace.parent.name
-        write = harness.FileOp("write", wb.ARM_ARTIFACT[arm], sources[arm])
+        write = harness.FileOp("write", ars.ARM_ARTIFACT[arm], sources[arm])
         return harness.Script("ok", (write,), TURN)
 
     harness.respond = respond
@@ -2319,7 +2320,7 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
         repeats=2,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         max_budget_usd=0.75,
         agent_timeout_s=99,
         run_variant=False,
@@ -2378,7 +2379,7 @@ def test_run_benchmark_suite_honours_a_single_arm_selection(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -2985,7 +2986,7 @@ def test_growing_the_repeats_only_pays_for_the_new_repetitions(
             repeats=repeats,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3023,7 +3024,7 @@ def test_a_different_model_cannot_land_on_an_existing_runs_directory(
             repeats=1,
             workdir=str(tmp_path),
             exec_timeout_s=120,
-            lib_dir=str(wb.NODE_LIBRARY_ROOT),
+            lib_dir=str(ars.NODE_LIBRARY_ROOT),
             run_variant=False,
             save_chat=False,
             verbose=False,
@@ -3436,7 +3437,7 @@ def test_a_run_with_no_follow_up_still_points_at_the_workflow(
     node.run()
     out = node.outputs.result.value
 
-    assert out.workflow_path.endswith(wb.ARM_ARTIFACT["aiflow"])
+    assert out.workflow_path.endswith(ars.ARM_ARTIFACT["aiflow"])
     assert out.variant_path == "" and out.optimized_path == ""
 
 
@@ -3572,7 +3573,7 @@ def test_a_wired_executor_is_not_shut_down_by_the_benchmark(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3630,7 +3631,7 @@ def test_every_task_of_every_repetition_is_submitted_at_once(
         repeats=reps,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3687,7 +3688,7 @@ def test_no_executor_wired_uses_thread_pool(
         repeats=1,
         workdir=str(tmp_path),
         exec_timeout_s=120,
-        lib_dir=str(wb.NODE_LIBRARY_ROOT),
+        lib_dir=str(ars.NODE_LIBRARY_ROOT),
         run_variant=False,
         save_chat=False,
         verbose=False,
@@ -3721,7 +3722,7 @@ def test_the_mirror_lands_inside_workdir_not_tmp(
         (target / "nodes.py").write_text("# a library\n")
         return target
 
-    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     bench_nodes._BenchmarkSuiteCore(
@@ -3832,7 +3833,7 @@ def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_p
         target.mkdir(parents=True)
         return target
 
-    monkeypatch.setattr(wb, "build_node_library_mirror", fake_mirror)
+    monkeypatch.setattr(ars, "build_node_library_mirror", fake_mirror)
     _scripted_agent(harness, [(FIXTURES / "good.py").read_text()])
 
     code = wb._main(
@@ -3990,7 +3991,7 @@ def test_reference_condition_ignores_a_wired_mirror(bench_nodes, monkeypatch, tm
     )
     with pytest.raises(Exception, match="stop here"):
         node.run()
-    assert seen["lib_dir"] == str(wb.NODE_LIBRARY_ROOT)
+    assert seen["lib_dir"] == str(ars.NODE_LIBRARY_ROOT)
 
 
 def test_a_configured_cell_survives_pickling(bench_nodes):

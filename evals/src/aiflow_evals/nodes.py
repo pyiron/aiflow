@@ -67,30 +67,32 @@ import pandas as pd
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
 from aiflow.core.stdlib import ThreadPoolExecutor
-from aiflow_evals import aggregate, outcomes, task_suite, workflow_bench
-from aiflow_evals.condition import build_condition, library_for
-from aiflow_evals.outcomes import BenchOutcome
-from aiflow_evals.sweeps import IterToDataFrame
-from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
-from aiflow_evals.workflow_bench import (
+from aiflow_evals import aggregate, arm_setup, outcomes, task_suite, workflow_bench
+from aiflow_evals.arm_setup import (
     AGENT_BUDGET_USD,
     AGENT_TIMEOUT_S,
     ARM_ARTIFACT,
     ARMS,
     DEFAULT_HARNESS,
     NODE_LIBRARY_ROOT,
-    arm_artifact,
     arm_policy,
     arm_prompt_set,
     arm_prompt_values,
     build_node_library_mirror,
+    task_text,
+    write_node_index,
+)
+from aiflow_evals.condition import build_condition, library_for
+from aiflow_evals.outcomes import BenchOutcome
+from aiflow_evals.sweeps import IterToDataFrame
+from aiflow_evals.task_suite import expect_of, get_tasks, spec_of, tier_of
+from aiflow_evals.workflow_bench import (
+    arm_artifact,
     judged,
     record_loop,
     slugify,
-    task_text,
     validate_workflow_file,
     write_chat_logs,
-    write_node_index,
 )
 
 # ── Local node definitions ──────────────────────
@@ -758,7 +760,7 @@ def WorkflowAgent(
         write_node_index(lib_dir or NODE_LIBRARY_ROOT, scratch)
         # aiflow only: the catalogue is what the library's GetPotential sees,
         # so the scratch arm must not get it for free.
-        potentials = workflow_bench.write_potential_index(scratch)
+        potentials = arm_setup.write_potential_index(scratch)
     condition.write_manifest(scratch)
 
     spec = spec_of(task)
