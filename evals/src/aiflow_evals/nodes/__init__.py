@@ -67,6 +67,7 @@ from aiflow_evals.nodes.agent import (
     RunSingleBenchmark,
     StackResults,
     ValidateWorkflow,
+    Verdict,
     WorkflowAgent,
 )
 from aiflow_evals.nodes.report import (
@@ -116,6 +117,7 @@ __all__ = [
     # The agentic loop
     "WorkflowAgent",
     "ValidateWorkflow",
+    "Verdict",
     # Result assembly
     "StackResults",
 ]

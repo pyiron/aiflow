@@ -10,7 +10,7 @@ from typing import Literal
 
 import pandas as pd
 
-from aiflow.core import as_function_node
+from aiflow.core import as_function_node, as_out_dataclass_node
 from aiflow_evals import (
     aggregate,
     runner,
@@ -33,22 +33,44 @@ from aiflow_evals.task_suite import expect_of, get_tasks
 # ── The agentic loop ────────────────────────────────────────────────────────
 
 
-@as_function_node(
-    [
-        "stage",
-        "syntax_ok",
-        "constructs_ok",
-        "executes_ok",
-        "plausible_ok",
-        "roundtrip_ok",
-        "error",
-        "n_nodes",
-        "n_edges",
-        "measured_json",
-        "c1_violations",
-        "c2_violations",
-    ]
-)
+@as_out_dataclass_node
+class Verdict:
+    """The ladder's verdict on one file, one output port per field.
+
+    Attributes
+    ----------
+    stage : str
+        ``"complete"`` or ``"<tier>_fail"`` — the first tier that failed.
+    syntax_ok, constructs_ok, executes_ok, plausible_ok, roundtrip_ok : bool
+        Per-tier verdicts.
+    error : str
+        Truncated traceback or message from the failing tier; ``""`` on success.
+    n_nodes, n_edges : int
+        Size of the graph (aiflow) or the number of top-level definitions
+        (scratch).
+    measured_json : str
+        The named results actually extracted, as JSON — the physical answer the
+        run produced, for the record.
+    c1_violations, c2_violations : int
+        Violations of the workflow optimization guide's rules C1 and C2;
+        ``-1`` where not counted.
+    """
+
+    stage: str = ""
+    syntax_ok: bool = False
+    constructs_ok: bool = False
+    executes_ok: bool = False
+    plausible_ok: bool = False
+    roundtrip_ok: bool = False
+    error: str = ""
+    n_nodes: int = 0
+    n_edges: int = 0
+    measured_json: str = ""
+    c1_violations: int = -1
+    c2_violations: int = -1
+
+
+@as_function_node("verdict")
 def ValidateWorkflow(
     path: str = "",
     timeout_s: int = 300,
@@ -84,37 +106,29 @@ def ValidateWorkflow(
 
     Returns
     -------
-    stage : str
-        ``"complete"`` or ``"<tier>_fail"`` — the first tier that failed.
-    syntax_ok, constructs_ok, executes_ok, plausible_ok, roundtrip_ok : bool
-        Per-tier verdicts.
-    error : str
-        Truncated traceback or message from the failing tier; ``""`` on success.
-    n_nodes, n_edges : int
-        Size of the graph (aiflow) or the number of top-level definitions
-        (scratch).
-    measured_json : str
-        The named results actually extracted, as JSON — the physical answer the
-        run produced, for the record.
+    verdict : Verdict
+        The verdict as one value; wire it into ``Verdict`` to split it into
+        one port per field.
     """
     import json
 
     expect = json.loads(expect_json) if expect_json else expect_of(task)
     v = validate_workflow_file(path, timeout_s=timeout_s, arm=arm, expect=expect)
-    return (
-        v.stage,
-        v.syntax_ok,
-        v.constructs_ok,
-        v.executes_ok,
-        v.plausible_ok,
-        v.roundtrip_ok,
-        v.error,
-        v.n_nodes,
-        v.n_edges,
-        json.dumps(v.measured),
-        v.c1_violations,
-        v.c2_violations,
+    verdict = Verdict.pure_dataclass(
+        stage=v.stage,
+        syntax_ok=v.syntax_ok,
+        constructs_ok=v.constructs_ok,
+        executes_ok=v.executes_ok,
+        plausible_ok=v.plausible_ok,
+        roundtrip_ok=v.roundtrip_ok,
+        error=v.error,
+        n_nodes=v.n_nodes,
+        n_edges=v.n_edges,
+        measured_json=json.dumps(v.measured),
+        c1_violations=v.c1_violations,
+        c2_violations=v.c2_violations,
     )
+    return verdict
 
 
 @as_function_node("result")

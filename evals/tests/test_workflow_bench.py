@@ -77,6 +77,45 @@ def test_scratch_ladder_passes_a_clean_solution():
 
 
 @pytest.mark.slow
+def test_the_validate_node_reports_the_ladders_verdict_as_one_splittable_value(
+    bench_nodes,
+):
+    from aiflow.core import Workflow
+
+    path = FIXTURES / "scratch_good.py"
+    ladder = ld.validate_workflow_file(
+        path, timeout_s=120, arm="scratch", expect=BARRIER
+    )
+    wf = Workflow("validate")
+    wf.validate = bench_nodes.ValidateWorkflow(
+        path=str(path),
+        timeout_s=120,
+        arm="scratch",
+        expect_json=json.dumps(BARRIER),
+    )
+    wf.fields = bench_nodes.Verdict(input=wf.validate.outputs.verdict)
+    wf.run()
+
+    verdict = wf.validate.outputs.verdict.value
+    split = {name: port.value for name, port in wf.fields.outputs.items()}
+    assert split == dataclasses.asdict(verdict)
+    assert split == {
+        "stage": ladder.stage,
+        "syntax_ok": ladder.syntax_ok,
+        "constructs_ok": ladder.constructs_ok,
+        "executes_ok": ladder.executes_ok,
+        "plausible_ok": ladder.plausible_ok,
+        "roundtrip_ok": ladder.roundtrip_ok,
+        "error": ladder.error,
+        "n_nodes": ladder.n_nodes,
+        "n_edges": ladder.n_edges,
+        "measured_json": json.dumps(ladder.measured),
+        "c1_violations": ladder.c1_violations,
+        "c2_violations": ladder.c2_violations,
+    }
+
+
+@pytest.mark.slow
 def test_scratch_constructs_tier_requires_a_callable_main():
     result = ld.validate_workflow_file(
         FIXTURES / "scratch_no_main.py", timeout_s=120, arm="scratch", expect=BARRIER
