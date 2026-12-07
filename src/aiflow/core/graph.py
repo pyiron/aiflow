@@ -3337,6 +3337,14 @@ class Graph:
                             node, "_exposed_output_map", {}
                         ).items()
                     }
+                    # A group port wired into several children: the children
+                    # after the first, which GroupNode.__setstate__ reads back.
+                    node_state["extra_exposed_input_map"] = {
+                        gport: [list(pair) for pair in pairs]
+                        for gport, pairs in getattr(
+                            node, "_extra_exposed_input_map", {}
+                        ).items()
+                    }
 
                     # Bug 2 fix: Save the actual GroupNode port objects
                     # (type hints, defaults, values) so they can be restored.

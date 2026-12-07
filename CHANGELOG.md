@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Fixed
+- **A group made by a `@group_node` factory is restored from a saved graph,
+  nested or not, and its children keep their hashes.**  The group is saved under
+  the factory's dotted path, which need not be importable on restore; it is now
+  recognised by its saved keys and rebuilt from its state.  Its children load
+  with the hashes they had in memory, so their cached results are found after a
+  reload instead of being recomputed.  A group port wired into several children
+  now reaches all of them after a reload, not only the first.  Stored outputs
+  are looked up in the database's, the graph's and the default storage
+  directory.
 - **A node restored from the database runs with its stored literal inputs.**
   `restore_node_from_database` wrote the stored value into an input port that
   stayed not ready, so the GUI showed `temperature = 300.0` while the node ran
