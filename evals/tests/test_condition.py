@@ -17,6 +17,7 @@ import pytest
 from aiflow.ai.loop import PromptSet, load_prompt_set
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import condition as condition_module
+from aiflow_evals import nodes
 from aiflow_evals.condition import (
     RunCondition,
     build_condition,
@@ -234,7 +235,6 @@ def test_the_reference_condition_covers_the_reference_workflows(monkeypatch, tmp
 def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
     """The manifest beside a result is built from the run's own settings, not
     from the module's defaults."""
-    nodes = pytest.importorskip("aiflow_evals.nodes")
     good = (FIXTURES / "bench_workflows" / "good.py").read_text()
     harness.respond = lambda session, prompt, n: harness.Script(
         ops=(harness.FileOp("write", "workflow.py", good),)

@@ -299,3 +299,27 @@ def _load_fixture_module(name):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def test_short_traceback_keeps_the_header_and_the_exception():
+    # Two functions calling each other: Python 3.12 folds a run of identical
+    # frames into one "[Previous line repeated …]" line, which would leave
+    # nothing to cut.
+    def deep(n):
+        if n == 0:
+            raise ValueError("the real cause")
+        deeper(n - 1)
+
+    def deeper(n):
+        deep(n)
+
+    try:
+        deep(60)
+    except ValueError:
+        tb = v._short_traceback(limit=800)
+        assert len(tb) <= 800
+        assert tb.startswith("Traceback (most recent call last):")
+        assert tb.rstrip().endswith("ValueError: the real cause")
+        assert "middle frames omitted" in tb
+    else:
+        pytest.fail("deep() did not raise")

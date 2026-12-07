@@ -20,7 +20,8 @@ import pytest
 
 from aiflow.ai.harness import Usage
 from aiflow.ai.node_library import NODE_INDEX_NAME
-from aiflow.ai.validation import STAGE_HINTS, STAGES, _short_traceback, normalise_error
+from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
+from aiflow.core import Workflow
 from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import bench_stats as bs
@@ -1155,7 +1156,9 @@ def test_a_transcript_that_cannot_be_written_is_not_fatal(tmp_path, monkeypatch)
 
 @pytest.fixture
 def bench_nodes():
-    return pytest.importorskip("aiflow_evals.nodes")
+    import aiflow_evals.nodes
+
+    return aiflow_evals.nodes
 
 
 #: What each scripted turn reports having cost.
@@ -2049,6 +2052,13 @@ def test_stack_results_persists_the_frame_a_gui_run_would_otherwise_lose(
     written = pd.read_csv(tmp_path / "run" / "results.csv")
     assert len(written) == 8
     assert set(written["arm"]) == {"aiflow", "scratch"}
+
+
+@pytest.mark.parametrize(
+    "path", sorted((EVALS_ROOT / "workflows").glob("*.py")), ids=lambda p: p.stem
+)
+def test_every_benchmark_workflow_file_builds_its_graph(path):
+    assert isinstance(_load_workflow(path.stem).wf, Workflow)
 
 
 def test_benchmark_workflow_is_a_wired_dag(bench_nodes):
@@ -3807,30 +3817,6 @@ def test_reasoning_digest_pairs_each_repair_with_the_error_that_triggered_it(tmp
     assert repair.index("TRIGGER-ZERO") < repair.index("RESULT-ONE")
     assert "Error that triggered this repair:" in repair
     assert "Error after this repair:" in repair
-
-
-def test_short_traceback_keeps_the_header_and_the_exception():
-    # Two functions calling each other: Python 3.12 folds a run of identical
-    # frames into one "[Previous line repeated …]" line, which would leave
-    # nothing to cut.
-    def deep(n):
-        if n == 0:
-            raise ValueError("the real cause")
-        deeper(n - 1)
-
-    def deeper(n):
-        deep(n)
-
-    try:
-        deep(60)
-    except ValueError:
-        tb = _short_traceback(limit=800)
-        assert len(tb) <= 800
-        assert tb.startswith("Traceback (most recent call last):")
-        assert tb.rstrip().endswith("ValueError: the real cause")
-        assert "middle frames omitted" in tb
-    else:
-        pytest.fail("deep() did not raise")
 
 
 def test_reasoning_digest_shows_the_change_each_repair_made(tmp_path):
