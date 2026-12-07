@@ -2352,8 +2352,8 @@ def test_run_benchmark_suite_sweeps_both_arms_and_every_repetition(
 
     # The condition that names the directory is the one recorded beside it
     # and beside every result.
-    manifests = [run_dir / ag.MANIFEST_NAME] + [
-        pathlib.Path(d) / ag.MANIFEST_NAME for d in df["task_dir"]
+    manifests = [run_dir / cn.MANIFEST_NAME] + [
+        pathlib.Path(d) / cn.MANIFEST_NAME for d in df["task_dir"]
     ]
     for path in manifests:
         condition = RunCondition.from_manifest(json.loads(path.read_text()))
@@ -2941,7 +2941,7 @@ def test_a_result_from_another_condition_is_not_resumed_in_the_same_directory(
     assert result.model == change.get("model", "sonnet")
     assert again.outputs.result.value == result
     recorded = json.loads(
-        (pathlib.Path(result.task_dir) / ag.MANIFEST_NAME).read_text()
+        (pathlib.Path(result.task_dir) / cn.MANIFEST_NAME).read_text()
     )
     assert RunCondition.from_manifest(recorded).tag() == result.run_tag
 
@@ -3869,7 +3869,7 @@ def test_the_command_line_runs_any_harness_and_model(harness, monkeypatch, tmp_p
     assert (session.settings.budget_usd, session.settings.timeout_s) == (0.5, 90)
     (root,) = [p for p in tmp_path.iterdir() if p.name != "mirrors"]
     condition = RunCondition.from_manifest(
-        json.loads((root / ag.MANIFEST_NAME).read_text())
+        json.loads((root / cn.MANIFEST_NAME).read_text())
     )
     assert condition.tag() == root.name
     assert (condition.harness, condition.model) == ("fake", "openai:gpt-5")
@@ -3958,7 +3958,7 @@ def test_run_single_benchmark_takes_its_settings_from_bench_config(
     assert out.run_tag == tag
     task_dir = pathlib.Path(out.task_dir)
     assert task_dir.parent.parent == tmp_path / "runs" / tag / "rep_003"
-    recorded = json.loads((task_dir / ag.MANIFEST_NAME).read_text())
+    recorded = json.loads((task_dir / cn.MANIFEST_NAME).read_text())
     assert RunCondition.from_manifest(recorded).max_repairs == 2
 
 

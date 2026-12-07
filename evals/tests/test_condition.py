@@ -15,9 +15,7 @@ import pathlib
 import pytest
 
 from aiflow.ai.loop import PromptSet, load_prompt_set
-from aiflow_evals import aggregate as ag
 from aiflow_evals import arm_setup as ars
-from aiflow_evals import condition as cn
 from aiflow_evals import condition as condition_module
 from aiflow_evals.condition import (
     RunCondition,
@@ -81,7 +79,7 @@ def test_the_manifest_reads_back_as_the_condition(make_condition, tmp_path, over
     path = condition.write_manifest(tmp_path)
     back = RunCondition.from_manifest(json.loads(path.read_text()))
 
-    assert path.name == ag.MANIFEST_NAME
+    assert path.name == condition_module.MANIFEST_NAME
     assert back == condition and back.tag() == condition.tag()
 
 
@@ -259,7 +257,9 @@ def test_a_run_records_the_condition_it_ran_under(harness, tmp_path):
     node.run()
     out = node.outputs.result.value
 
-    recorded = json.loads((pathlib.Path(out.task_dir) / ag.MANIFEST_NAME).read_text())
+    recorded = json.loads(
+        (pathlib.Path(out.task_dir) / condition_module.MANIFEST_NAME).read_text()
+    )
     condition = RunCondition.from_manifest(recorded)
     assert (condition.harness, condition.model, condition.effort) == (
         "fake",
@@ -303,7 +303,7 @@ def test_the_reference_condition_reads_the_live_library(tmp_path):
 def test_runs_go_outside_the_repository_by_default(monkeypatch, tmp_path):
     """An agent's workspace never lies inside a checkout it could read."""
     monkeypatch.chdir(ars.AIFLOW_ROOT)
-    default = cn.default_workdir()
+    default = condition_module.default_workdir()
 
     assert default.is_absolute()
     assert not default.resolve().is_relative_to(ars.AIFLOW_ROOT.resolve())

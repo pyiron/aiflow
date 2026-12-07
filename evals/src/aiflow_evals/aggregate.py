@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from aiflow.ai.validation import STAGES
+from aiflow_evals.condition import MANIFEST_NAME
 
 #: Per-task token columns summed by :func:`summarize`, in billing order.  They
 #: are kept apart rather than pre-summed because the three input kinds are
@@ -261,10 +262,6 @@ def find_freeze_manifest(df) -> Path | None:
             if candidate.is_file():
                 return candidate
     return None
-
-
-#: The record of the condition a task ran under, in its task directory.
-MANIFEST_NAME = "freeze_manifest.json"
 
 
 def format_provenance(df) -> list[str]:
