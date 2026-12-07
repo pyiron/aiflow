@@ -6967,11 +6967,12 @@ class PyironFlowWidget:
         the panel's engine list and its model combo box.  An engine whose list
         cannot be had is still offered, with no suggestions."""
         from aiflow.ai.harness import available_harnesses
+        from aiflow.ai.workflow_assistant import available_models
 
         models = {}
-        for name, harness in available_harnesses().items():
+        for name in available_harnesses():
             try:
-                models[name] = harness.models()
+                models[name] = available_models(name)
             except Exception as e:
                 models[name] = []
                 self._add_log_entry("warning", f"[AI] cannot list {name} models: {e}")

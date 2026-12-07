@@ -54,7 +54,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `graph_tools.openai_tool_schema`, `GraphToolContext.applied_code`, and the
   modules `aiflow.ai.tool_bridge` and `aiflow.ai.mcp_graph_server` (graph
   tools reach the agent through the harness).  `AssistantResult` reports
-  `usage` instead of `cost_usd`, `text` and `attempts`.  The `ai` extra no longer installs `openai`,
+  `usage` instead of `cost_usd`, `text` and `attempts`, and a run whose agent
+  wrote no file ends with stage `"no_file"` (was `"no_code"`).  The `ai` extra no longer installs `openai`,
   `mcp` or `anyio`.  Re-install aiflow (`pip install -e ".[all]"`) so the GUI
   finds the harnesses' entry points.
 - **The graph save format is one versioned document, written and read in one
