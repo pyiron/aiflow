@@ -1973,7 +1973,9 @@ class PyironFlowWidget:
                 rows.append(
                     {
                         "id": int(i),
-                        "status": str(row.get("status", "") or "")
+                        # No stored status means the run finished: only
+                        # "Submitted" and "Pending" are ever written.
+                        "status": str(row.get("status", "") or "Completed")
                         if _has_status
                         else "",
                         "queue_id": report.get("queue_id"),
@@ -2339,38 +2341,9 @@ class PyironFlowWidget:
         belongs to whoever submitted it.  ``cpu_time`` is the only one the row
         cannot have had, and it is the one the output file knows.
         """
-        from aiflow.core.remote_cache import queue_runtime
+        from aiflow.core.remote_cache import carry_over_provenance
 
-        try:
-            previous = self.db.read(node_hash)
-        except Exception:
-            previous = None
-
-        start_time = getattr(previous, "start_time", None)
-        if start_time is not None:
-            node._start_time = start_time
-
-        # A sweep cell's link to the sweep that ran it lives only on the row:
-        # ``store_node_in_database`` reads it off ``_hash_parent``, which a node
-        # rebuilt from the database does not have — so without this, collecting
-        # a cell would orphan it from its sweep's Cells view.
-        master_hash = getattr(previous, "master_hash", None)
-        if master_hash:
-            node._hash_parent = master_hash
-
-        user = getattr(previous, "user", None)
-        if not user:
-            import getpass
-
-            user = getpass.getuser()
-        node._user = user
-
-        # Left unset rather than guessed when the output file does not carry it:
-        # submission-to-collection would be the only other number available, and
-        # a job collected the next morning would read as fourteen hours of work.
-        runtime = queue_runtime(cache_dir, node_hash)
-        if runtime is not None:
-            node._execution_time = runtime
+        carry_over_provenance(node, self.db, node_hash, cache_dir)
 
     def _collect_into(self, node, graph, node_hash: str, cache_dir: str) -> bool:
         """Put a finished queue result into *node* and complete its row.

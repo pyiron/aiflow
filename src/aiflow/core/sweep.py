@@ -318,6 +318,7 @@ def _store_on_client(
     outputs=True,
     node_hash=None,
     executor_hash=None,
+    cache_directory=None,
 ):
     """Persist one remotely computed cell, as ``_run_instance`` does in-process.
 
@@ -325,11 +326,15 @@ def _store_on_client(
     that was check-pointed for recovery but whose template does not store.
     """
     from aiflow.core.node import set_node_outputs
+    from aiflow.core.remote_cache import carry_over_provenance
 
     try:
         _set_sweep_inputs(node, input_label, value)
         set_node_outputs(node, out)
         node._hash_parent = parent_hash
+        # The cell never ran on this side: take user, start time and the job's
+        # runtime from its check-point row and the executor cache.
+        carry_over_provenance(node, db, node_hash, cache_directory)
         _store_instance(
             node,
             db,
@@ -363,6 +368,13 @@ def _parent_hash(node):
         return _pdb.get_hash(node)
     except Exception:  # noqa: BLE001 — provenance link is best-effort
         return None
+
+
+def _executor_cache_directory(executor):
+    """The cache directory of *executor*, where its jobs write their results."""
+    from aiflow.core.remote_cache import executor_cache_directory
+
+    return executor_cache_directory(executor)
 
 
 def _executor_hash():
@@ -435,6 +447,7 @@ def _submit_cells(
         queue_status_for,
         record_submission,
         run_is_non_modal,
+        stamp_submission,
         wait_for_queue_id,
     )
 
@@ -498,6 +511,7 @@ def _submit_cells(
                 pending.append(cell_hash)  # still out from an earlier run
                 continue
 
+        stamp_submission(node)
         record_submission(
             node,
             db=db,
@@ -722,6 +736,7 @@ def _run_sweep_unguarded(
                         outputs=outputs,
                         node_hash=cell_hash,
                         executor_hash=_executor_hash(),
+                        cache_directory=_executor_cache_directory(executor),
                     )
                 if copy_results:
                     out = copy(out)

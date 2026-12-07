@@ -430,6 +430,62 @@ def queue_runtime(cache_directory: str, node_hash: str) -> float | None:
     return float(runtime) if runtime else None
 
 
+def stamp_submission(node) -> None:
+    """Record who submitted *node* and when, if it has not run in this process.
+
+    ``Node.run`` sets both before executing, but a sweep's cell is a template
+    with the swept inputs set and never goes through ``run`` on the client, so
+    without this its check-point row is written without a user or start time.
+    Values already set are left alone.
+    """
+    import getpass
+    from datetime import datetime
+
+    if getattr(node, "_user", None) is None:
+        node._user = getpass.getuser()
+    if getattr(node, "_start_time", None) is None:
+        node._start_time = datetime.now()
+
+
+def carry_over_provenance(node, db, node_hash: str, cache_directory: str) -> None:
+    """Give a node whose job finished on a queue the provenance of its run.
+
+    ``store_node_in_database`` reads ``start_time``/``cpu_time``/``user`` off the
+    node object, and a node rebuilt from the database, or a sweep cell that only
+    ever existed as a template, never went through ``Node.run`` — so completing
+    its row would blank the columns the check-point row had already filled in.
+
+    ``start_time`` and ``user`` come back from the check-point row: the run
+    started when it was submitted, not when it was collected, and it belongs to
+    whoever submitted it.  A cell's link to its sweep (``master_hash``) lives
+    only on the row as well.  ``cpu_time`` is the only one the row cannot have
+    had, and the job's own output file knows it (:func:`queue_runtime`); it is
+    left unset rather than guessed when the file does not carry it, because
+    submission-to-collection would read a job collected the next morning as
+    fourteen hours of work.
+    """
+    import getpass
+
+    try:
+        previous = db.read(node_hash)
+    except Exception:
+        previous = None
+
+    start_time = getattr(previous, "start_time", None)
+    if start_time is not None:
+        node._start_time = start_time
+
+    master_hash = getattr(previous, "master_hash", None)
+    if master_hash:
+        node._hash_parent = master_hash
+
+    node._user = getattr(previous, "user", None) or getpass.getuser()
+
+    runtime = queue_runtime(cache_directory, node_hash)
+    if runtime is not None:
+        node._execution_time = runtime
+
+
 def collect_from_cache(cache_directory: str, node_hash: str):
     """Read a finished queue result straight out of the cache directory.
 
