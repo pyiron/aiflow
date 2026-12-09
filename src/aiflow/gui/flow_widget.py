@@ -1753,6 +1753,8 @@ class PyironFlowWidget:
             if custom is not None:
                 path = custom.root / path
         found = self._library_at(path)
+        if path.suffix not in ("", ".py"):
+            found = None  # not a module, and not a package folder either
         if found is None or not found[0].writable or not (found[1] or root):
             self._add_log_entry(
                 "error",
@@ -1761,11 +1763,21 @@ class PyironFlowWidget:
             return None
         return found
 
-    def _is_custom_file(self, path) -> bool:
-        """Whether the node editor may save *path*: a module of the custom
-        package (see :meth:`_custom_target`)."""
-        found = self._library_at(path) if path else None
-        return found is not None and found[0].writable and bool(found[1])
+    def _editor_may_save(self, path) -> bool:
+        """Whether the node editor may save *path*: a workflow file, or a
+        module of the custom package (see :meth:`_cmd_save_node_source`)."""
+        if not path:
+            return False
+        path = pathlib.Path(path)
+        if path.is_absolute() and self._in_workflow_roots(path):
+            return True
+        found = self._library_at(path)
+        return (
+            found is not None
+            and found[0].writable
+            and bool(found[1])
+            and path.suffix == ".py"
+        )
 
     @staticmethod
     def _module_file(library: NodeLibrary, name: str) -> pathlib.Path:
@@ -1819,7 +1831,15 @@ class PyironFlowWidget:
             for waiter in waiters:
                 waiter()
 
-        discovery.build(finished, background=True)
+        def build():
+            # Finished even if the build fails, so that no search waits on
+            # it forever; the next Refresh tries again.
+            try:
+                discovery.build()
+            finally:
+                finished()
+
+        threading.Thread(target=build, name="sidebar-node-index", daemon=True).start()
 
     def _nodes_indexed(self) -> bool:
         """Whether the libraries of the current discovery have been indexed."""
@@ -5080,7 +5100,7 @@ class PyironFlowWidget:
                             "editor_mode": "node",
                             "file_path": file_path,
                             "locked_path": True,
-                            "read_only": not self._is_custom_file(file_path),
+                            "read_only": not self._editor_may_save(file_path),
                         },
                     }
                 ]
@@ -5106,7 +5126,7 @@ class PyironFlowWidget:
                             "editor_mode": "node",
                             "file_path": str(file_path),
                             "locked_path": True,
-                            "read_only": not self._is_custom_file(file_path),
+                            "read_only": not self._editor_may_save(file_path),
                         },
                     }
                 ]
@@ -5215,6 +5235,12 @@ class PyironFlowWidget:
             if not name:
                 self._add_log_entry("warning", "createNodeDirectory: empty name")
                 return
+            if not name.isidentifier():
+                self._add_log_entry(
+                    "error",
+                    f"createNodeDirectory: '{name}' is not a package name — refused",
+                )
+                return
             target = self._custom_target(
                 opts["parent_path"], "createNodeDirectory", root=True
             )
@@ -5233,6 +5259,12 @@ class PyironFlowWidget:
         try:
             opts = json.loads(payload)
             name = opts["name"].strip().removesuffix(".py")
+            if not name.isidentifier():
+                self._add_log_entry(
+                    "error",
+                    f"createNodeModule: '{name}' is not a module name — refused",
+                )
+                return
             target = self._custom_target(
                 opts["dir_path"], "createNodeModule", root=True
             )
@@ -5573,6 +5605,12 @@ class PyironFlowWidget:
             if target is None:
                 return
             old = target[1]
+            if not new_name.removesuffix(".py").isidentifier():
+                self._add_log_entry(
+                    "error",
+                    f"renameTreeItem: '{new_name}' is not a module name — refused",
+                )
+                return
             new = ".".join(
                 filter(None, [old.rpartition(".")[0], new_name.removesuffix(".py")])
             )

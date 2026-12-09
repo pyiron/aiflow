@@ -259,8 +259,8 @@ const SourceView: React.FC<{
           padding: { top: 8, bottom: 8 },
           renderLineHighlight: "none",
           overviewRulerBorder: false,
-          // Typed boolean in monaco-editor 0.43; the string is kept as it was
-          // (see the follow-up on these "off" values), only cast to compile.
+          // monaco-editor 0.43 types this option boolean; the value is kept
+          // as it was and only cast, so that the file type-checks.
           occurrencesHighlight: "off" as unknown as boolean,
           selectionHighlight: false,
         }}
@@ -510,7 +510,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
     suggestOnTriggerCharacters: false,
     acceptSuggestionOnEnter: "off",
     tabCompletion: "off",
-    // Typed boolean in monaco-editor 0.43; kept as it was, cast to compile.
+    // monaco-editor 0.43 types this option boolean; kept, cast to type-check.
     wordBasedSuggestions: "off" as unknown as boolean,
     parameterHints: { enabled: false },
     hover: { enabled: false },

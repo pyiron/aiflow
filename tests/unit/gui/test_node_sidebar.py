@@ -9,6 +9,7 @@
 """
 
 import json
+import sys
 import textwrap
 from pathlib import Path
 
@@ -55,6 +56,15 @@ def _errors(widget) -> list:
     ]
 
 
+def _files_with_folders(entry, folders=()):
+    """``(file entry, [names of the folders between entry and it])`` pairs."""
+    for child in entry.get("children") or []:
+        if child["type"] == "file":
+            yield child, list(folders)
+        else:
+            yield from _files_with_folders(child, (*folders, child["name"]))
+
+
 def _files(root) -> dict:
     """Every file below *root* with its content, to compare before and after."""
     return {
@@ -80,14 +90,15 @@ def test_the_nodes_section_lists_the_libraries_modules_and_nodes_discovery_finds
         (lib.name, lib.writable) for lib in discovery.libraries()
     ]
     for library, entry in zip(discovery.libraries(), libraries):
-        files = [n for n in _walk([entry]) if n["type"] == "file"]
-        assert sorted(f["module"] for f in files) == discovery.modules(library.name)
-        # Nested by package, and writable exactly where the library is.
+        files = list(_files_with_folders(entry))
+        assert sorted(f["module"] for f, _ in files) == discovery.modules(library.name)
+        # Writable exactly where the library is.
         assert {n["writable"] for n in _walk([entry])} == {library.writable}
-        for file in files:
-            assert file["path"].endswith(
-                file["module"].replace(".", "/")[len(library.name) :] + ".py"
-            )
+        for file, folders in files:
+            # Nested by package: the folders above a module are its packages.
+            *packages, name = file["module"][len(library.name) + 1 :].split(".")
+            assert (folders, file["name"]) == (packages, f"{name}.py")
+            assert file["path"] == str(library.root.joinpath(*packages, f"{name}.py"))
             widget._dispatch_command("get_module_functions", file["path"])
             rows = _find(_tree(widget), file["path"])["functions"]
             assert [
@@ -110,10 +121,10 @@ def test_expanding_a_module_lists_its_nodes(widget, node_package):
     widget._dispatch_command("get_module_functions", path)
 
     functions = _find(_tree(widget), path)["functions"]
-    assert [(f["importPath"], f["nodeType"]) for f in functions] == [
-        (f"{node_package.name}.ops.Multiply", "function"),
-        (f"{node_package.name}.ops.Negate", "function"),
-        (f"{node_package.name}.ops.Settings", "class"),
+    assert [(f["importPath"], f["nodeType"], f["decorator"]) for f in functions] == [
+        (f"{node_package.name}.ops.Multiply", "function", "as_function_node"),
+        (f"{node_package.name}.ops.Negate", "function", "as_function_node"),
+        (f"{node_package.name}.ops.Settings", "class", ""),
     ]
     assert all(f["atlasId"] for f in functions)
 
@@ -164,6 +175,9 @@ def test_saving_a_node_updates_the_listing_and_search(widget, node_package, ops_
     )
 
     assert path.read_text() == code
+    # Imported afresh under its module name, and under no other.
+    assert hasattr(sys.modules[f"{node_package.name}.ops"], "Square")
+    assert "ops" not in sys.modules
     names = [f["name"] for f in _find(_tree(widget), str(path))["functions"]]
     assert "Square" in names
     assert [e.import_path for e in get_discovery().search("square")] == [
@@ -223,7 +237,12 @@ def _refused_commands(installed, node_package):
     package."""
     module = installed / "ops.py"
     escape = node_package / ".." / "escaped.py"
+    sibling = node_package.parent / f"{node_package.name}_x" / "evil.py"
     return {
+        "save beside the custom package, under a name it prefixes": (
+            "saveNodeSource",
+            {"code": NODE, "file_path": str(sibling)},
+        ),
         "save into an installed library": (
             "saveNodeSource",
             {"code": NODE, "file_path": str(module)},
@@ -261,6 +280,22 @@ def _refused_commands(installed, node_package):
             "deleteTreeItem",
             {"path": str(node_package)},
         ),
+        "save a file that is no module": (
+            "saveNodeSource",
+            {"code": NODE, "file_path": str(node_package / "notes.txt")},
+        ),
+        "rename a module to a dotted name": (
+            "renameTreeItem",
+            {"old_path": str(node_package / "ops.py"), "new_name": "a.b"},
+        ),
+        "new module with a dotted name": (
+            "createNodeModule",
+            {"dir_path": str(node_package), "name": "x.y"},
+        ),
+        "new folder with a dotted name": (
+            "createNodeDirectory",
+            {"parent_path": str(node_package), "name": "x.y"},
+        ),
     }
 
 
@@ -270,6 +305,7 @@ def test_a_write_outside_the_custom_package_is_refused_and_writes_nothing(
 ):
     widget, names = library_widget
     installed = tmp_path / "site" / names[0]
+    (node_package.parent / f"{node_package.name}_x").mkdir()
     command, payload = _refused_commands(installed, node_package)[case]
     before = _files(tmp_path)
 
@@ -281,15 +317,19 @@ def test_a_write_outside_the_custom_package_is_refused_and_writes_nothing(
     )
 
 
-def test_an_installed_module_opens_read_only_and_a_custom_one_editable(
-    library_widget, node_package, tmp_path
+@pytest.mark.parametrize("command", ["editModuleFile", "newNodeInFile"])
+def test_the_editor_opens_only_custom_modules_and_workflows_editable(
+    library_widget, node_package, tmp_path, command
 ):
     widget, names = library_widget
+    workflow = tmp_path / "wf" / "flow.py"
+    workflow.write_text("from aiflow.core import Workflow\n")
 
-    def opened(path) -> dict:
-        widget._dispatch_command("editModuleFile", json.dumps({"file_path": str(path)}))
+    def read_only(path) -> bool:
+        widget._dispatch_command(command, json.dumps({"file_path": str(path)}))
         (part,) = json.loads(widget.flow_widget.output_mime)
-        return part["metadata"]
+        return part["metadata"]["read_only"]
 
-    assert opened(tmp_path / "site" / names[0] / "ops.py")["read_only"] is True
-    assert opened(node_package / "ops.py")["read_only"] is False
+    assert read_only(tmp_path / "site" / names[0] / "ops.py") is True
+    assert read_only(node_package / "ops.py") is False
+    assert read_only(workflow) is False
