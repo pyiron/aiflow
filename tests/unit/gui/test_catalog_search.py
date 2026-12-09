@@ -198,6 +198,22 @@ def test_a_catalog_error_becomes_a_warning_section(widget, catalog):
     assert "error" in levels
 
 
+def test_a_library_that_cannot_be_found_is_no_failed_search(widget):
+    """It is worth a warning, but the search itself went fine."""
+    DiscoveryConfig(libraries=("a_library_that_is_not_installed",)).save()
+
+    _search(widget, "relax")
+
+    section = _remote_section(widget)
+    assert "search failed" not in section["name"]
+    entries = json.loads(widget.flow_widget.log_data or "[]")
+    assert "error" not in {e["level"] for e in entries}
+    assert any(
+        e["level"] == "warning" and "a_library_that_is_not_installed" in e["message"]
+        for e in entries
+    )
+
+
 def test_an_empty_result_says_so_rather_than_looking_broken(widget, catalog):
     catalog(lambda *a, **k: [])
 

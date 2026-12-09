@@ -3366,10 +3366,12 @@ class PyironFlowWidget:
         return query, mode, case_sensitive, limit
 
     def _search_discovery(self, query: str, **kwargs) -> tuple[list, list]:
-        """``(entries, problems)`` of ``NodeDiscovery.search``; problems logged.
+        """``(entries, failures)`` of ``NodeDiscovery.search``, logged.
 
-        Every problem limits what the search could see (a server that failed,
-        a library that cannot be found), so each is worth saying out loud.
+        A failure is what went wrong in the search itself: a server that did
+        not answer, or libraries that could not be searched.  Discovery's
+        other problems (a library that cannot be found, a module that would
+        not index) are logged as warnings; they are no failed search.
         """
         discovery = self._discovery()
         try:
@@ -3377,11 +3379,19 @@ class PyironFlowWidget:
         except Exception as exc:
             entries = []
             problems = [f"{type(exc).__name__}: {exc}"]
+            failures = problems
         else:
             problems = discovery.problems()
+            failures = [
+                p
+                for p in problems
+                if p.startswith("libraries not searched")
+                or any(p.startswith(f"{url}: ") for url in discovery.config.servers)
+            ]
         for problem in problems:
-            self._add_log_entry("error", f"search_catalog: {problem}")
-        return entries, problems
+            level = "error" if problem in failures else "warning"
+            self._add_log_entry(level, f"search_catalog: {problem}")
+        return entries, failures
 
     def _cmd_filter_nodes(self, query: str, case_sensitive: bool) -> None:
         """Narrow the tree to the nodes whose name or path contains *query*.
@@ -6590,12 +6600,16 @@ class PyironFlowWidget:
                 try:
                     # ``_tree_full``, not the published view: a scan must not
                     # narrow just because the sidebar is filtered.  The
-                    # workflow roots only: the Nodes section is no folder, and
-                    # aiflow writes no node library but the custom package.
+                    # workflow roots and the custom package: the Nodes section
+                    # is no folder, and aiflow writes no other node library.
                     targets = [
                         node["path"]
                         for node in self._tree_full
                         if node.get("path") and node.get("section") == "workflow"
+                    ] + [
+                        str(library.root)
+                        for library in self._discovery().libraries()
+                        if library.writable
                     ] or None
                 except Exception:
                     targets = None

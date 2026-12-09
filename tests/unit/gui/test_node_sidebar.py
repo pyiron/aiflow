@@ -224,6 +224,14 @@ def test_file_actions_create_rename_and_delete_in_the_custom_package(
     assert not (node_package / "fits" / "linear.py").exists()
 
     widget._dispatch_command(
+        "deleteNodeFromFile",
+        json.dumps({"file_path": str(node_package / "ops.py"), "node_name": "Negate"}),
+    )
+    assert "def Negate" not in (node_package / "ops.py").read_text()
+    rows = _find(_tree(widget), str(node_package / "ops.py"))["functions"]
+    assert [r["name"] for r in rows] == ["Multiply", "Settings"]
+
+    widget._dispatch_command(
         "deleteTreeItem", json.dumps({"path": str(node_package / "fits")})
     )
     assert not (node_package / "fits").exists()
@@ -330,6 +338,11 @@ def test_the_editor_opens_only_custom_modules_and_workflows_editable(
         (part,) = json.loads(widget.flow_widget.output_mime)
         return part["metadata"]["read_only"]
 
+    stray = tmp_path / "stray.py"
+    stray.write_text(NODE)
+
     assert read_only(tmp_path / "site" / names[0] / "ops.py") is True
+    assert read_only(node_package / ".." / "site" / names[0] / "ops.py") is True
+    assert read_only(stray) is True  # in no library at all
     assert read_only(node_package / "ops.py") is False
     assert read_only(workflow) is False
