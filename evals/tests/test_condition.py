@@ -17,7 +17,7 @@ import sys
 
 import pytest
 
-from aiflow.ai.loop import PromptSet, load_prompt_set
+from aiflow.ai.loop import GUIDES_DIR, PromptSet, load_prompt_set
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import condition as condition_module
 from aiflow_evals import nodes
@@ -154,6 +154,7 @@ def test_the_guides_are_exactly_those_the_aiflow_arms_prompts_name(tmp_path):
     named = dict.fromkeys(re.findall(r"(?:^|[\s`])(/[^\s`]+\.md)", text, re.M))
 
     assert guides_digest() == guides_digest(list(named)), named
+    assert all(pathlib.Path(p).parent == GUIDES_DIR for p in named), named
 
 
 def test_a_new_way_of_judging_artifacts_is_a_new_condition(monkeypatch):

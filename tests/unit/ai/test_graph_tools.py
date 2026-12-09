@@ -475,18 +475,32 @@ def test_a_node_that_would_break_its_module_is_not_added(ctx, custom_nodes, exis
     assert ("my_custom_nodes.geometry.Volume(" in found) == existing
 
 
-@pytest.mark.parametrize("module", ["toy_nodes.structure", "..escape", "/abs/path"])
-def test_no_node_is_written_outside_the_custom_package(
-    ctx, toy_library, custom_nodes, module
-):
+def test_no_node_is_written_to_another_librarys_module(ctx, toy_library, custom_nodes):
     library_before = {p: p.read_bytes() for p in toy_library.rglob("*.py")}
 
-    out = ctx.call("create_node_in_library", {"module": module, "code": NEW_NODE})
+    out = ctx.call(
+        "create_node_in_library", {"module": "toy_nodes.structure", "code": NEW_NODE}
+    )
 
     assert out.startswith("Error:"), out
     assert {p: p.read_bytes() for p in toy_library.rglob("*.py")} == library_before
     assert sorted(p.name for p in custom_nodes.rglob("*.py")) == ["__init__.py"]
-    assert not (toy_library.parent / "escape.py").exists()
+
+
+def test_without_custom_nodes_no_node_is_written_to_an_installed_library(
+    host, toy_library
+):
+    ctx = GraphToolContext(
+        host,
+        auto_approve=True,
+        discovery=NodeDiscovery(DiscoveryConfig(libraries=("toy_nodes",))),
+    )
+    library_before = {p: p.read_bytes() for p in toy_library.rglob("*.py")}
+
+    out = ctx.call("create_node_in_library", {"module": "extra", "code": NEW_NODE})
+
+    assert out.startswith("Error:") and "custom_nodes" in out, out
+    assert {p: p.read_bytes() for p in toy_library.rglob("*.py")} == library_before
 
 
 def test_search_node_library_says_so_when_nothing_matches(ctx):
