@@ -20,33 +20,33 @@ from aiflow.discovery.index import NodeIndex  # noqa: E402
 # --------------------------------------------------------------------------- #
 
 
-def test_nodes_of_a_module_are_listed_in_definition_order(index, package):
-    functions = index.functions_for_file(package / "ops.py")
+def test_nodes_of_a_module_are_listed_in_definition_order(index, node_package):
+    functions = index.functions_for_file(node_package / "ops.py")
 
     assert [f["name"] for f in functions] == ["Multiply", "Negate", "Settings"]
     assert functions[0] == {
         "name": "Multiply",
         "type": "function",
         "decorator": "as_function_node",
-        "import_path": f"{package.name}.ops.Multiply",
+        "import_path": f"{node_package.name}.ops.Multiply",
     }
     assert functions[2]["type"] == "class"
     assert functions[2]["decorator"] == "as_inp_dataclass_node"
 
 
-def test_an_imported_node_is_listed_where_it_is_defined(index, package):
-    assert index.functions_for_file(package / "reexport.py") == []
+def test_an_imported_node_is_listed_where_it_is_defined(index, node_package):
+    assert index.functions_for_file(node_package / "reexport.py") == []
 
 
-def test_an_unimportable_module_shows_its_import_error(index, package):
-    (entry,) = index.functions_for_file(package / "broken.py")
+def test_an_unimportable_module_shows_its_import_error(index, node_package):
+    (entry,) = index.functions_for_file(node_package / "broken.py")
 
     assert entry["type"] == "error"
     assert "a_module_that_does_not_exist" in entry["error"]
 
 
-def test_underscore_modules_are_not_indexed(index, package):
-    assert f"{package.name}._private" not in index._modules
+def test_underscore_modules_are_not_indexed(index, node_package):
+    assert f"{node_package.name}._private" not in index._modules
 
 
 # --------------------------------------------------------------------------- #
@@ -54,11 +54,11 @@ def test_underscore_modules_are_not_indexed(index, package):
 # --------------------------------------------------------------------------- #
 
 
-def test_search_finds_nodes_by_name(index, package):
+def test_search_finds_nodes_by_name(index, node_package):
     hits = [n.python_import for n in index.search_nodes("multiply")]
 
     # Stored once, although reexport.py also holds it.
-    assert hits == [f"{package.name}.ops.Multiply"]
+    assert hits == [f"{node_package.name}.ops.Multiply"]
 
 
 def test_search_skips_modules_that_failed_to_import(index):
@@ -77,21 +77,21 @@ def _rewrite(path, text):
     os.utime(path, (before + 10, before + 10))
 
 
-def test_a_changed_module_is_reimported_on_rebuild(index, package, ops_source):
+def test_a_changed_module_is_reimported_on_rebuild(index, node_package, ops_source):
     _rewrite(
-        package / "ops.py",
+        node_package / "ops.py",
         ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
     )
 
     index.build()
 
-    names = [f["name"] for f in index.functions_for_file(package / "ops.py")]
+    names = [f["name"] for f in index.functions_for_file(node_package / "ops.py")]
     assert names == ["Multiply", "Invert", "Settings"]
     # The old record is gone from the store, not just from the listing.
     assert [n.python_import for n in index.search_nodes("negate")] == []
 
 
-def test_an_unchanged_module_is_not_reparsed(index, package, monkeypatch):
+def test_an_unchanged_module_is_not_reparsed(index, node_package, monkeypatch):
     calls = []
     monkeypatch.setattr(index, "_import", lambda *a, **k: calls.append(a))
 
@@ -100,8 +100,8 @@ def test_an_unchanged_module_is_not_reparsed(index, package, monkeypatch):
     assert calls == []
 
 
-def test_a_deleted_module_leaves_the_index(index, package):
-    (package / "ops.py").unlink()
+def test_a_deleted_module_leaves_the_index(index, node_package):
+    (node_package / "ops.py").unlink()
 
     index.build()
 
@@ -113,21 +113,23 @@ def test_a_deleted_module_leaves_the_index(index, package):
 # --------------------------------------------------------------------------- #
 
 
-def test_a_hit_resolves_to_the_file_that_defines_it(index, package):
+def test_a_hit_resolves_to_the_file_that_defines_it(index, node_package):
     """Atlas records know only an import path; the tree needs a path on disk."""
     (hit,) = [h for h in index.filter_nodes("Multiply") if h.name == "Multiply"]
-    assert index.file_for_node_id(hit.artifact_id) == (package / "ops.py")
+    assert index.file_for_node_id(hit.artifact_id) == (node_package / "ops.py")
 
 
 def test_an_unknown_id_resolves_to_nothing(index):
     assert index.file_for_node_id("not-a-node-id") is None
 
 
-def test_both_modes_forget_a_node_deleted_from_its_module(index, package, ops_source):
+def test_both_modes_forget_a_node_deleted_from_its_module(
+    index, node_package, ops_source
+):
     """The whole word changes, body included: the ranking is typo-tolerant,
     so leaving ``negated`` behind would still score the renamed node."""
     _rewrite(
-        package / "ops.py",
+        node_package / "ops.py",
         ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
     )
     index.build()
@@ -143,7 +145,7 @@ def test_both_modes_forget_a_node_deleted_from_its_module(index, package, ops_so
 
 
 @pytest.mark.slow
-def test_querying_while_a_build_runs_does_not_blow_up(package):
+def test_querying_while_a_build_runs_does_not_blow_up(node_package):
     """``FileSystemStorage`` keeps its nodes in a plain dict and does no
     locking, so a query iterating it while the build thread writes would raise
     "dictionary changed size during iteration".  Every storage call therefore
@@ -151,7 +153,7 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
     """
     import threading
 
-    idx = NodeIndex(package)
+    idx = NodeIndex(node_package)
     errors = []
     stop = threading.Event()
 
@@ -179,24 +181,26 @@ def test_querying_while_a_build_runs_does_not_blow_up(package):
 
 
 @pytest.mark.parametrize("force", [False, True], ids=["touched", "forced"])
-def test_reindexing_an_unchanged_module_keeps_its_nodes_findable(index, package, force):
+def test_reindexing_an_unchanged_module_keeps_its_nodes_findable(
+    index, node_package, force
+):
     """Re-saving a module or pressing Refresh re-parses it into the same ids."""
-    ops = package / "ops.py"
+    ops = node_package / "ops.py"
     if not force:
         _rewrite(ops, ops.read_text())
     index.functions_for_file(ops, force=force)
 
     (hit,) = index.search_nodes("multiply")
-    assert hit.python_import == f"{package.name}.ops.Multiply"
+    assert hit.python_import == f"{node_package.name}.ops.Multiply"
     assert [h.name for h in index.filter_nodes("negate")] == ["Negate"]
     assert index.file_for_node_id(hit.artifact_id) == ops
 
 
 def test_a_build_keeps_a_module_indexed_after_it_listed_the_files(
-    index, package, monkeypatch
+    index, node_package, monkeypatch
 ):
     """A build forgets modules gone from disk, not ones it did not walk."""
-    fresh = package / "fresh.py"
+    fresh = node_package / "fresh.py"
     listed = index.module_files
 
     def _listing_then_the_user_adds_a_module():
@@ -216,11 +220,13 @@ def test_a_build_keeps_a_module_indexed_after_it_listed_the_files(
     index.build()
 
     assert [h.python_import for h in index.search_nodes("halve")] == [
-        f"{package.name}.fresh.Halve"
+        f"{node_package.name}.fresh.Halve"
     ]
 
 
-def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_path):
+def test_the_index_answers_while_a_module_is_being_imported(
+    index, node_package, tmp_path
+):
     """Importing a node module can take seconds; the widget asks the index
     for listings, searches and new builds from the kernel thread meanwhile.
     None of those needs the module being imported, so none may wait for it.
@@ -229,7 +235,7 @@ def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_
     import time
 
     started, gate = tmp_path / "started", tmp_path / "gate"
-    (package / "stalls.py").write_text(
+    (node_package / "stalls.py").write_text(
         textwrap.dedent(
             f"""
             import pathlib, time
@@ -250,7 +256,7 @@ def test_the_index_answers_while_a_module_is_being_imported(index, package, tmp_
         index.search_nodes("multiply")
         index.filter_nodes("mul")
         index.file_for_node_id("unknown")
-        index.functions_for_file(package / "ops.py")
+        index.functions_for_file(node_package / "ops.py")
         answered.set()
 
     try:

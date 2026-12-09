@@ -2,10 +2,11 @@
 
 :data:`LAYERS` is the one statement of the layering: ``aiflow.core`` is the
 bottom layer, ``aiflow.database`` and ``aiflow.discovery`` build on core only,
-``aiflow.ai`` on core and ``aiflow.discovery``, and ``aiflow.gui`` on all four.  The same table applies to the tests of each
-package: a core test that reaches into the GUI tests the GUI, and passes or
-skips depending on what else is installed.  A rule that spans packages is
-tested directly in ``tests/unit``, whose top-level modules are not checked.
+``aiflow.ai`` on core and ``aiflow.discovery``, and ``aiflow.gui`` on all
+four.  The same table applies to the tests of each package: a core test that
+reaches into the GUI tests the GUI, and passes or skips depending on what else
+is installed.  A rule that spans packages is tested directly in ``tests/unit``,
+whose top-level modules are not checked.
 
 The test helpers in ``tests/unit/fixtures`` and the contract suites in
 ``tests/unit/contracts`` belong to core unless a module says otherwise with a

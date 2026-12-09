@@ -253,7 +253,7 @@ def ops_source():
 
 
 @pytest.fixture
-def package(tmp_path, monkeypatch):
+def node_package(tmp_path, monkeypatch):
     """A throwaway node package ``<pkg>`` below ``tmp_path``, importable."""
     name = f"atlas_nodes_{uuid.uuid4().hex[:8]}"
     root = tmp_path / name

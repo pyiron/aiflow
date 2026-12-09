@@ -8,10 +8,6 @@ updates the listing and the search.
 import json
 import textwrap
 
-# --------------------------------------------------------------------------- #
-#  The widget                                                                   #
-# --------------------------------------------------------------------------- #
-
 
 def _tree(widget) -> list:
     return json.loads(widget.flow_widget.tree_data or "[]")
@@ -27,25 +23,21 @@ def _find(nodes, path):
     return None
 
 
-def _results(widget):
-    return next((n for n in _tree(widget) if n.get("path") == "remote::results"), None)
-
-
-def test_expanding_a_module_lists_its_nodes_from_the_index(widget, package):
-    path = str(package / "ops.py")
+def test_expanding_a_module_lists_its_nodes_from_the_index(widget, node_package):
+    path = str(node_package / "ops.py")
 
     widget._dispatch_command("get_module_functions", path)
 
     functions = _find(_tree(widget), path)["functions"]
     assert [f["importPath"] for f in functions] == [
-        f"{package.name}.ops.Multiply",
-        f"{package.name}.ops.Negate",
-        f"{package.name}.ops.Settings",
+        f"{node_package.name}.ops.Multiply",
+        f"{node_package.name}.ops.Negate",
+        f"{node_package.name}.ops.Settings",
     ]
 
 
-def test_saving_a_node_updates_the_listing(widget, package, ops_source):
-    path = package / "ops.py"
+def test_saving_a_node_updates_the_listing(widget, node_package, ops_source):
+    path = node_package / "ops.py"
     code = ops_source + textwrap.dedent(
         """
 
@@ -63,5 +55,5 @@ def test_saving_a_node_updates_the_listing(widget, package, ops_source):
     names = [f["name"] for f in _find(_tree(widget), str(path))["functions"]]
     assert "Square" in names
     assert [n.python_import for n in widget._node_index().search_nodes("square")] == [
-        f"{package.name}.ops.Square"
+        f"{node_package.name}.ops.Square"
     ]

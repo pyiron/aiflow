@@ -209,7 +209,7 @@ export interface TreeNode {
    *  decides which folder actions a directory gets — a workflow folder is a
    *  plain directory, a node folder is a Python package. */
   section?: TreeSection;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
+  /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python so it can name the
    *  catalogs it is talking about. */
@@ -240,7 +240,7 @@ export interface FunctionNode {
   error?: string;
   /** Optional source code for the node, used for source-first drag-and-drop */
   source?: string;
-  /** Which catalogs hold this node, set by `node_sources.availability`. */
+  /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python. */
   availabilityDetail?: string;

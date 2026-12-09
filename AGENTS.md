@@ -52,7 +52,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
-| `discovery` | Node discovery: the local sim-atlas index of a library's node modules, the catalogs the sidebar queries (the local index, sim-atlas servers over HTTP) |
+| `discovery` | Node discovery: the local sim-atlas index of node modules, the catalog sources, the sim-atlas HTTP client |
 | `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the assistant session and its hosts |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 

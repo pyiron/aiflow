@@ -1,6 +1,6 @@
 """Shared fixtures for the GUI tests: widgets over a node package or a chain.
 
-The throwaway node package (``package``) comes from ``tests/unit/conftest.py``.
+The throwaway node package (``node_package``) comes from ``tests/unit/conftest.py``.
 """
 
 import pytest
@@ -11,8 +11,8 @@ from fixtures.nodes import Add, Mul
 
 
 @pytest.fixture
-def widget(tmp_path, package, monkeypatch):
-    """A widget over *package*, with its index already built."""
+def widget(tmp_path, node_package, monkeypatch):
+    """A widget over *node_package*, with its index already built."""
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
@@ -25,7 +25,7 @@ def widget(tmp_path, package, monkeypatch):
 
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path=str(package),
+        nodes_path=str(node_package),
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

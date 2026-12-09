@@ -3,7 +3,8 @@
 ``aiflow.core`` needs only the base install (numpy, h5py, executorlib, …) and
 loads none of these just to be imported; pandas, keyring, sim-atlas, any node
 library and the packages above core (``aiflow.database``, ``aiflow.discovery``,
-``aiflow.ai``, ``aiflow.gui``) are not needed at all.  The database nodes, in turn, never load the GUI.
+``aiflow.ai``, ``aiflow.gui``) are not needed at all.  The database nodes, in
+turn, never load the GUI.
 """
 
 import os
@@ -76,7 +77,7 @@ def _python(*args, cwd=None):
         pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
         pytest.param(  # what the static check in test_layout.py reads, run
             _every_core_module(),
-            ABOVE_CORE,
+            (*ABOVE_CORE, "sim_atlas", "sim_atlas_toolkit"),
             id="every-core-module",
             marks=pytest.mark.slow,
         ),

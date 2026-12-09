@@ -2,12 +2,12 @@
 
 ``aiflow.ai``, ``aiflow.database`` and ``aiflow.discovery`` must work without
 the GUI extra.  ``aiflow.database`` and ``aiflow.discovery`` build on
-``aiflow.core`` only, ``aiflow.ai`` on core and ``aiflow.discovery``.  Nor does ``aiflow.ai`` load what only its harnesses
-need: each harness under ``aiflow.ai.harnesses`` brings its own extra.  Which
-package may import which is checked by reading the source in
-``tests/unit/test_layout.py``; this checks what importing them actually loads.
-The modules are discovered by walking the packages, so a new module is covered
-without touching this file.
+``aiflow.core`` only, ``aiflow.ai`` on core and ``aiflow.discovery``.  Nor does
+``aiflow.ai`` load what only its harnesses need: each harness under
+``aiflow.ai.harnesses`` brings its own extra.  Which package may import which is
+checked by reading the source in ``tests/unit/test_layout.py``; this checks
+what importing them actually loads.  The modules are discovered by walking the
+packages, so a new module is covered without touching this file.
 """
 
 import ast

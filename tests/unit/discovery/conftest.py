@@ -8,10 +8,10 @@ import pytest
 
 
 @pytest.fixture
-def index(package):
+def index(node_package):
     """A built index of the throwaway node package (``tests/unit/conftest.py``)."""
     from aiflow.discovery.index import NodeIndex
 
-    idx = NodeIndex(package)
+    idx = NodeIndex(node_package)
     idx.build()
     return idx
