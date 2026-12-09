@@ -61,9 +61,16 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 
 @pytest.mark.slow
-def test_scratch_ladder_passes_a_clean_solution():
+@pytest.mark.parametrize(
+    "guard", ["", '\nif __name__ == "__main__":\n    raise SystemExit(1)\n']
+)
+def test_scratch_ladder_passes_a_clean_solution(guard, tmp_path):
+    """The harness calls ``main()`` itself, never the program's entry point."""
+    solution = tmp_path / "solution.py"
+    solution.write_text((FIXTURES / "scratch_good.py").read_text() + guard)
+
     result = ld.validate_workflow_file(
-        FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
+        solution, timeout_s=120, arm="scratch", expect=BARRIER
     )
 
     assert result.stage == "complete"

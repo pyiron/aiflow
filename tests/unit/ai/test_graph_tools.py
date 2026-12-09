@@ -459,20 +459,31 @@ def test_a_node_added_to_a_module_keeps_the_nodes_already_there(ctx, custom_node
         assert f"my_custom_nodes.geometry.{name}(" in found
 
 
+@pytest.mark.parametrize("module", ["geometry", "solids.geometry"])
 @pytest.mark.parametrize("existing", [False, True])
-def test_a_node_that_would_break_its_module_is_not_added(ctx, custom_nodes, existing):
-    """The module stays as it was, its earlier nodes importable."""
+def test_a_node_that_would_break_its_module_is_not_added(
+    ctx, custom_nodes, existing, module
+):
+    """The package stays as it was, the module's earlier nodes importable."""
     if existing:
-        ctx.call("create_node_in_library", {"module": "geometry", "code": NEW_NODE})
-    before = {p.name: p.read_text() for p in custom_nodes.rglob("*.py")}
+        ctx.call("create_node_in_library", {"module": module, "code": NEW_NODE})
+
+    def tree():
+        return {
+            str(p.relative_to(custom_nodes)): p.is_file() and p.read_text()
+            for p in custom_nodes.rglob("*")
+            if "__pycache__" not in p.parts
+        }
+
+    before = tree()
     code = "@as_function_node\ndef Broken(x: NoSuchType = 1):\n    return x\n"
 
-    out = ctx.call("create_node_in_library", {"module": "geometry", "code": code})
+    out = ctx.call("create_node_in_library", {"module": module, "code": code})
 
     assert out.startswith("Error:") and "NoSuchType" in out, out
-    assert {p.name: p.read_text() for p in custom_nodes.rglob("*.py")} == before
+    assert tree() == before
     found = ctx.call("search_node_library", {"query": "Volume"})
-    assert ("my_custom_nodes.geometry.Volume(" in found) == existing
+    assert (f"my_custom_nodes.{module}.Volume(" in found) == existing
 
 
 def test_no_node_is_written_to_another_librarys_module(ctx, toy_library, custom_nodes):
@@ -501,6 +512,15 @@ def test_without_custom_nodes_no_node_is_written_to_an_installed_library(
 
     assert out.startswith("Error:") and "custom_nodes" in out, out
     assert {p: p.read_bytes() for p in toy_library.rglob("*.py")} == library_before
+
+
+def test_get_node_source_returns_the_definition_of_a_library_node(ctx):
+    ctx.call("add_node", {"node_path": BULK, "label": "bulk"})
+
+    out = ctx.call("get_node_source", {"label": "bulk"})
+
+    assert out.lstrip().startswith("@as_function_node"), out
+    assert "def Bulk(" in out
 
 
 def test_search_node_library_says_so_when_nothing_matches(ctx):

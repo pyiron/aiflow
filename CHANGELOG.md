@@ -19,7 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `GraphToolContext` take a `discovery` instead of reading `nodes_path`.  The
   `ai` extra now includes the `discovery` extra.
 - **The validation ladder runs a workflow file as `__main__`**, and its child
-  process has not even the file's folder on `sys.path` (`PYTHONSAFEPATH`), so
+  process has not even the file's folder on `sys.path`, so
   the nodes a workflow file defines are saved by their source and a workflow
   that passes the round-trip tier reloads anywhere.  A workflow that imports a
   module beside it now fails to construct, a node that relied on a helper

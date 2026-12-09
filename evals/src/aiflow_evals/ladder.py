@@ -178,7 +178,7 @@ def validate_child_scratch(
     # ── tier 2 — import, and find a callable main() ──────────────────────────
     try:
         with contextlib.redirect_stdout(buf):
-            module = _import_workflow_module(path)
+            module = _import_workflow_module(path, path.stem)  # not __main__
         main = getattr(module, "main", None)
         if not callable(main):
             result["error"] = (

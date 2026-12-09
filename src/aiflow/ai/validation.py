@@ -252,9 +252,6 @@ def validate_workflow_file(
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Not even the working directory (the artifact's folder) on sys.path: what
-    # the artifact imports must be installed, so what passes runs anywhere.
-    env["PYTHONSAFEPATH"] = "1"
 
     cmd = [
         sys.executable,
@@ -420,20 +417,19 @@ def _results_equal(a: Any, b: Any) -> bool | None:
         return None
 
 
-def _import_workflow_module(path: Path):
-    """Run *path* as ``__main__``, as ``python path`` would, and return it.
+def _import_workflow_module(path: Path, name: str = "__main__"):
+    """Run *path* as module *name* and return it; ``sys.path`` is left alone.
 
-    Nodes defined in the file are then local (``__main__``), so ``wf.save()``
-    writes their source rather than an import of a module that exists only
-    here, and a saved workflow reloads anywhere.  ``sys.path`` is left alone:
-    whatever the workflow imports must be installed.  For the throwaway child
-    process only, which this replaces as ``__main__``.
+    As ``__main__`` (a workflow file), nodes defined in the file are local, so
+    ``wf.save()`` writes their source rather than an import of a module that
+    exists only here, and a saved workflow reloads anywhere.  For the
+    throwaway child process only, which this replaces as ``__main__``.
     """
     import types
 
-    module = types.ModuleType("__main__")
+    module = types.ModuleType(name)
     module.__file__ = str(path)
-    sys.modules["__main__"] = module
+    sys.modules[name] = module
     exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)  # noqa: S102
     return module
 
@@ -483,6 +479,10 @@ def _validate_child(
 
     from aiflow.core import Workflow
 
+    # ``python -m`` put the working directory (the workflow's folder) first on
+    # sys.path; what the workflow imports must be installed, so what passes
+    # reloads anywhere.  Only here: processes the workflow starts are unchanged.
+    sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
     expect = expect or {}
     result: dict[str, Any] = {
         "syntax_ok": True,
