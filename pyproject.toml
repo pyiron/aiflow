@@ -58,16 +58,19 @@ database = [
     "sqlalchemy>=2.1",  # where a plain postgresql:// URL means psycopg (3)
     "psycopg[binary]",
 ]
-# The GUI has an assistant panel and a database panel.
+# Node discovery (aiflow.discovery): the local sim-atlas index of node modules.
+discovery = [
+    "sim-atlas==0.0.19",
+    "sim-atlas-toolkit==0.0.19",
+]
+# The GUI has an assistant panel, a database panel and a node sidebar.
 gui = [
-    "aiflow[ai,database]",
+    "aiflow[ai,database,discovery]",
     "anywidget",
     "traitlets",
     "ipython",
     "ipywidgets",
     "pygments",
-    "sim-atlas==0.0.19",
-    "sim-atlas-toolkit==0.0.19",
 ]
 # The deepagents harness (aiflow.ai.harnesses.deepagents): LangChain Deep
 # Agents, with the chat models of Anthropic and of OpenAI-compatible endpoints.

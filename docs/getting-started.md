@@ -90,7 +90,8 @@ result storage and the Slurm and Flux executors.  The other parts are extras:
 ```bash
 pip install ".[ai]"         # the AI workflow assistant and its tool server
 pip install ".[database]"   # the PostgreSQL instance database
-pip install ".[gui]"        # the Jupyter editor, with ai and database
+pip install ".[discovery]"  # node discovery: the sim-atlas index of node modules
+pip install ".[gui]"        # the Jupyter editor, with ai, database and discovery
 pip install ".[deepagents]" # the LangChain Deep Agents harness, with ai
 pip install ".[all]"        # everything
 ```

@@ -1,111 +1,22 @@
-"""Shared fixtures for the sidebar's node index and its two query modes.
+"""Shared fixtures for the GUI tests: widgets over a node package or a chain.
 
-A throwaway, importable node package is built on disk per test so the index
-has real modules to import and parse — the sim-atlas ``aiflow`` parser works
-off live objects, not source text, so there is no faking it.
+The throwaway node package (``node_package``) comes from ``tests/unit/conftest.py``.
 """
-
-import sys
-import uuid
 
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.gui import node_catalog_client
-from aiflow.gui.sim_atlas_index import NodeIndex
+from aiflow.discovery import catalog_client
 from fixtures.nodes import Add, Mul
 
-OPS = """
-from aiflow.core import as_function_node, as_inp_dataclass_node
-
-
-@as_function_node
-def Multiply(x: float = 1.0, y: float = 2.0):
-    product = x * y
-    return product
-
-
-@as_function_node
-def Negate(x: float = 1.0):
-    negated = -x
-    return negated
-
-
-@as_inp_dataclass_node
-class Settings:
-    cutoff: float = 1.0
-
-
-def not_a_node(x):
-    return x
-"""
-
-#: A CamelCase node beside a snake_case one of the same words.  sim-atlas
-#: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
-#: single token — which is exactly where ``filter`` and ``search`` part ways.
-STRUCTURE = """
-from aiflow.core import as_function_node
-
-
-@as_function_node
-def BuildMgGrainBoundary(size: int = 1):
-    structure = size
-    return structure
-
-
-@as_function_node
-def build_mg_grain_boundary(size: int = 2):
-    structure = size
-    return structure
-"""
-
-REEXPORT = """
-from {pkg}.ops import Multiply
-"""
-
-BROKEN = """
-import a_module_that_does_not_exist
-"""
-
 
 @pytest.fixture
-def ops_source():
-    """The body of ``ops.py``, for tests that append to it and re-save."""
-    return OPS
-
-
-@pytest.fixture
-def package(tmp_path, monkeypatch):
-    """A throwaway node package ``<pkg>`` below ``tmp_path``, importable."""
-    name = f"atlas_nodes_{uuid.uuid4().hex[:8]}"
-    root = tmp_path / name
-    root.mkdir()
-    (root / "__init__.py").write_text("")
-    (root / "ops.py").write_text(OPS)
-    (root / "structure.py").write_text(STRUCTURE)
-    (root / "reexport.py").write_text(REEXPORT.format(pkg=name))
-    (root / "broken.py").write_text(BROKEN)
-    (root / "_private.py").write_text(OPS)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    yield root
-    for mod in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
-        del sys.modules[mod]
-
-
-@pytest.fixture
-def index(package):
-    idx = NodeIndex(package)
-    idx.build()
-    return idx
-
-
-@pytest.fixture
-def widget(tmp_path, package, monkeypatch):
-    """A widget over *package*, with its index already built."""
+def widget(tmp_path, node_package, monkeypatch):
+    """A widget over *node_package*, with its index already built."""
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    monkeypatch.delenv(node_catalog_client.ENV_VAR, raising=False)
+    monkeypatch.delenv(catalog_client.ENV_VAR, raising=False)
     wf_root = tmp_path / "wf"
     wf_root.mkdir()
 
@@ -114,7 +25,7 @@ def widget(tmp_path, package, monkeypatch):
 
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path=str(package),
+        nodes_path=str(node_package),
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

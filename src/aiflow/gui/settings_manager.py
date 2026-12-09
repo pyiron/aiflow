@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from aiflow.core import settings as settings_file
 from aiflow.core.paths import expand_user_path
+from aiflow.discovery.catalog_client import catalog_url
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiflow.database.settings import DatabaseSettings
@@ -77,7 +78,7 @@ class ControlSettings:
     of ones already there. Defaults to True (recording on)."""
     node_catalog_url: str = ""
     """Base URL of the Simulation Atlas node catalog, *including* the version
-    prefix — e.g. ``https://host/api/v1``.  :mod:`aiflow.gui.node_catalog_client`
+    prefix — e.g. ``https://host/api/v1``.  :mod:`aiflow.discovery.catalog_client`
     reads it from the saved settings on every call; empty means it falls back
     to the ``SIM_ATLAS_API_URL`` environment variable, and with neither,
     searches come back empty instead of failing."""
@@ -108,15 +109,6 @@ class ControlSettings:
             recording_enabled=data.get("recording_enabled", True),
             node_catalog_url=catalog_url(data.get("node_catalog_url")),
         )
-
-
-def catalog_url(value) -> str:
-    """A saved ``node_catalog_url``, cleaned up; ``""`` for none.
-
-    Trailing slashes are stripped here rather than at every use, so a URL
-    pasted with one still forms "<base>/search" and not "<base>//search".
-    """
-    return str(value or "").strip().rstrip("/")
 
 
 def default_nodes_path() -> str:

@@ -15,8 +15,8 @@ import json
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.gui import node_catalog_client
-from aiflow.gui.node_catalog_client import CatalogError, RemoteFunctionArtifact
+from aiflow.discovery import catalog_client
+from aiflow.discovery.catalog_client import CatalogError, RemoteFunctionArtifact
 from fixtures.nodes import Add
 
 
@@ -31,7 +31,7 @@ def widget(tmp_path, monkeypatch):
 
     # No catalog unless a test says otherwise, whatever the developer running
     # the suite happens to have exported.
-    monkeypatch.delenv(node_catalog_client.ENV_VAR, raising=False)
+    monkeypatch.delenv(catalog_client.ENV_VAR, raising=False)
 
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)
@@ -85,7 +85,7 @@ def _search(widget, query: str) -> None:
 
 def test_no_catalog_configured_makes_no_request(widget, monkeypatch):
     called = []
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: called.append(a))
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: called.append(a))
 
     _search(widget, "relax")
 
@@ -105,8 +105,8 @@ def test_results_are_injected_without_node_store_path(widget, monkeypatch):
     """The regression: the URL alone must be enough to switch search on."""
     assert widget.node_store_path is None
 
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [_artifact()])
 
     _search(widget, "relax")
 
@@ -118,10 +118,10 @@ def test_results_are_injected_without_node_store_path(widget, monkeypatch):
 
 
 def test_the_query_reaches_the_client(widget, monkeypatch):
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
     seen = []
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda q, *a, **k: (seen.append(q), [_artifact()])[1],
     )
@@ -144,8 +144,8 @@ def test_results_land_at_the_bottom_of_the_tree(widget, monkeypatch):
     view anyway.  Injecting at the top pushed "Workflows" and "Nodes" down the
     sidebar on every keystroke instead.
     """
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [_artifact()])
 
     _search(widget, "relax")
 
@@ -153,8 +153,8 @@ def test_results_land_at_the_bottom_of_the_tree(widget, monkeypatch):
 
 
 def test_the_local_tree_survives_a_search(widget, monkeypatch):
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [_artifact()])
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [_artifact()])
     local_before = [n["name"] for n in _tree(widget)]
 
     _search(widget, "relax")
@@ -164,14 +164,14 @@ def test_the_local_tree_survives_a_search(widget, monkeypatch):
 
 
 def test_a_second_search_replaces_the_first(widget, monkeypatch):
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
     monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [_artifact("first", "1")]
+        catalog_client, "search", lambda *a, **k: [_artifact("first", "1")]
     )
     _search(widget, "first")
 
     monkeypatch.setattr(
-        node_catalog_client, "search", lambda *a, **k: [_artifact("second", "2")]
+        catalog_client, "search", lambda *a, **k: [_artifact("second", "2")]
     )
     _search(widget, "second")
 
@@ -186,12 +186,12 @@ def test_a_second_search_replaces_the_first(widget, monkeypatch):
 
 
 def test_a_catalog_error_becomes_a_warning_section(widget, monkeypatch):
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
 
     def _boom(*a, **k):
         raise CatalogError("Network error reaching the catalog")
 
-    monkeypatch.setattr(node_catalog_client, "search", _boom)
+    monkeypatch.setattr(catalog_client, "search", _boom)
 
     _search(widget, "relax")
 
@@ -205,8 +205,8 @@ def test_a_catalog_error_becomes_a_warning_section(widget, monkeypatch):
 
 
 def test_an_empty_result_says_so_rather_than_looking_broken(widget, monkeypatch):
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [])
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [])
 
     _search(widget, "nothing-matches-this")
 
@@ -219,10 +219,10 @@ def test_an_empty_result_says_so_rather_than_looking_broken(widget, monkeypatch)
 def test_artifacts_without_an_import_path_are_skipped(widget, monkeypatch):
     """Nothing can be dragged onto the canvas from one, so it would be a dead
     row in the tree."""
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, URL)
     usable = _artifact("usable", "1")
     broken = RemoteFunctionArtifact(artifact_id="id-2", name="broken", python_import="")
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [broken, usable])
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [broken, usable])
 
     _search(widget, "relax")
 

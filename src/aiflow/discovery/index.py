@@ -1,6 +1,6 @@
 """
-sim_atlas_index.py
-==================
+index.py
+========
 In-process Simulation Atlas index backing the sidebar's Nodes section.
 
 Each ``.py`` module under ``nodes_path`` is imported and run through the
@@ -92,7 +92,7 @@ from sim_atlas_toolkit.node_store import (  # noqa: E402
 from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
 from sim_atlas_toolkit.uploader import upload  # noqa: E402
 
-from aiflow.gui.node_sources import (  # noqa: E402
+from aiflow.discovery.sources import (  # noqa: E402
     CatalogHit,
     NodeSource,
     node_kind,
@@ -589,7 +589,7 @@ def _run_coroutine(coro):
 class LocalIndexSource(NodeSource):
     """The node library under ``nodes_path``, as a :class:`NodeSource`.
 
-    Lives here rather than in :mod:`aiflow.gui.node_sources` because it is the
+    Lives here rather than in :mod:`aiflow.discovery.sources` because it is the
     only source that needs sim-atlas installed, and the HTTP source must stay
     importable where it is not.
     """

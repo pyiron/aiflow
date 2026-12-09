@@ -17,7 +17,7 @@ together ("grain boundary").
 
 import json
 
-from aiflow.gui import node_catalog_client
+from aiflow.discovery import catalog_client
 
 
 def _tree(widget) -> list:
@@ -112,17 +112,17 @@ def test_only_search_matches_words_the_name_joins_together(widget):
 # --------------------------------------------------------------------------- #
 
 
-def test_filter_returns_a_tree_not_a_flat_list(widget, package):
+def test_filter_returns_a_tree_not_a_flat_list(widget, node_package):
     _filter(widget, "multiply")
-    assert str(package / "ops.py") in _paths(_tree(widget))
+    assert str(node_package / "ops.py") in _paths(_tree(widget))
     assert _results(widget) is None
 
 
-def test_filter_drops_modules_with_no_match(widget, package):
+def test_filter_drops_modules_with_no_match(widget, node_package):
     _filter(widget, "multiply")
     paths = _paths(_tree(widget))
-    assert str(package / "ops.py") in paths
-    assert str(package / "structure.py") not in paths
+    assert str(node_package / "ops.py") in paths
+    assert str(node_package / "structure.py") not in paths
 
 
 def test_filter_keeps_only_the_matching_functions_of_a_module(widget):
@@ -130,11 +130,11 @@ def test_filter_keeps_only_the_matching_functions_of_a_module(widget):
     assert _names(_tree(widget)) == ["Multiply"]
 
 
-def test_filter_expands_the_modules_it_kept(widget, package):
+def test_filter_expands_the_modules_it_kept(widget, node_package):
     """The backend does what the client-side autoExpandPaths used to."""
     _filter(widget, "multiply")
     ops = next(
-        n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py")
+        n for n in _walk(_tree(widget)) if n.get("path") == str(node_package / "ops.py")
     )
     assert ops["expanded"] is True
 
@@ -157,7 +157,7 @@ def test_filter_honours_case_sensitivity(widget):
     assert "Multiply" in _names(_tree(widget))
 
 
-def test_filter_matches_the_import_path_too(widget, package):
+def test_filter_matches_the_import_path_too(widget, node_package):
     """Typing a package or module name keeps that module's nodes."""
     _filter(widget, "structure")
     assert "BuildMgGrainBoundary" in _names(_tree(widget))
@@ -188,7 +188,7 @@ def test_search_results_are_rendered_verbatim(widget):
     assert all(c["nodeType"] == "remote" for c in _results(widget)["children"])
 
 
-def test_search_replaces_the_tree_with_the_result_list(widget, package):
+def test_search_replaces_the_tree_with_the_result_list(widget, node_package):
     """The ranked list is the view, not an addendum below the library.
 
     Appending it under the tree only ever worked because the old client-side
@@ -198,16 +198,16 @@ def test_search_replaces_the_tree_with_the_result_list(widget, package):
 
     top = _tree(widget)
     assert [n["path"] for n in top] == ["remote::results"]
-    assert str(package / "ops.py") not in _paths(top)
+    assert str(node_package / "ops.py") not in _paths(top)
 
 
-def test_search_keeps_the_library_available_to_other_panels(widget, package):
+def test_search_keeps_the_library_available_to_other_panels(widget, node_package):
     """Only the sidebar view is replaced; `tree_data_full` is untouched."""
     _search(widget, "multiply")
 
     full = json.loads(widget.flow_widget.tree_data_full or "[]")
-    assert str(package / "ops.py") in _paths(full)
-    assert str(package / "structure.py") in _paths(full)
+    assert str(node_package / "ops.py") in _paths(full)
+    assert str(node_package / "structure.py") in _paths(full)
 
 
 def test_search_asks_for_more_than_the_ten_sim_atlas_defaults_to(widget, monkeypatch):
@@ -236,13 +236,13 @@ def test_a_search_without_matches_says_so(widget):
 # --------------------------------------------------------------------------- #
 
 
-def test_an_empty_query_restores_the_whole_tree(widget, package):
+def test_an_empty_query_restores_the_whole_tree(widget, node_package):
     _filter(widget, "multiply")
-    assert str(package / "structure.py") not in _paths(_tree(widget))
+    assert str(node_package / "structure.py") not in _paths(_tree(widget))
 
     _filter(widget, "   ")
 
-    assert str(package / "structure.py") in _paths(_tree(widget))
+    assert str(node_package / "structure.py") in _paths(_tree(widget))
     assert _results(widget) is None
 
 
@@ -255,22 +255,22 @@ def test_switching_to_filter_clears_the_search_results(widget):
     assert _results(widget) is None
 
 
-def test_switching_to_search_drops_the_pruned_tree(widget, package):
+def test_switching_to_search_drops_the_pruned_tree(widget, node_package):
     _filter(widget, "multiply")
-    assert str(package / "ops.py") in _paths(_tree(widget))
+    assert str(node_package / "ops.py") in _paths(_tree(widget))
 
     _search(widget, "multiply")
 
     assert [n["path"] for n in _tree(widget)] == ["remote::results"]
 
 
-def test_clearing_the_box_after_a_search_restores_the_tree(widget, package):
+def test_clearing_the_box_after_a_search_restores_the_tree(widget, node_package):
     _search(widget, "multiply")
     _search(widget, "")
 
     paths = _paths(_tree(widget))
-    assert str(package / "ops.py") in paths
-    assert str(package / "structure.py") in paths
+    assert str(node_package / "ops.py") in paths
+    assert str(node_package / "structure.py") in paths
     assert _results(widget) is None
 
 
@@ -286,7 +286,9 @@ def test_a_bare_string_payload_still_filters(widget):
 # --------------------------------------------------------------------------- #
 
 
-def test_saving_a_node_while_filtered_keeps_the_filter(widget, package, ops_source):
+def test_saving_a_node_while_filtered_keeps_the_filter(
+    widget, node_package, ops_source
+):
     """The tree is republished *through* the filter, not over it."""
     import textwrap
 
@@ -303,31 +305,29 @@ def test_saving_a_node_while_filtered_keeps_the_filter(widget, package, ops_sour
     )
     widget._dispatch_command(
         "saveNodeSource",
-        json.dumps({"code": code, "file_path": str(package / "ops.py")}),
+        json.dumps({"code": code, "file_path": str(node_package / "ops.py")}),
     )
 
     names = _names(_tree(widget))
     assert "MultiplyThrice" in names
     # Still filtered: structure.py has no "multiply" match and stays hidden.
-    assert str(package / "structure.py") not in _paths(_tree(widget))
+    assert str(node_package / "structure.py") not in _paths(_tree(widget))
 
 
-def test_remote_results_follow_the_local_ones(widget, package, monkeypatch):
-    monkeypatch.setenv(
-        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
-    )
+def test_remote_results_follow_the_local_ones(widget, node_package, monkeypatch):
+    monkeypatch.setenv(catalog_client.ENV_VAR, "https://catalog.example.org/api/v1")
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda *a, **k: [
-            node_catalog_client.RemoteFunctionArtifact(
+            catalog_client.RemoteFunctionArtifact(
                 artifact_id="r1", name="Multiply", python_import="remote_pkg.Multiply"
             ),
             # The same node as the local hit: listed once, local copy kept.
-            node_catalog_client.RemoteFunctionArtifact(
+            catalog_client.RemoteFunctionArtifact(
                 artifact_id="r2",
                 name="Multiply",
-                python_import=f"{package.name}.ops.Multiply",
+                python_import=f"{node_package.name}.ops.Multiply",
             ),
         ],
     )
@@ -335,7 +335,7 @@ def test_remote_results_follow_the_local_ones(widget, package, monkeypatch):
     _search(widget, "multiply")
 
     assert [c["importPath"] for c in _results(widget)["children"]] == [
-        f"{package.name}.ops.Multiply",
+        f"{node_package.name}.ops.Multiply",
         "remote_pkg.Multiply",
     ]
 
@@ -347,12 +347,10 @@ def test_filter_asks_the_remote_catalog_for_substring_matches(widget, monkeypatc
     of a filter answer the question the user actually asked, rather than one
     matching and the other ranking.
     """
-    monkeypatch.setenv(
-        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
-    )
+    monkeypatch.setenv(catalog_client.ENV_VAR, "https://catalog.example.org/api/v1")
     modes = []
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda *a, **k: modes.append(k.get("mode")) or [],
     )
@@ -362,7 +360,7 @@ def test_filter_asks_the_remote_catalog_for_substring_matches(widget, monkeypatc
     assert modes == ["substring"]
 
 
-def test_the_unfiltered_tree_stays_available_to_other_panels(widget, package):
+def test_the_unfiltered_tree_stays_available_to_other_panels(widget, node_package):
     """The Migrate node picker browses the library in its own right.
 
     It reads ``tree_data_full``, so a query typed in the sidebar must not
@@ -370,12 +368,12 @@ def test_the_unfiltered_tree_stays_available_to_other_panels(widget, package):
     """
     _filter(widget, "multiply")
 
-    assert str(package / "structure.py") not in _paths(_tree(widget))
+    assert str(node_package / "structure.py") not in _paths(_tree(widget))
     full = json.loads(widget.flow_widget.tree_data_full or "[]")
-    assert str(package / "structure.py") in _paths(full)
+    assert str(node_package / "structure.py") in _paths(full)
 
 
-def test_clearing_a_filter_gives_every_module_all_its_nodes_back(widget, package):
+def test_clearing_a_filter_gives_every_module_all_its_nodes_back(widget, node_package):
     """Filtering must not write its matches into the tree it filters.
 
     The pruned view used to be built by overwriting each module's
@@ -386,7 +384,7 @@ def test_clearing_a_filter_gives_every_module_all_its_nodes_back(widget, package
     _filter(widget, "")
 
     ops = next(
-        n for n in _walk(_tree(widget)) if n.get("path") == str(package / "ops.py")
+        n for n in _walk(_tree(widget)) if n.get("path") == str(node_package / "ops.py")
     )
     names = [f["name"] for f in ops.get("functions") or []]
     # Either untouched (lazily loaded on expand) or complete — never truncated.
@@ -407,8 +405,8 @@ ATLAS_URL = "https://catalog.example.org/api/v1"
 
 def _remote(monkeypatch, *artifacts):
     """Point the widget at a catalog that answers with *artifacts*."""
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: list(artifacts))
+    monkeypatch.setenv(catalog_client.ENV_VAR, ATLAS_URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: list(artifacts))
 
 
 def _local_hit(widget, name):
@@ -433,13 +431,13 @@ def _function(widget, name):
 
 
 def test_filter_badges_a_node_both_catalogs_hold_as_synced(
-    widget, package, monkeypatch
+    widget, node_package, monkeypatch
 ):
     """Same import path, same node id — one row, badged as shared."""
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import=local.python_import,
@@ -452,7 +450,9 @@ def test_filter_badges_a_node_both_catalogs_hold_as_synced(
     assert _function(widget, "Multiply")["availability"] == "synced"
 
 
-def test_filter_badges_a_node_the_catalog_lacks_as_local(widget, package, monkeypatch):
+def test_filter_badges_a_node_the_catalog_lacks_as_local(
+    widget, node_package, monkeypatch
+):
     _remote(monkeypatch)
 
     _filter(widget, "Multiply")
@@ -460,12 +460,12 @@ def test_filter_badges_a_node_the_catalog_lacks_as_local(widget, package, monkey
     assert _function(widget, "Multiply")["availability"] == "local"
 
 
-def test_filter_badges_a_deviating_copy_as_differs(widget, package, monkeypatch):
+def test_filter_badges_a_deviating_copy_as_differs(widget, node_package, monkeypatch):
     """Same import path, different id *and* different source."""
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="a-different-hash",
             name="Multiply",
             python_import=local.python_import,
@@ -481,7 +481,7 @@ def test_filter_badges_a_deviating_copy_as_differs(widget, package, monkeypatch)
 
 
 def test_filter_does_not_add_rows_for_nodes_only_the_catalog_has(
-    widget, package, monkeypatch
+    widget, node_package, monkeypatch
 ):
     """A filtered row is a file the user can open; a remote-only node is not.
 
@@ -490,7 +490,7 @@ def test_filter_does_not_add_rows_for_nodes_only_the_catalog_has(
     """
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="r1",
             name="MultiplyRemotely",
             python_import="remote_pkg.MultiplyRemotely",
@@ -503,15 +503,15 @@ def test_filter_does_not_add_rows_for_nodes_only_the_catalog_has(
 
 
 def test_filter_falls_back_to_the_local_catalog_when_the_remote_fails(
-    widget, package, monkeypatch
+    widget, node_package, monkeypatch
 ):
     """A catalog that has gone away costs a log line, not the filter."""
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, ATLAS_URL)
 
     def boom(*a, **k):
-        raise node_catalog_client.CatalogError("connection refused")
+        raise catalog_client.CatalogError("connection refused")
 
-    monkeypatch.setattr(node_catalog_client, "search", boom)
+    monkeypatch.setattr(catalog_client, "search", boom)
 
     _filter(widget, "Multiply")
 
@@ -520,18 +520,18 @@ def test_filter_falls_back_to_the_local_catalog_when_the_remote_fails(
     assert "error" in levels
 
 
-def test_search_badges_its_results(widget, package, monkeypatch):
+def test_search_badges_its_results(widget, node_package, monkeypatch):
     """The ranked list carries the same badge the filtered tree does."""
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import=local.python_import,
             source=local.source,
         ),
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="r9",
             name="Elsewhere",
             python_import="remote_pkg.Elsewhere",
@@ -546,7 +546,7 @@ def test_search_badges_its_results(widget, package, monkeypatch):
 
 
 def test_filter_badges_a_shared_node_whose_catalog_path_differs(
-    widget, package, monkeypatch
+    widget, node_package, monkeypatch
 ):
     """The catalog records the uploader's import path, not the user's.
 
@@ -558,7 +558,7 @@ def test_filter_badges_a_shared_node_whose_catalog_path_differs(
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import="pyiron_nodes.ops.Multiply",
@@ -579,13 +579,13 @@ def test_filter_badges_a_shared_node_whose_catalog_path_differs(
 
 
 def test_search_lists_a_shared_node_once_whatever_its_catalog_path(
-    widget, package, monkeypatch
+    widget, node_package, monkeypatch
 ):
     """Two rows would also share a ``path``, which is the sidebar's React key."""
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import="pyiron_nodes.ops.Multiply",

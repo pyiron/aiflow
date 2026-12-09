@@ -1,12 +1,13 @@
-"""Importing ``aiflow.ai`` or ``aiflow.database`` loads no package beside or above it.
+"""Importing a package below the GUI loads no package beside or above it.
 
-Both must work without the GUI extra, and neither needs the other: they build
-on ``aiflow.core`` only.  Nor does ``aiflow.ai`` load what only its harnesses
-need: each harness under ``aiflow.ai.harnesses`` brings its own extra.  Which
-package may import which is checked by reading the source in
-``tests/unit/test_layout.py``; this checks what importing them actually loads.
-The modules are discovered by walking the packages, so a new module is covered
-without touching this file.
+``aiflow.ai``, ``aiflow.database`` and ``aiflow.discovery`` must work without
+the GUI extra.  ``aiflow.database`` and ``aiflow.discovery`` build on
+``aiflow.core`` only, ``aiflow.ai`` on core and ``aiflow.discovery``.  Nor does
+``aiflow.ai`` load what only its harnesses need: each harness under
+``aiflow.ai.harnesses`` brings its own extra.  Which package may import which is
+checked by reading the source in ``tests/unit/test_layout.py``; this checks
+what importing them actually loads.  The modules are discovered by walking the
+packages, so a new module is covered without touching this file.
 """
 
 import ast
@@ -24,7 +25,8 @@ SOURCE = pathlib.Path(aiflow.__file__).resolve().parent
 #: Each package below the GUI, and the packages importing it must not load.
 FORBIDDEN = {
     "ai": ("aiflow.gui", "aiflow.database"),
-    "database": ("aiflow.gui", "aiflow.ai"),
+    "database": ("aiflow.gui", "aiflow.ai", "aiflow.discovery"),
+    "discovery": ("aiflow.gui", "aiflow.ai", "aiflow.database"),
 }
 
 
@@ -78,7 +80,7 @@ def _loaded_after_importing(modules: list[str], wanted: str) -> list[str]:
 
 @pytest.mark.slow
 @pytest.mark.parametrize("package", FORBIDDEN)
-def test_importing_ai_or_database_loads_no_package_beside_or_above_it(package):
+def test_importing_a_package_loads_no_package_beside_or_above_it(package):
     """Every module of *package* is imported."""
     forbidden = FORBIDDEN[package]
     assert _loaded_after_importing(_modules(package), f"m in {forbidden!r}") == []

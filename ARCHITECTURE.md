@@ -43,6 +43,17 @@ files), `plots` and `plot_style`, `writeup` (the agent's report of a run), `swee
 (`IterToDataFrame`), `nodes` (node definitions by role, which delegate to the
 modules above) and `workflow_bench` (the command line).
 
+## Node discovery (`aiflow.discovery`)
+
+A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas), which
+the `gui` extra includes.
+
+- **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
+  modules of a library.
+- **Sources**: `aiflow.discovery.sources` queries several catalogs (the local index,
+  sim-atlas servers over HTTP through `aiflow.discovery.catalog_client`) and merges
+  their hits by rank.
+
 ## Boundaries and rules
 
 - Agent file access: every harness file operation → `Policy.check`. Rule: a session

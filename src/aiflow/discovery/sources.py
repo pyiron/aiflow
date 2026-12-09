@@ -1,6 +1,6 @@
 """
-node_sources.py
-===============
+sources.py
+==========
 The catalogs the sidebar can query, and the tree shapes their hits turn into.
 
 A *source* answers two questions about a query: "which nodes rank best for it?"
@@ -14,10 +14,10 @@ Two kinds of source exist:
 
 ``LocalIndexSource``
     The in-process index of ``nodes_path``.  It lives in
-    :mod:`aiflow.gui.sim_atlas_index` because it is the only part that needs
+    :mod:`aiflow.discovery.index` because it is the only part that needs
     sim-atlas installed.
 ``HttpAtlasSource``
-    A Simulation Atlas server reached over HTTP (:mod:`node_catalog_client`).
+    A Simulation Atlas server reached over HTTP (:mod:`catalog_client`).
     Stdlib only.
 
 **This module must not import sim-atlas.**  ``HttpAtlasSource`` has to stay
@@ -49,7 +49,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Sequence
 
-from aiflow.gui import node_catalog_client
+from aiflow.discovery import catalog_client
 
 __all__ = [
     "CatalogHit",
@@ -336,7 +336,7 @@ class HttpAtlasSource(NodeSource):
 
     @property
     def base_url(self) -> str | None:
-        return self._base_url or node_catalog_client.get_base_url()
+        return self._base_url or catalog_client.get_base_url()
 
     @property
     def label(self) -> str:
@@ -353,7 +353,7 @@ class HttpAtlasSource(NodeSource):
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         if not self.base_url:
             return []
-        artifacts = node_catalog_client.search(
+        artifacts = catalog_client.search(
             query,
             base_url=self.base_url,
             timeout=self.timeout,
@@ -375,7 +375,7 @@ class HttpAtlasSource(NodeSource):
         """
         if not self.base_url:
             return []
-        artifacts = node_catalog_client.search(
+        artifacts = catalog_client.search(
             query,
             base_url=self.base_url,
             timeout=self.timeout,
@@ -393,7 +393,7 @@ class HttpAtlasSource(NodeSource):
         return hits
 
 
-def _hit_from_artifact(art: node_catalog_client.RemoteFunctionArtifact) -> CatalogHit:
+def _hit_from_artifact(art: catalog_client.RemoteFunctionArtifact) -> CatalogHit:
     return CatalogHit(
         name=art.name or art.python_import.rsplit(".", 1)[-1],
         python_import=art.python_import,

@@ -24,6 +24,7 @@ if str(TEST_ROOT) not in sys.path:
 
 import os
 import shutil
+import uuid
 
 import pytest
 
@@ -181,3 +182,89 @@ def run_executor(request):
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
         yield executor
+
+
+# --------------------------------------------------------------------------- #
+#  A throwaway node package                                                    #
+# --------------------------------------------------------------------------- #
+#
+# Built on disk per test so the node index (``aiflow.discovery.index``) has real
+# modules to import and parse: the sim-atlas ``aiflow`` parser works off live
+# objects, not source text, so there is no faking it.  Used by the discovery
+# tests and by the GUI's widget fixture.
+
+OPS = """
+from aiflow.core import as_function_node, as_inp_dataclass_node
+
+
+@as_function_node
+def Multiply(x: float = 1.0, y: float = 2.0):
+    product = x * y
+    return product
+
+
+@as_function_node
+def Negate(x: float = 1.0):
+    negated = -x
+    return negated
+
+
+@as_inp_dataclass_node
+class Settings:
+    cutoff: float = 1.0
+
+
+def not_a_node(x):
+    return x
+"""
+
+#: A CamelCase node beside a snake_case one of the same words.  sim-atlas
+#: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
+#: single token — which is exactly where ``filter`` and ``search`` part ways.
+STRUCTURE = """
+from aiflow.core import as_function_node
+
+
+@as_function_node
+def BuildMgGrainBoundary(size: int = 1):
+    structure = size
+    return structure
+
+
+@as_function_node
+def build_mg_grain_boundary(size: int = 2):
+    structure = size
+    return structure
+"""
+
+REEXPORT = """
+from {pkg}.ops import Multiply
+"""
+
+BROKEN = """
+import a_module_that_does_not_exist
+"""
+
+
+@pytest.fixture
+def ops_source():
+    """The body of ``ops.py``, for tests that append to it and re-save."""
+    return OPS
+
+
+@pytest.fixture
+def node_package(tmp_path, monkeypatch):
+    """A throwaway node package ``<pkg>`` below ``tmp_path``, importable."""
+    name = f"atlas_nodes_{uuid.uuid4().hex[:8]}"
+    root = tmp_path / name
+    root.mkdir()
+    (root / "__init__.py").write_text("")
+    (root / "ops.py").write_text(OPS)
+    (root / "structure.py").write_text(STRUCTURE)
+    (root / "reexport.py").write_text(REEXPORT.format(pkg=name))
+    (root / "broken.py").write_text(BROKEN)
+    (root / "_private.py").write_text(OPS)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    yield root
+    for mod in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+        del sys.modules[mod]
