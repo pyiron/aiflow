@@ -27,6 +27,7 @@ HEAVY = (
     "aiflow.gui",
     "sim_atlas",
     "sim_atlas_toolkit",
+    "sim_atlas_models",
     "pyiron_nodes",
     "aiflow_nodes",
     "keyring",
@@ -77,7 +78,7 @@ def _python(*args, cwd=None):
         pytest.param(CORE_AND_STDLIB, HEAVY, id="core-and-stdlib"),
         pytest.param(  # what the static check in test_layout.py reads, run
             _every_core_module(),
-            (*ABOVE_CORE, "sim_atlas", "sim_atlas_toolkit"),
+            (*ABOVE_CORE, "sim_atlas", "sim_atlas_toolkit", "sim_atlas_models"),
             id="every-core-module",
             marks=pytest.mark.slow,
         ),

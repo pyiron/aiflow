@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **aiflow requires Python ≥ 3.12.**  sim-atlas, which the `discovery` and
+  `gui` extras install, already did.
+- **sim-atlas 0.20, with aiflow's own parser.**  The `discovery` extra installs
+  `sim-atlas`, `sim-atlas-toolkit` and `sim-atlas-models` 0.20.  sim-atlas-toolkit
+  no longer ships a parser for aiflow nodes; aiflow ships its own,
+  `aiflow.discovery.parser.AiflowParser`, registered as the `aiflow` entry point
+  of `sim_atlas_toolkit.parsers`, so sim-atlas no longer imports aiflow.  An
+  editable install from before this change must be reinstalled
+  (`pip install -e .`) for sim-atlas to find the parser.
 - **Node indexing moved into a new package, `aiflow.discovery`.**
   `aiflow.gui.sim_atlas_index` is now `aiflow.discovery.index`,
   `aiflow.gui.node_sources` is `aiflow.discovery.sources` and

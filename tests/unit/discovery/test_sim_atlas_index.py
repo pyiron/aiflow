@@ -6,6 +6,9 @@ The GUI's use of the index is tested in ``tests/unit/gui/test_node_sidebar.py``.
 """
 
 import os
+import pathlib
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -43,6 +46,46 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
 
     assert entry["type"] == "error"
     assert "a_module_that_does_not_exist" in entry["error"]
+    # The build went on with every other module of the package.
+    assert [n.python_import for n in index.filter_nodes("Multiply")] == [
+        f"{node_package.name}.ops.Multiply"
+    ]
+    assert [n.python_import for n in index.filter_nodes("BuildMgGrainBoundary")] == [
+        f"{node_package.name}.structure.BuildMgGrainBoundary"
+    ]
+
+
+FAULTY = textwrap.dedent(
+    """
+    from aiflow.core import Node, as_function_node, group_node
+
+
+    @group_node("out")
+    def Faulty(x: float = 0.0):
+        raise ValueError("this factory cannot build its group")
+
+
+    class HandWritten(Node):  # no decorator made it: not a node definition
+        pass
+
+
+    @as_function_node("y")
+    def Fine(x: float = 0.0) -> float:
+        y = x
+        return y
+    """
+)
+
+
+def test_a_node_that_fails_to_parse_shows_its_own_error(node_package):
+    (node_package / "faulty.py").write_text(FAULTY)
+    index = NodeIndex(node_package)
+    index.build()
+    faulty, fine = index.functions_for_file(node_package / "faulty.py")
+
+    assert faulty["type"] == "error"
+    assert "this factory cannot build its group" in faulty["error"]
+    assert fine["type"] == "function" and "error" not in fine
 
 
 def test_underscore_modules_are_not_indexed(index, node_package):
@@ -61,8 +104,13 @@ def test_search_finds_nodes_by_name(index, node_package):
     assert hits == [f"{node_package.name}.ops.Multiply"]
 
 
-def test_search_skips_modules_that_failed_to_import(index):
-    assert index.search_nodes("a_module_that_does_not_exist") == []
+def test_search_skips_modules_that_failed_to_import(index, node_package):
+    broken = f"{node_package.name}.broken"
+    searched = index.search_nodes("a_module_that_does_not_exist")
+    filtered = index.filter_nodes("broken")
+
+    assert [h for h in searched + filtered if h.python_import.startswith(broken)] == []
+    assert filtered == []
 
 
 # --------------------------------------------------------------------------- #
@@ -288,3 +336,48 @@ def test_filter_is_case_sensitive_when_asked(index):
     assert [h.name for h in index.filter_nodes("Multiply", case_sensitive=True)] == [
         "Multiply"
     ]
+
+
+# --------------------------------------------------------------------------- #
+#  What the index loads                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.slow
+def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_package):
+    """sim-atlas builds its web app on importing ``sim_atlas.server``.
+
+    A node's id is the same in every session: hashing in another interpreter,
+    with another hash seed, gives the id this one gave.  And a node that fails to
+    parse is shown on its row, with no traceback printed.
+    """
+    import aiflow
+
+    code = textwrap.dedent(
+        f"""
+        import sys
+        from aiflow.discovery.index import NodeIndex
+
+        index = NodeIndex({str(node_package)!r})
+        index.build()
+        assert index.search_nodes("multiply") and index.filter_nodes("Negate")
+        print(index.filter_nodes("Multiply")[0].artifact_id)
+        print([m for m in sys.modules if m.split(".")[:2] == ["sim_atlas", "server"]])
+        """
+    )
+    # A node that fails to parse is shown on its row, not printed.
+    (node_package / "faulty.py").write_text(FAULTY)
+    src = str(pathlib.Path(aiflow.__file__).parents[1])
+    pythonpath = os.pathsep.join([src, str(node_package.parent)])
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": pythonpath, "PYTHONHASHSEED": "12345"},
+    )
+
+    assert out.returncode == 0, out.stderr
+    *_, node_id, server_modules = out.stdout.strip().splitlines()
+    assert server_modules == "[]"
+    assert node_id == index.filter_nodes("Multiply")[0].artifact_id
+    assert "Traceback" not in out.stderr, out.stderr

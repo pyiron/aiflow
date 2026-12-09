@@ -96,9 +96,10 @@ def test_aiflow_ai_outside_its_harnesses_loads_no_harness_dependency():
 
 @pytest.mark.slow
 def test_aiflow_discovery_outside_its_index_loads_no_sim_atlas():
-    """Every module of ``aiflow.discovery`` but its index is imported: only
-    listing nodes needs sim-atlas, so libraries, the configuration and remote
-    search work without it."""
-    modules = [m for m in _modules("discovery") if m != "aiflow.discovery.index"]
+    """Every module of ``aiflow.discovery`` but its index and its sim-atlas
+    parser is imported: only listing nodes needs sim-atlas, so libraries, the
+    configuration and remote search work without it."""
+    needs_sim_atlas = {"aiflow.discovery.index", "aiflow.discovery.parser"}
+    modules = [m for m in _modules("discovery") if m not in needs_sim_atlas]
     wanted = "m.split('.')[0].startswith('sim_atlas')"
     assert _loaded_after_importing(modules, wanted) == []

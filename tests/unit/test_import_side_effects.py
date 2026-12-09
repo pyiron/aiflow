@@ -18,6 +18,7 @@ PACKAGES = {
     "aiflow.core": None,
     "aiflow.core.stdlib": None,
     "aiflow.database": None,
+    "aiflow.discovery.index": "sim_atlas_toolkit",
     "aiflow.ai": "keyring",
     "aiflow.gui": "anywidget",
 }

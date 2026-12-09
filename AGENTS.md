@@ -4,7 +4,7 @@ This file is for any coding agent (Claude Code, Codex, Copilot, Cursor, …)
 and for human contributors.  `CLAUDE.md` only imports it; edit this file.
 
 aiflow is a graph-based workflow engine for scientific computing, with result
-storage, an AI workflow assistant and a Jupyter GUI.  Python ≥ 3.11, pip-only.
+storage, an AI workflow assistant and a Jupyter GUI.  Python ≥ 3.12, pip-only.
 
 ## How to work
 

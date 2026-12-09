@@ -12,7 +12,14 @@ Import in tests::
     from tests.fixtures.nodes import Add, Mul, Greet, Toggle, Square
 """
 
-from aiflow.core import PortList, Workflow
+from typing import Optional
+
+from aiflow.core import (
+    PortList,
+    Workflow,
+    as_inp_dataclass_node,
+    as_out_dataclass_node,
+)
 from aiflow.core.groups import group_node
 from aiflow.core.node import as_function_node
 
@@ -72,6 +79,32 @@ def Toggle(flag: bool = False) -> bool:
 def Square(n: int = 1) -> int:
     out = n * n
     return out
+
+
+# ── Every node kind, with optional ports ──────────────────────────────────────
+
+
+@as_function_node("scaled")
+def Scale(
+    x: float = 1.0,
+    factor: float | None = None,
+    offset: Optional[int] = None,  # noqa: UP045  (node libraries still write Optional)
+) -> float:
+    """Scale *x* by *factor* and shift it by *offset*."""
+    scaled = x * (1.0 if factor is None else factor) + (offset or 0)
+    return scaled
+
+
+@as_inp_dataclass_node
+class Cutoffs:
+    radius: float = 1.0
+    shells: int | None = None
+
+
+@as_out_dataclass_node
+class EnergyReport:
+    energy: float = 0.0
+    converged: bool = False
 
 
 # ── WorkflowGroup factories ───────────────────────────────────────────────────
