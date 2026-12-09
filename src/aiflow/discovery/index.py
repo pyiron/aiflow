@@ -4,8 +4,9 @@ index.py
 In-process Simulation Atlas index backing the sidebar's Nodes section.
 
 Each ``.py`` module under ``nodes_path`` is imported and run through the
-sim-atlas ``aiflow`` parser; the resulting records live in a local
-:class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
+sim-atlas-toolkit pipeline with aiflow's parser
+(:class:`aiflow.discovery.parser.AiflowParser`); the resulting records live in a
+local :class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
 listings from here (instead of scanning source with ``ast``) and keyword search
 runs against the same store.
 
@@ -20,79 +21,39 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import importlib
 import io
 import logging
-import os
 import pathlib
-import secrets
 import sys
 import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-#: Where ``sim_atlas.settings`` looks for a config, lowest priority first.
-_ATLAS_CONFIG_FILES = (
-    pathlib.Path("/etc/sim_atlas_config.toml"),
-    pathlib.Path.home() / ".sim_atlas_config.toml",
-    pathlib.Path(".sim_atlas_config.toml"),
-)
-
-
-def _import_sim_atlas_settings() -> None:
-    """Import ``sim_atlas.settings`` without it writing a server config.
-
-    The module loads its settings on import, and when no config file exists it
-    writes ``.sim_atlas_config.toml`` — with a fresh JWT secret — into the
-    working directory, i.e. next to the user's notebook.  Only the server needs
-    that secret, so a throwaway one is supplied for the (cached) import.
-
-    A user who *has* a config gets it read as written: supplying the throwaway
-    secret unconditionally would shadow their own ``jwt_secret``.
-    """
-    if "sim_atlas.settings" in sys.modules:
-        return
-    key = "SIM_ATLAS_JWT_SECRET"
-    supply = key not in os.environ and not any(
-        path.exists() for path in _ATLAS_CONFIG_FILES
-    )
-    if supply:
-        os.environ[key] = secrets.token_urlsafe(32)
-    try:
-        importlib.import_module("sim_atlas.settings")
-    finally:
-        if supply:
-            os.environ.pop(key, None)
-
-
-_import_sim_atlas_settings()
-
-from sim_atlas.api.nodes import compose_node  # noqa: E402
-from sim_atlas.models import ArtifactType, Filter  # noqa: E402
-from sim_atlas.models import NodeRequest as AtlasNodeRequest  # noqa: E402
-from sim_atlas.security import Creator  # noqa: E402
-from sim_atlas.storage import FileSystemStorage  # noqa: E402
-from sim_atlas.storage.storage_interface import (  # noqa: E402
+from sim_atlas.domain.records import NodeMetadata
+from sim_atlas.search.queries import Filter
+from sim_atlas.storage import FileSystemStorage
+from sim_atlas.storage.storage_interface import (
     NodeAlreadyExistsError,
     NodeDuplicateError,
 )
-from sim_atlas_toolkit import ToolkitSettings  # noqa: E402
-from sim_atlas_toolkit.collector import collect_objects  # noqa: E402
-from sim_atlas_toolkit.context import ParseContext  # noqa: E402
-from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
-from sim_atlas_toolkit.node_store import (  # noqa: E402
+from sim_atlas_models import (
+    ArtifactType,
     ExecutionResultRequest,
     ExecutionResultResponse,
     NodeRequest,
     NodeResponse,
-    NodeResult,
-    NodeStatus,
-    NodeStore,
 )
-from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
-from sim_atlas_toolkit.uploader import upload  # noqa: E402
+from sim_atlas_toolkit import ToolkitSettings
+from sim_atlas_toolkit.collector import collect_objects
+from sim_atlas_toolkit.context import ParseContext
+from sim_atlas_toolkit.node_store import NodeResult, NodeStatus, NodeStore
+from sim_atlas_toolkit.pipeline import run_pipeline
+from sim_atlas_toolkit.plugin import content_hash
 
-from aiflow.discovery.sources import (  # noqa: E402
+from aiflow.discovery.parser import AiflowParser
+from aiflow.discovery.sources import (
     CatalogHit,
     NodeSource,
     node_kind,
@@ -109,22 +70,38 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
-#: Stamped on every record this index composes.  Nothing here is ever pushed
-#: to a server, so the name only has to be recognisable in a dump.
-_LOCAL_CREATOR = Creator(name="aiflow.gui", email="local")
+#: Stamped on every record this index stores.  Nothing here is ever pushed to
+#: a server, so the name only has to be recognisable in a dump.
+_LOCAL_CREATOR = {"creator_name": "aiflow", "creator_email": "local"}
 
 
-def _as_response(stored) -> NodeResponse:
-    """A stored ``NodeMetadata`` as the toolkit's ``NodeResponse``.
+def _compose(request: NodeRequest) -> NodeMetadata:
+    """The stored record of *request*, filled in as a sim-atlas server fills it.
 
-    The toolkit and the backend define the same shape twice; parsers are
-    handed the toolkit's model, so the storage's model is converted back
-    rather than leaked.  ``embedding`` is dropped: the local index is keyword
-    searched and the field does not exist on the toolkit side.
+    Content-addressable id and hash, creator, timestamp: a node stored here is
+    stamped as the same node uploaded to a catalog would be.
     """
-    return node_response_adapter.validate_python(
-        stored.model_dump(exclude={"embedding"})
+    source_hash = content_hash(request.source_code)
+    return NodeMetadata.model_validate(
+        request.model_dump()
+        | _LOCAL_CREATOR
+        | {
+            "id": request.id or source_hash,
+            "hash": request.hash or source_hash,
+            "creation_timestamp": dt.datetime.now(dt.UTC).isoformat(),
+            "brief_description": request.brief_description or "",
+            "description": request.description or "",
+        }
     )
+
+
+def _as_response(stored: NodeMetadata) -> NodeResponse:
+    """A stored record as the ``NodeResponse`` a ``NodeStore`` hands out.
+
+    ``embedding`` is dropped: the local index is keyword searched and
+    ``NodeResponse`` has no such field.
+    """
+    return NodeResponse.model_validate(stored.model_dump(exclude={"embedding"}))
 
 
 class LocalSimAtlas(NodeStore):
@@ -142,12 +119,7 @@ class LocalSimAtlas(NodeStore):
             self.storage = FileSystemStorage(path)
 
     async def create_node(self, node: NodeRequest) -> NodeResult:
-        # Composed by sim-atlas itself rather than by hand: ``compose_node`` is
-        # what the server's ``POST /nodes`` runs, so a node stored here is
-        # stamped exactly as the same node uploaded to a real catalog would be
-        # (content-addressable id, creator, timestamp).
-        request = AtlasNodeRequest.model_validate(node.model_dump())
-        metadata = compose_node(request, _LOCAL_CREATOR)
+        metadata = _compose(node)
         try:
             with self.lock:
                 stored = self.storage.create_node(metadata)
@@ -263,6 +235,7 @@ class NodeIndex:
         self._index_lock = threading.RLock()
         self.store = LocalSimAtlas(lock=self._lock)
         self._settings = ToolkitSettings(llm_docstrings="no", embed=False)
+        self._parser = AiflowParser()
         self._modules: dict[str, _ModuleEntry] = {}
         #: node id → modules whose listing refers to it.  An id is dropped
         #: from the store once no module refers to it any more.
@@ -393,8 +366,9 @@ class NodeIndex:
         return importlib.import_module(name)
 
     async def _parse_module(self, module) -> list[dict]:
-        ctx = ParseContext(settings=self._settings, store=self.store)
         functions: list[dict] = []
+        #: (tree item, node id, object) of each node handed to the pipeline.
+        identified: list[tuple[dict, str, Any]] = []
         for obj in collect_objects(module, recursive="no"):
             # Imports from sibling modules are listed where they are defined.
             if (
@@ -409,21 +383,36 @@ class NodeIndex:
                 "importPath": f"{module.__name__}.{obj_name}",
             }
             try:
-                results = await upload(ctx, obj, parsers=[aiflow_parser.parse])
+                identity = self._parser.identify(obj)
             except Exception as exc:
                 item.update(nodeType="error", error=f"{type(exc).__name__}: {exc}")
                 functions.append(item)
                 continue
-            if not results:
+            if identity is None or identity.node_id is None:
                 continue
-            node = results[0].node
-            prefix = module.__name__ + "."
+            functions.append(item)
+            identified.append((item, identity.node_id, obj))
+        if identified:
+            ctx = ParseContext(settings=self._settings, store=self.store)
+            await run_pipeline(
+                {module.__name__: [obj for _, _, obj in identified]},
+                [self._parser],
+                ctx,
+            )
+        prefix = module.__name__ + "."
+        for item, node_id, _ in identified:
+            node = await self.store.read_node(node_id)
+            if node is None:
+                # The pipeline logged why describing it failed.
+                item.update(
+                    nodeType="error", error="sim-atlas could not describe this node"
+                )
+                continue
             if (node.python_import or "").startswith(prefix):
                 item["name"] = node.python_import[len(prefix) :]
                 item["importPath"] = node.python_import
             item["nodeType"], item["decorator"] = node_kind(node.keywords)
             item["atlasId"] = node.id
-            functions.append(item)
         return functions
 
     def drop_module(self, name: str) -> None:

@@ -45,8 +45,8 @@ modules above) and `workflow_bench` (the command line).
 
 ## Node discovery (`aiflow.discovery`)
 
-A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas), which
-the `gui` extra includes.
+A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas,
+sim-atlas-toolkit, sim-atlas-models 0.20), which the `gui` extra includes.
 
 - **Libraries**: one `NodeDiscovery` (per process: `get_discovery()`) answers which
   node libraries and nodes exist. Libraries are installed plugins (entry point group
@@ -59,6 +59,10 @@ the `gui` extra includes.
 - **Sources**: `aiflow.discovery.sources` queries several catalogs (the local index,
   sim-atlas servers over HTTP through `aiflow.discovery.catalog_client`) and merges
   their hits by rank.
+- **Parsing**: modules are parsed through the sim-atlas-toolkit 0.20 pipeline with
+  aiflow's own parser plugin, `aiflow.discovery.parser.AiflowParser` (entry point
+  `sim_atlas_toolkit.parsers: aiflow`). Parsing imports each module. aiflow never
+  imports `sim_atlas.server`.
 
 ## Boundaries and rules
 
@@ -96,3 +100,5 @@ the `gui` extra includes.
 - The benchmark's aiflow arm uses the assistant's loop and prompt set: a benchmark
   number describes what ships. A prompt change shows up as a new run condition, not
   as a separate benchmark prompt.
+- aiflow's sim-atlas parser lives in aiflow (`aiflow.discovery.parser`), not in
+  sim-atlas-toolkit, so that sim-atlas never imports aiflow.

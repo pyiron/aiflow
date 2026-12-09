@@ -6,6 +6,9 @@ The GUI's use of the index is tested in ``tests/unit/gui/test_node_sidebar.py``.
 """
 
 import os
+import pathlib
+import subprocess
+import sys
 import textwrap
 
 import pytest
@@ -43,6 +46,11 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
 
     assert entry["type"] == "error"
     assert "a_module_that_does_not_exist" in entry["error"]
+    # The build went on past it: ``ops`` comes after ``broken``, and filtering
+    # answers from the index without indexing anything itself.
+    assert [n.python_import for n in index.filter_nodes("Multiply")] == [
+        f"{node_package.name}.ops.Multiply"
+    ]
 
 
 def test_underscore_modules_are_not_indexed(index, node_package):
@@ -61,8 +69,13 @@ def test_search_finds_nodes_by_name(index, node_package):
     assert hits == [f"{node_package.name}.ops.Multiply"]
 
 
-def test_search_skips_modules_that_failed_to_import(index):
-    assert index.search_nodes("a_module_that_does_not_exist") == []
+def test_search_skips_modules_that_failed_to_import(index, node_package):
+    broken = f"{node_package.name}.broken."
+    searched = index.search_nodes("a_module_that_does_not_exist")
+    filtered = index.filter_nodes("broken")
+
+    assert [h for h in searched + filtered if h.python_import.startswith(broken)] == []
+    assert filtered == []
 
 
 # --------------------------------------------------------------------------- #
@@ -288,3 +301,37 @@ def test_filter_is_case_sensitive_when_asked(index):
     assert [h.name for h in index.filter_nodes("Multiply", case_sensitive=True)] == [
         "Multiply"
     ]
+
+
+# --------------------------------------------------------------------------- #
+#  What the index loads                                                         #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.slow
+def test_building_and_searching_never_loads_the_sim_atlas_server(node_package):
+    """sim-atlas builds its web app on importing ``sim_atlas.server``."""
+    import aiflow
+
+    code = textwrap.dedent(
+        f"""
+        import sys
+        from aiflow.discovery.index import NodeIndex
+
+        index = NodeIndex({str(node_package)!r})
+        index.build()
+        assert index.search_nodes("multiply") and index.filter_nodes("Negate")
+        print([m for m in sys.modules if m.split(".")[:2] == ["sim_atlas", "server"]])
+        """
+    )
+    src = str(pathlib.Path(aiflow.__file__).parents[1])
+    pythonpath = os.pathsep.join([src, str(node_package.parent)])
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONPATH": pythonpath},
+    )
+
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip().splitlines()[-1] == "[]"

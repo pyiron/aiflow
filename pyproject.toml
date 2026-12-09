@@ -59,8 +59,9 @@ database = [
 ]
 # Node discovery (aiflow.discovery): the local sim-atlas index of node modules.
 discovery = [
-    "sim-atlas==0.0.19",
-    "sim-atlas-toolkit==0.0.19",
+    "sim-atlas==0.20.*",
+    "sim-atlas-toolkit==0.20.*",
+    "sim-atlas-models==0.20.*",
 ]
 # The GUI has an assistant panel, a database panel and a node sidebar.
 gui = [
@@ -123,6 +124,10 @@ dev = [
 [project.entry-points."aiflow.harnesses"]
 claude = "aiflow.ai.harnesses.claude:ClaudeHarness"
 deepagents = "aiflow.ai.harnesses.deepagents:DeepAgentsHarness"
+
+# aiflow's own sim-atlas parser: turns aiflow nodes into sim-atlas records.
+[project.entry-points."sim_atlas_toolkit.parsers"]
+aiflow = "aiflow.discovery.parser:AiflowParser"
 
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"

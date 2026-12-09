@@ -35,10 +35,9 @@ site/
 docs/reference/
 .coverage
 .ruff_cache/
-# sim-atlas writes this into the working directory on import when no config
-# exists, with a freshly generated JWT secret in it.  aiflow's node index
-# suppresses that (see aiflow.discovery.index._import_sim_atlas_settings), but a bare
-# `python -c "import sim_atlas..."` here still triggers it.
+# The sim-atlas server writes this into the working directory when it starts
+# without a config, with a freshly generated JWT secret in it.  aiflow never
+# imports the server (sim_atlas.server); running one here still writes it.
 .sim_atlas_config.toml
 # Claude Code worktrees (the shared skills in .claude/skills are tracked)
 .claude/worktrees/
