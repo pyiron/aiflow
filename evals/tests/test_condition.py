@@ -271,11 +271,12 @@ def test_what_the_agent_is_not_shown_is_not_part_of_the_library(tmp_path):
     assert library_digest(lib) == before
 
 
-def test_a_copy_of_the_library_is_the_same_library(tmp_path):
+def test_a_copy_of_the_library_is_the_same_library(stand_in_library, tmp_path):
     """The digest is of what the agent reads, not of where it lies, so a
     rebuilt mirror resumes the runs of the last one."""
     first = _library(tmp_path / "a")
     second = _library(tmp_path / "b")
+    assert ars.build_node_index(first) != ars.build_node_index(second), "names its root"
 
     assert library_digest(first) == library_digest(second)
     assert _build(lib_dir=first) == _build(lib_dir=second)

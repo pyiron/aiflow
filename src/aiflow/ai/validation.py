@@ -422,8 +422,9 @@ def _import_workflow_module(path: Path, name: str = "__main__"):
 
     As ``__main__`` (a workflow file), nodes defined in the file are local, so
     ``wf.save()`` writes their source rather than an import of a module that
-    exists only here, and a saved workflow reloads anywhere.  For the
-    throwaway child process only, which this replaces as ``__main__``.
+    exists only here, and a saved workflow reloads anywhere.  The ladder's
+    only way of loading an artifact.  For the throwaway child process only,
+    which this replaces as ``__main__``.
     """
     import types
 
