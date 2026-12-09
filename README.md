@@ -46,7 +46,8 @@ pip install ./evals
 `pip install .` alone installs the headless engine (`aiflow.core`, with its
 HDF5 result cache) without the GUI or the assistant.  The
 extras are `ai` (the assistant and its tool server), `database` (the SQL
-databases), `gui` (which includes `ai` and `database`) and `all`.
+databases), `discovery` (node discovery with sim-atlas), `gui` (which includes
+`ai`, `database` and `discovery`) and `all`.
 
 > **Python 3.11+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
 
