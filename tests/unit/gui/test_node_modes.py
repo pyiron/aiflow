@@ -17,7 +17,7 @@ together ("grain boundary").
 
 import json
 
-from aiflow.gui import node_catalog_client
+from aiflow.discovery import catalog_client
 
 
 def _tree(widget) -> list:
@@ -313,18 +313,16 @@ def test_saving_a_node_while_filtered_keeps_the_filter(widget, package, ops_sour
 
 
 def test_remote_results_follow_the_local_ones(widget, package, monkeypatch):
-    monkeypatch.setenv(
-        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
-    )
+    monkeypatch.setenv(catalog_client.ENV_VAR, "https://catalog.example.org/api/v1")
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda *a, **k: [
-            node_catalog_client.RemoteFunctionArtifact(
+            catalog_client.RemoteFunctionArtifact(
                 artifact_id="r1", name="Multiply", python_import="remote_pkg.Multiply"
             ),
             # The same node as the local hit: listed once, local copy kept.
-            node_catalog_client.RemoteFunctionArtifact(
+            catalog_client.RemoteFunctionArtifact(
                 artifact_id="r2",
                 name="Multiply",
                 python_import=f"{package.name}.ops.Multiply",
@@ -347,12 +345,10 @@ def test_filter_asks_the_remote_catalog_for_substring_matches(widget, monkeypatc
     of a filter answer the question the user actually asked, rather than one
     matching and the other ranking.
     """
-    monkeypatch.setenv(
-        node_catalog_client.ENV_VAR, "https://catalog.example.org/api/v1"
-    )
+    monkeypatch.setenv(catalog_client.ENV_VAR, "https://catalog.example.org/api/v1")
     modes = []
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda *a, **k: modes.append(k.get("mode")) or [],
     )
@@ -407,8 +403,8 @@ ATLAS_URL = "https://catalog.example.org/api/v1"
 
 def _remote(monkeypatch, *artifacts):
     """Point the widget at a catalog that answers with *artifacts*."""
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: list(artifacts))
+    monkeypatch.setenv(catalog_client.ENV_VAR, ATLAS_URL)
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: list(artifacts))
 
 
 def _local_hit(widget, name):
@@ -439,7 +435,7 @@ def test_filter_badges_a_node_both_catalogs_hold_as_synced(
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import=local.python_import,
@@ -465,7 +461,7 @@ def test_filter_badges_a_deviating_copy_as_differs(widget, package, monkeypatch)
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="a-different-hash",
             name="Multiply",
             python_import=local.python_import,
@@ -490,7 +486,7 @@ def test_filter_does_not_add_rows_for_nodes_only_the_catalog_has(
     """
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="r1",
             name="MultiplyRemotely",
             python_import="remote_pkg.MultiplyRemotely",
@@ -506,12 +502,12 @@ def test_filter_falls_back_to_the_local_catalog_when_the_remote_fails(
     widget, package, monkeypatch
 ):
     """A catalog that has gone away costs a log line, not the filter."""
-    monkeypatch.setenv(node_catalog_client.ENV_VAR, ATLAS_URL)
+    monkeypatch.setenv(catalog_client.ENV_VAR, ATLAS_URL)
 
     def boom(*a, **k):
-        raise node_catalog_client.CatalogError("connection refused")
+        raise catalog_client.CatalogError("connection refused")
 
-    monkeypatch.setattr(node_catalog_client, "search", boom)
+    monkeypatch.setattr(catalog_client, "search", boom)
 
     _filter(widget, "Multiply")
 
@@ -525,13 +521,13 @@ def test_search_badges_its_results(widget, package, monkeypatch):
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import=local.python_import,
             source=local.source,
         ),
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id="r9",
             name="Elsewhere",
             python_import="remote_pkg.Elsewhere",
@@ -558,7 +554,7 @@ def test_filter_badges_a_shared_node_whose_catalog_path_differs(
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import="pyiron_nodes.ops.Multiply",
@@ -585,7 +581,7 @@ def test_search_lists_a_shared_node_once_whatever_its_catalog_path(
     local = _local_hit(widget, "Multiply")
     _remote(
         monkeypatch,
-        node_catalog_client.RemoteFunctionArtifact(
+        catalog_client.RemoteFunctionArtifact(
             artifact_id=local.artifact_id,
             name="Multiply",
             python_import="pyiron_nodes.ops.Multiply",

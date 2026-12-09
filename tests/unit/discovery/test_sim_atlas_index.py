@@ -1,18 +1,19 @@
-"""The Nodes section and the sidebar search are served by a local sim-atlas index.
+"""A local sim-atlas index of the node modules of a library.
 
-Every module under ``nodes_path`` is imported and parsed by the sim-atlas
-``aiflow`` parser into an in-process store.  The sidebar's function listings
-come from that store instead of an ``ast`` scan of the source, and the search
-box runs a keyword search against it.
+Every module of the library is imported and parsed by the sim-atlas ``aiflow``
+parser into an in-process store; listings and searches are answered from it.
+The GUI's use of the index is tested in ``tests/unit/gui/test_node_sidebar.py``.
 """
 
-import json
 import os
 import textwrap
 
 import pytest
 
-from aiflow.gui.sim_atlas_index import NodeIndex
+# Without the discovery extra there is no sim-atlas to index with.
+pytest.importorskip("sim_atlas_toolkit")
+
+from aiflow.discovery.index import NodeIndex  # noqa: E402
 
 # --------------------------------------------------------------------------- #
 #  Listing                                                                      #
@@ -105,65 +106,6 @@ def test_a_deleted_module_leaves_the_index(index, package):
     index.build()
 
     assert index.search_nodes("multiply") == []
-
-
-# --------------------------------------------------------------------------- #
-#  The widget                                                                   #
-# --------------------------------------------------------------------------- #
-
-
-def _tree(widget) -> list:
-    return json.loads(widget.flow_widget.tree_data or "[]")
-
-
-def _find(nodes, path):
-    for node in nodes:
-        if node.get("path") == path:
-            return node
-        found = _find(node.get("children", []), path)
-        if found:
-            return found
-    return None
-
-
-def _results(widget):
-    return next((n for n in _tree(widget) if n.get("path") == "remote::results"), None)
-
-
-def test_expanding_a_module_lists_its_nodes_from_the_index(widget, package):
-    path = str(package / "ops.py")
-
-    widget._dispatch_command("get_module_functions", path)
-
-    functions = _find(_tree(widget), path)["functions"]
-    assert [f["importPath"] for f in functions] == [
-        f"{package.name}.ops.Multiply",
-        f"{package.name}.ops.Negate",
-        f"{package.name}.ops.Settings",
-    ]
-
-
-def test_saving_a_node_updates_the_listing(widget, package, ops_source):
-    path = package / "ops.py"
-    code = ops_source + textwrap.dedent(
-        """
-
-        @as_function_node
-        def Square(x: float = 1.0):
-            squared = x * x
-            return squared
-        """
-    )
-
-    widget._dispatch_command(
-        "saveNodeSource", json.dumps({"code": code, "file_path": str(path)})
-    )
-
-    names = [f["name"] for f in _find(_tree(widget), str(path))["functions"]]
-    assert "Square" in names
-    assert [n.python_import for n in widget._node_index().search_nodes("square")] == [
-        f"{package.name}.ops.Square"
-    ]
 
 
 # --------------------------------------------------------------------------- #

@@ -52,6 +52,7 @@ One distribution, `aiflow` (`src/aiflow/`):
 |---|---|
 | `core` | Engine: `node.py`, `ports.py`, `graph.py`, `workflow.py`, `groups.py`; code ↔ graph conversion in `workflow_to_graph.py` / `graph_to_workflow.py`; executors and remote execution; result storage (`result_store.py`, HDF5/JSON/pickle under `storage/`); `stdlib/` (control flow, sweeps, executors, value and list helpers, conditions, file I/O); the sweep engine under it is `sweep.py` |
 | `database` | The PostgreSQL backend: the instance database, a `CheckpointStore` |
+| `discovery` | Node discovery: the local sim-atlas index of a library's node modules, the catalogs the sidebar queries (the local index, sim-atlas servers over HTTP) |
 | `ai` | Workflow assistant: the harness interface and its harnesses (`claude`, `deepagents`), the shared loop, the assistant session and its hosts |
 | `gui` | Jupyter widget backend; its TypeScript project is `frontend/` |
 
@@ -70,7 +71,8 @@ One distribution, `aiflow` (`src/aiflow/`):
   numpy, h5py (core's HDF5 storage, through which it stores and hashes
   nodes), cloudpickle, `executorlib[cluster]`, pysqa, pandas and
   black.  The other subpackages have one extra each: `ai`, `database` (the
-  PostgreSQL backend) and `gui` (which includes the other two); a harness in
+  PostgreSQL backend), `discovery` (sim-atlas) and `gui` (which includes the
+  other three); a harness in
   `aiflow.ai.harnesses` that needs more than `ai` has its own (`deepagents`:
   LangChain Deep Agents), which the rest of `aiflow.ai` never loads; `all`
   is `gui` and those harness extras.  Test, lint and docs tooling is the
@@ -203,7 +205,8 @@ python -m pytest tests/unit/core/test_execution.py -v
   assistant host) is a suite in `tests/unit/contracts`, written once and run
   by each implementation's own tests; see its `__init__.py`.
 - A package imports only itself and the packages below it (core at the
-  bottom, database and ai on core, gui on all three), and so do its tests, at
+  bottom, database and discovery on core, ai on core and discovery, gui on all
+  four), and so do its tests, at
   any depth; no package imports another's `_private` names.  The table in
   `tests/unit/test_layout.py` is the rule and enforces it.  Helpers in
   `tests/unit/fixtures` and suites in `tests/unit/contracts` count as core

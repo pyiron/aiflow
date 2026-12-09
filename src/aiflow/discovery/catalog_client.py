@@ -1,6 +1,6 @@
 """
-node_catalog_client.py
-======================
+catalog_client.py
+=================
 Thin, stdlib-only HTTP client for the Simulation Atlas node catalog backend.
 
 All catalog I/O is isolated in this module.  Callers catch ``CatalogError``
@@ -32,7 +32,8 @@ from typing import Any
 
 from aiflow.core import settings
 
-from .settings_manager import SECTION, catalog_url
+#: The config-file section the GUI saves ``node_catalog_url`` in.
+SECTION = "gui"
 
 __all__ = [
     "CatalogError",
@@ -42,6 +43,7 @@ __all__ = [
     "get_filter_options",
     "get_artifact",
     "get_base_url",
+    "catalog_url",
 ]
 
 #: The environment variable this module falls back to when no catalog URL is
@@ -84,6 +86,15 @@ class RemoteFunctionArtifact:
 # ---------------------------------------------------------------------------
 
 _ENV_VAR = ENV_VAR
+
+
+def catalog_url(value) -> str:
+    """A saved ``node_catalog_url``, cleaned up; ``""`` for none.
+
+    Trailing slashes are stripped here rather than at every use, so a URL
+    pasted with one still forms "<base>/search" and not "<base>//search".
+    """
+    return str(value or "").strip().rstrip("/")
 
 
 def _resolve_base_url(explicit: str | None) -> str | None:

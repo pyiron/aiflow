@@ -1642,13 +1642,13 @@ class PyironFlowWidget:
         """The shared sim-atlas index of ``nodes_path``; ``None`` without one.
 
         The Nodes section lists, and the sidebar search finds, what this index
-        holds — see :mod:`aiflow.gui.sim_atlas_index`.
+        holds — see :mod:`aiflow.discovery.index`.
         """
         np_ = pathlib.Path(self.nodes_path) if self.nodes_path else None
         if np_ is None or not np_.is_dir():
             return None
         try:
-            from aiflow.gui import sim_atlas_index
+            from aiflow.discovery import index as discovery_index
         except ImportError as e:
             if not getattr(self, "_node_index_import_logged", False):
                 self._node_index_import_logged = True
@@ -1657,7 +1657,7 @@ class PyironFlowWidget:
                     f"[tree] sim-atlas is not available, nodes cannot be listed: {e}",
                 )
             return None
-        return sim_atlas_index.get_index(np_)
+        return discovery_index.get_index(np_)
 
     def _list_node_functions(self, file_path: str, force: bool = False) -> list:
         """Function entries of one node module, from the sim-atlas index."""
@@ -3154,11 +3154,11 @@ class PyironFlowWidget:
         sources: list = []
         index = self._node_index()
         if index is not None:
-            from aiflow.gui.sim_atlas_index import LocalIndexSource
+            from aiflow.discovery.index import LocalIndexSource
 
             sources.append(LocalIndexSource(index))
         try:
-            from aiflow.gui.node_sources import HttpAtlasSource
+            from aiflow.discovery.sources import HttpAtlasSource
         except ImportError:
             return sources
         remote = HttpAtlasSource()
@@ -3248,7 +3248,7 @@ class PyironFlowWidget:
         regroups per module and the sidebar sorts each module alphabetically —
         so merging costs nothing here beyond the refs it hands back.
         """
-        from aiflow.gui.node_sources import filter_all
+        from aiflow.discovery.sources import filter_all
 
         outcome = filter_all(
             self._sources(),
@@ -3273,7 +3273,7 @@ class PyironFlowWidget:
         ``artifact_id`` and still resolves to a file.  Reorder ``_sources()``
         and every shared node silently vanishes from the filtered tree.
         """
-        from aiflow.gui.node_sources import availability_fields, hit_kind
+        from aiflow.discovery.sources import availability_fields, hit_kind
 
         index = self._node_index()
         if index is None:
@@ -3304,7 +3304,7 @@ class PyironFlowWidget:
         order the tree cannot express, and a hit need not contain the query at
         all, so hiding the rest of the tree behind it would be misleading.
         """
-        from aiflow.gui.node_sources import (
+        from aiflow.discovery.sources import (
             availability_fields,
             hit_kind,
             search_all,

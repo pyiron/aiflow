@@ -502,7 +502,7 @@ class PyironFlow:
         ]
         self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
-        # node_catalog_client reads the saved URL on every call, so the new
+        # catalog_client reads the saved URL on every call, so the new
         # URL is live for the next catalog search once saved below.
         self.node_catalog_url = settings.node_catalog_url
 

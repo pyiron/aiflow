@@ -42,7 +42,8 @@ from aiflow.ai.settings import AssistantConfig
 from aiflow.core import secrets as core_secrets
 from aiflow.core import settings as core_settings
 from aiflow.database.settings import DatabaseConnectError, DatabaseSettings
-from aiflow.gui import node_catalog_client, settings_manager
+from aiflow.discovery import catalog_client
+from aiflow.gui import settings_manager
 from aiflow.gui.flow_widget import PyironFlowWidget
 from aiflow.gui.gui import PyironFlow
 from aiflow.gui.gui_config import GUILayout
@@ -1307,14 +1308,14 @@ class TestUpdateSettingsPropagation(unittest.TestCase):
 #: Each catalog request: how it is made, the transport it goes through, and the
 #: endpoint it reaches under the base URL.
 _CATALOG_CALLS = {
-    "search": (lambda: node_catalog_client.search("relax"), "_http_post", "/search"),
+    "search": (lambda: catalog_client.search("relax"), "_http_post", "/search"),
     "get_filter_options": (
-        lambda: node_catalog_client.get_filter_options(),
+        lambda: catalog_client.get_filter_options(),
         "_http_get",
         "/filter_options",
     ),
     "get_artifact": (
-        lambda: node_catalog_client.get_artifact("a1"),
+        lambda: catalog_client.get_artifact("a1"),
         "_http_get",
         "/artifacts/a1",
     ),
@@ -1338,12 +1339,12 @@ def test_the_catalog_url_is_read_from_the_settings_else_the_environment(
     """Read where it is used: saving it takes effect at once, and the GUI
     never writes the environment."""
     if env:
-        monkeypatch.setenv(node_catalog_client.ENV_VAR, env)
+        monkeypatch.setenv(catalog_client.ENV_VAR, env)
     environment = dict(os.environ)
     run, transport, endpoint = _CATALOG_CALLS[call]
     requested = []
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         transport,
         lambda url, *args, **kwargs: requested.append(url) or {},
     )
@@ -1366,7 +1367,7 @@ def test_a_hand_edited_gui_section_still_gives_the_catalog_url(call, monkeypatch
     run, transport, endpoint = _CATALOG_CALLS[call]
     requested = []
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         transport,
         lambda url, *args, **kwargs: requested.append(url) or {},
     )

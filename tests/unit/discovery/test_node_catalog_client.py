@@ -1,7 +1,7 @@
 """
-tests/unit/gui/test_node_catalog_client.py
-==========================================
-Unit tests for aiflow.gui.node_catalog_client.
+tests/unit/discovery/test_node_catalog_client.py
+================================================
+Unit tests for aiflow.discovery.catalog_client.
 
 All HTTP calls are mocked; no live network access is made.
 """
@@ -11,7 +11,7 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from aiflow.gui import node_catalog_client as _ncc_mod
+from aiflow.discovery import catalog_client as _ncc_mod
 
 CatalogError = _ncc_mod.CatalogError
 RemoteFunctionArtifact = _ncc_mod.RemoteFunctionArtifact

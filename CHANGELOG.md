@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **Node indexing moved into a new package, `aiflow.discovery`.**
+  `aiflow.gui.sim_atlas_index` is now `aiflow.discovery.index`,
+  `aiflow.gui.node_sources` is `aiflow.discovery.sources` and
+  `aiflow.gui.node_catalog_client` is `aiflow.discovery.catalog_client`; the
+  old paths are gone.  sim-atlas moved from the `gui` extra into a new
+  `discovery` extra, which `gui` includes, so `pip install "aiflow[gui]"`
+  still installs it.
 - **`aiflow_evals` is split into modules with one responsibility each.**
   `workflow_bench` is now only the command line (`python -m
   aiflow_evals.workflow_bench` is unchanged); what it held moved to
