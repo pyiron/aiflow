@@ -46,11 +46,43 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
 
     assert entry["type"] == "error"
     assert "a_module_that_does_not_exist" in entry["error"]
-    # The build went on past it: ``ops`` comes after ``broken``, and filtering
-    # answers from the index without indexing anything itself.
+    # The build went on with every other module of the package.
     assert [n.python_import for n in index.filter_nodes("Multiply")] == [
         f"{node_package.name}.ops.Multiply"
     ]
+    assert [n.python_import for n in index.filter_nodes("BuildMgGrainBoundary")] == [
+        f"{node_package.name}.structure.BuildMgGrainBoundary"
+    ]
+
+
+def test_a_node_that_fails_to_parse_shows_its_own_error(node_package):
+    from aiflow.discovery.index import NodeIndex
+
+    (node_package / "faulty.py").write_text(
+        textwrap.dedent(
+            """
+            from aiflow.core import as_function_node, group_node
+
+
+            @group_node("out")
+            def Faulty(x: float = 0.0):
+                raise ValueError("this factory cannot build its group")
+
+
+            @as_function_node("y")
+            def Fine(x: float = 0.0) -> float:
+                y = x
+                return y
+            """
+        )
+    )
+    index = NodeIndex(node_package)
+    index.build()
+    faulty, fine = index.functions_for_file(node_package / "faulty.py")
+
+    assert faulty["type"] == "error"
+    assert "this factory cannot build its group" in faulty["error"]
+    assert fine["type"] == "function" and "error" not in fine
 
 
 def test_underscore_modules_are_not_indexed(index, node_package):
@@ -309,8 +341,12 @@ def test_filter_is_case_sensitive_when_asked(index):
 
 
 @pytest.mark.slow
-def test_building_and_searching_never_loads_the_sim_atlas_server(node_package):
-    """sim-atlas builds its web app on importing ``sim_atlas.server``."""
+def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_package):
+    """sim-atlas builds its web app on importing ``sim_atlas.server``.
+
+    A node's id is the same in every session: hashing in another interpreter,
+    with another hash seed, gives the id this one gave.
+    """
     import aiflow
 
     code = textwrap.dedent(
@@ -321,6 +357,7 @@ def test_building_and_searching_never_loads_the_sim_atlas_server(node_package):
         index = NodeIndex({str(node_package)!r})
         index.build()
         assert index.search_nodes("multiply") and index.filter_nodes("Negate")
+        print(index.filter_nodes("Multiply")[0].artifact_id)
         print([m for m in sys.modules if m.split(".")[:2] == ["sim_atlas", "server"]])
         """
     )
@@ -330,8 +367,10 @@ def test_building_and_searching_never_loads_the_sim_atlas_server(node_package):
         [sys.executable, "-c", code],
         capture_output=True,
         text=True,
-        env={**os.environ, "PYTHONPATH": pythonpath},
+        env={**os.environ, "PYTHONPATH": pythonpath, "PYTHONHASHSEED": "12345"},
     )
 
     assert out.returncode == 0, out.stderr
-    assert out.stdout.strip().splitlines()[-1] == "[]"
+    *_, node_id, server_modules = out.stdout.strip().splitlines()
+    assert server_modules == "[]"
+    assert node_id == index.filter_nodes("Multiply")[0].artifact_id

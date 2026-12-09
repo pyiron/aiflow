@@ -85,11 +85,11 @@ OUTPUT_DATACLASS = ("class", "as_out_dataclass_node")
             id="group",
         ),
         pytest.param(
-            "UpperBoundGroup",
+            "BroadcastGroup",
             GROUP,
-            [("x", "float"), ("width", "float")],
-            [("upper", "None")],  # its inner node declares no return type
-            "A group whose alias comes off *one port* of a multi-output inner node.",
+            [("x", "float")],
+            [("result", "float")],
+            "A single boundary parameter fans out to two inner nodes.",
             id="group-with-docstring",
         ),
     ],
@@ -115,7 +115,7 @@ def test_a_node_gets_a_new_id_when_its_source_changes(node_package, ops_source):
     module = f"{node_package.name}.ops"
     before = _parse(module)
     (node_package / "ops.py").write_text(
-        ops_source.replace("product = x * y", "product = y * x")
+        ops_source.replace("product = x * y", "product = 2.0 * x * y")
     )
     del sys.modules[module]
     after = _parse(module)

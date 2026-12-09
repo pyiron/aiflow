@@ -14,7 +14,6 @@ its import.
 """
 
 import inspect
-import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -32,6 +31,7 @@ from sim_atlas_toolkit.plugin import (
 )
 
 from aiflow.core import GroupNode, Node
+from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.groups import WorkflowGroupFactory
 
 __all__ = ["AiflowParser"]
@@ -59,12 +59,12 @@ def _parse(obj: Any) -> _Parsed | None:
         if not isinstance(node, GroupNode):
             return None
         python_import = node.module_path
-        # The factory wraps its function (functools.wraps): its source is the
-        # group's definition, as a function node's source is its function's.
+        # The group's inner workflow as the code export writes it, imports
+        # included: what sim-atlas has always stored, and hashed, for a group.
         return _Parsed(
             node=node,
             kind="group_node",
-            source=textwrap.dedent(inspect.getsource(obj.__wrapped__)),
+            source=graph_to_workflow_code(node.subgraph, node.label, "decorator", True),
             python_import=python_import,
             module=python_import.rpartition(".")[0],
             name=node.label,

@@ -104,6 +104,40 @@ def _as_response(stored: NodeMetadata) -> NodeResponse:
     return NodeResponse.model_validate(stored.model_dump(exclude={"embedding"}))
 
 
+class _RecordingParser:
+    """*parser* for one parse, remembering what it said about each object.
+
+    The pipeline reports counts, not which object yielded which node or why one
+    failed; the sidebar needs both per row.  Each object is identified once, and
+    the exception ``identify`` or ``describe`` raised for it is kept.
+    """
+
+    def __init__(self, parser: AiflowParser):
+        self._parser = parser
+        self.name = parser.name
+        #: ``id(obj)`` -> its identity (``None``: not this parser's).
+        self.identities: dict[int, Any] = {}
+        #: ``id(obj)`` -> the exception parsing it raised.
+        self.errors: dict[int, Exception] = {}
+
+    def identify(self, obj):
+        key = id(obj)
+        if key not in self.identities:
+            try:
+                self.identities[key] = self._parser.identify(obj)
+            except Exception as exc:
+                self.errors[key] = exc
+                raise
+        return self.identities[key]
+
+    def describe(self, obj, identity, children):
+        try:
+            return self._parser.describe(obj, identity, children)
+        except Exception as exc:
+            self.errors[id(obj)] = exc
+            raise
+
+
 class LocalSimAtlas(NodeStore):
     """A sim-atlas ``NodeStore`` backed by an in-process ``FileSystemStorage``.
 
@@ -366,9 +400,7 @@ class NodeIndex:
         return importlib.import_module(name)
 
     async def _parse_module(self, module) -> list[dict]:
-        functions: list[dict] = []
-        #: (tree item, node id, object) of each node handed to the pipeline.
-        identified: list[tuple[dict, str, Any]] = []
+        objects: list[tuple[dict, Any]] = []
         for obj in collect_objects(module, recursive="no"):
             # Imports from sibling modules are listed where they are defined.
             if (
@@ -382,30 +414,30 @@ class NodeIndex:
                 "type": "function",
                 "importPath": f"{module.__name__}.{obj_name}",
             }
-            try:
-                identity = self._parser.identify(obj)
-            except Exception as exc:
-                item.update(nodeType="error", error=f"{type(exc).__name__}: {exc}")
-                functions.append(item)
-                continue
-            if identity is None or identity.node_id is None:
-                continue
-            functions.append(item)
-            identified.append((item, identity.node_id, obj))
-        if identified:
+            objects.append((item, obj))
+        parser = _RecordingParser(self._parser)
+        if objects:
             ctx = ParseContext(settings=self._settings, store=self.store)
             await run_pipeline(
-                {module.__name__: [obj for _, _, obj in identified]},
-                [self._parser],
-                ctx,
+                {module.__name__: [obj for _, obj in objects]}, [parser], ctx
             )
+        functions: list[dict] = []
         prefix = module.__name__ + "."
-        for item, node_id, _ in identified:
-            node = await self.store.read_node(node_id)
+        for item, obj in objects:
+            error = parser.errors.get(id(obj))
+            identity = parser.identities.get(id(obj))
+            if error is None and (identity is None or identity.node_id is None):
+                continue  # not a node of aiflow's parser
+            node = None if error else await self.store.read_node(identity.node_id)
+            functions.append(item)
             if node is None:
-                # The pipeline logged why describing it failed.
                 item.update(
-                    nodeType="error", error="sim-atlas could not describe this node"
+                    nodeType="error",
+                    error=(
+                        f"{type(error).__name__}: {error}"
+                        if error
+                        else "sim-atlas could not store this node"
+                    ),
                 )
                 continue
             if (node.python_import or "").startswith(prefix):
