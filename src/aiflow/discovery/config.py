@@ -39,7 +39,7 @@ class DiscoveryConfig:
     def __post_init__(self):
         object.__setattr__(self, "libraries", _strings(self.libraries))
         servers = (catalog_url(url) for url in _strings(self.servers))
-        object.__setattr__(self, "servers", tuple(dict.fromkeys(servers)))
+        object.__setattr__(self, "servers", tuple(dict.fromkeys(filter(None, servers))))
         custom = self.custom_nodes
         object.__setattr__(
             self, "custom_nodes", custom.strip() if isinstance(custom, str) else ""

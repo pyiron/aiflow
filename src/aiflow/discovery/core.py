@@ -100,8 +100,9 @@ class NodeDiscovery:
 
     def __init__(self, config: DiscoveryConfig | None = None):
         self.config = config if config is not None else DiscoveryConfig.load()
-        #: Problems of the last build, search or source lookup.
-        self._recent_problems: list[str] = []
+        #: Problems of the last build, and of the last search or source lookup.
+        self._build_problems: list[str] = []
+        self._search_problems: list[str] = []
 
     # -- libraries --------------------------------------------------------
 
@@ -136,7 +137,11 @@ class NodeDiscovery:
     def problems(self) -> list[str]:
         """What was skipped and why: libraries now, and modules and servers in
         the last build, search or source lookup."""
-        return [*self._find_libraries()[1], *self._recent_problems]
+        return [
+            *self._find_libraries()[1],
+            *self._build_problems,
+            *self._search_problems,
+        ]
 
     def _library(self, name: str) -> NodeLibrary:
         for library in self.libraries():
@@ -178,7 +183,8 @@ class NodeDiscovery:
 
         The index names a module after its path below the parent of the
         folder it was made for, so it is made for the top-level package's
-        folder.
+        folder.  A package whose folder is not named as it is imported
+        (setuptools' ``package_dir`` renaming it) is not supported.
         """
         from aiflow.discovery.index import get_index
 
@@ -264,18 +270,20 @@ class NodeDiscovery:
                 target=self.build, args=(on_done,), name="node-discovery", daemon=True
             ).start()
             return
+        problems = []
         for library in self.libraries():
             try:
                 index = self._index(library)
             except ImportError as exc:
-                self._recent_problems.append(f"{library.name} not indexed: {exc}")
+                problems.append(f"{library.name} not indexed: {exc}")
                 continue
             for module in node_modules(library):
                 path = library.root.joinpath(*self._parts(library, module))
                 try:
                     index.index_file(path.with_suffix(".py"))
                 except Exception as exc:
-                    self._recent_problems.append(f"{module} not indexed: {exc}")
+                    problems.append(f"{module} not indexed: {exc}")
+        self._build_problems = problems
         if on_done is not None:
             on_done()
 
@@ -294,7 +302,7 @@ class NodeDiscovery:
                 indexes.setdefault(id(index), LocalIndexSource(index, library.name))
             sources += indexes.values()
         except ImportError as exc:
-            self._recent_problems.append(f"libraries not searched: {exc}")
+            self._search_problems.append(f"libraries not searched: {exc}")
         return sources + [
             HttpAtlasSource(url, label=url) for url in self.config.servers
         ]
@@ -313,7 +321,7 @@ class NodeDiscovery:
         is one entry, installed when a library holds it.  Servers that fail
         are reported by :meth:`problems`; the other results still come back.
         """
-        self._recent_problems = []
+        self._search_problems = []
         libraries = self.libraries()
         if libraries:
             self.build()
@@ -322,7 +330,7 @@ class NodeDiscovery:
             outcome = filter_all(sources, query, limit=limit)
         else:
             outcome = search_all(sources, query, limit=limit)
-        self._recent_problems += [
+        self._search_problems += [
             f"{label}: {error}" for label, error in outcome.errors
         ]
         entries: list[NodeEntry] = []
@@ -399,7 +407,7 @@ class NodeDiscovery:
             entry.import_path,
             limit=100,
         )
-        self._recent_problems += [
+        self._search_problems += [
             f"{label}: {error}" for label, error in outcome.errors
         ]
         for hit in outcome.hits:
@@ -442,6 +450,12 @@ class NodeDiscovery:
                 f"{module!r} names a library; give the module's name relative to "
                 f"the custom package {custom!r}."
             )
+        for depth in range(1, len(parts)):
+            if library.root.joinpath(*parts[:depth]).with_suffix(".py").exists():
+                raise ValueError(
+                    f"{module!r} would put a package beside the module "
+                    f"{'.'.join(parts[:depth])!r}, which it would hide"
+                )
         root = library.root.resolve()
         path = library.root.joinpath(*parts)
         if root not in path.resolve().parents:
@@ -492,11 +506,8 @@ class NodeDiscovery:
             index = self._index(library)
         except ImportError:
             return
-        # The index offers no public way to drop a module; this is how its
-        # own build drops one.
-        with index._index_lock, index._lock:
-            for module in modules:
-                index._drop_module(module)
+        for module in modules:
+            index.drop_module(module)
 
     def write_module(self, module: str, source: str) -> str:
         """Write *source* as the module *module* of the custom package.
@@ -506,6 +517,8 @@ class NodeDiscovery:
         the module's import name, after indexing it.
         """
         library, path = self._custom_path(module)
+        if path.is_dir():
+            raise ValueError(f"{module!r} is a package; a module there would be hidden")
         self._make_package(library.root, path.parent)
         path.with_suffix(".py").write_text(source)
         self._reindex(library, path)

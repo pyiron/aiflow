@@ -147,30 +147,31 @@ class _EntryPoint:
 def register_node_libraries(monkeypatch):
     """Pretend exactly the given plugins are registered as node libraries.
 
-    ``register_node_libraries(*objects, legacy=(), values=())`` registers
-    *objects* under the ``aiflow.node_libraries`` entry point and *legacy*
-    under the group's pre-aiflow name.  An object is what the entry point
-    loads: a ``NodeLibrary``, a callable returning one, or an exception to
-    raise.  *values* registers real entry points by their value
-    (``"my_nodes"``, ``"my_nodes.plugin:library"``), which load only if
-    asked to.
+    ``register_node_libraries(*plugins, legacy=())`` registers *plugins* under
+    the ``aiflow.node_libraries`` entry point and *legacy* under the group's
+    pre-aiflow name.  A string is a real entry point's value (``"my_nodes"``,
+    ``"my_nodes.plugin:library"``), which is imported only when loaded; any
+    other object is what the entry point loads: a ``NodeLibrary``, a callable
+    returning one, or an exception to raise.
     """
     import importlib.metadata
 
     from aiflow.discovery import ENTRY_POINT_GROUP
 
-    def register(*objects, legacy=(), values=()):
-        groups = {ENTRY_POINT_GROUP: [_EntryPoint(o) for o in objects]}
-        groups[ENTRY_POINT_GROUP] += [
-            importlib.metadata.EntryPoint(
-                value.partition(":")[0], value, ENTRY_POINT_GROUP
-            )
-            for value in values
-        ]
-        if legacy:
-            from aiflow.ai.node_library import LEGACY_ENTRY_POINT_GROUP
+    def entry_point(plugin, group):
+        if isinstance(plugin, str):
+            name = plugin.partition(":")[0]
+            return importlib.metadata.EntryPoint(name, plugin, group)
+        return _EntryPoint(plugin)
 
-            groups[LEGACY_ENTRY_POINT_GROUP] = [_EntryPoint(o) for o in legacy]
+    def register(*plugins, legacy=()):
+        groups = {
+            group: [entry_point(p, group) for p in members]
+            for group, members in (
+                (ENTRY_POINT_GROUP, plugins),
+                ("pyiron_ai.node_libraries", legacy),
+            )
+        }
 
         def entry_points(group=None):
             return list(groups.get(group, ()))
