@@ -6,7 +6,7 @@ Welcome to PyIron AI Flow! This guide will help you get up and running quickly.
 
 Before installing PyIron AI Flow, ensure you have:
 
-- **Python 3.11 or higher**
+- **Python 3.12 or higher**
 - **pip** (Python package installer)
 - **git** (for cloning the repository)
 

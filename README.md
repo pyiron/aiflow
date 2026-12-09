@@ -49,7 +49,7 @@ extras are `ai` (the assistant and its tool server), `database` (the SQL
 databases), `discovery` (node discovery with sim-atlas), `gui` (which includes
 `ai`, `database` and `discovery`) and `all`.
 
-> **Python 3.11+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
+> **Python 3.12+** required. Installing from a clone also needs **Node.js** to build the `aiflow.gui` widget; install it with your system package manager or from [nodejs.org](https://nodejs.org). The released wheel and sdist ship the built widget and need no Node.js.
 
 The simulation codes some `pyiron_nodes` nodes drive (LAMMPS and others) are not pip packages; see the `pyiron_nodes` repository for setting them up.
 
