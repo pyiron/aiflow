@@ -1233,7 +1233,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
 
     timeout = str(ts.spec_of(task).timeout_s)
     values = {
-        **library_prompt_values(ars.arm_library(ars.NODE_LIBRARY_ROOT)),
+        **library_prompt_values([ars.arm_library(ars.NODE_LIBRARY_ROOT)]),
         "timeout": timeout,
     }
     assistant = load_prompt_set("assistant")

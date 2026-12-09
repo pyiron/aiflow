@@ -97,6 +97,7 @@ def make_condition():
             "task_text_sha256": "f" * 64,
             "library_sha256": "d" * 64,
             "policy": "aiflow: reads the library | scratch: reads the stack",
+            "ladder_version": 2,
             "max_repairs": 3,
             "exec_timeout_s": 300,
             "agent_timeout_s": 1800,

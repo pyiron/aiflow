@@ -26,13 +26,9 @@ from aiflow.ai.loop import (
     library_prompt_values,
     load_prompt_set,
 )
-from aiflow.ai.node_library import (
-    DEFAULT_EXCLUDE,
-    NodeLibrary,
-    registered_libraries,
-)
-from aiflow.ai.node_library import build_node_index as _build_node_index
-from aiflow.ai.node_library import write_node_index as _write_node_index
+from aiflow.ai.node_index import render_node_index
+from aiflow.ai.node_index import write_node_index as _write_node_index
+from aiflow.discovery import DiscoveryConfig, NodeDiscovery, NodeLibrary
 
 # --------------------------------------------------------------------------- #
 #  Repository locations                                                        #
@@ -43,11 +39,34 @@ AIFLOW_ROOT = Path(__file__).resolve().parents[3]  # …/aiflow
 #: Import name of the node library the task suite is written for.
 LIBRARY_NAME = "aiflow_nodes"
 
-#: Its description, from the plugin ``aiflow_nodes`` registers with
-#: ``aiflow.ai``; ``None`` when it is not installed.
-LIBRARY = next(
-    (lib for lib in registered_libraries() if lib.name == LIBRARY_NAME), None
-)
+
+class BenchDiscovery(NodeDiscovery):
+    """Node discovery as the benchmark's agent sees it.
+
+    The library the task suite is written for, installed as a plugin, and
+    nothing of the operator's: no other plugin and no ``discovery`` settings,
+    so a score cannot depend on whose machine ran it.  Its modules are those
+    the mirror keeps (:data:`MIRROR_EXCLUDE`), so the index never advertises
+    the harness, even when the agent reads the live library.
+    """
+
+    def __init__(self):
+        super().__init__(DiscoveryConfig())
+
+    def libraries(self) -> list[NodeLibrary]:
+        return [lib for lib in super().libraries() if lib.name == LIBRARY_NAME]
+
+    def modules(self, library: str) -> list[str]:
+        return [
+            module
+            for module in super().modules(library)
+            if f"{module.rpartition('.')[2]}.py" not in MIRROR_EXCLUDE_SET
+        ]
+
+
+#: The library, from :mod:`aiflow.discovery`; ``None`` when it is not
+#: installed.
+LIBRARY = next(iter(BenchDiscovery().libraries()), None)
 
 #: The library's source tree.  Without the plugin, a sibling checkout is
 #: assumed, which need not exist.
@@ -56,11 +75,6 @@ NODE_LIBRARY_ROOT = (
     if LIBRARY
     else AIFLOW_ROOT.parent / "aiflow_nodes" / "src" / LIBRARY_NAME
 )
-NODE_GUIDE = (
-    LIBRARY.guide if LIBRARY else NODE_LIBRARY_ROOT / "guides" / "node_guide.md"
-)
-GUIDES_DIR = NODE_GUIDE.parent
-EXAMPLE_IMPORT = f"from {LIBRARY_NAME}.atomistic.structure.build import Bulk"
 
 #: Third-party stack (ASE, LAMMPS, phonopy, …).  The scratch arm is allowed to
 #: read it, mirroring the aiflow arm's access to the node library.
@@ -130,7 +144,7 @@ REFERENCE_WORKFLOWS = NODE_LIBRARY_ROOT.parents[1] / "workflows"
 #: Files omitted from the mirror.  ``benchmark.py`` is aiflow_nodes' copy of
 #: :mod:`aiflow_evals.nodes`, the harness's own node library; leaving it in would
 #: let the agent's index advertise the benchmark that is grading it.
-MIRROR_EXCLUDE = ("benchmark.py", *DEFAULT_EXCLUDE)
+MIRROR_EXCLUDE = ("benchmark.py", "__pycache__", ".git", ".ipynb_checkpoints", "tests")
 MIRROR_EXCLUDE_SET = frozenset(MIRROR_EXCLUDE)
 
 
@@ -226,15 +240,9 @@ def scratch_lib_roots_text() -> str:
 
 
 def build_node_index(lib_dir: str | Path) -> str:
-    """:func:`aiflow.ai.node_library.build_node_index` for the benchmark's library.
-
-    Leaves out :data:`MIRROR_EXCLUDE`, so the index never advertises the
-    reference workflows or the harness, even when *lib_dir* is the live
-    repository (the ``allow_reference_workflows`` condition).
-    """
-    return _build_node_index(
-        lib_dir, exclude=MIRROR_EXCLUDE, example_import=EXAMPLE_IMPORT
-    )
+    """:func:`aiflow.ai.node_index.render_node_index` of :class:`BenchDiscovery`,
+    with the library shown at *lib_dir* (the mirror, or the live library)."""
+    return render_node_index(BenchDiscovery(), lambda library: Path(lib_dir))
 
 
 def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
@@ -244,9 +252,7 @@ def write_node_index(lib_dir: str | Path, workdir: str | Path) -> Path:
     that the contaminated (``allow_reference_workflows``) condition, which points
     at the live repository, does not get a generated file written into it.
     """
-    return _write_node_index(
-        lib_dir, workdir, exclude=MIRROR_EXCLUDE, example_import=EXAMPLE_IMPORT
-    )
+    return _write_node_index(BenchDiscovery(), workdir, lambda library: Path(lib_dir))
 
 
 POTENTIALS_NAME = "POTENTIALS.md"
@@ -327,16 +333,11 @@ def arm_prompt_set(arm: str) -> PromptSet:
 
 def arm_library(lib_dir: str | Path) -> NodeLibrary:
     """The node library as the aiflow arm sees it: rooted at *lib_dir* (the
-    mirror), with the library's own guide."""
+    mirror)."""
     root = Path(lib_dir)
     if LIBRARY is not None:
         return dataclasses.replace(LIBRARY, root=root)
-    return NodeLibrary(
-        LIBRARY_NAME,
-        root,
-        guide=NODE_GUIDE if NODE_GUIDE.is_file() else None,
-        example_import=EXAMPLE_IMPORT,
-    )
+    return NodeLibrary(LIBRARY_NAME, root, "plugin")
 
 
 def arm_prompt_values(arm: str, lib_dir: str | Path, timeout_s: int) -> dict[str, str]:
@@ -347,7 +348,7 @@ def arm_prompt_values(arm: str, lib_dir: str | Path, timeout_s: int) -> dict[str
     """
     if arm == "scratch":
         return {"timeout": str(timeout_s), "lib_roots": scratch_lib_roots_text()}
-    return {**library_prompt_values(arm_library(lib_dir)), "timeout": str(timeout_s)}
+    return {**library_prompt_values([arm_library(lib_dir)]), "timeout": str(timeout_s)}
 
 
 def _quoted_names(names) -> str:
@@ -431,7 +432,6 @@ def arm_roots(
     roots = {
         "node library": (str(library),),
         "aiflow guides": (str(AIFLOW_GUIDES_DIR),),
-        "library guides": (str(GUIDES_DIR),),
     }
     if uses_reference_workflows(library) and REFERENCE_WORKFLOWS.is_dir():
         roots["reference workflows"] = (str(REFERENCE_WORKFLOWS),)

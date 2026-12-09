@@ -11,6 +11,7 @@ import dataclasses
 import json
 import os
 import pathlib
+import re
 
 import pytest
 
@@ -21,6 +22,7 @@ from aiflow_evals import nodes
 from aiflow_evals.condition import (
     RunCondition,
     build_condition,
+    guides_digest,
     library_digest,
     library_for,
 )
@@ -30,7 +32,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "tests" / "unit" / "fix
 
 #: The tag of ``make_condition()``; it changes only when a field or the
 #: digest's serialization does, and then every earlier result is re-measured.
-GOLDEN_TAG = "claude-sonnet_5e4f7f9140"
+GOLDEN_TAG = "claude-sonnet_1b8c0db681"
 
 
 def _changed(value):
@@ -124,23 +126,38 @@ def test_one_changed_character_of_a_prompt_is_a_new_condition():
     assert _build(prompt_sets=sets).tag() != _build().tag()
 
 
-@pytest.mark.parametrize(
-    "guide", ["WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"]
-)
+@pytest.mark.parametrize("guide", ["WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE"])
 def test_one_changed_character_of_a_guide_is_a_new_condition(
     monkeypatch, tmp_path, guide
 ):
     """Each guide the run points the agent at, as the builder finds it."""
     copies = {}
-    for name in ("WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"):
+    for name in ("WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE"):
         copy = tmp_path / f"{name}.md"
         copy.write_text(f"the {name}\n")
         copies[name] = copy
-        target = ars if name == "NODE_GUIDE" else condition_module
-        monkeypatch.setattr(target, name, copy)
+        monkeypatch.setattr(condition_module, name, copy)
     same = _build()
     assert _build() == same
     copies[guide].write_text(copies[guide].read_text() + ".")
+
+    assert _build().tag() != same.tag()
+
+
+def test_the_guides_are_exactly_those_the_aiflow_arms_prompts_name(tmp_path):
+    """No library guide: the benchmark hands the agent what the shipped
+    assistant gets, the aiflow guides and nothing else."""
+    values = ars.arm_prompt_values("aiflow", _library(tmp_path), 1)
+    text = "\n".join(values.values())
+    named = dict.fromkeys(re.findall(r"(?:^|[\s`])(/[^\s`]+\.md)", text, re.M))
+
+    assert guides_digest() == guides_digest(list(named)), named
+
+
+def test_a_new_way_of_judging_artifacts_is_a_new_condition(monkeypatch):
+    """Results judged by an older ladder are not reused (``LADDER_VERSION``)."""
+    same = _build()
+    monkeypatch.setattr(condition_module, "LADDER_VERSION", same.ladder_version + 1)
 
     assert _build().tag() != same.tag()
 
