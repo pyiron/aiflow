@@ -55,27 +55,26 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
     ]
 
 
+FAULTY = textwrap.dedent(
+    """
+    from aiflow.core import as_function_node, group_node
+
+
+    @group_node("out")
+    def Faulty(x: float = 0.0):
+        raise ValueError("this factory cannot build its group")
+
+
+    @as_function_node("y")
+    def Fine(x: float = 0.0) -> float:
+        y = x
+        return y
+    """
+)
+
+
 def test_a_node_that_fails_to_parse_shows_its_own_error(node_package):
-    from aiflow.discovery.index import NodeIndex
-
-    (node_package / "faulty.py").write_text(
-        textwrap.dedent(
-            """
-            from aiflow.core import as_function_node, group_node
-
-
-            @group_node("out")
-            def Faulty(x: float = 0.0):
-                raise ValueError("this factory cannot build its group")
-
-
-            @as_function_node("y")
-            def Fine(x: float = 0.0) -> float:
-                y = x
-                return y
-            """
-        )
-    )
+    (node_package / "faulty.py").write_text(FAULTY)
     index = NodeIndex(node_package)
     index.build()
     faulty, fine = index.functions_for_file(node_package / "faulty.py")
@@ -361,6 +360,8 @@ def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_pa
         print([m for m in sys.modules if m.split(".")[:2] == ["sim_atlas", "server"]])
         """
     )
+    # A node that fails to parse is shown on its row, not printed.
+    (node_package / "faulty.py").write_text(FAULTY)
     src = str(pathlib.Path(aiflow.__file__).parents[1])
     pythonpath = os.pathsep.join([src, str(node_package.parent)])
     out = subprocess.run(
@@ -374,3 +375,4 @@ def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_pa
     *_, node_id, server_modules = out.stdout.strip().splitlines()
     assert server_modules == "[]"
     assert node_id == index.filter_nodes("Multiply")[0].artifact_id
+    assert "Traceback" not in out.stderr, out.stderr

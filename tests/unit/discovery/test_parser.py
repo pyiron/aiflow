@@ -31,6 +31,8 @@ def _parse(*modules: str) -> dict:
         parsers=["aiflow"],
         store=store,
     )
+    # A sim-atlas NodeStore reads one node by id and lists none, so the
+    # records are listed from the store's storage.
     page = store.storage.search(None, limit=max(store.storage.count(), 1))
     return {item.node.python_import: item.node for item in page.results.data}
 
@@ -111,15 +113,56 @@ def test_a_node_keeps_its_id_while_its_source_is_unchanged(records):
     assert {k: r.id for k, r in again.items()} == {k: r.id for k, r in records.items()}
 
 
-def test_a_node_gets_a_new_id_when_its_source_changes(node_package, ops_source):
-    module = f"{node_package.name}.ops"
+KINDS = """
+from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node, group_node
+
+
+@as_function_node
+def Multiply(x: float = 1.0, y: float = 2.0):
+    product = x * y
+    return product
+
+
+@as_function_node
+def Negate(x: float = 1.0):
+    negated = -x
+    return negated
+
+
+@as_inp_dataclass_node
+class Settings:
+    cutoff: float = 1.0
+
+
+@group_node("twice")
+def Twice(x: float = 1.0):
+    wf = Workflow("inner")
+    wf.once = Multiply(x=x, y=2.0)
+    return wf.once
+"""
+
+
+@pytest.mark.parametrize(
+    "name, old, new",
+    [
+        ("Multiply", "product = x * y", "product = 2.0 * x * y"),
+        ("Settings", "cutoff: float = 1.0", "cutoff: float = 2.5"),
+        (
+            "Twice",
+            "    return wf.once",
+            "    wf.again = Multiply(x=wf.once, y=2.0)\n    return wf.again",
+        ),
+    ],
+    ids=["function", "dataclass", "group"],
+)
+def test_a_node_gets_a_new_id_when_its_source_changes(node_package, name, old, new):
+    module = f"{node_package.name}.kinds"
+    (node_package / "kinds.py").write_text(KINDS)
     before = _parse(module)
-    (node_package / "ops.py").write_text(
-        ops_source.replace("product = x * y", "product = 2.0 * x * y")
-    )
+    (node_package / "kinds.py").write_text(KINDS.replace(old, new))
     del sys.modules[module]
     after = _parse(module)
 
-    changed, unchanged = f"{module}.Multiply", f"{module}.Negate"
+    changed, unchanged = f"{module}.{name}", f"{module}.Negate"
     assert after[changed].id != before[changed].id
     assert after[unchanged].id == before[unchanged].id
