@@ -145,22 +145,35 @@ class _EntryPoint:
 
 @pytest.fixture
 def register_node_libraries(monkeypatch):
-    """Pretend exactly the given objects are registered as node-library plugins.
+    """Pretend exactly the given plugins are registered as node libraries.
 
-    ``register_node_libraries(*objects, legacy=())`` registers *objects* under
-    the ``aiflow.node_libraries`` entry point and *legacy* under the group's
-    pre-aiflow name.  An object is what the entry point loads: a
-    ``NodeLibrary``, a callable returning one, or an exception to raise.
+    ``register_node_libraries(*objects, legacy=(), values=())`` registers
+    *objects* under the ``aiflow.node_libraries`` entry point and *legacy*
+    under the group's pre-aiflow name.  An object is what the entry point
+    loads: a ``NodeLibrary``, a callable returning one, or an exception to
+    raise.  *values* registers real entry points by their value
+    (``"my_nodes"``, ``"my_nodes.plugin:library"``), which load only if
+    asked to.
     """
     import importlib.metadata
 
-    from aiflow.ai.node_library import ENTRY_POINT_GROUP, LEGACY_ENTRY_POINT_GROUP
+    from aiflow.discovery import ENTRY_POINT_GROUP
 
-    def register(*objects, legacy=()):
-        groups = {ENTRY_POINT_GROUP: objects, LEGACY_ENTRY_POINT_GROUP: legacy}
+    def register(*objects, legacy=(), values=()):
+        groups = {ENTRY_POINT_GROUP: [_EntryPoint(o) for o in objects]}
+        groups[ENTRY_POINT_GROUP] += [
+            importlib.metadata.EntryPoint(
+                value.partition(":")[0], value, ENTRY_POINT_GROUP
+            )
+            for value in values
+        ]
+        if legacy:
+            from aiflow.ai.node_library import LEGACY_ENTRY_POINT_GROUP
+
+            groups[LEGACY_ENTRY_POINT_GROUP] = [_EntryPoint(o) for o in legacy]
 
         def entry_points(group=None):
-            return [_EntryPoint(o) for o in groups.get(group, ())]
+            return list(groups.get(group, ()))
 
         monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 

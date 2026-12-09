@@ -1,0 +1,616 @@
+"""``NodeDiscovery``: the one answer to "which node libraries and nodes exist".
+
+Contract tests for the rules every consumer relies on, through the public API:
+
+- R1: one configuration gives one set of libraries and nodes;
+- R2: finding a library runs none of its code;
+- R3: a broken library or server never takes discovery down;
+- R4: which files are node modules, and their import names, is decided in one
+  place (:meth:`NodeDiscovery.modules`);
+- R5: nothing aiflow writes lands outside the ``custom_nodes`` package.
+
+Libraries are throwaway packages below ``tmp_path``, put on ``sys.path`` by the
+test (aiflow itself never changes it) and registered as plugins with the
+``register_node_libraries`` fixture.  Servers are faked at the HTTP layer.
+Listing nodes needs the local sim-atlas index, so those cases skip without
+the ``discovery`` extra.
+"""
+
+import importlib
+import importlib.util
+import json
+import sys
+import tomllib
+import urllib.error
+import urllib.request
+import uuid
+from dataclasses import replace
+
+import pytest
+
+from aiflow.core import settings
+from aiflow.discovery import (
+    DiscoveryConfig,
+    NodeDiscovery,
+    NodeLibrary,
+    get_discovery,
+)
+
+needs_index = pytest.mark.skipif(
+    importlib.util.find_spec("sim_atlas_toolkit") is None,
+    reason="listing nodes needs the discovery extra (sim-atlas)",
+)
+
+SERVER = "https://atlas.example/api/v1"
+
+NODE = """
+from aiflow.core import as_function_node
+
+
+@as_function_node
+def Scale(x: float = 1.0, factor: float = 2.0):
+    scaled = x * factor
+    return scaled
+"""
+
+
+def _node(name):
+    """:data:`NODE` named *name*.  sim-atlas identifies a node by its source,
+    so two modules holding the same source hold one node."""
+    return NODE.replace("Scale", name)
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    """``site(files, init="")`` makes a package of *files* (relative path →
+    text) below ``tmp_path/site``, which is on ``sys.path``; returns its name
+    and folder."""
+    folder = tmp_path / "site"
+    folder.mkdir()
+    monkeypatch.syspath_prepend(str(folder))
+    names = []
+
+    def make(files=(), init=""):
+        name = f"lib_{uuid.uuid4().hex[:8]}"
+        names.append(name)
+        root = folder / name
+        root.mkdir()
+        (root / "__init__.py").write_text(init)
+        for rel, text in dict(files).items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        importlib.invalidate_caches()
+        return name, root
+
+    yield make
+    for module in [m for m in sys.modules if m.split(".")[0] in names]:
+        del sys.modules[module]
+
+
+def _tree(root):
+    """Every path below *root* with its content, to compare before and after."""
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(root.rglob("*"))
+        if "__pycache__" not in p.parts
+    }
+
+
+def _serve(monkeypatch, respond):
+    """Answer every HTTP request with *respond(request)*; the requested URLs."""
+    calls = []
+
+    def urlopen(request, timeout=None):
+        calls.append(request.full_url)
+        return respond(request)
+
+    monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+    return calls
+
+
+class _Response:
+    def __init__(self, body: bytes):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return self.body
+
+
+def _search_response(*import_paths):
+    data = [
+        {
+            "score": 1.0,
+            "node": {
+                "id": f"id-{path}",
+                "name": path.rpartition(".")[2],
+                "python_import": path,
+                "artifact_type": "function",
+                "keywords": ["aiflow", "function_node"],
+                "source_code": f"def {path.rpartition('.')[2]}(): ...",
+            },
+        }
+        for path in import_paths
+    ]
+    return _Response(json.dumps({"results": {"data": data}}).encode())
+
+
+# --------------------------------------------------------------------------- #
+#  R1: libraries                                                               #
+# --------------------------------------------------------------------------- #
+
+
+def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_each(
+    site, register_node_libraries
+):
+    plugin, plugin_root = site()
+    old_form, old_form_root = site({"plugin.py": "library = None"})
+    configured, configured_root = site()
+    custom, custom_root = site()
+    register_node_libraries(
+        values=[plugin, f"{old_form}.plugin:library", custom, plugin]
+    )
+    config = DiscoveryConfig(
+        libraries=(configured, plugin, f"{configured}"), custom_nodes=custom
+    )
+
+    libraries = NodeDiscovery(config).libraries()
+
+    assert libraries == [
+        NodeLibrary(plugin, plugin_root, "plugin", writable=False),
+        NodeLibrary(old_form, old_form_root, "plugin", writable=False),
+        NodeLibrary(custom, custom_root, "custom", writable=True),
+        NodeLibrary(configured, configured_root, "configured", writable=False),
+    ]
+
+
+def test_a_configured_subpackage_is_a_library_of_its_own(site, register_node_libraries):
+    register_node_libraries()
+    name, root = site({"sub/__init__.py": "", "sub/ops.py": ""})
+
+    discovery = NodeDiscovery(DiscoveryConfig(libraries=(f"{name}.sub",)))
+
+    assert discovery.libraries() == [
+        NodeLibrary(f"{name}.sub", root / "sub", "configured")
+    ]
+    assert discovery.modules(f"{name}.sub") == [f"{name}.sub.ops"]
+
+
+@needs_index
+@pytest.mark.parametrize(
+    "library, module",
+    [
+        ("{lib}", "{lib}.nodes"),
+        ("{lib}", "{lib}.ns.nodes"),  # a namespace subpackage (no __init__.py)
+        ("{lib}.pkg", "{lib}.pkg.nodes"),  # a configured subpackage
+    ],
+)
+def test_a_node_is_named_by_its_import_path_whatever_the_library_layout(
+    site, register_node_libraries, library, module
+):
+    register_node_libraries()
+    lib, _ = site(
+        {
+            "nodes.py": _node("Top"),
+            "ns/nodes.py": _node("Namespaced"),
+            "pkg/__init__.py": "",
+            "pkg/nodes.py": _node("Nested"),
+        }
+    )
+    library, module = library.format(lib=lib), module.format(lib=lib)
+    discovery = NodeDiscovery(DiscoveryConfig(libraries=(library,)))
+
+    assert module in discovery.modules(library)
+    (entry,) = discovery.nodes(module)
+    assert entry.import_path == f"{module}.{entry.name}"
+    assert entry.library == library and entry.record is not None
+
+
+@needs_index
+def test_nodes_are_listed_with_their_kind_ports_and_record(
+    node_package, register_node_libraries
+):
+    register_node_libraries(values=[node_package.name])
+    discovery = NodeDiscovery(DiscoveryConfig())
+    module = f"{node_package.name}.ops"
+
+    entries = discovery.nodes(module)
+
+    assert [(e.name, e.kind, e.import_path) for e in entries] == [
+        ("Multiply", "function", f"{module}.Multiply"),
+        ("Negate", "function", f"{module}.Negate"),
+        ("Settings", "dataclass", f"{module}.Settings"),
+    ]
+    multiply = entries[0]
+    assert [label for label, _ in multiply.inputs] == ["x", "y"]
+    assert [label for label, _ in multiply.outputs] == ["product"]
+    assert multiply.installed and multiply.library == node_package.name
+    assert multiply.atlas_id and multiply.record is not None
+    assert "product = x * y" in discovery.source(multiply)
+
+
+@needs_index
+def test_a_node_installed_and_on_a_server_is_one_installed_entry(
+    node_package, register_node_libraries, monkeypatch
+):
+    register_node_libraries(values=[node_package.name])
+    installed = f"{node_package.name}.ops.Multiply"
+    _serve(monkeypatch, lambda _: _search_response(installed, "far_lib.mod.Remote"))
+    discovery = NodeDiscovery(DiscoveryConfig(servers=(SERVER,)))
+
+    entries = {e.import_path: e for e in discovery.search("multiply")}
+
+    listed = discovery.nodes(f"{node_package.name}.ops")[0]
+    assert entries[installed].installed
+    assert entries[installed].sources == (node_package.name, SERVER)
+    assert entries[installed].record is not None
+    # The same node however it was found.
+    assert entries[installed] == replace(listed, sources=(node_package.name, SERVER))
+    remote = entries["far_lib.mod.Remote"]
+    assert not remote.installed
+    assert (remote.library, remote.sources) == (SERVER, (SERVER,))
+    assert discovery.problems() == []
+
+
+@needs_index
+@pytest.mark.parametrize("mode", ["rank", "contains"])
+def test_search_finds_installed_nodes_in_every_library(
+    site, register_node_libraries, mode
+):
+    first, _ = site({"nodes.py": _node("Scale")})
+    second, _ = site({"more/nodes.py": _node("scale_more")})
+    register_node_libraries(values=[first])
+    discovery = NodeDiscovery(DiscoveryConfig(libraries=(second,)))
+
+    found = discovery.search("scale", mode=mode)
+
+    assert sorted(e.import_path for e in found) == sorted(
+        [f"{first}.nodes.Scale", f"{second}.more.nodes.scale_more"]
+    )
+    assert all(e.installed and e.kind == "function" for e in found)
+
+
+# --------------------------------------------------------------------------- #
+#  R2: finding a library runs none of its code                                  #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("form", ["{name}", "{name}.plugin:library"])
+def test_finding_a_library_runs_none_of_its_code(
+    site, register_node_libraries, tmp_path, form
+):
+    marker = tmp_path / "ran"
+    code = f"open({str(marker)!r}, 'w').close()\nraise RuntimeError('ran')\n"
+    name, _ = site({"plugin.py": code}, init=code)
+    register_node_libraries(values=[form.format(name=name)])
+
+    libraries = NodeDiscovery(DiscoveryConfig()).libraries()
+
+    assert [library.name for library in libraries] == [name]
+    assert not marker.exists()
+    assert not [m for m in sys.modules if m.split(".")[0] == name]
+
+
+# --------------------------------------------------------------------------- #
+#  R3: nothing broken takes discovery down                                      #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "plugin, configured",
+    [
+        ("missing_package_for_aiflow_tests", ""),
+        ("", "missing_module_for_aiflow_tests"),
+        ("", "json.decoder"),  # a module, not a package
+        ("", "not-a-module-name"),
+    ],
+)
+def test_a_library_that_cannot_be_found_is_a_problem_not_an_error(
+    site, register_node_libraries, plugin, configured
+):
+    good, _ = site()
+    register_node_libraries(values=[v for v in (plugin, good) if v])
+    discovery = NodeDiscovery(DiscoveryConfig(libraries=(configured,)))
+
+    assert [library.name for library in discovery.libraries()] == [good]
+    (problem,) = discovery.problems()
+    assert (plugin or configured) in problem
+
+
+@needs_index
+@pytest.mark.parametrize(
+    "text, reason",
+    [
+        ("import a_module_that_does_not_exist\n", "a_module_that_does_not_exist"),
+        ("raise RuntimeError('broken on import')\n", "broken on import"),
+        ("def broken(:\n", "SyntaxError"),
+    ],
+)
+def test_a_module_that_cannot_be_imported_is_an_error_entry(
+    site, register_node_libraries, text, reason
+):
+    name, _ = site({"bad.py": text, "nodes.py": NODE})
+    register_node_libraries(values=[name])
+    discovery = NodeDiscovery(DiscoveryConfig())
+
+    (entry,) = discovery.nodes(f"{name}.bad")
+
+    assert entry.kind == "error" and reason in entry.error
+    assert [e.import_path for e in discovery.search("Scale")] == [f"{name}.nodes.Scale"]
+
+
+def _unreachable(request):
+    raise urllib.error.URLError("connection refused")
+
+
+def _server_error(request):
+    raise urllib.error.HTTPError(request.full_url, 500, "boom", {}, None)
+
+
+@needs_index
+@pytest.mark.parametrize("mode", ["rank", "contains"])
+@pytest.mark.parametrize(
+    "respond",
+    [_unreachable, _server_error, lambda _: _Response(b"<html>not json")],
+    ids=["unreachable", "http-500", "malformed-json"],
+)
+def test_a_failing_server_is_a_problem_and_local_results_still_come_back(
+    site, register_node_libraries, monkeypatch, respond, mode
+):
+    name, _ = site({"nodes.py": NODE})
+    register_node_libraries(values=[name])
+    _serve(monkeypatch, respond)
+    discovery = NodeDiscovery(DiscoveryConfig(servers=(SERVER,)))
+
+    found = discovery.search("Scale", mode=mode)
+
+    assert [e.import_path for e in found] == [f"{name}.nodes.Scale"]
+    (problem,) = discovery.problems()
+    assert SERVER in problem
+
+
+def test_without_servers_search_sends_no_request(register_node_libraries, monkeypatch):
+    register_node_libraries()
+    # Neither the GUI's old catalog URL nor the environment variable counts.
+    settings.save_section("gui", {"node_catalog_url": SERVER})
+    monkeypatch.setenv("SIM_ATLAS_API_URL", SERVER)
+    calls = _serve(monkeypatch, _unreachable)
+
+    assert get_discovery().search("anything") == []
+    assert NodeDiscovery(DiscoveryConfig()).search("x", mode="contains") == []
+    assert calls == []
+
+
+# --------------------------------------------------------------------------- #
+#  R4: which files are node modules                                             #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "path, module",
+    [
+        ("ops.py", "ops"),
+        ("a/b/c.py", "a.b.c"),
+        ("ns/mod.py", "ns.mod"),  # a namespace subpackage
+        ("__init__.py", None),
+        ("_private.py", None),
+        ("_private/x.py", None),
+        ("tests/test_x.py", None),
+        (".hidden/x.py", None),
+        ("__pycache__/x.py", None),
+        ("not-a-name.py", None),
+    ],
+)
+def test_the_node_modules_of_a_library_and_their_import_names(
+    site, register_node_libraries, path, module
+):
+    name, root = site()
+    (root / path).parent.mkdir(parents=True, exist_ok=True)
+    (root / path).write_text("")
+    register_node_libraries(values=[name])
+
+    modules = NodeDiscovery(DiscoveryConfig()).modules(name)
+
+    assert modules == ([f"{name}.{module}"] if module else [])
+
+
+# --------------------------------------------------------------------------- #
+#  R5: writes go into the custom package only                                   #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def custom(site, register_node_libraries):
+    """A discovery with a custom package holding ``keep.py`` and ``pkg/``, and
+    another library with ``ops.py``; returns it and the names."""
+    other, _ = site({"ops.py": _node("OtherScale")})
+    name, root = site(
+        {
+            "keep.py": _node("KeepScale"),
+            "pkg/__init__.py": "",
+            "pkg/inner.py": _node("InnerScale"),
+        }
+    )
+    register_node_libraries(values=[other])
+    discovery = NodeDiscovery(DiscoveryConfig(custom_nodes=name))
+    return discovery, name, root, other
+
+
+REFUSED = [
+    "",
+    "../x",
+    "a/../../x",
+    "a..b",
+    "/abs/x",
+    "_private",
+    "a._b",
+    "tests.x",
+    "class",
+    "{other}.ops",
+    "{other}",
+    "{custom}.keep",
+]
+
+
+def _writes(module):
+    """Every write of the custom package, with *module* as its name."""
+    return {
+        "write_module": lambda d: d.write_module(module, NODE),
+        "create_package": lambda d: d.create_package(module),
+        "remove_module": lambda d: d.remove_module(module),
+        "rename_module from": lambda d: d.rename_module(module, "fresh"),
+        "rename_module to": lambda d: d.rename_module("keep", module),
+    }
+
+
+@pytest.mark.parametrize("write", list(_writes("x")))
+@pytest.mark.parametrize("module", REFUSED)
+def test_a_name_outside_the_custom_package_is_refused_and_nothing_is_written(
+    custom, tmp_path, write, module
+):
+    discovery, name, _, other = custom
+    module = module.format(other=other, custom=name)
+    before = _tree(tmp_path)
+
+    with pytest.raises(ValueError):
+        _writes(module)[write](discovery)
+
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("custom_nodes", ["", "missing_custom_package_for_tests"])
+@pytest.mark.parametrize("write", list(_writes("x")))
+def test_without_a_custom_package_nothing_is_written(
+    site, register_node_libraries, tmp_path, custom_nodes, write
+):
+    other, _ = site({"keep.py": NODE})
+    register_node_libraries(values=[other])
+    discovery = NodeDiscovery(DiscoveryConfig(custom_nodes=custom_nodes))
+    before = _tree(tmp_path)
+
+    with pytest.raises(PermissionError, match="custom_nodes"):
+        _writes("keep")[write](discovery)
+
+    assert _tree(tmp_path) == before
+
+
+@needs_index
+def test_a_written_module_is_a_package_module_listed_with_its_nodes(custom):
+    discovery, name, root, _ = custom
+
+    module = discovery.write_module("analysis.fits", NODE)
+
+    assert module == f"{name}.analysis.fits"
+    assert (root / "analysis" / "fits.py").read_text() == NODE
+    assert (root / "analysis" / "__init__.py").read_text() == ""
+    assert module in discovery.modules(name)
+    assert [e.import_path for e in discovery.nodes(module)] == [f"{module}.Scale"]
+
+
+@needs_index
+def test_a_rewritten_module_lists_its_new_nodes(custom):
+    discovery, name, _, _ = custom
+    discovery.nodes(f"{name}.keep")
+
+    discovery.write_module("keep", _node("Grow"))
+
+    assert [e.name for e in discovery.nodes(f"{name}.keep")] == ["Grow"]
+    assert [e.import_path for e in discovery.search("Grow", mode="contains")] == [
+        f"{name}.keep.Grow"
+    ]
+
+
+@needs_index
+def test_moved_and_removed_modules_leave_the_listing_and_search(custom):
+    discovery, name, root, _ = custom
+    assert len(discovery.search("Scale", mode="contains")) == 3
+
+    assert discovery.rename_module("pkg", "moved.pkg") == f"{name}.moved.pkg"
+    discovery.remove_module("keep")
+    assert discovery.create_package("empty") == f"{name}.empty"
+
+    assert (root / "moved" / "__init__.py").is_file()
+    assert (root / "empty" / "__init__.py").is_file()
+    assert discovery.modules(name) == [f"{name}.moved.pkg.inner"]
+    with pytest.raises(KeyError):
+        discovery.nodes(f"{name}.keep")
+    found = discovery.search("Scale", mode="contains")
+    assert sorted(e.import_path for e in found) == sorted(
+        [f"{name}.moved.pkg.inner.InnerScale", f"{custom[3]}.ops.OtherScale"]
+    )
+
+
+def test_a_custom_package_skeleton_registers_itself_as_a_node_library(tmp_path):
+    path = NodeDiscovery(DiscoveryConfig()).create_custom_package(
+        tmp_path / "mine", "my_nodes"
+    )
+
+    assert path == tmp_path / "mine"
+    assert (path / "my_nodes" / "__init__.py").is_file()
+    project = tomllib.loads((path / "pyproject.toml").read_text())
+    assert project["project"]["name"] == "my_nodes"
+    assert project["project"]["entry-points"]["aiflow.node_libraries"] == {
+        "my_nodes": "my_nodes"
+    }
+
+
+@pytest.mark.parametrize("name", ["my_nodes", "bad-name"])
+def test_a_custom_package_skeleton_is_never_written_over_files(tmp_path, name):
+    (tmp_path / "taken").mkdir()
+    (tmp_path / "taken" / "notes.txt").write_text("mine")
+    before = _tree(tmp_path)
+
+    with pytest.raises((FileExistsError, ValueError)):
+        NodeDiscovery(DiscoveryConfig()).create_custom_package(tmp_path / "taken", name)
+
+    assert _tree(tmp_path) == before
+
+
+# --------------------------------------------------------------------------- #
+#  The configuration                                                            #
+# --------------------------------------------------------------------------- #
+
+
+def test_the_configuration_is_its_own_section_of_the_config_file():
+    settings.save_section("gui", {"theme": "dark"})
+    config = DiscoveryConfig(
+        libraries=("lab_nodes",), servers=(SERVER + "/",), custom_nodes="mine"
+    )
+
+    config.save()
+
+    assert DiscoveryConfig.load() == config
+    assert config.servers == (SERVER,)
+    assert settings.load_section("gui") == {"theme": "dark"}
+    assert settings.load_section("discovery") == {
+        "libraries": ["lab_nodes"],
+        "servers": [SERVER],
+        "custom_nodes": "mine",
+    }
+
+
+def test_malformed_settings_read_as_unset():
+    settings.save_section(
+        "discovery",
+        {"libraries": "lab_nodes", "servers": [1, " x/ "], "custom_nodes": 5},
+    )
+
+    assert DiscoveryConfig.load() == DiscoveryConfig(servers=("x",))
+
+
+def test_a_saved_configuration_takes_effect_at_the_next_get_discovery(
+    site, register_node_libraries
+):
+    register_node_libraries()
+    name, _ = site()
+    assert get_discovery().libraries() == []
+    assert get_discovery() is get_discovery()
+
+    DiscoveryConfig(libraries=(name,)).save()
+
+    assert [library.name for library in get_discovery().libraries()] == [name]
