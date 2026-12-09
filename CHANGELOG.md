@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **The workflow assistant reads node libraries through `aiflow.discovery`.**
+  It reads every discovered library (installed plugins, and the libraries of
+  the `discovery` settings), not one taken from `nodes_path` or the first
+  plugin.  `NODE_INDEX.md` lists their installed nodes, with typed ports, and
+  says which modules cannot be imported; `search_node_library` searches them
+  and any configured sim-atlas servers, marking nodes that are not installed.
+  A library's guide, description and example import no longer reach the
+  prompts.  `create_node_in_library` writes only into the `custom_nodes`
+  package, and says so when none is set; `library_prompt_values` takes a list
+  of `aiflow.discovery.NodeLibrary`, and `AssistantSession` and
+  `GraphToolContext` take a `discovery` instead of reading `nodes_path`.  The
+  `ai` extra now includes the `discovery` extra.
+- **The validation ladder runs a workflow file as `__main__`** and leaves
+  `sys.path` alone, so the nodes a workflow file defines are saved by their
+  source and a workflow that passes the round-trip tier reloads anywhere.  A
+  node that relied on a helper defined beside it in the file now fails that
+  tier, and an `if __name__ == "__main__":` block in the file now runs.
+- **Benchmark results from before do not carry over.**  The benchmark hands
+  the aiflow arm what the shipped assistant gets: the new `NODE_INDEX.md`, no
+  library guide (`guides_sha256` covers the aiflow guides only), and the new
+  ladder, recorded as `RunCondition.ladder_version`.  `arm_setup.NODE_GUIDE`,
+  `GUIDES_DIR` and `EXAMPLE_IMPORT` are gone.
 - **aiflow requires Python ≥ 3.12.**  sim-atlas, which the `discovery` and
   `gui` extras install, already did.
 - **sim-atlas 0.20, with aiflow's own parser.**  The `discovery` extra installs
