@@ -374,6 +374,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **`aiflow.discovery.NodeDiscovery`: one interface to installed, configured
+  and remote node libraries.**  It lists the installed plugins (an entry point
+  in `aiflow.node_libraries` whose value names the package), the libraries and
+  sim-atlas servers listed in the new `discovery` section of
+  `~/.pyiron_aiflow_config.json` (`libraries`, `servers`, `custom_nodes`;
+  `DiscoveryConfig`), and the `custom_nodes` package, the one place it writes
+  node modules to.  Libraries are found without importing them; a broken
+  library or server shows up in `problems()` instead of raising.  Nothing uses
+  it yet.
 - **One generate → validate → repair loop above the harness interface.**
   `aiflow.ai.loop.run_loop` drives a harness `Session` through generate,
   repair, an optional layout optimization and follow-up requests for one

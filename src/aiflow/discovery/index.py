@@ -426,6 +426,16 @@ class NodeIndex:
             functions.append(item)
         return functions
 
+    def drop_module(self, name: str) -> None:
+        """Forget the module *name*, gone from disk, and every node only it held.
+
+        Without this, a node moved to another module would keep the import
+        path it was first stored under: the store holds a node once per
+        source.
+        """
+        with self._index_lock, self._lock:
+            self._drop_module(name)
+
     def _drop_module(self, name: str) -> None:
         entry = self._modules.pop(name, None)
         if entry is not None:

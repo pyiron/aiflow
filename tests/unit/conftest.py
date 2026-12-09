@@ -145,22 +145,36 @@ class _EntryPoint:
 
 @pytest.fixture
 def register_node_libraries(monkeypatch):
-    """Pretend exactly the given objects are registered as node-library plugins.
+    """Pretend exactly the given plugins are registered as node libraries.
 
-    ``register_node_libraries(*objects, legacy=())`` registers *objects* under
+    ``register_node_libraries(*plugins, legacy=())`` registers *plugins* under
     the ``aiflow.node_libraries`` entry point and *legacy* under the group's
-    pre-aiflow name.  An object is what the entry point loads: a
-    ``NodeLibrary``, a callable returning one, or an exception to raise.
+    pre-aiflow name.  A string is a real entry point's value (``"my_nodes"``,
+    ``"my_nodes.plugin:library"``), which is imported only when loaded; any
+    other object is what the entry point loads: a ``NodeLibrary``, a callable
+    returning one, or an exception to raise.
     """
     import importlib.metadata
 
-    from aiflow.ai.node_library import ENTRY_POINT_GROUP, LEGACY_ENTRY_POINT_GROUP
+    from aiflow.discovery import ENTRY_POINT_GROUP
 
-    def register(*objects, legacy=()):
-        groups = {ENTRY_POINT_GROUP: objects, LEGACY_ENTRY_POINT_GROUP: legacy}
+    def entry_point(plugin, group):
+        if isinstance(plugin, str):
+            name = plugin.partition(":")[0]
+            return importlib.metadata.EntryPoint(name, plugin, group)
+        return _EntryPoint(plugin)
+
+    def register(*plugins, legacy=()):
+        groups = {
+            group: [entry_point(p, group) for p in members]
+            for group, members in (
+                (ENTRY_POINT_GROUP, plugins),
+                ("pyiron_ai.node_libraries", legacy),
+            )
+        }
 
         def entry_points(group=None):
-            return [_EntryPoint(o) for o in groups.get(group, ())]
+            return list(groups.get(group, ()))
 
         monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 
