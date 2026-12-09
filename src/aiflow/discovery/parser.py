@@ -71,9 +71,11 @@ def _parse(obj: Any) -> _Parsed | None:
             docstring=inspect.getdoc(obj.__wrapped__) or "",
         )
     if isinstance(obj, type) and issubclass(obj, Node):
-        node = obj()
-        if node.node_type not in _CLASS_KINDS:
+        # Only the decorators' classes set ``node_type``: a hand-written
+        # subclass is no node definition of this parser's, and is not built.
+        if getattr(obj, "node_type", None) not in _CLASS_KINDS:
             return None
+        node = obj()
         python_import = node.module_path
         return _Parsed(
             node=node,

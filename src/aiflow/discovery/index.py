@@ -71,8 +71,10 @@ __all__ = [
 logger = logging.getLogger(__name__)
 # The pipeline logs every node it fails to parse, with its traceback; the index
 # shows that error on the node's row.  Unless logging is configured, Python
-# would print each one to stderr, i.e. into the notebook.
-logging.getLogger("sim_atlas_toolkit").addHandler(logging.NullHandler())
+# would print each one to stderr, i.e. into the notebook.  Deliberately, this
+# keeps every record of the pipeline's logger off stderr then; configured
+# handlers still receive them.
+logging.getLogger("sim_atlas_toolkit.pipeline").addHandler(logging.NullHandler())
 
 #: Stamped on every record this index stores.  Nothing here is ever pushed to
 #: a server, so the name only has to be recognisable in a dump.

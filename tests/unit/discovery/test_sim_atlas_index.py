@@ -57,12 +57,16 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
 
 FAULTY = textwrap.dedent(
     """
-    from aiflow.core import as_function_node, group_node
+    from aiflow.core import Node, as_function_node, group_node
 
 
     @group_node("out")
     def Faulty(x: float = 0.0):
         raise ValueError("this factory cannot build its group")
+
+
+    class HandWritten(Node):  # no decorator made it: not a node definition
+        pass
 
 
     @as_function_node("y")
@@ -101,7 +105,7 @@ def test_search_finds_nodes_by_name(index, node_package):
 
 
 def test_search_skips_modules_that_failed_to_import(index, node_package):
-    broken = f"{node_package.name}.broken."
+    broken = f"{node_package.name}.broken"
     searched = index.search_nodes("a_module_that_does_not_exist")
     filtered = index.filter_nodes("broken")
 
@@ -344,7 +348,8 @@ def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_pa
     """sim-atlas builds its web app on importing ``sim_atlas.server``.
 
     A node's id is the same in every session: hashing in another interpreter,
-    with another hash seed, gives the id this one gave.
+    with another hash seed, gives the id this one gave.  And a node that fails to
+    parse is shown on its row, with no traceback printed.
     """
     import aiflow
 
