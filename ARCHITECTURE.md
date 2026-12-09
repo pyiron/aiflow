@@ -48,6 +48,12 @@ modules above) and `workflow_bench` (the command line).
 A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas), which
 the `gui` extra includes.
 
+- **Libraries**: one `NodeDiscovery` (per process: `get_discovery()`) answers which
+  node libraries and nodes exist. Libraries are installed plugins (entry point group
+  `aiflow.node_libraries`, naming a package), plus module names and sim-atlas servers
+  listed in the `discovery` section of the config file, and the writable
+  `custom_nodes` package. A library is located with `find_spec` and never imported to
+  be found. Node source is written only into the `custom_nodes` package.
 - **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
   modules of a library.
 - **Sources**: `aiflow.discovery.sources` queries several catalogs (the local index,
@@ -72,6 +78,13 @@ the `gui` extra includes.
 - Forking: deciding whether and how to fork (`fork_unsafe_reason`, the
   `ForkExecutor` thread caps) reads `sys.modules` only and never imports a
   library; tests: `tests/unit/core/test_cancellation.py`.
+- Node libraries: plugin entry point, configured module names, `custom_nodes` →
+  `NodeDiscovery.libraries()`. Rule: finding a library runs none of its code;
+  tests: `tests/unit/discovery/test_discovery.py`.
+- sim-atlas servers: search over HTTP → `NodeDiscovery.search`. Rule: an unreachable
+  or malformed server degrades to `problems()`; tests: `tests/unit/discovery/`.
+- Writes of node source → `NodeDiscovery.write_module`. Rule: only into the
+  `custom_nodes` package; tests: `tests/unit/discovery/test_discovery.py`.
 
 ## Deliberate choices
 
