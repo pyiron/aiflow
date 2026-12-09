@@ -528,6 +528,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **The GUI's Nodes section lists node libraries from `aiflow.discovery`.**
+  It shows one entry per library (installed plugins, the configured
+  libraries and the `custom_nodes` package), with its modules nested by
+  package, instead of the folder tree of `nodes_path`; the sidebar search
+  goes through `NodeDiscovery.search`, so it asks the `discovery` settings'
+  servers.  Node files can be created, edited, renamed and deleted only in the
+  `custom_nodes` package; a module of an installed library opens read-only.
+  `NodeDiscovery.search` takes `case_sensitive`, and its entries carry
+  `availability`, `availability_detail` and, for nodes only a server holds,
+  the `source` it returned.
 - **Sweep cells are cached without a database too.**  A `Map`, `Reduce` or
   loop whose template has `store=True` stores and restores each cell in the
   run's store, a `storage_path` directory or the data directory included, not
