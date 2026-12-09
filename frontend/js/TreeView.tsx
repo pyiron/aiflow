@@ -483,7 +483,8 @@ export default function TreeView({
   // inherited by every descendant, rather than guessed from the name: an
   // extra workflow root is named after its own directory, so a name test
   // could never tell it apart from a node package.  No section — the remote
-  // catalog results — means no file actions at all.
+  // catalog results — means no file actions at all.  In the Nodes section a
+  // row's own `writable` flag decides whether it may be changed.
 
   // ── Drag ghost helper — declared once, used in renderNode ─────────
   const makeDragGhost = useCallback((label: string): HTMLElement => {
@@ -522,13 +523,21 @@ export default function TreeView({
     const hasFunctions = !!(node.functions && node.functions.length > 0);
     const isHovered    = hoveredPath === node.path;
     const showActions  = section !== undefined;
+    // Workflow folders are the user's; in the Nodes section only entries
+    // Python marks `writable` (the custom_nodes package) may be changed.
+    // Installed libraries are read-only: their modules can be viewed only.
+    const isEditable   = section === "workflow" || node.writable === true;
     // A node directory is a Python package, so it can hold modules; a
     // workflow directory is a plain folder and 🐍 there would scaffold an
     // __init__.py that has no business in it.
-    const isNodeDir    = section === "nodes" && node.type === "directory";
+    const isNodeDir    = section === "nodes" && node.type === "directory" && isEditable;
+    // A library's own entry is where it is installed: not renamed or deleted
+    // from here.
+    const canMove      = isEditable && node.library === undefined;
 
     const icon =
       node.hasError               ? "⚠️"
+      : node.nodeType === "hint"  ? "ℹ️"
       : node.type === "directory" ? "📁"
       : isPyFile                  ? "🐍"
       : "📄";
@@ -659,7 +668,7 @@ export default function TreeView({
               className="tree-label"
               style={{ flex: 1 }}
               title={
-                node.hasError
+                node.hasError || node.nodeType === "hint"
                   ? node.errorMessage
                   : // A search result's `path` is the synthetic `remote::<id>`
                     // the results section keys on — it says nothing about where
@@ -696,7 +705,7 @@ export default function TreeView({
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              {node.type === "directory" && (
+              {node.type === "directory" && isEditable && (
                 <>
                   <button
                     style={actionBtn()}
@@ -729,16 +738,18 @@ export default function TreeView({
 
               {isPyFile && (
                 <>
+                  {isEditable && (
+                    <button
+                      style={actionBtn()}
+                      title="Add new node function to this module"
+                      onClick={() => handleNewNodeInFile(node.path)}
+                    >
+                      ⚡
+                    </button>
+                  )}
                   <button
                     style={actionBtn()}
-                    title="Add new node function to this module"
-                    onClick={() => handleNewNodeInFile(node.path)}
-                  >
-                    ⚡
-                  </button>
-                  <button
-                    style={actionBtn()}
-                    title="Edit entire module"
+                    title={isEditable ? "Edit entire module" : "View module source (read-only)"}
                     onClick={() => handleEditModule(node.path)}
                   >
                     ✎
@@ -746,7 +757,7 @@ export default function TreeView({
                 </>
               )}
 
-              {(node.type === "directory" || isPyFile) && (
+              {canMove && (node.type === "directory" || isPyFile) && (
                 <button
                   style={actionBtn()}
                   title="Rename"
@@ -756,7 +767,7 @@ export default function TreeView({
                 </button>
               )}
 
-              {(node.type === "directory" || isPyFile) && (
+              {canMove && (node.type === "directory" || isPyFile) && (
                 <button
                   style={actionBtn(true)}
                   title="Delete"
