@@ -459,12 +459,20 @@ def test_a_node_added_to_a_module_keeps_the_nodes_already_there(ctx, custom_node
         assert f"my_custom_nodes.geometry.{name}(" in found
 
 
-def test_a_node_whose_module_cannot_be_imported_is_reported(ctx):
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_node_that_would_break_its_module_is_not_added(ctx, custom_nodes, existing):
+    """The module stays as it was, its earlier nodes importable."""
+    if existing:
+        ctx.call("create_node_in_library", {"module": "geometry", "code": NEW_NODE})
+    before = {p.name: p.read_text() for p in custom_nodes.rglob("*.py")}
     code = "@as_function_node\ndef Broken(x: NoSuchType = 1):\n    return x\n"
 
-    out = ctx.call("create_node_in_library", {"module": "broken", "code": code})
+    out = ctx.call("create_node_in_library", {"module": "geometry", "code": code})
 
     assert out.startswith("Error:") and "NoSuchType" in out, out
+    assert {p.name: p.read_text() for p in custom_nodes.rglob("*.py")} == before
+    found = ctx.call("search_node_library", {"query": "Volume"})
+    assert ("my_custom_nodes.geometry.Volume(" in found) == existing
 
 
 @pytest.mark.parametrize("module", ["toy_nodes.structure", "..escape", "/abs/path"])

@@ -855,21 +855,29 @@ class GraphToolContext:
         # The new node is appended to the module's nodes, if it has any; a new
         # module imports the decorator first.
         custom = next((lib for lib in discovery.libraries() if lib.writable), None)
-        before = _NEW_MODULE_HEADER
+        previous = None
         if custom is not None and f"{custom.name}.{module}" in discovery.modules(
             custom.name
         ):
             path = custom.root.joinpath(*module.split(".")).with_suffix(".py")
-            before = path.read_text(encoding="utf-8").rstrip() + "\n\n\n"
+            previous = path.read_text(encoding="utf-8")
+        before = (
+            _NEW_MODULE_HEADER if previous is None else previous.rstrip() + "\n\n\n"
+        )
         try:
             written = discovery.write_module(module, before + code.strip() + "\n")
         except (PermissionError, ValueError) as exc:
             return f"Error: {exc}"
         broken = [e.error for e in discovery.nodes(written) if e.kind == "error"]
         if broken:
+            # Put the module back as it was, so its other nodes keep working.
+            if previous is None:
+                discovery.remove_module(module)
+            else:
+                discovery.write_module(module, previous)
             return (
-                f"Error: the node was written to module {written}, which cannot "
-                f"be used: {broken[0]}"
+                f"Error: the node was not added; with it, module {written} "
+                f"cannot be imported: {broken[0]}"
             )
 
         # Refresh NODE_INDEX.md so the model can discover the new node immediately.

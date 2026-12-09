@@ -8,7 +8,9 @@ the test.
 """
 
 import importlib
+import json
 import sys
+import urllib.request
 import uuid
 
 import pytest
@@ -94,12 +96,13 @@ def _discovery(*libraries, servers=()):
 
 
 def test_the_index_lists_every_installed_node_of_every_library_under_its_module(
-    package,
+    package, register_node_libraries
 ):
     first, first_root = package({"atomistic/engine.py": ENGINE})
     second, second_root = package({"ops.py": OPS})
+    register_node_libraries(first)  # a plugin, and a configured library
 
-    index = render_node_index(_discovery(first, second))
+    index = render_node_index(_discovery(second))
 
     engine = f"## {first}.atomistic.engine\n"
     assert (
@@ -151,15 +154,38 @@ def test_without_a_library_the_index_says_there_is_none():
 
 
 @pytest.mark.parametrize("servers", [(), ("https://atlas.example/api/v1",)])
-def test_the_index_says_search_finds_nodes_that_are_not_installed_only_with_servers(
-    package, servers
+def test_the_index_lists_installed_nodes_only_and_says_search_finds_the_others(
+    package, servers, monkeypatch
 ):
+    """A server's nodes stay out of the index, which says search finds them."""
+    hit = {
+        "id": "id-far",
+        "name": "Scale",
+        "python_import": "far_nodes.ops.Scale",
+        "artifact_type": "function",
+        "keywords": ["aiflow", "function_node"],
+        "source_code": "def Scale(): ...",
+    }
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self):
+            body = {"results": {"data": [{"score": 1.0, "node": hit}]}}
+            return json.dumps(body).encode()
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Response())
     name, _ = package({"ops.py": OPS})
 
     index = render_node_index(_discovery(name, servers=servers))
 
     assert "complete for installed nodes" in index
     assert ("not installed here" in index) == bool(servers)
+    assert "far_nodes" not in index
 
 
 def test_the_index_is_written_into_the_agents_workdir_not_the_library(

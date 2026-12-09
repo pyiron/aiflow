@@ -8,10 +8,12 @@ disk is what the run hands the agent.
 """
 
 import dataclasses
+import importlib.metadata
 import json
 import os
 import pathlib
 import re
+import sys
 
 import pytest
 
@@ -187,6 +189,50 @@ def _library(root: pathlib.Path) -> pathlib.Path:
         "    return 2 * x\n"
     )
     return lib
+
+
+@pytest.fixture
+def stand_in_library(tmp_path, monkeypatch):
+    """A node library ``bench_stand_in`` installed as a plugin and taken for
+    the benchmark's library; returns its folder."""
+    root = tmp_path / "site" / "bench_stand_in"
+    (root / "atomistic").mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "benchmark.py").write_text(
+        (_library(tmp_path / "x") / "atomistic" / "nodes.py").read_text()
+    )
+    (root / "atomistic" / "nodes.py").write_text(
+        (_library(tmp_path / "y") / "atomistic" / "nodes.py").read_text()
+    )
+    monkeypatch.syspath_prepend(str(root.parent))
+    monkeypatch.setattr(ars, "LIBRARY_NAME", "bench_stand_in")
+    installed = importlib.metadata.entry_points
+    group = "aiflow.node_libraries"
+    plugin = importlib.metadata.EntryPoint("bench_stand_in", "bench_stand_in", group)
+
+    def entry_points(**params):
+        if params.get("group") == group:
+            return importlib.metadata.EntryPoints([plugin])
+        return installed(**params)
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+    yield root
+    for name in [m for m in sys.modules if m.split(".")[0] == "bench_stand_in"]:
+        del sys.modules[name]
+
+
+def test_the_node_index_lists_the_librarys_nodes_where_the_agent_reads_them(
+    stand_in_library, tmp_path
+):
+    """From discovery, without the harness module, at the mirror's folder."""
+    mirror = tmp_path / "mirror" / "bench_stand_in"
+
+    index = ars.build_node_index(mirror)
+
+    assert "## bench_stand_in.atomistic.nodes\n- `Double(x: float)` -> y" in index
+    assert "bench_stand_in.benchmark" not in index
+    assert f"is the file `{mirror}/a/b.py`" in index
+    assert str(stand_in_library) not in index
 
 
 def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):

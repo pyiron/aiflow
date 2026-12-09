@@ -116,20 +116,31 @@ wf.entries = FolderOnPath()
 
 
 @pytest.mark.slow
-def test_the_ladder_runs_a_workflow_file_with_sys_path_as_the_interpreter_set_it(
-    tmp_path,
-):
-    """Once, as ``python -m`` puts the working directory there: the ladder adds
-    nothing, and the file's own node still survives the round trip."""
+def test_the_ladder_never_puts_the_workflows_folder_on_sys_path(tmp_path):
+    """The file's own node survives the round trip, and its folder (the
+    child's working directory) is not importable from."""
     workflow = tmp_path / "workflow.py"
     workflow.write_text(OWN_NODE_SYS_PATH)
 
     result = v.validate_workflow_file(
-        workflow, timeout_s=120, expect={"entries": (1, 1)}
+        workflow, timeout_s=120, expect={"entries": (0, 0)}
     )
 
     assert result.stage == "complete", result.error
-    assert result.roundtrip_ok and result.measured == {"entries": 1.0}
+    assert result.roundtrip_ok and result.measured == {"entries": 0.0}
+
+
+@pytest.mark.slow
+def test_a_workflow_importing_a_module_beside_it_fails_to_construct(tmp_path):
+    """Such a workflow would not reload anywhere else."""
+    (tmp_path / "helpers.py").write_text("SCALE = 2\n")
+    workflow = tmp_path / "workflow.py"
+    workflow.write_text("import helpers\n" + OWN_NODE_SYS_PATH)
+
+    result = v.validate_workflow_file(workflow, timeout_s=120)
+
+    assert result.stage == "constructs_fail"
+    assert "helpers" in result.error
 
 
 @pytest.mark.slow

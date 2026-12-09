@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 
 from aiflow.ai.harness import Usage
-from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
 from aiflow.core import Workflow
 from aiflow_evals import aggregate as ag
@@ -265,6 +265,7 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     index = ars.build_node_index(mirror)
     for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
         assert leaked not in index, f"{leaked} is harness machinery, not a library node"
+    assert f"is the file `{mirror}/a/b.py`" in index, "the agent reads the mirror"
 
 
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():

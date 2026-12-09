@@ -26,12 +26,9 @@ mistake when constructing aiflow workflows.  Only write a new
 nothing equivalent exists.
 
 When the workflow assistant runs it seeds `NODE_INDEX.md` next to the workflow:
-a complete catalogue of the configured library, one line per node with its
-import path, input ports and output ports.  Pick nodes from it, and read a
-node's source only once you intend to use it.
-
-A library may ship its own guide to its layout and idioms; your task names it
-when there is one.
+a complete catalogue of the installed nodes of every node library, one line per
+node with its import path, input ports and output ports.  Pick nodes from it,
+and read a node's source only once you intend to use it.
 
 ### The standard library — `aiflow.core.stdlib`
 

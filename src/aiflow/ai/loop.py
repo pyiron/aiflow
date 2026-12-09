@@ -114,9 +114,14 @@ def _steps(*steps: str) -> str:
 
 _RULE_8 = """\
 8. Prefer existing library nodes; only write a new `@as_function_node` once you
-   have checked that nothing equivalent exists. To save a new node permanently
-   use the `create_node_in_library` tool — after it returns the node appears in
-   `search_node_library` and can be imported in the workflow.
+   have checked that nothing equivalent exists.
+"""
+
+#: Added to rule 8 when a library takes new nodes (the ``custom_nodes`` package).
+_SAVE_RULE = """\
+   To save a new node permanently use the `create_node_in_library` tool —
+   after it returns the node appears in `search_node_library` and can be
+   imported in the workflow.
 """
 
 #: Replaces rule 8 when there is no library to reuse.
@@ -179,7 +184,8 @@ def library_prompt_values(libraries: Sequence[NodeLibrary]) -> dict[str, str]:
             "Read a node's source once the index tells you it exists and you "
             "intend to use it — do\nnot grep the trees blind.\n"
         ),
-        "rule_8": _RULE_8,
+        "rule_8": _RULE_8
+        + (_SAVE_RULE if any(library.writable for library in libraries) else ""),
         "repair_hint": (
             "If the error points at a wrong port name or a missing node,\n"
             f"re-check `./{NODE_INDEX_NAME}` and then that node's source in its "

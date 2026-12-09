@@ -748,6 +748,7 @@ def test_libraries_bring_the_index_and_their_locations_and_nothing_else(tmp_path
     second = types.SimpleNamespace(
         name="lab_nodes",
         root=tmp_path / "lab_nodes",
+        writable=False,
         guide=guide,
         description="toy physics",
     )
@@ -768,4 +769,15 @@ def test_libraries_bring_the_index_and_their_locations_and_nothing_else(tmp_path
         paths = set(re.findall(r"`(/[^`]+)`", prompt))
         assert paths <= {str(WORKFLOW_GUIDE), str(first.root), str(second.root)}
     assert "8. Prefer existing library nodes" in generate
+    assert "create_node_in_library" not in generate, "no library takes new nodes"
     assert "NODE_INDEX.md" in repair
+
+
+def test_the_prompts_offer_saving_a_node_only_with_a_writable_library(tmp_path):
+    custom = NodeLibrary("my_nodes", tmp_path / "my_nodes", "custom", writable=True)
+    plugin = NodeLibrary("toy_nodes", tmp_path / "toy_nodes", "plugin")
+
+    for libraries, offered in (([plugin], False), ([plugin, custom], True)):
+        values = library_prompt_values(libraries) | {"timeout": "1"}
+        prompt = PROMPTS.render("generate", task="t", **values)
+        assert ("create_node_in_library" in prompt) == offered

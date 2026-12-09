@@ -252,6 +252,9 @@ def validate_workflow_file(
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # Not even the working directory (the artifact's folder) on sys.path: what
+    # the artifact imports must be installed, so what passes runs anywhere.
+    env["PYTHONSAFEPATH"] = "1"
 
     cmd = [
         sys.executable,
