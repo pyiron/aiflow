@@ -102,6 +102,7 @@ def validate_workflow_file(
         child_module=CHILD_MODULE,
         child_args=("--arm", arm),
         static_check=check_no_framework_imports if arm == "scratch" else None,
+        safe_path=arm != "scratch",  # the control arm as before
     )
 
 

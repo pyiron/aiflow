@@ -397,6 +397,7 @@ def test_search_node_library_marks_a_node_that_is_not_installed(
 
     (remote,) = [line for line in lines if "far_nodes" in line]
     assert f"[not installed; from {server}]" in remote
+    assert "far_nodes.structure.Bulkier()" not in remote, "its ports are unknown"
     assert all("not installed" not in line for line in lines if "toy_nodes" in line)
 
 

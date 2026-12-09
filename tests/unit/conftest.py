@@ -153,12 +153,11 @@ def _no_installed_node_libraries(monkeypatch):
     """
     import importlib.metadata
 
-    from aiflow.discovery import ENTRY_POINT_GROUP
-
     installed = importlib.metadata.entry_points
 
+    # Literal names: core's tests must not import aiflow.discovery.
     def entry_points(**params):
-        if params.get("group") in (ENTRY_POINT_GROUP, "pyiron_ai.node_libraries"):
+        if params.get("group") in ("aiflow.node_libraries", "pyiron_ai.node_libraries"):
             return importlib.metadata.EntryPoints(())
         return installed(**params)
 

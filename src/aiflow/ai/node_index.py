@@ -42,8 +42,10 @@ def node_line(entry: NodeEntry, name: str | None = None) -> str:
     )
     outputs = ", ".join(label for label, _ in entry.outputs)
     doc = _squeeze(entry.description, 100)
+    # Ports are known only of an installed node.
+    signature = f"({inputs})" if entry.installed else ""
     return (
-        f"`{name}({inputs})`"
+        f"`{name}{signature}`"
         + (f" -> {outputs}" if outputs else "")
         + _KIND_MARKS.get(entry.kind, "")
         + (f" — {doc}" if doc else "")

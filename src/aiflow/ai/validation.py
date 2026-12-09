@@ -199,6 +199,7 @@ def validate_workflow_file(
     child_module: str = CHILD_MODULE,
     child_args: Sequence[str] = (),
     static_check: Callable[[str], tuple[bool, str]] | None = None,
+    safe_path: bool = True,
 ) -> ValidationResult:
     """Run the ladder on *path*, up to and including *stop_after*.
 
@@ -255,6 +256,10 @@ def validate_workflow_file(
 
     cmd = [
         sys.executable,
+        # ``-P``: not even the working directory (the artifact's folder) on
+        # sys.path, so what the artifact imports is installed and what passes
+        # reloads anywhere.
+        *(["-P"] if safe_path else []),
         "-m",
         child_module,
         "--validate",
@@ -431,7 +436,7 @@ def _import_workflow_module(path: Path, name: str = "__main__"):
     module = types.ModuleType(name)
     module.__file__ = str(path)
     sys.modules[name] = module
-    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)  # noqa: S102
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
@@ -480,10 +485,6 @@ def _validate_child(
 
     from aiflow.core import Workflow
 
-    # ``python -m`` put the working directory (the workflow's folder) first on
-    # sys.path; what the workflow imports must be installed, so what passes
-    # reloads anywhere.  Only here: processes the workflow starts are unchanged.
-    sys.path[:] = [p for p in sys.path if p not in ("", os.getcwd())]
     expect = expect or {}
     result: dict[str, Any] = {
         "syntax_ok": True,

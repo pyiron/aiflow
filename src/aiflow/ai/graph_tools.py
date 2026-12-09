@@ -18,7 +18,6 @@ the workflow) do not run until the user approves them in the chat; see
 from __future__ import annotations
 
 import json
-import shutil
 import tempfile
 import threading
 import traceback
@@ -857,19 +856,23 @@ class GraphToolContext:
         # module imports the decorator first.
         custom = next((lib for lib in discovery.libraries() if lib.writable), None)
         previous = None
-        # The outermost package folder the write would create, if any.
-        created = None
+        # The module, or the outermost package, the write creates.
+        created = module
         if custom is not None and f"{custom.name}.{module}" in discovery.modules(
             custom.name
         ):
             path = custom.root.joinpath(*module.split(".")).with_suffix(".py")
             previous = path.read_text(encoding="utf-8")
         elif custom is not None:
-            folders = (
-                custom.root.joinpath(*module.split(".")[:i])
-                for i in range(1, module.count(".") + 1)
+            parts = module.split(".")
+            created = next(
+                (
+                    ".".join(parts[:i])
+                    for i in range(1, len(parts))
+                    if not custom.root.joinpath(*parts[:i]).exists()
+                ),
+                module,
             )
-            created = next((f for f in folders if not f.exists()), None)
         before = (
             _NEW_MODULE_HEADER if previous is None else previous.rstrip() + "\n\n\n"
         )
@@ -881,9 +884,7 @@ class GraphToolContext:
         if broken:
             # Put the module back as it was, so its other nodes keep working.
             if previous is None:
-                discovery.remove_module(module)
-                if created is not None:
-                    shutil.rmtree(created)
+                discovery.remove_module(created)
             else:
                 discovery.write_module(module, previous)
             return (
