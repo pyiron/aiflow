@@ -50,6 +50,7 @@ from aiflow.core import as_function_node
 
 @as_function_node
 def Scale(x: float = 1.0, factor: float = 2.0):
+    'Multiply x by a factor.'
     scaled = x * factor
     return scaled
 """
@@ -211,6 +212,7 @@ def test_a_node_is_named_by_its_import_path_whatever_the_library_layout(
     (entry,) = discovery.nodes(module)
     assert entry.import_path == f"{module}.{entry.name}"
     assert entry.library == library and entry.record is not None
+    assert "Multiply x by a factor." in entry.description
 
 
 @needs_index
@@ -406,10 +408,8 @@ def _timeout(request):
         _server_error,
         _timeout,
         lambda _: _Response(b"<html>not json"),
-        lambda _: _Response(b'{"results": 5}'),
-        lambda _: _Response(b'{"results": {"data": [{"node": {}}, 3]}}'),
     ],
-    ids=["unreachable", "http-500", "timeout", "not-json", "no-data", "bad-nodes"],
+    ids=["unreachable", "http-500", "timeout", "not-json"],
 )
 def test_a_failing_server_is_a_problem_and_local_results_still_come_back(
     site, register_node_libraries, monkeypatch, respond, mode
@@ -422,7 +422,29 @@ def test_a_failing_server_is_a_problem_and_local_results_still_come_back(
     found = discovery.search("Scale", mode=mode)
 
     assert [e.import_path for e in found] == [f"{name}.nodes.Scale"]
-    assert all(SERVER in problem for problem in discovery.problems())
+    (problem,) = discovery.problems()
+    assert SERVER in problem
+
+
+@needs_index
+@pytest.mark.parametrize(
+    "body",
+    [b'{"results": 5}', b'{"results": {"data": [{"node": {}}, 3, {"x": 1}]}}'],
+    ids=["no-data", "bad-nodes"],
+)
+def test_a_server_answer_of_the_wrong_shape_holds_no_nodes(
+    site, register_node_libraries, monkeypatch, body
+):
+    name, _ = site({"nodes.py": NODE})
+    register_node_libraries(name)
+    _serve(monkeypatch, lambda _: _Response(body))
+    discovery = NodeDiscovery(DiscoveryConfig(servers=(SERVER,)))
+
+    found = discovery.search("Scale", mode="contains")
+
+    assert [(e.import_path, e.sources) for e in found] == [
+        (f"{name}.nodes.Scale", (name,))
+    ]
 
 
 def test_without_servers_search_sends_no_request(register_node_libraries, monkeypatch):
