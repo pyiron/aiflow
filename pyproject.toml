@@ -46,9 +46,11 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# The claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK,
-# tested on 0.2.190.
+# The workflow assistant reads node libraries through aiflow.discovery.  The
+# claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK, tested
+# on 0.2.190.
 ai = [
+    "aiflow[discovery]",
     "keyring",
     "claude-agent-sdk>=0.2.190,<0.3",
 ]

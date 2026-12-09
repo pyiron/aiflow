@@ -31,13 +31,14 @@ from pathlib import Path
 from typing import Any, Literal
 
 from aiflow.ai.harness import Event, Session, Turn, Usage
-from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary
+from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.ai.validation import (
     STAGE_HINTS,
     ValidationResult,
     normalise_error,
     validate_workflow_file,
 )
+from aiflow.discovery import NodeLibrary
 
 #: The guides the agent reads: prompts shipped as package data.
 GUIDES_DIR = Path(__file__).resolve().parent / "guides"
@@ -114,8 +115,8 @@ def _steps(*steps: str) -> str:
 _RULE_8 = """\
 8. Prefer existing library nodes; only write a new `@as_function_node` once you
    have checked that nothing equivalent exists. To save a new node permanently
-   to the library use the `create_node_in_library` tool — after it returns the
-   node appears in `search_node_library` and can be imported in the workflow.
+   use the `create_node_in_library` tool — after it returns the node appears in
+   `search_node_library` and can be imported in the workflow.
 """
 
 #: Replaces rule 8 when there is no library to reuse.
@@ -125,8 +126,8 @@ _NO_LIBRARY_RULE = """\
 """
 
 
-def library_prompt_values(library: NodeLibrary | None) -> dict[str, str]:
-    """The prompt fragments that depend on which node library is configured.
+def library_prompt_values(libraries: Sequence[NodeLibrary]) -> dict[str, str]:
+    """The prompt fragments that depend on which node libraries there are.
 
     Without a library the prompts drop every step that would send the agent
     looking for one (an index that is not there, a source tree that does not
@@ -138,7 +139,7 @@ def library_prompt_values(library: NodeLibrary | None) -> dict[str, str]:
         f"Read `{WORKFLOW_GUIDE}` in full. It is the authoritative reference "
         "for aiflow's API;\n   do not guess from general Python knowledge."
     )
-    if library is None:
+    if not libraries:
         return {
             **values,
             "gen_steps": _steps(guide_step),
@@ -156,46 +157,38 @@ def library_prompt_values(library: NodeLibrary | None) -> dict[str, str]:
         }
 
     index_step = (
-        f"Read `./{NODE_INDEX_NAME}` — the complete catalogue of the node "
-        "library, one line per\n   node with its input and output ports."
+        f"Read `./{NODE_INDEX_NAME}` — the complete catalogue of the installed "
+        "nodes, one line per\n   node with its input and output ports."
     )
-    library_guide = (
-        f"Read `{library.guide}` — how this node library is laid out and how "
-        "to reuse its nodes."
-        if library.guide is not None
-        else ""
+    places = "".join(
+        f"- `{library.root}`, importable as `{library.name}`\n" for library in libraries
     )
-    about = f", covering {library.description}" if library.description else ""
+    names = ", ".join(f"`{library.name}`" for library in libraries)
     return {
         **values,
-        "gen_steps": _steps(
-            index_step + " Pick your nodes from it.", guide_step, library_guide
-        ),
+        "gen_steps": _steps(index_step + " Pick your nodes from it.", guide_step),
         "edit_steps": _steps(
             f"Read `./{NODE_INDEX_NAME}` — required before adding or changing "
             "ANY node, even if\n   you think you know its ports from the code "
             "above. Port names change.",
-            f"Read `{WORKFLOW_GUIDE}` in full for any API question. The node "
-            f"library is at\n   `{library.root}`. Read a node's source once you "
-            "intend to use it.",
-            library_guide,
+            f"Read `{WORKFLOW_GUIDE}` in full for any API question. Read a "
+            "node's source\n   in its library once you intend to use it.",
         ),
         "library": (
-            f"The node library lives at `{library.root}` (importable as "
-            f"`{library.name}`{about}).\nRead a node's source once the index "
-            "tells you it exists and you intend to use it — do\nnot grep the "
-            "tree blind.\n"
+            f"The node libraries live at:\n{places}"
+            "Read a node's source once the index tells you it exists and you "
+            "intend to use it — do\nnot grep the trees blind.\n"
         ),
         "rule_8": _RULE_8,
         "repair_hint": (
             "If the error points at a wrong port name or a missing node,\n"
-            f"re-check `./{NODE_INDEX_NAME}` and then that node's source under "
-            f"`{library.root}`. "
+            f"re-check `./{NODE_INDEX_NAME}` and then that node's source in its "
+            "library. "
         ),
         "traceback_hint": (
-            f"\nIf the deepest frame of the traceback is inside `{library.name}` "
-            "rather than\ninside `workflow.py`, the library node itself is "
-            "broken: use a different node\nthat achieves the same thing rather "
+            f"\nIf the deepest frame of the traceback is inside a node library "
+            f"({names})\nrather than inside `workflow.py`, the library node itself "
+            "is broken: use a different\nnode that achieves the same thing rather "
             "than reimplementing its job by hand.\n"
         ),
         "opt_hint": (

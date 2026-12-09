@@ -143,6 +143,28 @@ class _EntryPoint:
         return self._obj
 
 
+@pytest.fixture(autouse=True)
+def _no_installed_node_libraries(monkeypatch):
+    """Show every test only the node libraries it registers or configures.
+
+    A node library installed in the developer's environment would make what
+    the assistant and the sidebar list depend on the machine, and listing its
+    nodes imports all of it.  ``register_node_libraries`` replaces this.
+    """
+    import importlib.metadata
+
+    from aiflow.discovery import ENTRY_POINT_GROUP
+
+    installed = importlib.metadata.entry_points
+
+    def entry_points(**params):
+        if params.get("group") in (ENTRY_POINT_GROUP, "pyiron_ai.node_libraries"):
+            return importlib.metadata.EntryPoints(())
+        return installed(**params)
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+
+
 @pytest.fixture
 def register_node_libraries(monkeypatch):
     """Pretend exactly the given plugins are registered as node libraries.

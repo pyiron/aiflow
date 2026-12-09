@@ -21,14 +21,16 @@ from aiflow.ai import settings as ai_settings
 from aiflow.ai import workflow_assistant as wa
 from aiflow.ai.graph_tools import TOOL_SPECS, GraphToolContext
 from aiflow.ai.loop import (
+    GUIDES_DIR,
     WORKFLOW_GUIDE,
     library_prompt_values,
     load_prompt_set,
 )
-from aiflow.ai.node_library import NODE_INDEX_NAME, NodeLibrary
+from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.ai.settings import AssistantConfig
 from aiflow.ai.validation import STAGE_HINTS
 from aiflow.core import settings
+from aiflow.discovery import DiscoveryConfig, NodeDiscovery, NodeLibrary
 from fixtures.fake_harness import FakeHarness, FileOp, Script
 
 #: Stands in for the kernel's contextvars, such as ipykernel's ``shell_parent``.
@@ -67,7 +69,7 @@ def install(monkeypatch, register_node_libraries):
     """``install(**harnesses)`` makes exactly *harnesses* the installed ones.
 
     No node library plugin is registered either, so a session composes from
-    the host's ``nodes_path`` or from nothing.
+    the libraries it is given or from nothing.
     """
     register_node_libraries()
 
@@ -93,15 +95,21 @@ class Recorder:
         return "\n".join(c for _, c, _ in self.messages)
 
 
-def session_on(host_dir, harness, install, nodes_path=None, **config):
+def session_on(host_dir, harness, install, discovery=None, **config):
     """An ``AssistantSession`` on a ``WorkflowHost``, configured to run on
-    *harness*.  A second harness is installed, and listed first, so a session
-    that took any installed harness instead would take the wrong one."""
+    *harness*, reading the libraries of *discovery* (default: none).  A second
+    harness is installed, and listed first, so a session that took any
+    installed harness instead would take the wrong one."""
     install(decoy=FakeHarness(), fake=harness)
     said = Recorder()
-    host = WorkflowHost(workflow_dir=host_dir, nodes_path=nodes_path, emit=said)
+    host = WorkflowHost(workflow_dir=host_dir, emit=said)
     config = AssistantConfig(**{"harness": "fake", "verify": "constructs", **config})
-    return host, AssistantSession(host, config), said
+    return host, AssistantSession(host, config, discovery), said
+
+
+def toy_discovery():
+    """Discovery of the toy library (the ``toy_library`` fixture) alone."""
+    return NodeDiscovery(DiscoveryConfig(libraries=("toy_nodes",)))
 
 
 # --------------------------------------------------------------------------- #
@@ -116,7 +124,7 @@ def test_a_session_runs_the_loop_on_the_configured_harness_and_fills_the_canvas(
         write(fixture("bad_syntax.py")), write(fixture("good.py"))
     )
     host, session, said = session_on(
-        tmp_path, harness, install, nodes_path=str(toy_library), model="m-1"
+        tmp_path, harness, install, toy_discovery(), model="m-1"
     )
     attributes = set(vars(host))
 
@@ -137,9 +145,9 @@ def test_a_session_runs_the_loop_on_the_configured_harness_and_fills_the_canvas(
         session.config.agent_timeout_s,
     )
     assert agent.settings.budget_usd == session.config.max_budget_usd
-    # The assistant's own prompts, for the library on the host.
+    # The assistant's own prompts, for the discovered library.
     values = {
-        **library_prompt_values(NodeLibrary(name="toy_nodes", root=toy_library)),
+        **library_prompt_values([NodeLibrary("toy_nodes", toy_library, "configured")]),
         "timeout": str(session.config.exec_timeout_s),
     }
     prompts = load_prompt_set("assistant")
@@ -168,7 +176,7 @@ def test_edit_mode_starts_from_the_code_of_the_canvas(tmp_path, install):
 
     assert result.stage == "complete", said.text()
     (agent,) = harness.sessions
-    values = {**library_prompt_values(None), "timeout": str(300)}
+    values = {**library_prompt_values([]), "timeout": str(300)}
     assert agent.prompts[0] == load_prompt_set("assistant").render(
         "edit", task="add a sum", code=canvas_code, **values
     )
@@ -234,25 +242,26 @@ def test_a_graph_tool_runs_in_the_context_of_the_run_whatever_thread_calls_it(
     assert seen == ["the run's"]
 
 
-def test_the_agent_reads_the_library_and_the_guides_and_writes_only_its_workspace(
-    tmp_path, install, toy_library, register_node_libraries
+def test_the_agent_reads_every_library_and_the_guides_and_writes_only_its_workspace(
+    tmp_path, install, toy_library, monkeypatch
 ):
-    guide = tmp_path / "library_guide" / "toy_guide.md"
-    guide.parent.mkdir()
-    guide.write_text("# toy nodes\n")
-    library = NodeLibrary(name="toy_nodes", root=toy_library, guide=guide)
-    register_node_libraries(library)
+    other = tmp_path / "more" / "more_nodes"
+    other.mkdir(parents=True)
+    (other / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(other.parent))
+    discovery = NodeDiscovery(DiscoveryConfig(libraries=("toy_nodes", "more_nodes")))
     harness = ScriptedHarness()
-    _, session, _ = session_on(tmp_path / "workflows", harness, install)
+    _, session, _ = session_on(tmp_path / "workflows", harness, install, discovery)
 
     session.run("x")
 
     policy = harness.sessions[0].policy
     index = session.session_dir / NODE_INDEX_NAME
     assert "Bulk(" in index.read_text()
-    for readable in (toy_library / "structure.py", guide, WORKFLOW_GUIDE, index):
+    assert policy.readable == (toy_library, other, GUIDES_DIR), "and no other guide"
+    for readable in (toy_library / "structure.py", other, WORKFLOW_GUIDE, index):
         assert policy.check("read", readable) == "", readable
-    for refused in (toy_library / "structure.py", guide, WORKFLOW_GUIDE):
+    for refused in (toy_library / "structure.py", other, WORKFLOW_GUIDE):
         assert policy.check("write", refused) != "", refused
     assert policy.check("read", tmp_path / "elsewhere.txt") != ""
     assert policy.check("write", "workflow.py") == ""
