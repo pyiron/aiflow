@@ -418,24 +418,20 @@ def _results_equal(a: Any, b: Any) -> bool | None:
 
 
 def _import_workflow_module(path: Path):
-    """Import *path* under its own stem so ``wf.save()`` emits resolvable imports.
+    """Run *path* as ``__main__``, as ``python path`` would, and return it.
 
-    ``Graph.save_as_code`` writes ``from <module> import <NodeClass>`` for nodes
-    defined in the workflow file itself.  Importing the file as ``workflow``
-    (its stem) with its directory on ``sys.path`` is what makes the tier-4
-    reload find those classes again.
+    Nodes defined in the file are then local (``__main__``), so ``wf.save()``
+    writes their source rather than an import of a module that exists only
+    here, and a saved workflow reloads anywhere.  ``sys.path`` is left alone:
+    whatever the workflow imports must be installed.  For the throwaway child
+    process only, which this replaces as ``__main__``.
     """
-    import importlib.util
+    import types
 
-    parent = str(path.parent)
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
-
-    name = path.stem
-    spec = importlib.util.spec_from_file_location(name, str(path))
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
+    module = types.ModuleType("__main__")
+    module.__file__ = str(path)
+    sys.modules["__main__"] = module
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)  # noqa: S102
     return module
 
 

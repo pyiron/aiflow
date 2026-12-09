@@ -6,7 +6,9 @@ benchmark harness alike.
 """
 
 import pathlib
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -92,6 +94,86 @@ def test_roundtrip_tier_passes_when_the_reloaded_workflow_restores_its_sink():
 
     assert result.stage == "complete", result.error
     assert result.roundtrip_ok
+
+
+#: Defines its own node, which reports how often the workflow's folder (the
+#: child's working directory) is on ``sys.path`` while the workflow runs.
+OWN_NODE_SYS_PATH = """\
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node("entries")
+def FolderOnPath(x: int = 0):
+    import os
+    import sys
+
+    return sys.path.count(os.getcwd()) + x
+
+
+wf = Workflow("own_node")
+wf.entries = FolderOnPath()
+"""
+
+
+@pytest.mark.slow
+def test_the_ladder_runs_a_workflow_file_with_sys_path_as_the_interpreter_set_it(
+    tmp_path,
+):
+    """Once, as ``python -m`` puts the working directory there: the ladder adds
+    nothing, and the file's own node still survives the round trip."""
+    workflow = tmp_path / "workflow.py"
+    workflow.write_text(OWN_NODE_SYS_PATH)
+
+    result = v.validate_workflow_file(
+        workflow, timeout_s=120, expect={"entries": (1, 1)}
+    )
+
+    assert result.stage == "complete", result.error
+    assert result.roundtrip_ok and result.measured == {"entries": 1.0}
+
+
+@pytest.mark.slow
+def test_a_workflow_saved_by_the_ladder_reloads_in_a_fresh_process_elsewhere(
+    tmp_path,
+):
+    """What the round-trip tier saves loads anywhere: the nodes a workflow file
+    defines are saved by their source, not imported from the file.  The child
+    keeps its saved file to itself, so this saves through the helper the child
+    imports the file with."""
+    workflow = tmp_path / "work" / "workflow.py"
+    workflow.parent.mkdir()
+    shutil.copy(FIXTURES / "good_stored.py", workflow)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "saved").mkdir()
+    save = (
+        "import pathlib, sys\n"
+        "from aiflow.ai.validation import _import_workflow_module\n"
+        "module = _import_workflow_module(pathlib.Path(sys.argv[1]))\n"
+        "print(module.wf.save(sys.argv[2]))\n"
+    )
+    load = (
+        "import sys\n"
+        "from aiflow.core import Workflow\n"
+        "print(Workflow.load(sys.argv[1]).run()['double']['doubled'])\n"
+    )
+
+    saved = subprocess.run(
+        [sys.executable, "-c", save, str(workflow), str(tmp_path / "saved")],
+        cwd=workflow.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()[-1]
+    reloaded = subprocess.run(
+        [sys.executable, "-c", load, saved],
+        cwd=elsewhere,
+        capture_output=True,
+        text=True,
+    )
+
+    assert reloaded.returncode == 0, reloaded.stderr[-2000:]
+    assert reloaded.stdout.splitlines()[-1] == "6.0"
 
 
 @pytest.mark.slow
