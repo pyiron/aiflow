@@ -293,16 +293,17 @@ class NodeDiscovery:
         """One source per local index (libraries may share one), then one
         per server."""
         sources: list[NodeSource] = []
-        try:
-            if libraries:
+        if libraries:
+            try:
                 from aiflow.discovery.index import LocalIndexSource
-            indexes = {}
-            for library in libraries:
-                index = self._index(library)
-                indexes.setdefault(id(index), LocalIndexSource(index, library.name))
-            sources += indexes.values()
-        except ImportError as exc:
-            self._search_problems.append(f"libraries not searched: {exc}")
+
+                indexes = {}
+                for library in libraries:
+                    index = self._index(library)
+                    indexes.setdefault(id(index), LocalIndexSource(index, library.name))
+                sources += indexes.values()
+            except ImportError as exc:
+                self._search_problems.append(f"libraries not searched: {exc}")
         return sources + [
             HttpAtlasSource(url, label=url) for url in self.config.servers
         ]
