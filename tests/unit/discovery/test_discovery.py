@@ -820,8 +820,11 @@ def test_a_custom_package_skeleton_is_never_written_over_files(tmp_path):
 
 def test_the_configuration_is_its_own_section_of_the_config_file():
     settings.save_section("gui", {"theme": "dark"})
+    # As the settings panel sends it: one entry per line of a text field.
     config = DiscoveryConfig(
-        libraries=("lab_nodes",), servers=(SERVER + "/",), custom_nodes="mine"
+        libraries=(" lab_nodes ", "", "lab_nodes"),
+        servers=(SERVER + "/", " "),
+        custom_nodes=" mine ",
     )
 
     config.save()

@@ -545,6 +545,8 @@ _MIGRATIONS = [
         False,
     ),
     ("neither", {"debug": True}, None, False),
+    # What every save of an older GUI wrote when neither was set.
+    ("saved-empty", {"nodes_path": "", "node_catalog_url": ""}, None, False),
 ]
 
 
