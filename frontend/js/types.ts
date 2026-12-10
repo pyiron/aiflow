@@ -195,6 +195,8 @@ export interface TreeNode {
   importPath?: string;
   /** Decorator name for function nodes */
   decorator?: string;
+  /** The node's sim-atlas id, when it has one. */
+  atlasId?: string;
   /** Error state flag */
   hasError?: boolean;
   /** Error message for display */
@@ -203,8 +205,16 @@ export interface TreeNode {
   error?: string;
   /** "workflow" when this file node is a saved workflow (set by Python tree builder) */
   fileType?: string;
-  /** Optional source code for the node, used for source-first drag-and-drop */
+  /** The source a server returned with a node that is not installed, shown
+   *  in `RemoteNodeDialog`; never run in place. */
   source?: string;
+  /** On a search hit of a node a server holds that is not installed: `false`,
+   *  with the server, its install hint and whether the custom package can take
+   *  it.  Such a node is offered through `RemoteNodeDialog`, never added as is. */
+  installed?: boolean;
+  server?: string;
+  installHint?: string;
+  canUseLocally?: boolean;
   /** Which top-level section this is the root of, set by `_refresh_tree_data`.
    *  Only the section roots carry it; the sidebar inherits it downwards.  It
    *  decides which folder actions a directory gets — a workflow folder is a
@@ -252,8 +262,16 @@ export interface FunctionNode {
   /** The node's sim-atlas id, when it has one. */
   atlasId?: string;
   error?: string;
-  /** Optional source code for the node, used for source-first drag-and-drop */
+  /** The source a server returned with a node that is not installed, shown
+   *  in `RemoteNodeDialog`; never run in place. */
   source?: string;
+  /** On a search hit of a node a server holds that is not installed: `false`,
+   *  with the server, its install hint and whether the custom package can take
+   *  it.  Such a node is offered through `RemoteNodeDialog`, never added as is. */
+  installed?: boolean;
+  server?: string;
+  installHint?: string;
+  canUseLocally?: boolean;
   /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python. */

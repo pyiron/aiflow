@@ -77,6 +77,7 @@ import type { BrowseResult } from "./DirectoryPicker";
 import TabStrip, { TabMenuList } from "./TabStrip";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
+import RemoteNodeDialog, { RemoteNode, remoteNodeOf } from "./RemoteNodeDialog";
 
 import {
   COLOR,
@@ -269,6 +270,7 @@ const CMD = {
   CLEAR_CREDENTIAL: "clear_credential",
   SET_AI_ENDPOINT: "set_ai_endpoint",
   DROP_NODE: "dropNode",
+  USE_NODE_LOCALLY: "useNodeLocally",
   DB_REFRESH: "db_refresh",
   DB_FILTER: "db_filter",
   DB_TO_DATAFRAME: "db_to_dataframe",
@@ -438,7 +440,9 @@ interface CanvasDropZoneProps {
   onDragOver: React.DragEventHandler<HTMLDivElement>;
   onDragEnter: React.DragEventHandler<HTMLDivElement>;
   onDragLeave: React.DragEventHandler<HTMLDivElement>;
-  onNodeDrop: (importPath: string, name: string, x: number, y: number, source?: string) => void;
+  onNodeDrop: (importPath: string, name: string, x: number, y: number) => void;
+  /** A node of a server that is not installed: asks before anything is added. */
+  onRemoteNodeDrop: (node: RemoteNode, x: number, y: number) => void;
   onWorkflowDrop: (path: string) => void;
   setIsDragOver: (v: boolean) => void;
   dbg: PersistentDebugLog;
@@ -452,6 +456,7 @@ function CanvasDropZone({
   onDragEnter,
   onDragLeave,
   onNodeDrop,
+  onRemoteNodeDrop,
   onWorkflowDrop,
   setIsDragOver,
   dbg,
@@ -479,30 +484,33 @@ function CanvasDropZone({
 
       const raw = e.dataTransfer.getData("application/pyironflow-node");
       if (!raw) return;
-      let nodeData: { import_path?: string; name: string; decorator?: string; source?: string };
+      let nodeData: {
+        import_path?: string;
+        name: string;
+        decorator?: string;
+        remote?: RemoteNode | null;
+      };
       try {
         nodeData = JSON.parse(raw);
       } catch {
         dbg.log("error", `Drop: bad JSON: ${raw}`);
         return;
       }
-      if (!nodeData.name || (!nodeData.import_path && !nodeData.source)) return;
+      if (!nodeData.name || !nodeData.import_path) return;
       const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
       dbg.log(
         "info",
         `Drop: ${nodeData.name}`
-        + (nodeData.source ? " [has source]" : "")
+        + (nodeData.remote ? " [not installed]" : "")
         + ` flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
       );
-      onNodeDrop(
-        nodeData.import_path ?? "",
-        nodeData.name,
-        flowPos.x,
-        flowPos.y,
-        nodeData.source ?? "",
-      );
+      if (nodeData.remote) {
+        onRemoteNodeDrop(nodeData.remote, flowPos.x, flowPos.y);
+        return;
+      }
+      onNodeDrop(nodeData.import_path, nodeData.name, flowPos.x, flowPos.y);
     },
-    [screenToFlowPosition, onNodeDrop, onWorkflowDrop, setIsDragOver, dbg],
+    [screenToFlowPosition, onNodeDrop, onRemoteNodeDrop, onWorkflowDrop, setIsDragOver, dbg],
   );
 
   return (
@@ -949,7 +957,6 @@ function AppInner({ model, dbg }: AppProps) {
     workflow_path: "",
     extra_workflow_paths: [],
     database: null,
-    allow_remote_source_exec: false,
     recording_enabled: true,
     discovery: EMPTY_DISCOVERY,
   });
@@ -1608,7 +1615,6 @@ function AppInner({ model, dbg }: AppProps) {
           workflow_path: d.workflow_path ?? "",
           extra_workflow_paths: d.extra_workflow_paths ?? [],
           database: d.database ?? null,
-          allow_remote_source_exec: d.allow_remote_source_exec ?? false,
           recording_enabled: d.recording_enabled ?? true,
           discovery: { ...EMPTY_DISCOVERY, ...(d.discovery ?? {}) },
         });
@@ -2136,14 +2142,37 @@ function AppInner({ model, dbg }: AppProps) {
     [],
   );
   const handleNodeDrop = useCallback(
-    (importPath: string, name: string, x: number, y: number, source?: string) => {
-      sendCommand(
-        CMD.DROP_NODE,
-        JSON.stringify({ import_path: importPath, name, x, y, source: source ?? "" }),
-      );
+    (importPath: string, name: string, x: number, y: number) => {
+      sendCommand(CMD.DROP_NODE, JSON.stringify({ import_path: importPath, name, x, y }));
     },
     [sendCommand],
   );
+
+  // A node of a server that is not installed, waiting for the user's choice
+  // in RemoteNodeDialog; where it was dropped, if it was.
+  const [remoteNodeAsked, setRemoteNodeAsked] = useState<
+    { node: RemoteNode; x?: number; y?: number } | null
+  >(null);
+  const handleRemoteNodeDrop = useCallback(
+    (node: RemoteNode, x: number, y: number) => setRemoteNodeAsked({ node, x, y }),
+    [],
+  );
+  const handleUseLocally = useCallback(() => {
+    if (!remoteNodeAsked) return;
+    const { node, x, y } = remoteNodeAsked;
+    sendCommand(
+      CMD.USE_NODE_LOCALLY,
+      JSON.stringify({
+        import_path: node.importPath,
+        name: node.name,
+        atlas_id: node.atlasId,
+        server: node.server,
+        install_hint: node.installHint,
+        ...(x === undefined ? {} : { x, y }),
+      }),
+    );
+    setRemoteNodeAsked(null);
+  }, [remoteNodeAsked, sendCommand]);
 
   const handleWorkflowDrop = useCallback(
     (path: string) => { sendCommand("loadWorkflowFile:", path); },
@@ -2154,7 +2183,9 @@ function AppInner({ model, dbg }: AppProps) {
   const handleTreeNodeClick = useCallback(
     (node: TreeNode) => {
       if (node.type === "function") {
-        if (node.importPath)
+        const remote = remoteNodeOf(node);
+        if (remote) setRemoteNodeAsked({ node: remote });
+        else if (node.importPath)
           sendCommand("add_node", `${node.importPath}:${node.name}`);
       } else if (node.type === "file") {
         if (node.path.endsWith(".json") || node.fileType === "workflow") {
@@ -3218,6 +3249,7 @@ function AppInner({ model, dbg }: AppProps) {
               onDragEnter={handleCanvasDragEnter}
               onDragLeave={handleCanvasDragLeave}
               onNodeDrop={handleNodeDrop}
+              onRemoteNodeDrop={handleRemoteNodeDrop}
               onWorkflowDrop={handleWorkflowDrop}
               setIsDragOver={setIsDragOver}
               dbg={dbg}
@@ -3322,6 +3354,13 @@ function AppInner({ model, dbg }: AppProps) {
                 </Controls>
               </ReactFlow>
             </CanvasDropZone>
+            {remoteNodeAsked && (
+              <RemoteNodeDialog
+                node={remoteNodeAsked.node}
+                onUseLocally={handleUseLocally}
+                onClose={() => setRemoteNodeAsked(null)}
+              />
+            )}
           </div>
         </div>
         </RunStateContext.Provider>

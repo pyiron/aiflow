@@ -28,7 +28,6 @@ const BASE: ControlSettings = {
   workflow_path: "/tmp/workflows",
   extra_workflow_paths: [],
   database: null,
-  allow_remote_source_exec: false,
   recording_enabled: true,
   discovery: { libraries: [], servers: [], custom_nodes: "" },
 };

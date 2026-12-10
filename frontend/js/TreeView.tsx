@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import { TreeNode, TreeSection } from "./types";
 import AvailabilityBadge from "./AvailabilityBadge";
+import { remoteNodeOf } from "./RemoteNodeDialog";
 import { Cross2Icon, ReloadIcon } from "@radix-ui/react-icons";
 import { SendCommandContext } from "./contexts";
 
@@ -578,7 +579,8 @@ export default function TreeView({
                     import_path: node.importPath ?? "",
                     name:        node.name,
                     decorator:   node.decorator ?? "",
-                    source:      node.source ?? "",
+                    // A node not installed is offered through the dialog.
+                    remote:      remoteNodeOf(node),
                   });
                   e.dataTransfer.setData(
                     "application/pyironflow-node",
@@ -897,7 +899,7 @@ export default function TreeView({
                                   import_path: func.importPath ?? "",
                                   name:        func.name,
                                   decorator:   func.decorator ?? "",
-                                  source:      func.source ?? "",
+                                  remote:      remoteNodeOf(func),
                                 });
                                 e.dataTransfer.setData(
                                   "application/pyironflow-node",
