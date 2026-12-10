@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import importlib
 import io
 import json
@@ -3444,14 +3445,21 @@ class PyironFlowWidget:
             item["origins"] = list(entry.sources)
             if not entry.installed:
                 # Not added as it is: the sidebar's dialog offers the install
-                # hint, and "use locally" where a custom package can take it.
+                # hint, and "use locally" where a custom package can take it
+                # and the user can read the source first.
                 item.update(
                     installed=False,
                     server=entry.library,
                     installHint=entry.install_hint,
-                    canUseLocally=can_use_locally,
+                    canUseLocally=can_use_locally and bool(entry.source),
                     source=entry.source,
                 )
+                if entry.source:
+                    sha = self._source_sha256(entry.source)
+                    item["sourceSha256"] = sha
+                    self._offered_entries()[(entry.library, entry.atlas_id, sha)] = (
+                        entry
+                    )
             items.append(item)
 
         self._set_results_section(self._results_header(query, items, problems), items)
@@ -5340,24 +5348,21 @@ class PyironFlowWidget:
         """Use a server's node locally, which the user has just confirmed in
         the sidebar's dialog, and add it to the canvas.
 
-        *payload* names the node (``import_path``, ``name``, ``atlas_id``,
-        ``server``, optionally ``x``, ``y``); its source is the server's
-        record of ``atlas_id`` (:meth:`NodeDiscovery.use_locally`), never one
-        the frontend sends.
+        *payload* names the node the dialog showed (``server``, ``atlas_id``,
+        ``source_sha256``, optionally ``x``, ``y``).  What is written is the
+        source of the search entry it names (:meth:`_offered_entries`), so the
+        user consented to exactly that code; nothing is fetched again, and no
+        source comes from the frontend.
         """
         opts: dict = {}
         try:
             opts = json.loads(payload)
-            entry = NodeEntry(
-                name=opts["name"],
-                import_path=opts["import_path"],
-                kind="function",
-                library=opts["server"],
-                installed=False,
-                atlas_id=opts["atlas_id"],
-                sources=(opts["server"],),
-                install_hint=opts.get("install_hint", ""),
-            )
+            key = (opts["server"], opts["atlas_id"], opts["source_sha256"])
+            entry = self._offered_entries().get(key)
+            if entry is None:
+                raise LookupError(
+                    "this search result is no longer offered; search again"
+                )
             import_path = self._discovery().use_locally(entry, consent=True)
             self._add_log_entry("info", f"useNodeLocally: {import_path}")
             self._after_node_write()
@@ -5370,6 +5375,17 @@ class PyironFlowWidget:
                 opts.get("name", "?"),
                 f"{e}" + (f"\n\nInstall it instead: {hint}" if hint else ""),
             )
+
+    def _offered_entries(self) -> dict:
+        """The search entries of nodes not installed that this widget has
+        offered for "use locally", by ``(server, atlas id, sha256 of source)``."""
+        if not hasattr(self, "_offered"):
+            self._offered = {}
+        return self._offered
+
+    @staticmethod
+    def _source_sha256(source: str) -> str:
+        return hashlib.sha256(source.encode()).hexdigest()
 
     def _show_cannot_add(self, name: str, reason: str) -> None:
         self._set_mime_output(

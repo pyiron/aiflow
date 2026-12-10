@@ -580,9 +580,11 @@ class NodeDiscovery:
         custom package (``<module>``: the remote import path's module part,
         ``.`` replaced by ``_``), headed by a comment naming its sim-atlas id
         and server, and imported, so it saves, reloads and hashes like any
-        other node.  The nodes of one remote module share one module; a node
-        already there is not written again.  The source is the one that came
-        with *entry*, else the server's record of its id.
+        other node.  The nodes of one remote module share one module (as do
+        remote modules that differ only in ``.`` and ``_``); a node already
+        there is not written again.  The source is the one that came with
+        *entry*, which is what a caller showed the user for consent, else the
+        server's record of its id.  It runs once, when it is imported.
 
         Raises :class:`PermissionError` without consent or without a custom
         package, :class:`ValueError` for an entry of no configured server,
@@ -622,8 +624,9 @@ class NodeDiscovery:
             return f"{full}.{name}"
         if previous is not None and header.partition("\n")[0] + "\n" in previous:
             raise FileExistsError(
-                f"{full} already holds another version of {name}; remove it from "
-                f"there first."
+                f"{full} already holds another node {name} (used locally for "
+                f"{entry.import_path} or a module of the same local name); remove "
+                f"it from there first."
             )
         source = entry.source
         if not source:
@@ -638,6 +641,9 @@ class NodeDiscovery:
                     else ""
                 )
             )
+        # Indexing the written module imports it afresh; that import is the
+        # one this needs, so it is not repeated (the source would run twice).
+        sys.modules.pop(full, None)
         self.write_module(
             module,
             f"{header}{_ATLAS_IMPORTS}\n\n{source.strip()}\n"
@@ -645,11 +651,7 @@ class NodeDiscovery:
             else f"{previous.rstrip()}\n\n\n{header}{source.strip()}\n",
         )
         try:
-            loaded = (
-                importlib.reload(sys.modules[full])
-                if full in sys.modules
-                else importlib.import_module(full)
-            )
+            loaded = sys.modules.get(full) or importlib.import_module(full)
             if not hasattr(loaded, name):
                 raise ImportError(
                     f"the source of {entry.import_path} defines no {name}"
@@ -660,8 +662,8 @@ class NodeDiscovery:
                 sys.modules.pop(full, None)
                 sys.modules.pop(f"{library.name}.{created}", None)
             else:
+                sys.modules.pop(full, None)
                 self.write_module(module, previous)
-                importlib.reload(sys.modules[full])
             raise
         return f"{full}.{name}"
 

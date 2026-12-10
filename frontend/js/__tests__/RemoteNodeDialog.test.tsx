@@ -1,7 +1,7 @@
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 
-import RemoteNodeDialog, { RemoteNode } from "../RemoteNodeDialog";
+import RemoteNodeDialog, { RemoteNode, localUsePayload } from "../RemoteNodeDialog";
 import TreeView from "../TreeView";
 import { SendCommandContext } from "../contexts";
 import { TreeNode } from "../types";
@@ -21,6 +21,7 @@ const NODE: RemoteNode = {
   installHint: "pip install remote-pkg==1.0",
   canUseLocally: true,
   source: "@as_function_node\ndef Twice(x: float = 1.0):\n    y = 2 * x\n    return y\n",
+  sourceSha256: "f00d",
 };
 
 function renderDialog(node: Partial<RemoteNode> = {}) {
@@ -68,6 +69,28 @@ describe("RemoteNodeDialog", () => {
     expect(onUseLocally).not.toHaveBeenCalled();
   });
 
+  it("offers no use without source to read", () => {
+    renderDialog({ source: "", sourceSha256: "", canUseLocally: false });
+
+    expect(screen.queryByText("Use locally")).toBeNull();
+    expect(screen.getByText(/sent no source/)).toBeTruthy();
+  });
+
+  it("confirms the node the dialog showed by its source's hash, never its source", () => {
+    const payload = JSON.parse(localUsePayload(NODE, 1, 2));
+
+    expect(payload).toEqual({
+      import_path: NODE.importPath,
+      name: NODE.name,
+      atlas_id: NODE.atlasId,
+      server: NODE.server,
+      source_sha256: "f00d",
+      install_hint: NODE.installHint,
+      x: 1,
+      y: 2,
+    });
+  });
+
   it("says so when the server names no package", () => {
     renderDialog({ installHint: "", canUseLocally: false });
 
@@ -97,6 +120,7 @@ describe("dragging a search hit", () => {
           installHint: NODE.installHint,
           canUseLocally: true,
           source: NODE.source,
+          sourceSha256: NODE.sourceSha256,
         },
         {
           name: "Multiply",

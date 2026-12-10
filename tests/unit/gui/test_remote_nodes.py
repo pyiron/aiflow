@@ -21,7 +21,8 @@ REMOTE = "remote_pkg.tools.Twice"
 SOURCE = """\
 import pathlib
 
-pathlib.Path({marker!r}).write_text("ran")
+with open({marker!r}, "a") as _marker:
+    _marker.write(__name__ + "\\n")
 
 
 @as_function_node
@@ -102,6 +103,22 @@ def _files(root):
     )
 
 
+def _confirm(widget, row, **changes):
+    """Confirm "Use locally" in the dialog of *row*, as the frontend does."""
+    payload = {
+        "import_path": row["importPath"],
+        "name": row["name"],
+        "atlas_id": row["atlasId"],
+        "server": row["server"],
+        "source_sha256": row["sourceSha256"],
+        "install_hint": row["installHint"],
+        "x": 10,
+        "y": 10,
+        **changes,
+    }
+    widget._dispatch_command("useNodeLocally", json.dumps(payload))
+
+
 @pytest.mark.parametrize("custom", [True, False], ids=["custom", "no-custom"])
 def test_a_row_of_a_node_not_installed_carries_what_the_dialog_offers(
     widget, server, custom
@@ -136,6 +153,13 @@ def test_dropping_a_node_not_installed_adds_nothing_and_runs_nothing(
     assert not marker.exists()
 
 
+def test_a_row_without_source_cannot_be_used_locally(widget, server, record):
+    record["source_code"] = ""
+    server()
+
+    assert _row(widget)["canUseLocally"] is False
+
+
 def test_confirming_use_locally_adds_the_node_by_its_new_import_path(
     widget, node_package, server, marker
 ):
@@ -143,48 +167,64 @@ def test_confirming_use_locally_adds_the_node_by_its_new_import_path(
     row = _row(widget)
     before = set(widget.graph.nodes)
 
-    widget._dispatch_command(
-        "useNodeLocally",
-        json.dumps(
-            {
-                "import_path": row["importPath"],
-                "name": row["name"],
-                "atlas_id": row["atlasId"],
-                "server": row["server"],
-                "install_hint": row["installHint"],
-                "x": 10,
-                "y": 10,
-            }
-        ),
-    )
+    _confirm(widget, row)
 
     (added,) = set(widget.graph.nodes) - before
     module = f"{node_package.name}.atlas.remote_pkg_tools"
     assert type(widget.graph.nodes[added]).__module__ == module
     assert (node_package / "atlas" / "remote_pkg_tools.py").is_file()
-    assert marker.exists()
+    assert marker.read_text() == f"{module}\n", "run once, by its import"
+
+
+def test_use_locally_writes_the_source_the_dialog_showed(
+    widget, node_package, server, record, marker
+):
+    """The user consents to the code they read: a server answering
+    differently afterwards changes nothing."""
+    server()
+    row = _row(widget)
+    shown = record["source_code"]
+    record["source_code"] = "raise SystemExit('not what was shown')\n"
+
+    _confirm(widget, row)
+
+    written = (node_package / "atlas" / "remote_pkg_tools.py").read_text()
+    assert shown.strip() in written
+    assert "not what was shown" not in written
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source_sha256": "0" * 64},
+        {"atlas_id": "id-other"},
+        {"server": "https://other.example/api/v1"},
+    ],
+    ids=["other-source", "other-id", "other-server"],
+)
+def test_use_locally_of_a_node_not_offered_adds_and_writes_nothing(
+    widget, node_package, server, marker, changes
+):
+    server()
+    row = _row(widget)
+    before_nodes, before_files = set(widget.graph.nodes), _files(node_package)
+
+    _confirm(widget, row, **changes)
+
+    assert set(widget.graph.nodes) == before_nodes
+    assert _files(node_package) == before_files
+    assert not marker.exists()
 
 
 def test_a_node_that_cannot_be_used_locally_shows_why_and_the_install_hint(
-    widget, node_package, server, record, marker
+    widget, node_package, server, record
 ):
     record["source_code"] = "raise RuntimeError('broken on import')\n"
     server()
     row = _row(widget)
     before_nodes, before_files = set(widget.graph.nodes), _files(node_package)
 
-    widget._dispatch_command(
-        "useNodeLocally",
-        json.dumps(
-            {
-                "import_path": row["importPath"],
-                "name": row["name"],
-                "atlas_id": row["atlasId"],
-                "server": row["server"],
-                "install_hint": row["installHint"],
-            }
-        ),
-    )
+    _confirm(widget, row)
 
     assert set(widget.graph.nodes) == before_nodes
     assert _files(node_package) == before_files

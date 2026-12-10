@@ -15,6 +15,8 @@ export interface RemoteNode {
   canUseLocally: boolean;
   /** The source the server returned with the hit; "" when it sent none. */
   source: string;
+  /** sha256 of `source`, naming the exact code the user consents to. */
+  sourceSha256: string;
 }
 
 /** The node a sidebar row offers through the dialog: one of a server that is
@@ -28,6 +30,7 @@ export function remoteNodeOf(row: {
   installHint?: string;
   canUseLocally?: boolean;
   source?: string;
+  sourceSha256?: string;
 }): RemoteNode | null {
   if (row.installed !== false) return null;
   return {
@@ -38,7 +41,22 @@ export function remoteNodeOf(row: {
     installHint: row.installHint ?? "",
     canUseLocally: row.canUseLocally ?? false,
     source: row.source ?? "",
+    sourceSha256: row.sourceSha256 ?? "",
   };
+}
+
+/** The `useNodeLocally` command's payload for *node*, dropped at (x, y) if
+ *  it was dropped: which node the dialog showed, never its source. */
+export function localUsePayload(node: RemoteNode, x?: number, y?: number): string {
+  return JSON.stringify({
+    import_path: node.importPath,
+    name: node.name,
+    atlas_id: node.atlasId,
+    server: node.server,
+    source_sha256: node.sourceSha256,
+    install_hint: node.installHint,
+    ...(x === undefined ? {} : { x, y }),
+  });
 }
 
 export interface RemoteNodeDialogProps {
@@ -136,14 +154,13 @@ export default function RemoteNodeDialog({
               custom node package (<code>atlas</code>) and runs it there. Only
               do this if you trust the code.
             </div>
-            {node.source ? (
-              <CodeBlock code={node.source} title="Source" maxHeight="40vh" />
-            ) : (
-              <div style={{ color: COLOR.gray500 }}>
-                The source is fetched from the server when you confirm.
-              </div>
-            )}
+            <CodeBlock code={node.source} title="Source" maxHeight="40vh" />
           </>
+        ) : !node.source ? (
+          <div>
+            The server sent no source with this node, so it cannot be used
+            locally.
+          </div>
         ) : (
           <div>
             To use it without installing it, set a <code>custom_nodes</code>{" "}

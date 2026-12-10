@@ -288,8 +288,8 @@ installed as plugins, and no server is asked anything.
   or choosing a node that is not installed opens a dialog with its install
   hint (`pip install <name>==<version>`, or `conda install` when the server
   names a conda package) and, when a custom nodes package is set, **Use
-  locally**.  Confirming it saves the node's source, as the server returns
-  it, into the custom package's `atlas` package (`<custom_nodes>.atlas.<module>`,
+  locally**, with the node's source.  Confirming it saves exactly the source
+  shown into the custom package's `atlas` package (`<custom_nodes>.atlas.<module>`,
   headed by a comment naming the server and the node's sim-atlas id) and adds
   the node from there, so a saved workflow reloads it like any other node.
   The workflow assistant cannot confirm it; it shows the install hint instead.

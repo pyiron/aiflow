@@ -215,6 +215,8 @@ export interface TreeNode {
   server?: string;
   installHint?: string;
   canUseLocally?: boolean;
+  /** sha256 of `source`, sent back when the user confirms "Use locally". */
+  sourceSha256?: string;
   /** Which top-level section this is the root of, set by `_refresh_tree_data`.
    *  Only the section roots carry it; the sidebar inherits it downwards.  It
    *  decides which folder actions a directory gets — a workflow folder is a
@@ -272,6 +274,8 @@ export interface FunctionNode {
   server?: string;
   installHint?: string;
   canUseLocally?: boolean;
+  /** sha256 of `source`, sent back when the user confirms "Use locally". */
+  sourceSha256?: string;
   /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python. */

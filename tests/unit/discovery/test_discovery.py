@@ -794,12 +794,11 @@ def test_moved_and_removed_modules_leave_the_listing_and_search(custom):
 # --------------------------------------------------------------------------- #
 
 #: A record's source, as aiflow's parser stores a function node: the decorated
-#: function alone.  Importing it leaves a marker file, so a test sees whether
-#: and when it ran.
+#: function alone.  Each run appends the name it ran under to a marker file,
+#: so a test sees whether, how often and as what it ran.
 REMOTE_SOURCE = """\
-import pathlib
-
-pathlib.Path({marker!r}).write_text("ran")
+with open({marker!r}, "a") as _marker:
+    _marker.write(__name__ + "\\n")
 
 
 @as_function_node
@@ -974,9 +973,9 @@ def test_a_node_used_locally_is_written_into_atlas_and_imported_from_there(
     assert header.startswith("#")
     assert f"id-{path}" in header and SERVER in header
     assert source.strip() in text
-    assert marker.exists(), "the source runs when it is imported"
+    assert marker.read_text() == f"{module}\n", "run once, by its import"
     node_class = importlib.import_module(module).Remote
-    assert node_class.__module__ == module, "imported, not executed in place"
+    assert node_class.__module__ == module
     assert [e.import_path for e in discovery.nodes(module)] == [import_path]
     if not from_search:
         assert f"{SERVER}/nodes/id-{path}" in calls
@@ -1053,12 +1052,25 @@ def test_without_a_custom_package_nothing_is_used_locally(
 @pytest.mark.parametrize(
     "entry",
     [
-        replace(_remote_entry("far_lib.mod.Remote"), library="https://other.example"),
+        replace(
+            _remote_entry("far_lib.mod.Remote"),
+            library="https://other.example",
+            sources=("https://other.example",),
+        ),
         replace(_remote_entry("far_lib.mod.Remote"), atlas_id=""),
         replace(_remote_entry("far_lib.mod.Remote"), atlas_id="x\nimport os"),
         _remote_entry("far_lib.mod.not-a-name"),
+        _remote_entry("../evil.Remote"),
+        _remote_entry("/abs/x.Remote"),
     ],
-    ids=["unconfigured-server", "no-id", "id-with-code", "bad-name"],
+    ids=[
+        "unconfigured-server",
+        "no-id",
+        "id-with-code",
+        "bad-name",
+        "parent-path",
+        "absolute-path",
+    ],
 )
 def test_a_node_of_no_configured_server_or_without_an_id_is_refused(
     remote, tmp_path, entry

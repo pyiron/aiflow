@@ -77,7 +77,11 @@ import type { BrowseResult } from "./DirectoryPicker";
 import TabStrip, { TabMenuList } from "./TabStrip";
 import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
-import RemoteNodeDialog, { RemoteNode, remoteNodeOf } from "./RemoteNodeDialog";
+import RemoteNodeDialog, {
+  RemoteNode,
+  remoteNodeOf,
+  localUsePayload,
+} from "./RemoteNodeDialog";
 
 import {
   COLOR,
@@ -2160,17 +2164,7 @@ function AppInner({ model, dbg }: AppProps) {
   const handleUseLocally = useCallback(() => {
     if (!remoteNodeAsked) return;
     const { node, x, y } = remoteNodeAsked;
-    sendCommand(
-      CMD.USE_NODE_LOCALLY,
-      JSON.stringify({
-        import_path: node.importPath,
-        name: node.name,
-        atlas_id: node.atlasId,
-        server: node.server,
-        install_hint: node.installHint,
-        ...(x === undefined ? {} : { x, y }),
-      }),
-    );
+    sendCommand(CMD.USE_NODE_LOCALLY, localUsePayload(node, x, y));
     setRemoteNodeAsked(null);
   }, [remoteNodeAsked, sendCommand]);
 
