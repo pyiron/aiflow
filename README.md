@@ -18,7 +18,7 @@ aiflow is a Python dataflow programming framework that lets you compose, execute
 - **Hash-based caching** — expensive nodes are skipped automatically when their inputs are unchanged
 - **Save / load** — workflows serialise to executable Python (`.py`) or JSON and round-trip perfectly
 - **Parallel & remote execution** — thread and process pools, Slurm and Flux executors out of the box
-- **Pluggable node libraries** — install a package of nodes and aiflow finds it; the standard library covers control flow, sweeps, executors and file I/O
+- **Pluggable node libraries** — install a package of nodes that registers itself, or name one in the settings, and aiflow finds its nodes; the standard library covers control flow, sweeps, executors and file I/O
 - **AI-assisted workflow generation** — `aiflow.ai` uses an LLM to search the node catalog and draft workflows from natural-language prompts
 
 ---

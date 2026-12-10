@@ -15,12 +15,15 @@ node library is checked in ``tests/unit/ai/test_no_node_library_dependency.py``.
 """
 
 import pathlib
+import re
 
 import pytest
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
-#: Node libraries aiflow must never name.
+#: Node libraries aiflow must never name, as imported.  They are matched in
+#: every spelling pip accepts for the distribution (``aiflow-nodes``,
+#: ``Aiflow.Nodes``, ...), so an install line is caught too.
 NODE_LIBRARIES = ("aiflow_nodes", "pyiron_nodes")
 
 #: What aiflow writes: its packages, the widget's sources, the docs.
@@ -54,12 +57,13 @@ def _text(path: pathlib.Path) -> str:
 def test_aiflow_does_not_name_a_node_library(scope, name):
     files = _files(REPO / scope)
     assert files, f"{scope} holds no files: has it moved?"
+    spelled = re.compile(re.escape(name).replace("_", "[-_.]"), re.IGNORECASE)
 
     offenders = [
         f"{path.relative_to(REPO)}:{n}"
         for path in files
         for n, line in enumerate(_text(path).splitlines(), 1)
-        if name in line
+        if spelled.search(line)
     ]
 
     assert offenders == []

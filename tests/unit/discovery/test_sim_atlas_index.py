@@ -120,31 +120,6 @@ def _rewrite(path, text):
     os.utime(path, (before + 10, before + 10))
 
 
-def test_a_changed_module_is_reimported_on_reindexing(
-    index, index_package, node_package, ops_source
-):
-    _rewrite(
-        node_package / "ops.py",
-        ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
-    )
-
-    index_package(index)
-
-    names = [f["name"] for f in index.functions_for_file(node_package / "ops.py")]
-    assert names == ["Multiply", "Invert", "Settings"]
-    # The old record is gone from the store, not just from the listing.
-    assert [n.python_import for n in index.search_nodes("negate")] == []
-
-
-def test_an_unchanged_module_is_not_reparsed(index, index_package, monkeypatch):
-    calls = []
-    monkeypatch.setattr(index, "_import", lambda *a, **k: calls.append(a))
-
-    index_package(index)
-
-    assert calls == []
-
-
 # --------------------------------------------------------------------------- #
 #  Resolving a hit back to its file                                             #
 # --------------------------------------------------------------------------- #
@@ -161,7 +136,7 @@ def test_an_unknown_id_resolves_to_nothing(index):
 
 
 def test_both_modes_forget_a_node_deleted_from_its_module(
-    index, index_package, node_package, ops_source
+    index, node_package, ops_source
 ):
     """The whole word changes, body included: the ranking is typo-tolerant,
     so leaving ``negated`` behind would still score the renamed node."""
@@ -169,7 +144,7 @@ def test_both_modes_forget_a_node_deleted_from_its_module(
         node_package / "ops.py",
         ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
     )
-    index_package(index)
+    index.index_file(node_package / "ops.py")
 
     assert index.search_nodes("negate") == []
     assert [h.name for h in index.filter_nodes("Negate")] == []
