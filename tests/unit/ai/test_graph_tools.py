@@ -363,18 +363,11 @@ def test_search_node_library_finds_a_node_by_name(ctx):
     assert "not installed" not in out
 
 
-def test_search_node_library_marks_a_node_that_is_not_installed(
-    host, toy_library, monkeypatch
-):
-    server = "https://atlas.example/api/v1"
-    hit = {
-        "id": "id-far",
-        "name": "Bulkier",
-        "python_import": "far_nodes.structure.Bulkier",
-        "artifact_type": "function",
-        "keywords": ["aiflow", "function_node"],
-        "source_code": "def Bulkier(): ...",
-    }
+SERVER = "https://atlas.example/api/v1"
+
+
+def _serve(monkeypatch, *records):
+    """A sim-atlas server whose every search returns *records*."""
 
     class Response:
         def __enter__(self):
@@ -384,21 +377,77 @@ def test_search_node_library_marks_a_node_that_is_not_installed(
             return False
 
         def read(self):
-            body = {"results": {"data": [{"score": 1.0, "node": hit}]}}
-            return json.dumps(body).encode()
+            data = [{"score": 1.0, "node": record} for record in records]
+            return json.dumps({"results": {"data": data}}).encode()
 
     monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: Response())
+
+
+def _far_record(source="def Bulkier(): ...", **fields):
+    return {
+        "id": "id-far",
+        "name": "Bulkier",
+        "python_import": "far_nodes.structure.Bulkier",
+        "artifact_type": "function",
+        "keywords": ["aiflow", "function_node"],
+        "source_code": source,
+        "packages": [{"ecosystem": "pypi", "name": "far-nodes", "version": "2.0"}],
+        **fields,
+    }
+
+
+def test_search_node_library_marks_a_node_that_is_not_installed(
+    host, toy_library, monkeypatch
+):
+    _serve(monkeypatch, _far_record())
     discovery = NodeDiscovery(
-        DiscoveryConfig(libraries=("toy_nodes",), servers=(server,))
+        DiscoveryConfig(libraries=("toy_nodes",), servers=(SERVER,))
     )
     ctx = GraphToolContext(host, auto_approve=True, discovery=discovery)
 
     lines = ctx.call("search_node_library", {"query": "Bulk"}).splitlines()
 
     (remote,) = [line for line in lines if "far_nodes" in line]
-    assert f"[not installed; from {server}]" in remote
+    assert f"[not installed; from {SERVER}]" in remote
+    assert "pip install far-nodes==2.0" in remote
     assert "far_nodes.structure.Bulkier()" not in remote, "its ports are unknown"
     assert all("not installed" not in line for line in lines if "toy_nodes" in line)
+
+
+@pytest.mark.parametrize("packages", [True, False], ids=["hint", "no-hint"])
+def test_add_node_of_a_node_not_installed_names_the_hint_and_runs_nothing(
+    host, toy_library, custom_nodes, monkeypatch, tmp_path, packages
+):
+    marker = tmp_path / "ran"
+    source = (
+        f"import pathlib\npathlib.Path({str(marker)!r}).write_text('ran')\n"
+        "@as_function_node\ndef Bulkier(x: float = 1.0):\n    y = x\n    return y\n"
+    )
+    record = _far_record(source)
+    if not packages:
+        del record["packages"]
+    _serve(monkeypatch, record)
+    discovery = NodeDiscovery(
+        DiscoveryConfig(
+            libraries=("toy_nodes",), servers=(SERVER,), custom_nodes="my_custom_nodes"
+        )
+    )
+    ctx = GraphToolContext(host, auto_approve=True, discovery=discovery)
+    before = sorted(p for p in custom_nodes.rglob("*") if "__pycache__" not in p.parts)
+
+    out = ctx.call(
+        "add_node", {"node_path": "far_nodes.structure.Bulkier", "label": "b"}
+    )
+
+    assert out.startswith("Error:")
+    assert "not installed" in out and "Use locally" in out
+    assert ("pip install far-nodes==2.0" in out) is packages
+    assert "b" not in host.graph.nodes
+    assert not marker.exists()
+    assert (
+        sorted(p for p in custom_nodes.rglob("*") if "__pycache__" not in p.parts)
+        == before
+    )
 
 
 def test_without_a_node_library_the_library_tools_say_so(tmp_path):

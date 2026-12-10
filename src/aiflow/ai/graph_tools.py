@@ -682,6 +682,7 @@ class GraphToolContext:
         return "\n".join(
             node_line(entry, entry.import_path)
             + ("" if entry.installed else f" [not installed; from {entry.library}]")
+            + (f" install: `{entry.install_hint}`" if entry.install_hint else "")
             for entry in hits
         )
 
@@ -717,6 +718,19 @@ class GraphToolContext:
         added = set(self.graph.nodes) - before
         self._refresh()
         if not added:
+            remote = self._remote_entry(node_path)
+            if remote is not None:
+                # The assistant cannot consent to running a server's source.
+                return (
+                    f"Error: {node_path!r} is a node of {remote.library} that is "
+                    "not installed, so it cannot be added. "
+                    + (
+                        f"The user can install it (`{remote.install_hint}`) or "
+                        if remote.install_hint
+                        else "The user can "
+                    )
+                    + 'use it locally from the sidebar\'s search ("Use locally").'
+                )
             return (
                 f"Error: {node_path!r} could not be added — check the import "
                 "path with search_node_library."
@@ -728,6 +742,20 @@ class GraphToolContext:
             f"Added '{actual}' with inputs "
             f"({', '.join(node.inputs.ports)}) and outputs "
             f"({', '.join(node.outputs.ports)})."
+        )
+
+    def _remote_entry(self, import_path: str) -> NodeEntry | None:
+        """The servers' node *import_path* if it is not installed, else
+        ``None``."""
+        if not self.discovery.config.servers:
+            return None
+        try:
+            entries = self.discovery.search(import_path, mode="contains", limit=25)
+        except Exception:
+            return None
+        return next(
+            (e for e in entries if e.import_path == import_path and not e.installed),
+            None,
         )
 
     def _tool_add_edge(
