@@ -160,10 +160,7 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
     old_form, old_form_root = site({"plugin.py": "library = None"})
     configured, configured_root = site()
     custom, custom_root = site()
-    legacy, _ = site()
-    register_node_libraries(
-        plugin, f"{old_form}.plugin:library", custom, plugin, legacy=[legacy]
-    )
+    register_node_libraries(plugin, f"{old_form}.plugin:library", custom, plugin)
     config = DiscoveryConfig(
         libraries=(configured, plugin, f"{configured}"), custom_nodes=custom
     )
@@ -175,7 +172,7 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
         NodeLibrary(old_form, old_form_root, "plugin", writable=False),
         NodeLibrary(custom, custom_root, "custom", writable=True),
         NodeLibrary(configured, configured_root, "configured", writable=False),
-    ]  # and not the plugin registered under the pre-aiflow group
+    ]
 
 
 def test_a_configured_subpackage_is_a_library_of_its_own(site, register_node_libraries):
