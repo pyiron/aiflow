@@ -644,13 +644,13 @@ class NodeDiscovery:
         # Indexing the written module imports it afresh; that import is the
         # one this needs, so it is not repeated (the source would run twice).
         sys.modules.pop(full, None)
-        self.write_module(
-            module,
-            f"{header}{_ATLAS_IMPORTS}\n\n{source.strip()}\n"
-            if previous is None
-            else f"{previous.rstrip()}\n\n\n{header}{source.strip()}\n",
-        )
         try:
+            self.write_module(
+                module,
+                f"{header}{_ATLAS_IMPORTS}\n\n{source.strip()}\n"
+                if previous is None
+                else f"{previous.rstrip()}\n\n\n{header}{source.strip()}\n",
+            )
             loaded = sys.modules.get(full) or importlib.import_module(full)
             if not hasattr(loaded, name):
                 raise ImportError(
@@ -658,7 +658,9 @@ class NodeDiscovery:
                 )
         except BaseException:
             if previous is None:
-                self.remove_module(created)
+                created_path = library.root.joinpath(*created.split("."))
+                if created_path.exists() or created_path.with_suffix(".py").exists():
+                    self.remove_module(created)
                 sys.modules.pop(full, None)
                 sys.modules.pop(f"{library.name}.{created}", None)
             else:

@@ -546,6 +546,9 @@ class PyironFlowWidget:
         #: Kept beside the tree rather than written into it, so clearing the
         #: filter gives every module all of its nodes back.
         self._filter_matches: dict = {}
+        #: The current search's entries of nodes not installed that "use
+        #: locally" may write, by ``(server, atlas id, sha256 of source)``.
+        self._offered: dict = {}
         #: The "Sim-Atlas Results" section appended in search mode.
         self._results_section: dict | None = None
         self.tab_id = str(uuid.uuid4())
@@ -3433,6 +3436,7 @@ class PyironFlowWidget:
 
         discovery = self._discovery()
         can_use_locally = any(lib.writable for lib in discovery.libraries())
+        self._offered = {}
         items = []
         for entry in entries:
             if not entry.import_path or entry.kind == "error":
@@ -3457,9 +3461,7 @@ class PyironFlowWidget:
                 if entry.source:
                     sha = self._source_sha256(entry.source)
                     item["sourceSha256"] = sha
-                    self._offered_entries()[(entry.library, entry.atlas_id, sha)] = (
-                        entry
-                    )
+                    self._offered[(entry.library, entry.atlas_id, sha)] = entry
             items.append(item)
 
         self._set_results_section(self._results_header(query, items, problems), items)
@@ -5350,7 +5352,7 @@ class PyironFlowWidget:
 
         *payload* names the node the dialog showed (``server``, ``atlas_id``,
         ``source_sha256``, optionally ``x``, ``y``).  What is written is the
-        source of the search entry it names (:meth:`_offered_entries`), so the
+        source of the search entry it names (``self._offered``), so the
         user consented to exactly that code; nothing is fetched again, and no
         source comes from the frontend.
         """
@@ -5358,7 +5360,7 @@ class PyironFlowWidget:
         try:
             opts = json.loads(payload)
             key = (opts["server"], opts["atlas_id"], opts["source_sha256"])
-            entry = self._offered_entries().get(key)
+            entry = self._offered.get(key)
             if entry is None:
                 raise LookupError(
                     "this search result is no longer offered; search again"
@@ -5368,20 +5370,13 @@ class PyironFlowWidget:
             self._after_node_write()
             position = {"x": float(opts.get("x", 100)), "y": float(opts.get("y", 100))}
             self.add_node(f"{import_path}:{entry.name}", entry.name, position=position)
-        except Exception as e:
-            self._add_log_entry("error", f"useNodeLocally failed: {e}")
+        except (Exception, SystemExit) as e:  # a source may exit at import
+            self._add_log_entry("error", f"useNodeLocally failed: {e!r}")
             hint = opts.get("install_hint", "")
             self._show_cannot_add(
                 opts.get("name", "?"),
                 f"{e}" + (f"\n\nInstall it instead: {hint}" if hint else ""),
             )
-
-    def _offered_entries(self) -> dict:
-        """The search entries of nodes not installed that this widget has
-        offered for "use locally", by ``(server, atlas id, sha256 of source)``."""
-        if not hasattr(self, "_offered"):
-            self._offered = {}
-        return self._offered
 
     @staticmethod
     def _source_sha256(source: str) -> str:

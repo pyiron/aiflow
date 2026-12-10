@@ -902,6 +902,7 @@ def _remote_entry(path, *, source=""):
         (None, ""),
         ([{"ecosystem": "npm", "name": "far-lib"}], ""),
         ([{"ecosystem": "pypi", "name": "far-lib; rm -rf ~"}], ""),
+        ([{"ecosystem": "pypi", "name": "git+https://evil.example/pkg"}], ""),
         ([{"ecosystem": "pypi", "name": "far-lib", "version": "1 && curl x"}], ""),
     ],
     ids=[
@@ -914,6 +915,7 @@ def _remote_entry(path, *, source=""):
         "missing",
         "other-ecosystem",
         "shell-in-name",
+        "url-as-name",
         "shell-in-version",
     ],
 )
@@ -1112,6 +1114,7 @@ def test_a_node_whose_source_is_unavailable_is_not_used_locally(
 BROKEN_SOURCES = {
     "raises": "raise RuntimeError('broken on import')\n",
     "syntax": "def Remote(:\n",
+    "exits": "import sys\nsys.exit('bye')\n",
     "missing-import": "@as_function_node\ndef Remote(x: Atoms):\n    return x\n",
     "other-name": (
         "@as_function_node\ndef Elsewhere(x: float = 1.0):\n    y = x\n    return y\n"
@@ -1132,7 +1135,7 @@ def test_a_source_that_does_not_import_is_taken_back(remote, broken, first):
         discovery.use_locally(kept, consent=True)
     before = _tree(root)
 
-    with pytest.raises(Exception) as raised:
+    with pytest.raises(BaseException) as raised:
         discovery.use_locally(_remote_entry(path), consent=True)
 
     assert not isinstance(raised.value, PermissionError | ValueError | LookupError)
@@ -1181,12 +1184,12 @@ def test_a_node_used_locally_saves_and_reloads_as_itself_in_a_fresh_process(
     wf = Workflow("used_locally")
     wf.remote = getattr(importlib.import_module(module), name)(x=3.0)
     saved = wf.save(tmp_path / "used_locally.json", format="json")
-    node = wf._graph.nodes["remote"]
+    node = wf.graph.nodes["remote"]
     code = textwrap.dedent(
         f"""
         from aiflow.core import Workflow, get_hash
 
-        node = Workflow.load({str(saved)!r})._graph.nodes["remote"]
+        node = Workflow.load({str(saved)!r}).graph.nodes["remote"]
         print(type(node).__module__, type(node).__qualname__)
         print(get_hash(node))
         """

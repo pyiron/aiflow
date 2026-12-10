@@ -58,10 +58,14 @@ class CatalogError(Exception):
 # ---------------------------------------------------------------------------
 
 
-#: What a package name, version or channel may hold in an install hint: the
-#: hint is a command the user copies into a shell, and the record is the
-#: server's word, not ours.
-_INSTALL_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/:-]*")
+#: What a package's name, version and channel may hold in an install hint:
+#: the hint is a command the user copies into a shell, and the record is the
+#: server's word, not ours.  A name is a plain distribution name, never a URL.
+_INSTALL_WORDS = {
+    "name": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*"),
+    "version": re.compile(r"[A-Za-z0-9][A-Za-z0-9.+!*_-]*"),
+    "channel": re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/:-]*"),
+}
 
 
 @dataclass(frozen=True)
@@ -171,8 +175,8 @@ def _parse_packages(raw: Any) -> list[PackageRef]:
             continue
         words = {key: item.get(key) or "" for key in ("name", "version", "channel")}
         if not words["name"] or not all(
-            isinstance(word, str) and (not word or _INSTALL_WORD.fullmatch(word))
-            for word in words.values()
+            isinstance(word, str) and (not word or _INSTALL_WORDS[key].fullmatch(word))
+            for key, word in words.items()
         ):
             continue
         packages.append(PackageRef(ecosystem=item["ecosystem"], **words))

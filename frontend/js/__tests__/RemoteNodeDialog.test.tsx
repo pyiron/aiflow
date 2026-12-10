@@ -1,7 +1,11 @@
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
 
-import RemoteNodeDialog, { RemoteNode, localUsePayload } from "../RemoteNodeDialog";
+import RemoteNodeDialog, {
+  RemoteNode,
+  dropAction,
+  localUsePayload,
+} from "../RemoteNodeDialog";
 import TreeView from "../TreeView";
 import { SendCommandContext } from "../contexts";
 import { TreeNode } from "../types";
@@ -157,6 +161,8 @@ describe("dragging a search hit", () => {
 
     expect(payload.source).toBeUndefined();
     expect(payload.remote).toEqual(NODE);
+    // Dropped, it only opens the dialog: nothing is sent to be added.
+    expect(dropAction(payload)).toEqual({ ask: NODE });
   });
 
   it("carries an installed node by its import path alone", () => {
@@ -164,5 +170,6 @@ describe("dragging a search hit", () => {
 
     expect(payload.import_path).toBe("pkg.ops.Multiply");
     expect(payload.remote).toBeNull();
+    expect(dropAction(payload)).toEqual({ add: "pkg.ops.Multiply" });
   });
 });

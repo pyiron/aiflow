@@ -79,6 +79,7 @@ import DatabasePanel from "./DatabasePanel";
 import MigrationPanel from "./MigrationPanel";
 import RemoteNodeDialog, {
   RemoteNode,
+  dropAction,
   remoteNodeOf,
   localUsePayload,
 } from "./RemoteNodeDialog";
@@ -508,11 +509,9 @@ function CanvasDropZone({
         + (nodeData.remote ? " [not installed]" : "")
         + ` flow=(${Math.round(flowPos.x)},${Math.round(flowPos.y)})`,
       );
-      if (nodeData.remote) {
-        onRemoteNodeDrop(nodeData.remote, flowPos.x, flowPos.y);
-        return;
-      }
-      onNodeDrop(nodeData.import_path, nodeData.name, flowPos.x, flowPos.y);
+      const action = dropAction(nodeData);
+      if ("ask" in action) onRemoteNodeDrop(action.ask, flowPos.x, flowPos.y);
+      else onNodeDrop(action.add, nodeData.name, flowPos.x, flowPos.y);
     },
     [screenToFlowPosition, onNodeDrop, onRemoteNodeDrop, onWorkflowDrop, setIsDragOver, dbg],
   );

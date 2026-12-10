@@ -59,6 +59,17 @@ export function localUsePayload(node: RemoteNode, x?: number, y?: number): strin
   });
 }
 
+/** What dropping a sidebar row does: a node not installed only opens the
+ *  dialog (its consent is the dialog's to ask); any other node is added by
+ *  its import path. */
+export function dropAction(data: {
+  import_path?: string;
+  name: string;
+  remote?: RemoteNode | null;
+}): { ask: RemoteNode } | { add: string } {
+  return data.remote ? { ask: data.remote } : { add: data.import_path ?? "" };
+}
+
 export interface RemoteNodeDialogProps {
   node: RemoteNode;
   /** The user's consent for this node: write its source into the custom
