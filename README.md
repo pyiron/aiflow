@@ -250,7 +250,6 @@ from aiflow.gui import PyironFlow
 flow = PyironFlow(
     wf_list=[wf],            # pass existing workflows
     workflow_path="./wf",    # directory for saving/loading
-    nodes_path="./nodes",    # custom node modules
 )
 flow.gui                     # renders the widget in a Jupyter cell
 ```
@@ -262,8 +261,9 @@ The canvas shows nodes as cards, ports as coloured handles, and edges as draggab
 The AI panel in `aiflow.gui` is backed by `aiflow.ai`: an agent (Claude Code or
 any OpenAI-compatible model) that writes a workflow from a natural-language
 request, validates it, and repairs it until it builds and runs. It composes
-workflows from whatever node library the editor is pointed at (`nodes_path`),
-and writes its own nodes when there is none. `aiflow.ai` itself does not depend
+workflows from the node libraries named in the `discovery` settings
+(Settings → Node libraries: installed packages, by module name), and writes its
+own nodes when there is none. `aiflow.ai` itself does not depend
 on any node library; a library registers itself with it (`aiflow_nodes`
 does).  The agentic-workflow benchmark that evaluates the assistant lives in
 `evals/`.

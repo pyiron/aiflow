@@ -148,11 +148,16 @@ flow = PyironFlow(
     debug=True,  # Print node-import details
     force_module_reload=True,  # Always reload modules
     workflow_path="my_workflows",  # Custom workflow storage
-    nodes_path="my_nodes",  # Custom node modules location
 )
 
 print("Workflow initialized with custom settings!")
 ```
+
+Node libraries are installed packages, named by module: list them under
+**Settings → Node libraries** in the GUI, together with any sim-atlas servers
+and the custom package new nodes are written into.  A folder of nodes has to be
+installed first (`pip install -e <folder>`).  See
+[Node libraries](user-guide/settings.md#node-libraries).
 
 ## Quick Start Example
 
