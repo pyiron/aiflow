@@ -15,7 +15,7 @@ def make_host():
         from aiflow.gui.reactflow import ReactFlowWidget
 
         return PyironFlowWidget(
-            workflow_path=str(directory), nodes_path=None, flow_widget=ReactFlowWidget()
+            workflow_path=str(directory), flow_widget=ReactFlowWidget()
         )
 
     return make

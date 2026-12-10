@@ -34,7 +34,6 @@ def widget(tmp_path):
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(nodes),
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -147,7 +146,6 @@ def test_toggle_leaves_other_tabs_alone(widget, tmp_path):
     wf2.a = Add(x=1, y=2)
     second = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(tmp_path / "nodes"),
         wf=wf2,
         flow_widget=ReactFlowWidget(),
     )
@@ -327,7 +325,6 @@ def test_a_new_graph_still_starts_from_the_setting(widget, tmp_path):
     wf.a = Add(x=1, y=2)
     fresh = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(tmp_path / "nodes"),
         wf=wf,
         flow_widget=ReactFlowWidget(),
         main_widget=_MainOff(),

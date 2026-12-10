@@ -111,7 +111,6 @@ def chain(tmp_path):
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -216,7 +215,6 @@ def widget(tmp_path, db):
     nodes.mkdir()
     w = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(nodes),
         wf=Workflow("empty"),
         flow_widget=ReactFlowWidget(),
     )

@@ -89,7 +89,6 @@ def widget(tmp_path, monkeypatch, ai_storage, toy_library, harnesses):
 
     created = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(toy_library),
         flow_widget=ReactFlowWidget(),
     )
     yield created
