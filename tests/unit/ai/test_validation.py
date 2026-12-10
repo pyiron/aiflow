@@ -6,7 +6,9 @@ benchmark harness alike.
 """
 
 import pathlib
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -92,6 +94,97 @@ def test_roundtrip_tier_passes_when_the_reloaded_workflow_restores_its_sink():
 
     assert result.stage == "complete", result.error
     assert result.roundtrip_ok
+
+
+#: Defines its own node, which reports how often the workflow's folder (the
+#: child's working directory) is on ``sys.path`` while the workflow runs.
+OWN_NODE_SYS_PATH = """\
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node("entries")
+def FolderOnPath(x: int = 0):
+    import os
+    import sys
+
+    return sys.path.count(os.getcwd()) + x
+
+
+wf = Workflow("own_node")
+wf.entries = FolderOnPath()
+"""
+
+
+@pytest.mark.slow
+def test_the_ladder_never_puts_the_workflows_folder_on_sys_path(tmp_path):
+    """The file's own node survives the round trip, and its folder (the
+    child's working directory) is not importable from."""
+    workflow = tmp_path / "workflow.py"
+    workflow.write_text(OWN_NODE_SYS_PATH)
+
+    result = v.validate_workflow_file(
+        workflow, timeout_s=120, expect={"entries": (0, 0)}
+    )
+
+    assert result.stage == "complete", result.error
+    assert result.roundtrip_ok and result.measured == {"entries": 0.0}
+
+
+@pytest.mark.slow
+def test_a_workflow_importing_a_module_beside_it_fails_to_construct(tmp_path):
+    """Such a workflow would not reload anywhere else."""
+    (tmp_path / "helpers.py").write_text("SCALE = 2\n")
+    workflow = tmp_path / "workflow.py"
+    workflow.write_text("import helpers\n" + OWN_NODE_SYS_PATH)
+
+    result = v.validate_workflow_file(workflow, timeout_s=120)
+
+    assert result.stage == "constructs_fail"
+    assert "helpers" in result.error
+
+
+@pytest.mark.slow
+def test_a_workflow_saved_by_the_ladder_reloads_in_a_fresh_process_elsewhere(
+    tmp_path,
+):
+    """What the round-trip tier saves loads anywhere: the nodes a workflow file
+    defines are saved by their source, not imported from the file.  The child
+    keeps its saved file to itself, so this saves through the helper the child
+    imports the file with."""
+    workflow = tmp_path / "work" / "workflow.py"
+    workflow.parent.mkdir()
+    shutil.copy(FIXTURES / "good_stored.py", workflow)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (tmp_path / "saved").mkdir()
+    save = (
+        "import pathlib, sys\n"
+        "from aiflow.ai.validation import _import_workflow_module\n"
+        "module = _import_workflow_module(pathlib.Path(sys.argv[1]))\n"
+        "print(module.wf.save(sys.argv[2]))\n"
+    )
+    load = (
+        "import sys\n"
+        "from aiflow.core import Workflow\n"
+        "print(Workflow.load(sys.argv[1]).run()['double']['doubled'])\n"
+    )
+
+    saved = subprocess.run(
+        [sys.executable, "-c", save, str(workflow), str(tmp_path / "saved")],
+        cwd=workflow.parent,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()[-1]
+    reloaded = subprocess.run(
+        [sys.executable, "-c", load, saved],
+        cwd=elsewhere,
+        capture_output=True,
+        text=True,
+    )
+
+    assert reloaded.returncode == 0, reloaded.stderr[-2000:]
+    assert reloaded.stdout.splitlines()[-1] == "6.0"
 
 
 @pytest.mark.slow

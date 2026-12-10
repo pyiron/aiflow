@@ -6,7 +6,10 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
+import hashlib
+import importlib
 import io
 import json
 import logging
@@ -39,6 +42,14 @@ from aiflow.core import (
 )
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
+from aiflow.discovery import (
+    DiscoveryConfig,
+    NodeDiscovery,
+    NodeEntry,
+    NodeLibrary,
+    get_discovery,
+)
+from aiflow.discovery.library import is_node_module
 from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.reactflow import ReactFlowWidget
 
@@ -246,6 +257,8 @@ def _mime_parts_for_port(label: str, value) -> list:
 
 #: Guards the lazy creation of a widget's command lock (see ``_cmd_lock``).
 _CMD_LOCK_INIT = threading.Lock()
+#: Guards every widget's record of its node-library index build.
+_INDEX_LOCK = threading.Lock()
 
 #: Traitlets whose content belongs to one tab rather than to the GUI as a
 #: whole, with the value an untouched tab shows.
@@ -297,6 +310,7 @@ _RUN_BLOCKED_COMMANDS = frozenset(
         "renameNode",
         "renamePort",
         "dropNode",
+        "useNodeLocally",
         "loadWorkflow",
         "loadWorkflowFile:",
         "clearFlow",
@@ -364,6 +378,7 @@ _UNDOABLE_COMMANDS = frozenset(
         "renameNode",
         "renamePort",
         "dropNode",
+        "useNodeLocally",
         "toggle_isolate",
         "groupSelectedNodes",
         "ungroup",
@@ -500,7 +515,6 @@ class PyironFlowWidget:
     def __init__(
         self,
         workflow_path: str,
-        nodes_path: str,
         wf: Workflow | Graph | None = None,
         gui_layout: GUILayout | None = None,
         main_widget: PyironFlow | None = None,
@@ -514,12 +528,12 @@ class PyironFlowWidget:
         self.main_widget = main_widget
         self.db = db
         self.workflow_path = workflow_path
-        self.nodes_path = nodes_path
         self.extra_workflow_paths = [
             pathlib.Path(p) for p in (extra_workflow_paths or [])
         ]
         #: Kept for callers that pass it; it no longer enables anything.  The
-        #: remote catalog is switched on by ``Settings → Node catalog`` — see
+        #: remote catalog is switched on by a server in ``Settings → Node
+        #: libraries`` — see
         #: ``_cmd_search_catalog``.
         self.node_store_path = node_store_path
         self._loaded_from_path: pathlib.Path | None = None
@@ -547,6 +561,9 @@ class PyironFlowWidget:
         #: Kept beside the tree rather than written into it, so clearing the
         #: filter gives every module all of its nodes back.
         self._filter_matches: dict = {}
+        #: The current search's entries of nodes not installed that "use
+        #: locally" may write, by ``(server, atlas id, sha256 of source)``.
+        self._offered: dict = {}
         #: The "Sim-Atlas Results" section appended in search mode.
         self._results_section: dict | None = None
         self.tab_id = str(uuid.uuid4())
@@ -774,7 +791,6 @@ class PyironFlowWidget:
     def _log_diagnostics(self):
         """Startup diagnostics → log_data traitlet only."""
         wp = pathlib.Path(self.workflow_path)
-        np_ = pathlib.Path(self.nodes_path)
 
         def _e(level, msg):
             return {
@@ -799,25 +815,6 @@ class PyironFlowWidget:
         else:
             entries.append(
                 _e("warning", "  ⚠ workflow_path does not exist or is not a directory")
-            )
-
-        entries.append(_e("info", f"nodes_path    : {np_.resolve()}"))
-        entries.append(_e("info", f"  exists      : {np_.exists()}"))
-        entries.append(_e("info", f"  is_dir      : {np_.is_dir()}"))
-
-        if np_.is_dir():
-            py_files = list(np_.rglob("*.py"))
-            entries.append(_e("info", f"  .py files   : {len(py_files)}"))
-            for f in py_files[:5]:
-                try:
-                    entries.append(_e("info", f"    {f.relative_to(np_)}"))
-                except ValueError:
-                    entries.append(_e("info", f"    {f.name}"))
-            if len(py_files) > 5:
-                entries.append(_e("info", f"    ... and {len(py_files) - 5} more"))
-        else:
-            entries.append(
-                _e("warning", "  ⚠ nodes_path does not exist or is not a directory")
             )
 
         self._push_tab_trait("log_data", json.dumps(entries))
@@ -1462,11 +1459,9 @@ class PyironFlowWidget:
     def _refresh_tree_data(self):
         """Rebuild tree_data from filesystem."""
         workflow_tree: list = []
-        node_tree: list = []
 
         _WORKFLOW_EXTS = [".json", ".py"]
         wp = pathlib.Path(self.workflow_path)
-        np_ = pathlib.Path(self.nodes_path)
 
         if wp.exists() and wp.is_dir():
             try:
@@ -1479,18 +1474,6 @@ class PyironFlowWidget:
             self._add_log_entry(
                 "warning",
                 f"[tree] workflow_path missing: {wp.resolve()}",
-            )
-
-        if np_.exists() and np_.is_dir():
-            try:
-                node_tree = get_file_tree(str(np_), extensions=[".py"])
-            except Exception as e:
-                self._add_log_entry("error", f"[tree] get_file_tree(nodes): {e}")
-                node_tree = self._manual_file_tree(np_, [".py"])
-        else:
-            self._add_log_entry(
-                "warning",
-                f"[tree] nodes_path missing: {np_.resolve()}",
             )
 
         # ``section`` tells the sidebar which kind of directory it is looking
@@ -1534,30 +1517,10 @@ class PyironFlowWidget:
                     f"[tree] extra_workflow_path missing: {ep.resolve()}",
                 )
 
-        # Exclude extra_workflow_paths from the Nodes tree to avoid duplication
-        if self.extra_workflow_paths:
-            ep_resolved = {str(ep.resolve()) for ep in self.extra_workflow_paths}
-            node_tree = [
-                n
-                for n in node_tree
-                if str(pathlib.Path(n["path"]).resolve()) not in ep_resolved
-            ]
-
-        combined.append(
-            {
-                "name": "Nodes",
-                "path": str(np_.resolve()),
-                "type": "directory",
-                "section": "nodes",
-                "children": node_tree,
-            }
-        )
+        combined.append(self._nodes_section())
         self._tree_full = combined
         self._publish_tree()
-
-        index = self._node_index()
-        if index is not None and not index.built_once:
-            index.build_in_background()
+        self._index_nodes()
 
     # -----------------------------------------------------------------------
     # Publishing the tree
@@ -1650,129 +1613,320 @@ class PyironFlowWidget:
         return [p for p in map(prune, nodes) if p]
 
     # -----------------------------------------------------------------------
-    # Node library index (sim-atlas)
+    # Node libraries (aiflow.discovery)
     # -----------------------------------------------------------------------
+    #
+    # The Nodes section, its search and the node editor know node libraries
+    # only through ``NodeDiscovery``: what it lists is what the section shows,
+    # and every node file the GUI writes goes through its writers, which
+    # accept only modules of the ``custom_nodes`` package.  The GUI's own part
+    # is mapping between the sidebar's file paths and module names.
 
-    def _node_index(self):
-        """The shared sim-atlas index of ``nodes_path``; ``None`` without one.
+    #: Path of the Nodes section's root.  Not a folder: the section holds one
+    #: entry per library, wherever each is installed.
+    _NODES_ROOT = "nodes::libraries"
 
-        The Nodes section lists, and the sidebar search finds, what this index
-        holds — see :mod:`aiflow.gui.sim_atlas_index`.
+    def _discovery(self) -> NodeDiscovery:
+        """The node discovery the sidebar shows; tests may substitute one."""
+        return get_discovery()
+
+    def _nodes_section(self) -> dict:
+        """The Nodes section: libraries -> packages -> modules.
+
+        Every entry carries ``writable``, which is true only inside the
+        ``custom_nodes`` package; a library's own entry also carries its
+        name as ``library``.  Without a custom package the section says how to
+        make one.
         """
-        np_ = pathlib.Path(self.nodes_path) if self.nodes_path else None
-        if np_ is None or not np_.is_dir():
-            return None
-        try:
-            from aiflow.gui import sim_atlas_index
-        except ImportError as e:
-            if not getattr(self, "_node_index_import_logged", False):
-                self._node_index_import_logged = True
-                self._add_log_entry(
-                    "error",
-                    f"[tree] sim-atlas is not available, nodes cannot be listed: {e}",
-                )
-            return None
-        return sim_atlas_index.get_index(np_)
-
-    def _list_node_functions(self, file_path: str, force: bool = False) -> list:
-        """Function entries of one node module, from the sim-atlas index."""
-        index = self._node_index()
-        if index is None:
-            return []
-        return index.functions_for_file(file_path, force=force)
-
-    def _rebuild_node_index(self) -> None:
-        """Re-index the node library in the background (Refresh button).
-
-        Modules changed on disk since they were indexed are re-imported.
-        """
-        index = self._node_index()
-        if index is not None:
-            index.build_in_background()
-
-    def _reload_file_functions_in_tree(self, file_path: str):
-        """
-        After saving a node source file, immediately reload its function
-        list and inject it into the current tree_data so the new node
-        appears without requiring the user to click the file again.
-        """
-        try:
-            target = str(pathlib.Path(file_path).resolve())
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-
+        discovery = self._discovery()
+        children = []
+        for library in discovery.libraries():
             try:
-                rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
-                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
-            except ValueError:
-                fqn = pathlib.Path(file_path).stem
+                modules = discovery.modules(library.name)
+            except KeyError as exc:  # uninstalled since it was listed
+                self._add_log_entry("warning", f"[tree] {exc}")
+                continue
+            children.append(self._library_entry(library, modules))
+        if not any(child["writable"] for child in children):
+            children.append(
+                {
+                    "name": "No custom_nodes package: nodes can't be created here",
+                    "path": "nodes::no-custom-package",
+                    "type": "file",
+                    "nodeType": "hint",
+                    "writable": False,
+                    "errorMessage": (
+                        "Node files can be created and edited only in your "
+                        "custom_nodes package. Create one with "
+                        "aiflow.discovery.get_discovery().create_custom_package("
+                        "<folder>, <name>), install it with "
+                        "'pip install -e <folder>', and set it as custom_nodes "
+                        "in the discovery settings."
+                    ),
+                }
+            )
+        return {
+            "name": "Nodes",
+            "path": self._NODES_ROOT,
+            "type": "directory",
+            "section": "nodes",
+            "writable": False,
+            "children": children,
+        }
 
-            # Forced: both callers have just rewritten the file, and an mtime
-            # in the same clock tick as the previous write would hide that.
-            functions = self._list_node_functions(file_path, force=True)
+    @staticmethod
+    def _library_entry(library: NodeLibrary, modules: list[str]) -> dict:
+        """*library*'s tree entry, with its *modules* nested by package.
 
-            function_nodes = []
-            for f in functions:
-                if f.get("error"):
-                    continue
-                raw_import = f.get("import_path", "")
-                import_path = raw_import if raw_import else f"{fqn}.{f['name']}"
-                function_nodes.append(
-                    {
-                        "name": f["name"],
-                        "path": file_path,
-                        "type": "function",
-                        "nodeType": f.get("type", "function"),
-                        "importPath": import_path,
-                        "decorator": f.get("decorator", ""),
-                    }
-                )
+        The custom package also shows its empty packages, so a folder just
+        created can be given a module.
+        """
+        writable = library.writable
+        entry = {
+            "name": library.name,
+            "path": str(library.root),
+            "type": "directory",
+            "library": library.name,
+            "writable": writable,
+            "children": [],
+        }
+        folders = {(): entry}
 
-            if not function_nodes:
-                self._add_log_entry(
-                    "warning",
-                    f"_reload_file_functions_in_tree: no functions in "
-                    f"'{pathlib.Path(file_path).name}'",
-                )
-                return
+        def folder(parts: tuple) -> dict:
+            if parts not in folders:
+                child = {
+                    "name": parts[-1],
+                    "path": str(library.root.joinpath(*parts)),
+                    "type": "directory",
+                    "writable": writable,
+                    "children": [],
+                }
+                folder(parts[:-1])["children"].append(child)
+                folders[parts] = child
+            return folders[parts]
 
-            current_tree = self._tree_full
+        if writable:
+            for path in sorted(library.root.rglob("*")):
+                parts = path.relative_to(library.root).parts
+                if path.is_dir() and is_node_module(parts):
+                    folder(parts)
+        for module in modules:
+            parts = tuple(module[len(library.name) + 1 :].split("."))
+            folder(parts[:-1])["children"].append(
+                {
+                    "name": f"{parts[-1]}.py",
+                    "path": str(library.root.joinpath(*parts).with_suffix(".py")),
+                    "type": "file",
+                    "extension": ".py",
+                    "module": module,
+                    "writable": writable,
+                }
+            )
+        return entry
 
-            def _inject(nodes) -> bool:
-                for node in nodes:
-                    node_resolved = str(pathlib.Path(node.get("path", "")).resolve())
-                    if node_resolved == target and node.get("type") == "file":
-                        node["functions"] = function_nodes
-                        node["expanded"] = True
-                        return True
-                    if "children" in node and _inject(node["children"]):
-                        return True
-                return False
+    def _library_at(self, path) -> tuple[NodeLibrary, str] | None:
+        """The library holding *path*, and *path*'s dotted name below its root.
 
-            found = _inject(current_tree)
-            if not found:
-                self._add_log_entry(
-                    "warning",
-                    f"_reload_file_functions_in_tree: '{file_path}' not found in tree",
-                )
+        A file's name loses its ``.py``.  The innermost library wins, so a
+        configured subpackage owns its files.  ``None`` outside every library.
+        """
+        target = pathlib.Path(path).resolve()
+        for library in sorted(
+            self._discovery().libraries(), key=lambda lib: -len(lib.root.parts)
+        ):
+            root = library.root.resolve()
+            if target == root or root in target.parents:
+                rel = target.relative_to(root)
+                if rel.suffix == ".py":
+                    rel = rel.with_suffix("")
+                return library, ".".join(rel.parts)
+        return None
 
-            if self._active_filter is not None:
-                # The file just changed, so the matches computed when the
-                # query was typed are stale: re-run it rather than publish a
-                # filter that cannot see the node that was just saved.
-                self._cmd_filter_nodes(*self._active_filter)
+    def _custom_target(
+        self, path, command: str, *, root: bool = False
+    ) -> tuple[NodeLibrary, str] | None:
+        """The custom package and *path*'s dotted name in it, or ``None``.
+
+        A relative *path* is taken below the custom package; the package's
+        own folder (name ``""``) counts only with *root*.  Anything else is
+        refused with a log entry.  Whether the name is one ``NodeDiscovery``
+        accepts is for its writers to decide.
+        """
+        path = pathlib.Path(path)
+        if not path.is_absolute():
+            custom = next(
+                (lib for lib in self._discovery().libraries() if lib.writable), None
+            )
+            if custom is not None:
+                path = custom.root / path
+        found = self._library_at(path)
+        if path.suffix not in ("", ".py"):
+            found = None  # not a module, and not a package folder either
+        if found is None or not found[0].writable or not (found[1] or root):
+            self._add_log_entry(
+                "error",
+                f"{command}: '{path}' is not in the custom_nodes package — refused",
+            )
+            return None
+        return found
+
+    def _editor_may_save(self, path) -> bool:
+        """Whether the node editor may save *path*: a workflow file, or a
+        module of the custom package (see :meth:`_cmd_save_node_source`)."""
+        if not path:
+            return False
+        path = pathlib.Path(path)
+        if path.is_absolute() and self._in_workflow_roots(path):
+            return True
+        found = self._library_at(path)
+        return (
+            found is not None
+            and found[0].writable
+            and bool(found[1])
+            and path.suffix == ".py"
+        )
+
+    @staticmethod
+    def _module_file(library: NodeLibrary, name: str) -> pathlib.Path:
+        """The file of the module *name* (dotted, below *library*'s root)."""
+        return library.root.joinpath(*name.split(".")).with_suffix(".py")
+
+    @staticmethod
+    def _import_fresh(module: str):
+        """Import *module* as it is now on disk, reloading it if loaded."""
+        importlib.invalidate_caches()
+        if module in sys.modules:
+            return importlib.reload(sys.modules[module])
+        return importlib.import_module(module)
+
+    def _index_nodes(self, on_done=None, *, again: bool = False) -> None:
+        """Index every library in the background, then call *on_done*.
+
+        Runs once per discovery unless *again* (the Refresh button), which
+        re-imports what changed on disk.  While a build runs, *on_done* waits
+        for it instead of starting another; once one has finished, *on_done*
+        runs at once.
+        """
+        discovery = self._discovery()
+        with _INDEX_LOCK:
+            state = self.__dict__.get("_index_state")
+            if state is not None and state["discovery"] is discovery:
+                if not state["done"].is_set():
+                    if on_done is not None:
+                        state["waiters"].append(on_done)
+                    return
+                if not again:
+                    state = None
             else:
-                self._publish_tree()
-            self._add_log_entry(
-                "info",
-                f"Tree updated: {len(function_nodes)} function(s) in "
-                f"{pathlib.Path(file_path).name}",
-            )
+                state = {}
+            if state is not None:
+                state = {
+                    "discovery": discovery,
+                    "done": threading.Event(),
+                    "waiters": [on_done] if on_done is not None else [],
+                }
+                self._index_state = state
+        if state is None:
+            if on_done is not None:
+                on_done()
+            return
 
-        except Exception as e:
-            self._add_log_entry(
-                "warning",
-                f"_reload_file_functions_in_tree: {e}",
-            )
+        def finished():
+            with _INDEX_LOCK:
+                state["done"].set()
+                waiters = list(state["waiters"])
+            for waiter in waiters:
+                waiter()
+
+        def build():
+            # Finished even if the build fails, so that no search waits on
+            # it forever; the next Refresh tries again.
+            try:
+                discovery.build()
+            finally:
+                finished()
+
+        threading.Thread(target=build, name="sidebar-node-index", daemon=True).start()
+
+    def _nodes_indexed(self) -> bool:
+        """Whether the libraries of the current discovery have been indexed."""
+        state = self.__dict__.get("_index_state")
+        return (
+            state is not None
+            and state["discovery"] is self._discovery()
+            and state["done"].is_set()
+        )
+
+    @staticmethod
+    def _node_row(entry: NodeEntry, path: str) -> dict:
+        """*entry* as a function row of the tree, below the file *path*."""
+        if entry.kind == "error":
+            return {
+                "name": entry.name,
+                "path": path,
+                "type": "function",
+                "nodeType": "error",
+                "importPath": entry.import_path,
+                "error": entry.error,
+            }
+        row = {
+            "name": entry.name,
+            "path": path,
+            "type": "function",
+            "nodeType": "class" if entry.kind == "dataclass" else "function",
+            "importPath": entry.import_path,
+            "decorator": {
+                "function": "as_function_node",
+                "group": "group_node",
+            }.get(entry.kind, ""),
+            "atlasId": entry.atlas_id,
+        }
+        if entry.error:
+            row["error"] = entry.error
+        if entry.availability:
+            row["availability"] = entry.availability
+            row["availabilityDetail"] = entry.availability_detail
+        return row
+
+    def _show_module_nodes(self, path: str, *, changed: bool = False) -> None:
+        """Put the nodes of the node module at *path* into the tree.
+
+        The tree is republished through the active filter, which is re-run
+        when the module has *changed*.
+        """
+        found = self._library_at(path)
+        if found is None or not found[1]:
+            self._add_log_entry("error", f"[tree] '{path}' is in no node library")
+            return
+        library, name = found
+        entries = self._discovery().nodes(f"{library.name}.{name}")
+        rows = [self._node_row(entry, path) for entry in entries]
+
+        def inject(nodes) -> bool:
+            for node in nodes:
+                if node.get("type") == "file" and node.get("path") == path:
+                    node["functions"] = rows
+                    node["expanded"] = True
+                    if any(row["nodeType"] == "error" for row in rows):
+                        node["hasError"] = True
+                    return True
+                if inject(node.get("children") or []):
+                    return True
+            return False
+
+        if not inject(self._tree_full):
+            self._add_log_entry("warning", f"[tree] '{path}' is not in the tree")
+        if changed and self._active_filter is not None:
+            self._cmd_filter_nodes(*self._active_filter)
+        else:
+            self._publish_tree()
+
+    def _after_node_write(self, path=None) -> None:
+        """Show the Nodes section as it is after a write, and the nodes of
+        the module at *path*, if one was written."""
+        self._refresh_tree_data()
+        if path is not None:
+            self._show_module_nodes(str(path), changed=True)
 
     @staticmethod
     def _manual_file_tree(
@@ -3139,23 +3293,6 @@ class PyironFlowWidget:
     #: server-side, which would silently truncate the sidebar.
     _SEARCH_LIMIT = 50
 
-    def _sources(self) -> list:
-        """The catalogs to query, local first so its copy wins on a tie."""
-        sources: list = []
-        index = self._node_index()
-        if index is not None:
-            from aiflow.gui.sim_atlas_index import LocalIndexSource
-
-            sources.append(LocalIndexSource(index))
-        try:
-            from aiflow.gui.node_sources import HttpAtlasSource
-        except ImportError:
-            return sources
-        remote = HttpAtlasSource()
-        if remote.base_url:
-            sources.append(remote)
-        return sources
-
     def _cmd_search_catalog(self, payload: str) -> None:
         """Handle ``search_catalog`` from the React sidebar.
 
@@ -3175,17 +3312,16 @@ class PyironFlowWidget:
             self._publish_tree()
             return
 
-        index = self._node_index()
-        if index is not None and not index.built_once:
-            # Querying now would answer from an empty store.  Defer rather
-            # than import the library on the kernel thread.
-            self._add_log_entry("info", "Indexing the node library…")
+        if not self._nodes_indexed():
+            # Querying now would import every library on the kernel thread.
+            # Defer until the background build is done.
+            self._add_log_entry("info", "Indexing the node libraries…")
 
             def _when_built():
                 with self._cmd_lock:
                     self._cmd_search_catalog(payload)
 
-            index.build_in_background(on_done=_when_built)
+            self._index_nodes(on_done=_when_built)
             return
 
         if mode == "search":
@@ -3211,138 +3347,124 @@ class PyironFlowWidget:
             query = str(payload or "").strip()
         return query, mode, case_sensitive, limit
 
+    def _search_discovery(self, query: str, **kwargs) -> tuple[list, list]:
+        """``(entries, failures)`` of ``NodeDiscovery.search``, logged.
+
+        A failure is what went wrong in the search itself: a server that did
+        not answer, or libraries that could not be searched.  Discovery's
+        other problems (a library that cannot be found, a module that would
+        not index) are logged as warnings; they are no failed search.
+        """
+        discovery = self._discovery()
+        try:
+            entries = discovery.search(query, **kwargs)
+        except Exception as exc:
+            entries = []
+            problems = [f"{type(exc).__name__}: {exc}"]
+            failures = problems
+        else:
+            problems = discovery.problems()
+            failures = [
+                p
+                for p in problems
+                if p.startswith("libraries not searched")
+                or any(p.startswith(f"{url}: ") for url in discovery.config.servers)
+            ]
+        for problem in problems:
+            level = "error" if problem in failures else "warning"
+            self._add_log_entry(level, f"search_catalog: {problem}")
+        return entries, failures
+
     def _cmd_filter_nodes(self, query: str, case_sensitive: bool) -> None:
         """Narrow the tree to the nodes whose name or path contains *query*.
 
-        The index supplies the matching functions per module; the tree is then
-        pruned to the modules that have any.  Nothing is appended: a filtered
-        tree *is* the result, so a separate results section would duplicate it.
+        Discovery supplies the matching nodes; the tree is then pruned to the
+        modules that hold any.  Nothing is appended: a filtered tree *is* the
+        result, so a separate results section would duplicate it.
         """
         self._clear_results_section()
-        try:
-            hits = self._filter_hits(query, case_sensitive)
-        except Exception as exc:
-            self._add_log_entry("error", f"search_catalog: filter failed: {exc}")
-            hits = []
-
-        self._active_filter = (query, case_sensitive)
-        self._filter_matches = self._matches_by_file(hits)
-        self._publish_tree()
-
-    def _filter_hits(self, query: str, case_sensitive: bool) -> list:
-        """Substring hits from every source, merged so each knows the others.
-
-        The merge is what gives a row its availability badge: a node both
-        catalogs hold arrives as one hit carrying a ref from each.  Its
-        reciprocal-rank order is discarded downstream — ``_matches_by_file``
-        regroups per module and the sidebar sorts each module alphabetically —
-        so merging costs nothing here beyond the refs it hands back.
-        """
-        from aiflow.gui.node_sources import filter_all
-
-        outcome = filter_all(
-            self._sources(),
+        entries, _ = self._search_discovery(
             query,
+            mode="contains",
             limit=self._SEARCH_LIMIT,
             case_sensitive=case_sensitive,
         )
-        for label, message in outcome.errors:
-            self._add_log_entry("error", f"search_catalog: {label}: {message}")
-        return outcome.hits
+        self._active_filter = (query, case_sensitive)
+        self._filter_matches = self._matches_by_file(entries)
+        self._publish_tree()
 
-    def _matches_by_file(self, hits: list) -> dict:
-        """*hits* grouped as ``{resolved module path: [function dicts]}``.
+    def _matches_by_file(self, entries: list) -> dict:
+        """The installed *entries* as ``{resolved module path: [rows]}``.
 
-        Hits the index cannot place on disk — anything a remote catalog alone
-        returned — are dropped: a filtered tree row is a file the user can
-        open, rename or delete, and a remote-only node has no file behind it.
-
-        A node *both* catalogs hold does survive, badged as such.  That rests
-        on ``_sources()`` listing the local source first and ``merge_hits``
-        keeping the first source's copy, so the merged hit carries the **local**
-        ``artifact_id`` and still resolves to a file.  Reorder ``_sources()``
-        and every shared node silently vanishes from the filtered tree.
+        A node only a server holds is dropped: a filtered tree row is a file
+        the user can open, and such a node has no file behind it.
         """
-        from aiflow.gui.node_sources import availability_fields, hit_kind
-
-        index = self._node_index()
-        if index is None:
-            return {}
-
+        roots = {lib.name: lib.root for lib in self._discovery().libraries()}
         by_file: dict = {}
-        for hit in hits:
-            path = index.file_for_node_id(hit.artifact_id)
-            if path is None:
+        for entry in entries:
+            root = roots.get(entry.library)
+            if not entry.installed or root is None:
                 continue
-            node_type, decorator = hit_kind(hit)
-            entry = {
-                "name": hit.python_import.rsplit(".", 1)[-1],
-                "path": str(path),
-                "type": "function",
-                "nodeType": node_type,
-                "importPath": hit.python_import,
-                "decorator": decorator,
-            }
-            entry.update(availability_fields(hit))
-            by_file.setdefault(str(path), []).append(entry)
+            module = entry.import_path.rpartition(".")[0]
+            parts = module[len(entry.library) + 1 :].split(".")
+            path = root.joinpath(*parts).with_suffix(".py")
+            by_file.setdefault(str(path.resolve()), []).append(
+                self._node_row(entry, str(path))
+            )
         return by_file
 
     def _cmd_search_nodes(self, query: str, limit: int) -> None:
-        """Rank *query* across every source and show the hits as a flat list.
+        """Rank *query* across every library and server; show a flat list.
 
         Unlike filter mode this does not touch the tree: a ranked list has an
         order the tree cannot express, and a hit need not contain the query at
         all, so hiding the rest of the tree behind it would be misleading.
         """
-        from aiflow.gui.node_sources import (
-            availability_fields,
-            hit_kind,
-            search_all,
-        )
-
         self._active_filter = None
         self._filter_matches = {}
-        sources = self._sources()
-        outcome = search_all(sources, query, limit=limit)
+        entries, problems = self._search_discovery(query, mode="rank", limit=limit)
 
+        discovery = self._discovery()
+        can_use_locally = any(lib.writable for lib in discovery.libraries())
+        self._offered = {}
         items = []
-        for hit in outcome.hits:
-            if not hit.python_import:
+        for entry in entries:
+            if not entry.import_path or entry.kind == "error":
                 continue
-            node_type, decorator = hit_kind(hit)
-            item = {
-                "name": hit.python_import.rsplit(".", 1)[-1],
-                "path": f"remote::{hit.artifact_id}",
-                "type": "function",
-                # Rendered verbatim: a ranked hit need not contain the query.
-                "nodeType": "remote",
-                "importPath": hit.python_import,
-                "decorator": decorator,
-            }
-            if hit.source:
-                item["source"] = hit.source
-            if hit.origins:
-                item["origins"] = hit.origins
-            item.update(availability_fields(hit))
+            item = self._node_row(
+                entry, f"remote::{entry.atlas_id or entry.import_path}"
+            )
+            # Rendered verbatim: a ranked hit need not contain the query.
+            item["nodeType"] = "remote"
+            item["origins"] = list(entry.sources)
+            if not entry.installed:
+                # Not added as it is: the sidebar's dialog offers the install
+                # hint, and "use locally" where a custom package can take it
+                # and the user can read the source first.
+                item.update(
+                    installed=False,
+                    server=entry.library,
+                    installHint=entry.install_hint,
+                    canUseLocally=can_use_locally and bool(entry.source),
+                    source=entry.source,
+                )
+                if entry.source:
+                    sha = self._source_sha256(entry.source)
+                    item["sourceSha256"] = sha
+                    self._offered[(entry.library, entry.atlas_id, sha)] = entry
             items.append(item)
 
-        for label, message in outcome.errors:
-            # A catalog that is configured but unreachable is worth saying out
-            # loud, unlike one that was never configured.
-            self._add_log_entry("error", f"search_catalog: {label}: {message}")
-
-        self._set_results_section(self._results_header(query, items, outcome), items)
+        self._set_results_section(self._results_header(query, items, problems), items)
         self._publish_tree()
         self._add_log_entry(
             "info", f"search_catalog: {len(items)} result(s) for '{query}'"
         )
 
     @staticmethod
-    def _results_header(query: str, items: list, outcome) -> str:
+    def _results_header(query: str, items: list, problems: list) -> str:
         """The results heading, naming whatever went wrong along the way."""
-        if outcome.errors:
-            detail = "; ".join(f"{label}: {msg}" for label, msg in outcome.errors)
-            return f"⚠ Sim-Atlas Results — search failed ({detail})"
+        if problems:
+            return f"⚠ Sim-Atlas Results — search failed ({'; '.join(problems)})"
         if not items:
             return f"🔍 Sim-Atlas Results — no matches for '{query}'"
         origins = sorted({o for item in items for o in item.get("origins", [])})
@@ -3431,7 +3553,7 @@ class PyironFlowWidget:
 
             elif command == "refreshTree":
                 self._refresh_tree_data()
-                self._rebuild_node_index()
+                self._index_nodes(again=True)
 
             elif command == "saveFlow":
                 self._cmd_save_flow()
@@ -3589,6 +3711,9 @@ class PyironFlowWidget:
 
             elif command == "dropNode":
                 self._cmd_drop_node(payload)
+
+            elif command == "useNodeLocally":
+                self._cmd_use_node_locally(payload)
 
             elif command == "showNodeError":
                 self._cmd_show_node_error(payload)
@@ -4003,6 +4128,7 @@ class PyironFlowWidget:
             # configured connection, but never the password itself.
             payload["database_password"] = self._db_password_status(database)
             payload["db_defaults"] = self._db_defaults()
+            payload["discovery"] = dataclasses.asdict(DiscoveryConfig.load())
             self.flow_widget.settings_data = json.dumps(payload)
         except Exception as e:
             self._add_log_entry("error", f"Failed to get settings: {e}")
@@ -4094,6 +4220,17 @@ class PyironFlowWidget:
 
             settings = ControlSettings.from_dict(raw)
             database = DatabaseSettings.from_dict(raw.get("database"))
+            # Absent from an older panel: leave the saved section alone.
+            fields = raw.get("discovery")
+            discovery = (
+                DiscoveryConfig(
+                    libraries=fields.get("libraries", ()),
+                    servers=fields.get("servers", ()),
+                    custom_nodes=fields.get("custom_nodes", ""),
+                )
+                if isinstance(fields, dict)
+                else None
+            )
 
             # Before update_settings, so the connect below uses the new
             # password rather than whatever was stored previously.
@@ -4108,13 +4245,15 @@ class PyironFlowWidget:
                     "info" if cred_status == "ok" else cred_status, cred_message
                 )
 
-            db_ok, db_message = self.main_widget.update_settings(settings, database)
+            db_ok, db_message = self.main_widget.update_settings(
+                settings, database, discovery
+            )
             self._cmd_get_settings()
             self._refresh_tree_data()
             self.update_gui()
             self.main_widget._broadcast_app_state()
 
-            _, warnings_list = validate_settings(settings, database)
+            _, warnings_list = validate_settings(settings, database, discovery)
             for warning in warnings_list:
                 self._add_log_entry("warning", f"Settings: {warning}")
 
@@ -4857,6 +4996,12 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"showNodeError: {e}")
 
     def _cmd_save_node_source(self, payload: str):
+        """Save the node editor's code.
+
+        A file in a workflow root is a workflow and is applied as one.  Any
+        other file must be a module of the custom package, written through
+        ``NodeDiscovery.write_module``; anything else is refused.
+        """
         try:
             opts = json.loads(payload)
             code = opts["code"]
@@ -4864,60 +5009,26 @@ class PyironFlowWidget:
             node_name = opts.get("node_name", "")
             add_to_g = opts.get("add_to_graph", False)
 
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            workflow_roots = [pathlib.Path(self.workflow_path).resolve()] + [
-                p.resolve() for p in self.extra_workflow_paths
-            ]
-            in_nodes = file_path.resolve().is_relative_to(nodes_root)
-            in_workflows = any(
-                file_path.resolve().is_relative_to(wr) for wr in workflow_roots
-            )
-            if not in_nodes and not in_workflows:
-                self._add_log_entry(
-                    "error", f"saveNodeSource: '{file_path}' is outside nodes_path"
-                )
-                return
-
-            file_path.parent.mkdir(parents=True, exist_ok=True)
-            file_path.write_text(code, encoding="utf-8")
-            self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
-
-            if in_workflows:
+            if file_path.is_absolute() and any(
+                file_path.resolve().is_relative_to(root)
+                for root in self._allowed_workflow_roots()
+            ):
+                file_path.parent.mkdir(parents=True, exist_ok=True)
+                file_path.write_text(code, encoding="utf-8")
+                self._add_log_entry("info", f"saveNodeSource: written → {file_path}")
                 self._cmd_apply_workflow_code(code)
                 return
 
-            try:
-                rel = file_path.resolve().relative_to(nodes_root.parent)
-                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
-            except ValueError:
-                fqn = file_path.stem
-
-            self._add_log_entry("info", f"saveNodeSource: fqn='{fqn}'")
-
-            import importlib
-            import importlib.util
+            target = self._custom_target(file_path, "saveNodeSource")
+            if target is None:
+                return
+            library, name = target
+            fqn = self._discovery().write_module(name, code)
+            self._add_log_entry("info", f"saveNodeSource: written → {fqn}")
 
             try:
-                if fqn in sys.modules:
-                    module = importlib.reload(sys.modules[fqn])
-                    self._add_log_entry("info", f"saveNodeSource: reloaded '{fqn}'")
-                else:
-                    spec = importlib.util.spec_from_file_location(fqn, file_path)
-                    if spec and spec.loader:
-                        module = importlib.util.module_from_spec(spec)
-                        sys.modules[fqn] = module
-                        spec.loader.exec_module(module)
-                        self._add_log_entry("info", f"saveNodeSource: loaded '{fqn}'")
-                    else:
-                        self._add_log_entry(
-                            "warning",
-                            "saveNodeSource: could not create module spec",
-                        )
-                        module = None
-
-                if module is not None:
-                    sys.modules[file_path.stem] = module
-
+                self._import_fresh(fqn)
+                self._add_log_entry("info", f"saveNodeSource: imported '{fqn}'")
             except Exception as reload_err:
                 self._add_log_entry(
                     "error",
@@ -4932,8 +5043,7 @@ class PyironFlowWidget:
                 )
                 self.add_node(import_path, node_name)
 
-            self._refresh_tree_data()
-            self._reload_file_functions_in_tree(str(file_path))
+            self._after_node_write(self._module_file(library, name))
 
         except Exception as e:
             self._add_log_entry("error", f"saveNodeSource: {e}")
@@ -5015,6 +5125,7 @@ class PyironFlowWidget:
                             "editor_mode": "node",
                             "file_path": file_path,
                             "locked_path": True,
+                            "read_only": not self._editor_may_save(file_path),
                         },
                     }
                 ]
@@ -5040,6 +5151,7 @@ class PyironFlowWidget:
                             "editor_mode": "node",
                             "file_path": str(file_path),
                             "locked_path": True,
+                            "read_only": not self._editor_may_save(file_path),
                         },
                     }
                 ]
@@ -5056,13 +5168,10 @@ class PyironFlowWidget:
             file_path = pathlib.Path(opts["file_path"])
             node_name = opts["node_name"]
 
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not file_path.resolve().is_relative_to(nodes_root):
-                self._add_log_entry(
-                    "error",
-                    f"deleteNodeFromFile: '{file_path}' is outside nodes_path",
-                )
+            target = self._custom_target(file_path, "deleteNodeFromFile")
+            if target is None:
                 return
+            library, name = target
 
             if not file_path.is_file():
                 self._add_log_entry(
@@ -5116,190 +5225,164 @@ class PyironFlowWidget:
             new_lines = source_lines[:start_idx] + source_lines[end_idx:]
             new_source = "".join(new_lines)
 
-            file_path.write_text(new_source, encoding="utf-8")
+            fqn = self._discovery().write_module(name, new_source)
             self._add_log_entry(
                 "info",
                 f"deleteNodeFromFile: removed '{node_name}' from "
                 f"'{file_path.name}' (lines {first_line}–{end_line})",
             )
 
-            try:
-                nodes_root = pathlib.Path(self.nodes_path).resolve()
-                rel = file_path.resolve().relative_to(nodes_root.parent)
-                fqn = str(rel.with_suffix("")).replace("/", ".").replace("\\", ".")
-                import importlib
-
-                if fqn in sys.modules:
-                    importlib.reload(sys.modules[fqn])
+            if fqn in sys.modules:
+                try:
+                    self._import_fresh(fqn)
                     self._add_log_entry(
                         "info",
                         f"deleteNodeFromFile: reloaded module '{fqn}'",
                     )
-            except Exception as reload_err:
-                self._add_log_entry(
-                    "warning",
-                    f"deleteNodeFromFile: reload failed (non-critical): {reload_err}",
-                )
+                except Exception as reload_err:
+                    self._add_log_entry(
+                        "warning",
+                        f"deleteNodeFromFile: reload failed (non-critical): "
+                        f"{reload_err}",
+                    )
 
-            self._refresh_tree_data()
-            self._reload_file_functions_in_tree(str(file_path))
+            self._after_node_write(self._module_file(library, name))
 
         except Exception as e:
             self._add_log_entry("error", f"deleteNodeFromFile: {e}")
             self._add_log_entry("error", traceback.format_exc()[:600])
 
     def _cmd_create_node_directory(self, payload: str):
+        """Create a package in the custom package (``NodeDiscovery.create_package``)."""
         try:
             opts = json.loads(payload)
-            parent = pathlib.Path(opts["parent_path"])
             name = opts["name"].strip()
             if not name:
                 self._add_log_entry("warning", "createNodeDirectory: empty name")
                 return
-            new_dir = parent / name
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not parent.resolve().is_relative_to(nodes_root):
+            if not name.isidentifier():
                 self._add_log_entry(
                     "error",
-                    f"createNodeDirectory: '{parent}' is outside nodes_path",
+                    f"createNodeDirectory: '{name}' is not a package name — refused",
                 )
                 return
-            new_dir.mkdir(parents=True, exist_ok=True)
-            init = new_dir / "__init__.py"
-            if not init.exists():
-                init.write_text(
-                    f'"""\n{name} — node package.\n"""\n',
-                    encoding="utf-8",
-                )
-            self._add_log_entry("info", f"Created directory: {new_dir}")
-            self._refresh_tree_data()
+            target = self._custom_target(
+                opts["parent_path"], "createNodeDirectory", root=True
+            )
+            if target is None:
+                return
+            package = ".".join(filter(None, [target[1], name]))
+            created = self._discovery().create_package(package)
+            self._add_log_entry("info", f"Created package: {created}")
+            self._after_node_write()
         except Exception as e:
             self._add_log_entry("error", f"createNodeDirectory: {e}")
 
     def _cmd_create_node_module(self, payload: str):
+        """Create a node module in the custom package
+        (``NodeDiscovery.write_module``)."""
         try:
             opts = json.loads(payload)
-            dir_path = pathlib.Path(opts["dir_path"])
             name = opts["name"].strip().removesuffix(".py")
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            if not dir_path.resolve().is_relative_to(nodes_root):
+            if not name.isidentifier():
                 self._add_log_entry(
                     "error",
-                    f"createNodeModule: '{dir_path}' is outside nodes_path",
+                    f"createNodeModule: '{name}' is not a module name — refused",
                 )
                 return
-            file_path = dir_path / f"{name}.py"
-            if file_path.exists():
+            target = self._custom_target(
+                opts["dir_path"], "createNodeModule", root=True
+            )
+            if target is None:
+                return
+            library, package = target
+            module = ".".join(filter(None, [package, name]))
+            if self._module_file(library, module).exists():
                 self._add_log_entry(
                     "warning",
-                    f"createNodeModule: '{file_path.name}' already exists",
+                    f"createNodeModule: '{name}.py' already exists",
                 )
                 return
-            file_path.write_text(
+            created = self._discovery().write_module(
+                module,
                 f'"""\n{name} — node functions.\n"""\n'
                 f"from aiflow.core import as_function_node\n",
-                encoding="utf-8",
             )
-            self._add_log_entry("info", f"Created module: {file_path}")
-            self._refresh_tree_data()
+            self._add_log_entry("info", f"Created module: {created}")
+            self._after_node_write()
         except Exception as e:
             self._add_log_entry("error", f"createNodeModule: {e}")
 
     def _cmd_drop_node(self, payload: str):
+        """Add the node a sidebar row was dropped as: by its import path.
+
+        A node of a server that is not installed is never added from here:
+        the sidebar asks first, and adds it through ``useNodeLocally``.  Any
+        source in *payload* is ignored.
+        """
+        opts: dict = {}
         try:
             opts = json.loads(payload)
             import_path = opts.get("import_path", "")
-            source = opts.get("source", "")
             name = opts.get("name", "")
             x = float(opts.get("x", 100))
             y = float(opts.get("y", 100))
-
-            if not name or (not import_path and not source):
-                self._add_log_entry(
-                    "warning",
-                    "dropNode: missing name or both import_path and source are empty",
-                )
+            if not name or not import_path:
+                self._add_log_entry("warning", "dropNode: missing name or import_path")
                 return
-
-            has_source = bool(source)
-            has_import = bool(import_path)
-            self._add_log_entry(
-                "info",
-                f"dropNode: '{name}' at ({x:.0f},{y:.0f})"
-                f" [source={'yes' if has_source else 'no'}"
-                f", import={'yes' if has_import else 'no'}]",
-            )
-
-            # Check whether remote source execution is enabled before exec()ing
-            # untrusted source code received over the network.
-            allow_remote_exec = bool(
-                getattr(self.main_widget, "allow_remote_source_exec", False)
-            )
-
-            # Try source-first when source is available and the user has
-            # explicitly opted in to remote source execution.
-            node_from_source = None
-            src_err = None
-            if source and allow_remote_exec:
-                from aiflow.core.node import create_node_from_source
-
-                # `name` may arrive as a fully dotted path (e.g. some catalog
-                # entries return "nodes.math.Adder" as-is); exec()'d source
-                # only ever defines the bare identifier, so reduce to that.
-                qualname = name.rsplit(".", 1)[-1]
-                node_from_source, src_err = create_node_from_source(source, qualname)
-                if node_from_source is not None:
-                    self._add_log_entry(
-                        "info", f"dropNode: '{name}' created from source"
-                    )
-                    node_from_source.label = qualname
-                    self.graph.add_node(node_from_source)
-                    self.update_gui(
-                        drop_positions={node_from_source.label: {"x": x, "y": y}}
-                    )
-                    return
-                self._add_log_entry(
-                    "warning",
-                    f"dropNode: source exec failed for '{name}': {src_err}; "
-                    f"falling back to import path",
-                )
-            elif source and not allow_remote_exec:
-                self._add_log_entry(
-                    "info",
-                    f"dropNode: '{name}' has source but remote source execution is disabled "
-                    f"(enable via Settings → allow_remote_source_exec); "
-                    f"falling back to import path",
-                )
-
-            # Fallback: import-path-based creation via self.add_node
-            if import_path:
-                self.add_node(f"{import_path}:{name}", name, position={"x": x, "y": y})
-                return
-
-            # Both failed
-            if source and not allow_remote_exec:
-                raise RuntimeError(
-                    f"Cannot create node '{name}': remote source execution is disabled. "
-                    f"Enable 'allow_remote_source_exec' in Settings to use source-based "
-                    f"node creation, or ensure an import path is available."
-                )
-            raise RuntimeError(
-                f"Cannot create node '{name}': source exec failed ({src_err}) "
-                f"and no import path was provided."
-            )
-
+            self._add_log_entry("info", f"dropNode: '{name}' at ({x:.0f},{y:.0f})")
+            self.add_node(f"{import_path}:{name}", name, position={"x": x, "y": y})
         except Exception as e:
             self._add_log_entry("error", f"dropNode failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
-            self._set_mime_output(
-                [
-                    {
-                        "mime_type": "text/plain",
-                        "data": f"Cannot add node '{opts.get('name', '?')}'\n\n{e}",
-                        "metadata": {"error": True},
-                    }
-                ]
+            self._show_cannot_add(opts.get("name", "?"), str(e))
+
+    def _cmd_use_node_locally(self, payload: str):
+        """Use a server's node locally, which the user has just confirmed in
+        the sidebar's dialog, and add it to the canvas.
+
+        *payload* names the node the dialog showed (``server``, ``atlas_id``,
+        ``source_sha256``, optionally ``x``, ``y``).  What is written is the
+        source of the search entry it names (``self._offered``), so the
+        user consented to exactly that code; nothing is fetched again, and no
+        source comes from the frontend.
+        """
+        opts: dict = {}
+        try:
+            opts = json.loads(payload)
+            key = (opts["server"], opts["atlas_id"], opts["source_sha256"])
+            entry = self._offered.get(key)
+            if entry is None:
+                raise LookupError(
+                    "this search result is no longer offered; search again"
+                )
+            import_path = self._discovery().use_locally(entry, consent=True)
+            self._add_log_entry("info", f"useNodeLocally: {import_path}")
+            self._after_node_write()
+            position = {"x": float(opts.get("x", 100)), "y": float(opts.get("y", 100))}
+            self.add_node(f"{import_path}:{entry.name}", entry.name, position=position)
+        except (Exception, SystemExit) as e:  # a source may exit at import
+            self._add_log_entry("error", f"useNodeLocally failed: {e!r}")
+            hint = opts.get("install_hint", "")
+            self._show_cannot_add(
+                opts.get("name", "?"),
+                f"{e}" + (f"\n\nInstall it instead: {hint}" if hint else ""),
             )
+
+    @staticmethod
+    def _source_sha256(source: str) -> str:
+        return hashlib.sha256(source.encode()).hexdigest()
+
+    def _show_cannot_add(self, name: str, reason: str) -> None:
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/plain",
+                    "data": f"Cannot add node '{name}'\n\n{reason}",
+                    "metadata": {"error": True},
+                }
+            ]
+        )
 
     def _clone_node_for_paste(self, node: Node) -> Node:
         """Duplicate ``node`` (type, function/state, and current port
@@ -5320,8 +5403,7 @@ class PyironFlowWidget:
         (the shared ``PyironFlow`` coordinator) is common to every tab, so
         the clipboard lives there instead. Falls back to ``self`` when
         there is no ``main_widget`` (e.g. a widget built standalone in
-        tests) — same fallback pattern already used for
-        ``allow_remote_source_exec`` in ``_cmd_drop_node``.
+        tests).
         """
         return getattr(self, "main_widget", None) or self
 
@@ -5468,51 +5550,72 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"pasteNodes: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
 
+    def _in_workflow_roots(self, path: pathlib.Path) -> bool:
+        """Whether *path* lies in one of the workflow roots."""
+        return any(
+            path.resolve().is_relative_to(root)
+            for root in self._allowed_workflow_roots()
+        )
+
     def _cmd_delete_tree_item(self, payload: str):
+        """Delete a workflow file or folder, or a module or package of the
+        custom package (``NodeDiscovery.remove_module``)."""
         try:
             import shutil
 
             opts = json.loads(payload)
             path = pathlib.Path(opts["path"])
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            allowed = [nodes_root] + self._allowed_workflow_roots()
-            if not any(path.resolve().is_relative_to(a) for a in allowed):
-                self._add_log_entry(
-                    "error",
-                    f"deleteTreeItem: '{path.name}' is outside allowed paths — refused",
-                )
+            if self._in_workflow_roots(path):
+                if path.is_dir():
+                    shutil.rmtree(path)
+                    self._add_log_entry("info", f"Deleted directory: {path.name}")
+                elif path.is_file():
+                    path.unlink()
+                    self._add_log_entry("info", f"Deleted file: {path.name}")
+                self._refresh_tree_data()
                 return
-            if path.is_dir():
-                shutil.rmtree(path)
-                self._add_log_entry("info", f"Deleted directory: {path.name}")
-            elif path.is_file():
-                path.unlink()
-                self._add_log_entry("info", f"Deleted file: {path.name}")
-            self._refresh_tree_data()
+            target = self._custom_target(path, "deleteTreeItem")
+            if target is None:
+                return
+            self._discovery().remove_module(target[1])
+            self._add_log_entry("info", f"Deleted: {path.name}")
+            self._after_node_write()
         except Exception as e:
             self._add_log_entry("error", f"deleteTreeItem: {e}")
 
     def _cmd_rename_tree_item(self, payload: str):
+        """Rename a workflow file or folder, or a module or package of the
+        custom package (``NodeDiscovery.rename_module``)."""
         try:
             opts = json.loads(payload)
             old_path = pathlib.Path(opts["old_path"])
             new_name = opts["new_name"].strip()
-            nodes_root = pathlib.Path(self.nodes_path).resolve()
-            allowed = [nodes_root] + self._allowed_workflow_roots()
-            if not any(old_path.resolve().is_relative_to(a) for a in allowed):
+            if self._in_workflow_roots(old_path):
+                # Preserve the original extension if the user omitted it
+                orig_ext = old_path.suffix
+                if orig_ext and not pathlib.Path(new_name).suffix:
+                    new_name = new_name + orig_ext
+                new_path = old_path.parent / new_name
+                old_path.rename(new_path)
+                self._add_log_entry("info", f"Renamed '{old_path.name}' → '{new_name}'")
+                self._refresh_tree_data()
+                return
+            target = self._custom_target(old_path, "renameTreeItem")
+            if target is None:
+                return
+            old = target[1]
+            if not new_name.removesuffix(".py").isidentifier():
                 self._add_log_entry(
                     "error",
-                    f"renameTreeItem: '{old_path.name}' is outside allowed paths",
+                    f"renameTreeItem: '{new_name}' is not a module name — refused",
                 )
                 return
-            # Preserve the original extension if the user omitted it
-            orig_ext = old_path.suffix
-            if orig_ext and not pathlib.Path(new_name).suffix:
-                new_name = new_name + orig_ext
-            new_path = old_path.parent / new_name
-            old_path.rename(new_path)
-            self._add_log_entry("info", f"Renamed '{old_path.name}' → '{new_name}'")
-            self._refresh_tree_data()
+            new = ".".join(
+                filter(None, [old.rpartition(".")[0], new_name.removesuffix(".py")])
+            )
+            renamed = self._discovery().rename_module(old, new)
+            self._add_log_entry("info", f"Renamed '{old_path.name}' → '{renamed}'")
+            self._after_node_write()
         except Exception as e:
             self._add_log_entry("error", f"renameTreeItem: {e}")
 
@@ -6139,7 +6242,7 @@ class PyironFlowWidget:
         """Create a subdirectory inside one of the workflow roots.
 
         Separate from ``_cmd_create_node_directory`` because that one is
-        confined to ``nodes_path`` and scaffolds an ``__init__.py`` — a
+        confined to the custom package and makes a Python package — a
         workflow folder is a plain directory, not a Python package.
         """
         try:
@@ -6489,11 +6592,17 @@ class PyironFlowWidget:
             else:
                 try:
                     # ``_tree_full``, not the published view: a scan must not
-                    # narrow just because the sidebar is filtered.
+                    # narrow just because the sidebar is filtered.  The
+                    # workflow roots and the custom package: the Nodes section
+                    # is no folder, and aiflow writes no other node library.
                     targets = [
                         node["path"]
                         for node in self._tree_full
-                        if node.get("path") and node.get("type") == "directory"
+                        if node.get("path") and node.get("section") == "workflow"
+                    ] + [
+                        str(library.root)
+                        for library in self._discovery().libraries()
+                        if library.writable
                     ] or None
                 except Exception:
                     targets = None
@@ -7377,51 +7486,9 @@ class PyironFlowWidget:
         self._cmd_ai_request(message)
 
     def _cmd_get_module_functions(self, module_path: str):
+        """Show the nodes of the node module at *module_path* (a file path)."""
         try:
-            functions = self._list_node_functions(module_path)
-            has_error = any(f.get("error") for f in functions)
-
-            function_nodes = []
-            for func in functions:
-                if func.get("error"):
-                    function_nodes.append(
-                        {
-                            "name": func["name"],
-                            "path": module_path,
-                            "type": "function",
-                            "nodeType": "error",
-                            "error": func["error"],
-                        }
-                    )
-                else:
-                    function_nodes.append(
-                        {
-                            "name": func["name"],
-                            "path": module_path,
-                            "type": "function",
-                            "nodeType": func["type"],
-                            "importPath": func["import_path"],
-                            "decorator": func["decorator"],
-                        }
-                    )
-
-            current_tree = self._tree_full
-
-            def _update(nodes):
-                for node in nodes:
-                    if node.get("path") == module_path and node.get("type") == "file":
-                        node["functions"] = function_nodes
-                        node["expanded"] = True
-                        if has_error:
-                            node["hasError"] = True
-                        return True
-                    if "children" in node:
-                        if _update(node["children"]):
-                            return True
-                return False
-
-            if _update(current_tree):
-                self._publish_tree()
+            self._show_module_nodes(module_path)
         except Exception as e:
             self._add_log_entry(
                 "error",

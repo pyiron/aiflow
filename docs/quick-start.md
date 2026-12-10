@@ -2,16 +2,26 @@
 
 This guide will help you get up and running with PyIron AI Flow in just a few minutes.
 
-<!-- The pyiron_nodes examples on this page are marked notest: they are rewritten
-     with the node-discovery rework (see #101). -->
-
   ## Your First Workflow
 
 Let's create a simple workflow that calculates the result of a mathematical expression.
 
-```{.python notest}
-from aiflow.core import Workflow
-from pyiron_nodes.math import Add, Multiply
+```python
+from aiflow.core import Workflow, as_function_node
+
+
+# Define operations (nodes) as decorated functions
+@as_function_node
+def Add(x: float, y: float):
+    result = x + y
+    return result
+
+
+@as_function_node
+def Multiply(x: float, y: float):
+    result = x * y
+    return result
+
 
 # Create a workflow
 wf = Workflow("simple_math")
@@ -35,7 +45,7 @@ print(f"Final result: {wf.multiply.outputs.result.value}")
 
 A `Workflow` is a container for your computational tasks:
 
-```python
+```{.python continuation}
 from aiflow.core import Workflow
 
 workflow = Workflow("my_workflow_name")
@@ -50,9 +60,8 @@ The workflow automatically manages:
 
 Add operations to your workflow by assigning nodes as attributes:
 
-```{.python notest}
-# Using pre-built nodes
-from pyiron_nodes.math import Add
+```{.python continuation}
+# Using a node defined earlier (or imported from a node library)
 workflow.addition = Add(x=10, y=5)
 
 # Using custom node classes with @as_function_node
@@ -86,16 +95,22 @@ When you assign a node to a workflow attribute, it:
 
 Connect operations by passing node references directly when creating nodes:
 
-```{.python notest}
+```{.python continuation}
 # Connection is made by passing a node reference as a parameter
-workflow.multiplies = Multiply(x=workflow.add, y=2)
+workflow.multiplies = Multiply(x=workflow.addition, y=2)
 
-# For nodes that accept multiple inputs (like lists of nodes)
-from pyiron_nodes.math import Add, Sum
+# For nodes that take a variable number of inputs, declare a PortList
+from aiflow.core import PortList
+
+
+@as_function_node("result")
+def Sum(values: PortList = PortList[float](["a", "b"])):
+    return sum(values.values())
+
 
 workflow.add1 = Add(x=5, y=3)
 workflow.add2 = Add(x=2, y=4)
-workflow.total = Sum(x=[workflow.add1, workflow.add2])
+workflow.total = Sum(a=workflow.add1, b=workflow.add2)
 
 # The workflow automatically detects connections and creates edges
 ```
@@ -197,30 +212,26 @@ Operations with no dependencies execute in parallel automatically.
 
 ## Using Pre-built Nodes
 
-PyIron AI Flow includes many pre-built nodes:
+aiflow's standard library, `aiflow.core.stdlib`, ships nodes for control flow,
+sweeps, executors, values and lists, conditions and file I/O.  Nodes from a
+node library you have installed are imported the same way, from the library's
+own modules.
 
-```{.python notest}
+```python
 from aiflow.core import Workflow
-from pyiron_nodes.math import Add, Multiply, Sum
+from aiflow.core.stdlib.utilities import Len, Range
 
 # Create workflow
 workflow = Workflow("using_builtin_nodes")
 
-# Add operations with connections
-workflow.add1 = Add(x=5, y=3)
-workflow.add2 = Add(x=2, y=4)
-
-# Connect add1 result to multiply, multiply by 2
-workflow.multiply = Multiply(x=workflow.add1, y=2)
-
-# Sum both multiply and add2 results
-workflow.total = Sum(x=[workflow.multiply, workflow.add2])
+# The even numbers below 10, and how many there are
+workflow.numbers = Range(start=0, stop=10, step=2)
+workflow.count = Len(obj=workflow.numbers)
 
 # Execute
 workflow.run()
 
-# Result: (5+3) * 2 + (2+4) = 8 * 2 + 6 = 22
-print(f"Total: {workflow.total.outputs.result.value}")  # 22
+print(f"Count: {workflow.count.outputs.length.value}")  # 5
 ```
 
 ## Visualizing Your Workflow
@@ -288,9 +299,10 @@ workflow.task1 = ForceCalc("task1", ...)
 
 ### 2. Reuse Pre-built Nodes
 
-```{.python notest}
-# Prefer pre-built nodes when available
-from pyiron_nodes.math import Add, Multiply
+```{.python continuation}
+# Prefer pre-built nodes when available: aiflow's standard library, or a
+# node library you have installed
+from aiflow.core.stdlib.utilities import Linspace, Range
 
 # Only create custom nodes for unique functionality
 ```

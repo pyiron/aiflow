@@ -1,6 +1,6 @@
 """
-node_sources.py
-===============
+sources.py
+==========
 The catalogs the sidebar can query, and the tree shapes their hits turn into.
 
 A *source* answers two questions about a query: "which nodes rank best for it?"
@@ -13,11 +13,11 @@ both as explicit modes, because sim-atlas's keyword ranking tokenises on
 Two kinds of source exist:
 
 ``LocalIndexSource``
-    The in-process index of ``nodes_path``.  It lives in
-    :mod:`aiflow.gui.sim_atlas_index` because it is the only part that needs
+    The in-process index of one library's folder.  It lives in
+    :mod:`aiflow.discovery.index` because it is the only part that needs
     sim-atlas installed.
 ``HttpAtlasSource``
-    A Simulation Atlas server reached over HTTP (:mod:`node_catalog_client`).
+    A Simulation Atlas server reached over HTTP (:mod:`catalog_client`).
     Stdlib only.
 
 **This module must not import sim-atlas.**  ``HttpAtlasSource`` has to stay
@@ -49,7 +49,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable, Sequence
 
-from aiflow.gui import node_catalog_client
+from aiflow.discovery import catalog_client
 
 __all__ = [
     "CatalogHit",
@@ -101,6 +101,9 @@ class CatalogHit:
     source: str = ""
     #: sim-atlas ``keywords``; carries the node's kind (see :func:`node_kind`).
     keywords: list[str] = field(default_factory=list)
+    #: The command that installs the node, from a server's record; ``""``
+    #: when the record names no package.
+    install_hint: str = ""
     #: One entry per catalog that returned this node, first one first.
     refs: list[SourceRef] = field(default_factory=list)
 
@@ -316,9 +319,8 @@ class NodeSource:
 class HttpAtlasSource(NodeSource):
     """A Simulation Atlas server reached over HTTP.
 
-    *base_url* includes the version prefix (``…/api/v1``).  Without it the
-    saved node catalog URL, else the ``SIM_ATLAS_API_URL`` environment
-    variable, is read at query time.
+    *base_url* includes the version prefix (``…/api/v1``); without it the
+    source answers nothing.
     """
 
     kind = "remote"
@@ -336,7 +338,7 @@ class HttpAtlasSource(NodeSource):
 
     @property
     def base_url(self) -> str | None:
-        return self._base_url or node_catalog_client.get_base_url()
+        return self._base_url
 
     @property
     def label(self) -> str:
@@ -345,15 +347,13 @@ class HttpAtlasSource(NodeSource):
     @property
     def status(self) -> str | None:
         return (
-            None
-            if self.base_url
-            else ("no URL configured (Settings → Node catalog, or SIM_ATLAS_API_URL)")
+            None if self.base_url else "no URL configured (Settings → Node libraries)"
         )
 
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         if not self.base_url:
             return []
-        artifacts = node_catalog_client.search(
+        artifacts = catalog_client.search(
             query,
             base_url=self.base_url,
             timeout=self.timeout,
@@ -375,7 +375,7 @@ class HttpAtlasSource(NodeSource):
         """
         if not self.base_url:
             return []
-        artifacts = node_catalog_client.search(
+        artifacts = catalog_client.search(
             query,
             base_url=self.base_url,
             timeout=self.timeout,
@@ -393,7 +393,7 @@ class HttpAtlasSource(NodeSource):
         return hits
 
 
-def _hit_from_artifact(art: node_catalog_client.RemoteFunctionArtifact) -> CatalogHit:
+def _hit_from_artifact(art: catalog_client.RemoteFunctionArtifact) -> CatalogHit:
     return CatalogHit(
         name=art.name or art.python_import.rsplit(".", 1)[-1],
         python_import=art.python_import,
@@ -404,6 +404,7 @@ def _hit_from_artifact(art: node_catalog_client.RemoteFunctionArtifact) -> Catal
         # through is what lets a remote hit show the right decorator icon
         # instead of being assumed to be an ``as_function_node``.
         keywords=list(art.tags),
+        install_hint=art.install_hint,
     )
 
 
@@ -502,6 +503,7 @@ def merge_hits(
             # copy happened to rank highest rather than against all of them.
             if ref not in head.refs:
                 head.refs.append(ref)
+            head.install_hint = head.install_hint or hit.install_hint
             score += 1.0 / (_RRF_K + rank + 1)
         merged.append((score, members[0], head))
 

@@ -26,12 +26,10 @@ const BASE: ControlSettings = {
   debug: false,
   force_module_reload: false,
   workflow_path: "/tmp/workflows",
-  nodes_path: "/tmp/nodes",
   extra_workflow_paths: [],
   database: null,
-  allow_remote_source_exec: false,
   recording_enabled: true,
-  node_catalog_url: "",
+  discovery: { libraries: [], servers: [], custom_nodes: "" },
 };
 
 function renderPanel(overrides: Partial<React.ComponentProps<typeof SettingsPanelInline>> = {}) {
@@ -70,7 +68,7 @@ describe("SettingsPanelInline — footer", () => {
 
   it("enables both once a field is edited", () => {
     renderPanel();
-    fireEvent.change(screen.getByDisplayValue("/tmp/nodes"), {
+    fireEvent.change(screen.getByDisplayValue("/tmp/workflows"), {
       target: { value: "/tmp/other" },
     });
     expect(saveButton()).toBeEnabled();
@@ -79,22 +77,22 @@ describe("SettingsPanelInline — footer", () => {
 
   it("Revert puts the draft back and disables the footer again", () => {
     renderPanel();
-    fireEvent.change(screen.getByDisplayValue("/tmp/nodes"), {
+    fireEvent.change(screen.getByDisplayValue("/tmp/workflows"), {
       target: { value: "/tmp/other" },
     });
     fireEvent.click(revertButton());
-    expect(screen.getByDisplayValue("/tmp/nodes")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("/tmp/workflows")).toBeInTheDocument();
     expect(saveButton()).toBeDisabled();
   });
 
   it("Save hands the edited settings up", () => {
     const { onSave } = renderPanel();
-    fireEvent.change(screen.getByDisplayValue("/tmp/nodes"), {
+    fireEvent.change(screen.getByDisplayValue("/tmp/workflows"), {
       target: { value: "/tmp/other" },
     });
     fireEvent.click(saveButton());
     expect(onSave).toHaveBeenCalledWith(
-      expect.objectContaining({ nodes_path: "/tmp/other" }),
+      expect.objectContaining({ workflow_path: "/tmp/other" }),
       "", // no password typed, so nothing rides along
     );
   });
@@ -103,7 +101,7 @@ describe("SettingsPanelInline — footer", () => {
 describe("SettingsPanelInline — contrast", () => {
   it("renders Save as white on accent, not accentText on accent", () => {
     renderPanel();
-    fireEvent.change(screen.getByDisplayValue("/tmp/nodes"), {
+    fireEvent.change(screen.getByDisplayValue("/tmp/workflows"), {
       target: { value: "/tmp/other" },
     });
     const button = saveButton();
@@ -115,37 +113,57 @@ describe("SettingsPanelInline — contrast", () => {
 
   it("renders path inputs as dark text on white, not white on white", () => {
     renderPanel();
-    const input = screen.getByDisplayValue("/tmp/nodes");
+    const input = screen.getByDisplayValue("/tmp/workflows");
     expect(input).toHaveStyle(`color: ${FORM.inputText}`);
     expect(input).toHaveStyle(`background: ${FORM.inputBg}`);
   });
 });
 
-describe("SettingsPanelInline — node catalog", () => {
-  const urlField = () =>
-    screen.getByPlaceholderText("https://host.example.org/api/v1");
+describe("SettingsPanelInline — node libraries", () => {
+  const libraries = () => screen.getByLabelText("Node library modules");
+  const servers = () => screen.getByLabelText("sim-atlas servers");
+  const custom = () => screen.getByLabelText("Custom nodes package");
 
-  it("shows the configured catalog URL", () => {
+  it("shows the configured libraries, servers and custom package", () => {
     renderPanel({
-      currentSettings: { ...BASE, node_catalog_url: "https://c/api/v1" },
+      currentSettings: {
+        ...BASE,
+        discovery: {
+          libraries: ["lab_nodes", "more_nodes"],
+          servers: ["https://c/api/v1"],
+          custom_nodes: "my_nodes",
+        },
+      },
     });
-    expect(urlField()).toHaveValue("https://c/api/v1");
+    expect(libraries()).toHaveValue("lab_nodes\nmore_nodes");
+    expect(servers()).toHaveValue("https://c/api/v1");
+    expect(custom()).toHaveValue("my_nodes");
   });
 
-  it("sends an edited catalog URL on Save", () => {
-    // This is what replaces setting SIM_ATLAS_API_URL in a notebook cell
-    // before importing pyironflow.
+  it("sends one module or server per line on Save", () => {
     const { onSave } = renderPanel();
-    fireEvent.change(urlField(), {
-      target: { value: "https://pyiron-susmat.example.org/api/v1" },
+    fireEvent.change(libraries(), { target: { value: "lab_nodes\nmore_nodes" } });
+    fireEvent.change(servers(), {
+      target: { value: "https://atlas.example.org/api/v1" },
     });
+    fireEvent.change(custom(), { target: { value: "my_nodes" } });
     fireEvent.click(saveButton());
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
-        node_catalog_url: "https://pyiron-susmat.example.org/api/v1",
+        discovery: {
+          libraries: ["lab_nodes", "more_nodes"],
+          servers: ["https://atlas.example.org/api/v1"],
+          custom_nodes: "my_nodes",
+        },
       }),
       "",
     );
+  });
+
+  it("offers no folder picker for node libraries", () => {
+    renderPanel();
+    // One Browse… for the workflow path; extra paths start empty.
+    expect(screen.getAllByRole("button", { name: "Browse…" })).toHaveLength(1);
   });
 });
 
@@ -173,23 +191,27 @@ describe("SettingsPanelInline — extra workflow paths", () => {
   });
 });
 
+const WITH_EXTRA = {
+  currentSettings: { ...BASE, extra_workflow_paths: ["/tmp/extra"] },
+};
+
 describe("SettingsPanelInline — directory picker", () => {
   it("asks Python for a listing, addressed to the field that opened it", () => {
-    const { sendCommand } = renderPanel();
-    // The nodes_path row is the second [input][Browse…] pair.
+    const { sendCommand } = renderPanel(WITH_EXTRA);
+    // The extra path row is the second [input][Browse…] pair.
     fireEvent.click(screen.getAllByRole("button", { name: "Browse…" })[1]);
     expect(sendCommand).toHaveBeenCalledWith(
       "browse_dir",
-      JSON.stringify({ field: "nodes_path", path: "/tmp/nodes" }),
+      JSON.stringify({ field: "extra_workflow_paths.0", path: "/tmp/extra" }),
     );
   });
 
   it("commits the chosen directory into its own field only", () => {
-    const { rerender, sendCommand, props } = renderPanel();
+    const { rerender, sendCommand, props } = renderPanel(WITH_EXTRA);
     fireEvent.click(screen.getAllByRole("button", { name: "Browse…" })[1]);
 
     const browseResult = {
-      field: "nodes_path",
+      field: "extra_workflow_paths.0",
       path: "/tmp/picked",
       parent: "/tmp",
       dirs: [],
@@ -209,7 +231,7 @@ describe("SettingsPanelInline — directory picker", () => {
   });
 
   it("ignores a listing addressed to a different field", () => {
-    const { rerender, sendCommand, props } = renderPanel();
+    const { rerender, sendCommand, props } = renderPanel(WITH_EXTRA);
     fireEvent.click(screen.getAllByRole("button", { name: "Browse…" })[1]);
     rerender(
       <SendCommandContext.Provider value={sendCommand}>
@@ -308,7 +330,7 @@ describe("SettingsPanelInline — secrets", () => {
       JSON.stringify({ slot: "openai_api_key", value: "sk-should-not-persist" }),
     );
     // The field is emptied and the key never enters the settings object.
-    fireEvent.change(screen.getByDisplayValue("/tmp/nodes"), {
+    fireEvent.change(screen.getByDisplayValue("/tmp/workflows"), {
       target: { value: "/tmp/other" },
     });
     fireEvent.click(saveButton());

@@ -6,6 +6,76 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **A node library registers itself with an entry point in
+  `aiflow.node_libraries` that names its package** (`my_nodes = "my_nodes"`
+  in the `[project.entry-points."aiflow.node_libraries"]` table of its
+  `pyproject.toml`).  aiflow locates the package without importing it and
+  reads no description from it; an entry point of the old form
+  (`my_nodes.plugin:library`) still finds the package `my_nodes`, but what
+  it names is never loaded.
+- **`allow_remote_source_exec` is removed, and aiflow no longer runs a
+  server's node source in place.**  A sim-atlas node that is not installed
+  shows its install hint (`pip install …` / `conda install …`, from the
+  server's record) in a dialog, and, with a `custom_nodes` package set,
+  **Use locally**: after consent for that node its source is saved into
+  `<custom_nodes>.atlas.<module>` and imported from there
+  (`NodeDiscovery.use_locally`), so it saves, reloads and hashes like any
+  other node.  The workflow assistant's `add_node` names the install hint
+  instead.  The setting in an old config file is ignored.
+- **The GUI's `nodes_path` and `node_catalog_url` settings are replaced by
+  the `discovery` settings** (Settings → Node libraries: library modules, one
+  per line; sim-atlas servers, one per line; the `custom_nodes` package).  An
+  old config file is migrated once, when the GUI starts: the catalog URL
+  becomes the only server, and a node folder that is an installed package
+  becomes `custom_nodes`.  The catalog client no longer reads the
+  `SIM_ATLAS_API_URL` environment variable.
+- **`PyironFlow(nodes_path=)`, `PyironFlowWidget(nodes_path=)`,
+  `WorkflowHost(nodes_path=)` and `AssistantHost.nodes_path` are removed.**
+- **Node folders must be installed as packages.**  aiflow no longer adds a
+  node folder's parent to `sys.path`; install the folder with
+  `pip install -e <folder>` and name its module under Settings → Node
+  libraries.  The GUI log says which folder an old config named.
+- **The workflow assistant reads node libraries through `aiflow.discovery`.**
+  It reads every discovered library (installed plugins, and the libraries of
+  the `discovery` settings), not one taken from `nodes_path` or the first
+  plugin.  `NODE_INDEX.md` lists their installed nodes, with typed ports but
+  no default values, and says which modules cannot be imported; `search_node_library` searches them
+  and any configured sim-atlas servers, marking nodes that are not installed.
+  A library's guide, description and example import no longer reach the
+  prompts.  `create_node_in_library` writes only into the `custom_nodes`
+  package, and says so when none is set; `library_prompt_values` takes a list
+  of `aiflow.discovery.NodeLibrary`, and `AssistantSession` and
+  `GraphToolContext` take a `discovery` instead of reading `nodes_path`.  The
+  `ai` extra now includes the `discovery` extra.
+- **The validation ladder runs a workflow file as `__main__`**, and its child
+  process has not even the file's folder on `sys.path`, so
+  the nodes a workflow file defines are saved by their source and a workflow
+  that passes the round-trip tier reloads anywhere.  A workflow that imports a
+  module beside it now fails to construct, a node that relied on a helper
+  defined beside it in the file fails the round trip, and an
+  `if __name__ == "__main__":` block in the file now runs (the prompts forbid
+  it).
+- **Benchmark results from before do not carry over.**  The benchmark hands
+  the aiflow arm what the shipped assistant gets: the new `NODE_INDEX.md`, no
+  library guide (`guides_sha256` covers the aiflow guides only), and the new
+  ladder, recorded as `RunCondition.ladder_version`.  `arm_setup.NODE_GUIDE`,
+  `GUIDES_DIR` and `EXAMPLE_IMPORT` are gone.
+- **aiflow requires Python ≥ 3.12.**  sim-atlas, which the `discovery` and
+  `gui` extras install, already did.
+- **sim-atlas 0.20, with aiflow's own parser.**  The `discovery` extra installs
+  `sim-atlas`, `sim-atlas-toolkit` and `sim-atlas-models` 0.20.  sim-atlas-toolkit
+  no longer ships a parser for aiflow nodes; aiflow ships its own,
+  `aiflow.discovery.parser.AiflowParser`, registered as the `aiflow` entry point
+  of `sim_atlas_toolkit.parsers`, so sim-atlas no longer imports aiflow.  An
+  editable install from before this change must be reinstalled
+  (`pip install -e .`) for sim-atlas to find the parser.
+- **Node indexing moved into a new package, `aiflow.discovery`.**
+  `aiflow.gui.sim_atlas_index` is now `aiflow.discovery.index`,
+  `aiflow.gui.node_sources` is `aiflow.discovery.sources` and
+  `aiflow.gui.node_catalog_client` is `aiflow.discovery.catalog_client`; the
+  old paths are gone.  sim-atlas moved from the `gui` extra into a new
+  `discovery` extra, which `gui` includes, so `pip install "aiflow[gui]"`
+  still installs it.
 - **`aiflow_evals` is split into modules with one responsibility each.**
   `workflow_bench` is now only the command line (`python -m
   aiflow_evals.workflow_bench` is unchanged); what it held moved to
@@ -143,8 +213,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   differently; old rows and files in `~/pyiron_core_data/.storage` are no
   longer found and can be deleted.  Data and config locations are unchanged.
 - Generated workflow code imports `from aiflow.core`.
-- The node-library entry-point group is `aiflow.node_libraries`; plugins
-  registered under `pyiron_ai.node_libraries` are still found.
+- The node-library entry-point group is `aiflow.node_libraries`.
 - `SubgraphExecutorNode` and `aiflow.core.subgraph_executor` are removed.  They
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
@@ -370,6 +439,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The GUI warns when a workflow's name differs from its file name.**  Opening
   or restoring `<name>.py` whose `Workflow("...")` is not `<name>` logs a
   warning, since the workflow would be saved and restored under another name.
+- **`aiflow.discovery.NodeDiscovery`: one interface to installed, configured
+  and remote node libraries.**  It lists the installed plugins (an entry point
+  in `aiflow.node_libraries` whose value names the package), the libraries and
+  sim-atlas servers listed in the new `discovery` section of
+  `~/.pyiron_aiflow_config.json` (`libraries`, `servers`, `custom_nodes`;
+  `DiscoveryConfig`), and the `custom_nodes` package, the one place it writes
+  node modules to.  Libraries are found without importing them; a broken
+  library or server shows up in `problems()` instead of raising.  Nothing uses
+  it yet.
 - **One generate → validate → repair loop above the harness interface.**
   `aiflow.ai.loop.run_loop` drives a harness `Session` through generate,
   repair, an optional layout optimization and follow-up requests for one
@@ -472,6 +550,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ReadJSON` and `WriteJSON`.
 
 ### Removed
+- `aiflow.ai.node_library`, and what `aiflow.ai` exported from it:
+  `aiflow.ai.NodeLibrary`, `aiflow.ai.ENTRY_POINT_GROUP` and
+  `aiflow.ai.registered_libraries`.  Node libraries are found through
+  `aiflow.discovery` (`NodeDiscovery`, `get_discovery`).  The pre-aiflow
+  entry-point group `pyiron_ai.node_libraries` is no longer read.
 - `aiflow.ai.claude_cli`, the `claude -p` driver (`run_claude_code`,
   `ClaudeRun`, `claude_bin`, `AGENT_TOOLS`, `ISOLATION_ARGS`, …) and the
   `AIFLOW_CLAUDE_BIN` variable it read: the assistant and the benchmark run on
@@ -506,6 +589,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a missing hash.
 
 ### Changed
+- **The GUI's Nodes section lists node libraries from `aiflow.discovery`.**
+  It shows one entry per library (installed plugins, the configured
+  libraries and the `custom_nodes` package), with its modules nested by
+  package, instead of the folder tree of `nodes_path`; the sidebar search
+  goes through `NodeDiscovery.search`, so it asks the `discovery` settings'
+  servers.  Node files can be created, edited, renamed and deleted only in the
+  `custom_nodes` package; a module of an installed library opens read-only.
+  `NodeDiscovery.search` takes `case_sensitive`, and its entries carry
+  `availability`, `availability_detail` and, for nodes only a server holds,
+  the `source` it returned.
 - **Sweep cells are cached without a database too.**  A `Map`, `Reduce` or
   loop whose template has `store=True` stores and restores each cell in the
   run's store, a `storage_path` directory or the data directory included, not
@@ -570,6 +663,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   longer turns defaulted parameters into required ones or lets the inner node's
   default replace the factory's.  Groups saved before this change keep the old
   output.
+- The catalog client fetches a node by id from `GET /nodes/{id}`, the route
+  sim-atlas servers have, instead of `artifacts/{id}`, and keeps a record's
+  `packages` and `source_url`.
 - **`ForkExecutor` no longer imports torch on every fork.**  It capped torch's
   threads before forking by importing torch, which cost seconds per fork
   wherever torch is installed; the cap now applies only when torch is already

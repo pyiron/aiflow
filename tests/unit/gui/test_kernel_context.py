@@ -136,7 +136,6 @@ def test_the_run_worker_can_reach_the_parent_header(tmp_path):
 
     widget = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

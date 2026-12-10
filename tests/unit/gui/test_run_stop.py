@@ -449,7 +449,6 @@ def test_a_group_says_why_it_cannot_be_isolated(tmp_path):
     wf.g = AddGroup(x=1, y=2)
     widget = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

@@ -1,11 +1,13 @@
 """
-sim_atlas_index.py
-==================
+index.py
+========
 In-process Simulation Atlas index backing the sidebar's Nodes section.
 
-Each ``.py`` module under ``nodes_path`` is imported and run through the
-sim-atlas ``aiflow`` parser; the resulting records live in a local
-:class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
+Each node module under ``root`` that :class:`aiflow.discovery.NodeDiscovery`
+hands to :meth:`NodeIndex.index_file` is imported and run through the
+sim-atlas-toolkit pipeline with aiflow's parser
+(:class:`aiflow.discovery.parser.AiflowParser`); the resulting records live in a
+local :class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
 listings from here (instead of scanning source with ``ast``) and keyword search
 runs against the same store.
 
@@ -20,79 +22,39 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import importlib
 import io
 import logging
-import os
 import pathlib
-import secrets
 import sys
 import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-#: Where ``sim_atlas.settings`` looks for a config, lowest priority first.
-_ATLAS_CONFIG_FILES = (
-    pathlib.Path("/etc/sim_atlas_config.toml"),
-    pathlib.Path.home() / ".sim_atlas_config.toml",
-    pathlib.Path(".sim_atlas_config.toml"),
-)
-
-
-def _import_sim_atlas_settings() -> None:
-    """Import ``sim_atlas.settings`` without it writing a server config.
-
-    The module loads its settings on import, and when no config file exists it
-    writes ``.sim_atlas_config.toml`` — with a fresh JWT secret — into the
-    working directory, i.e. next to the user's notebook.  Only the server needs
-    that secret, so a throwaway one is supplied for the (cached) import.
-
-    A user who *has* a config gets it read as written: supplying the throwaway
-    secret unconditionally would shadow their own ``jwt_secret``.
-    """
-    if "sim_atlas.settings" in sys.modules:
-        return
-    key = "SIM_ATLAS_JWT_SECRET"
-    supply = key not in os.environ and not any(
-        path.exists() for path in _ATLAS_CONFIG_FILES
-    )
-    if supply:
-        os.environ[key] = secrets.token_urlsafe(32)
-    try:
-        importlib.import_module("sim_atlas.settings")
-    finally:
-        if supply:
-            os.environ.pop(key, None)
-
-
-_import_sim_atlas_settings()
-
-from sim_atlas.api.nodes import compose_node  # noqa: E402
-from sim_atlas.models import ArtifactType, Filter  # noqa: E402
-from sim_atlas.models import NodeRequest as AtlasNodeRequest  # noqa: E402
-from sim_atlas.security import Creator  # noqa: E402
-from sim_atlas.storage import FileSystemStorage  # noqa: E402
-from sim_atlas.storage.storage_interface import (  # noqa: E402
+from sim_atlas.domain.records import NodeMetadata
+from sim_atlas.search.queries import Filter
+from sim_atlas.storage import FileSystemStorage
+from sim_atlas.storage.storage_interface import (
     NodeAlreadyExistsError,
     NodeDuplicateError,
 )
-from sim_atlas_toolkit import ToolkitSettings  # noqa: E402
-from sim_atlas_toolkit.collector import collect_objects  # noqa: E402
-from sim_atlas_toolkit.context import ParseContext  # noqa: E402
-from sim_atlas_toolkit.models import node_response_adapter  # noqa: E402
-from sim_atlas_toolkit.node_store import (  # noqa: E402
+from sim_atlas_models import (
+    ArtifactType,
     ExecutionResultRequest,
     ExecutionResultResponse,
     NodeRequest,
     NodeResponse,
-    NodeResult,
-    NodeStatus,
-    NodeStore,
 )
-from sim_atlas_toolkit.parsers import aiflow as aiflow_parser  # noqa: E402
-from sim_atlas_toolkit.uploader import upload  # noqa: E402
+from sim_atlas_toolkit import ToolkitSettings
+from sim_atlas_toolkit.collector import collect_objects
+from sim_atlas_toolkit.context import ParseContext
+from sim_atlas_toolkit.node_store import NodeResult, NodeStatus, NodeStore
+from sim_atlas_toolkit.pipeline import run_pipeline
+from sim_atlas_toolkit.plugin import content_hash
 
-from aiflow.gui.node_sources import (  # noqa: E402
+from aiflow.discovery.parser import AiflowParser
+from aiflow.discovery.sources import (
     CatalogHit,
     NodeSource,
     node_kind,
@@ -107,24 +69,79 @@ __all__ = [
     "node_kind",
 ]
 
-logger = logging.getLogger(__name__)
+# The pipeline logs every node it fails to parse, with its traceback; the index
+# shows that error on the node's row.  Unless logging is configured, Python
+# would print each one to stderr, i.e. into the notebook.  Deliberately, this
+# keeps every record of the pipeline's logger off stderr then; configured
+# handlers still receive them.
+logging.getLogger("sim_atlas_toolkit.pipeline").addHandler(logging.NullHandler())
 
-#: Stamped on every record this index composes.  Nothing here is ever pushed
-#: to a server, so the name only has to be recognisable in a dump.
-_LOCAL_CREATOR = Creator(name="aiflow.gui", email="local")
+#: Stamped on every record this index stores.  Nothing here is ever pushed to
+#: a server, so the name only has to be recognisable in a dump.
+_LOCAL_CREATOR = {"creator_name": "aiflow", "creator_email": "local"}
 
 
-def _as_response(stored) -> NodeResponse:
-    """A stored ``NodeMetadata`` as the toolkit's ``NodeResponse``.
+def _compose(request: NodeRequest) -> NodeMetadata:
+    """The stored record of *request*, filled in as a sim-atlas server fills it.
 
-    The toolkit and the backend define the same shape twice; parsers are
-    handed the toolkit's model, so the storage's model is converted back
-    rather than leaked.  ``embedding`` is dropped: the local index is keyword
-    searched and the field does not exist on the toolkit side.
+    Content-addressable id and hash, creator, timestamp: a node stored here is
+    stamped as the same node uploaded to a catalog would be.
     """
-    return node_response_adapter.validate_python(
-        stored.model_dump(exclude={"embedding"})
+    source_hash = content_hash(request.source_code)
+    return NodeMetadata.model_validate(
+        request.model_dump()
+        | _LOCAL_CREATOR
+        | {
+            "id": request.id or source_hash,
+            "hash": request.hash or source_hash,
+            "creation_timestamp": dt.datetime.now(dt.UTC).isoformat(),
+            "brief_description": request.brief_description or "",
+            "description": request.description or "",
+        }
     )
+
+
+def _as_response(stored: NodeMetadata) -> NodeResponse:
+    """A stored record as the ``NodeResponse`` a ``NodeStore`` hands out.
+
+    ``embedding`` is dropped: the local index is keyword searched and
+    ``NodeResponse`` has no such field.
+    """
+    return NodeResponse.model_validate(stored.model_dump(exclude={"embedding"}))
+
+
+class _RecordingParser:
+    """*parser* for one parse, remembering what it said about each object.
+
+    The pipeline reports counts, not which object yielded which node or why one
+    failed; the sidebar needs both per row.  Each object is identified once, and
+    the exception ``identify`` or ``describe`` raised for it is kept.
+    """
+
+    def __init__(self, parser: AiflowParser):
+        self._parser = parser
+        self.name = parser.name
+        #: ``id(obj)`` -> its identity (``None``: not this parser's).
+        self.identities: dict[int, Any] = {}
+        #: ``id(obj)`` -> the exception parsing it raised.
+        self.errors: dict[int, Exception] = {}
+
+    def identify(self, obj):
+        key = id(obj)
+        if key not in self.identities:
+            try:
+                self.identities[key] = self._parser.identify(obj)
+            except Exception as exc:
+                self.errors[key] = exc
+                raise
+        return self.identities[key]
+
+    def describe(self, obj, identity, children):
+        try:
+            return self._parser.describe(obj, identity, children)
+        except Exception as exc:
+            self.errors[id(obj)] = exc
+            raise
 
 
 class LocalSimAtlas(NodeStore):
@@ -142,12 +159,7 @@ class LocalSimAtlas(NodeStore):
             self.storage = FileSystemStorage(path)
 
     async def create_node(self, node: NodeRequest) -> NodeResult:
-        # Composed by sim-atlas itself rather than by hand: ``compose_node`` is
-        # what the server's ``POST /nodes`` runs, so a node stored here is
-        # stamped exactly as the same node uploaded to a real catalog would be
-        # (content-addressable id, creator, timestamp).
-        request = AtlasNodeRequest.model_validate(node.model_dump())
-        metadata = compose_node(request, _LOCAL_CREATOR)
+        metadata = _compose(node)
         try:
             with self.lock:
                 stored = self.storage.create_node(metadata)
@@ -176,11 +188,9 @@ class LocalSimAtlas(NodeStore):
         return None
 
 
-def module_name_for(
-    file_path: str | pathlib.Path, nodes_path: str | pathlib.Path
-) -> str:
-    """Dotted module name of *file_path*, rooted at the ``nodes_path`` package."""
-    nodes_root = pathlib.Path(nodes_path).resolve()
+def module_name_for(file_path: str | pathlib.Path, root: str | pathlib.Path) -> str:
+    """Dotted module name of *file_path*, rooted at the ``root`` package."""
+    nodes_root = pathlib.Path(root).resolve()
     rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
     return ".".join(rel.with_suffix("").parts)
 
@@ -241,10 +251,12 @@ def _object_name(obj: Any) -> str:
 
 
 class NodeIndex:
-    """Index of the node modules below *nodes_path* in a local sim-atlas store.
+    """Index of the node modules below *root* in a local sim-atlas store.
 
-    Every method is thread-safe: a full build runs on a background thread
-    while the widget answers single-module requests from the kernel thread.
+    Every method is thread-safe: :meth:`NodeDiscovery.build
+    <aiflow.discovery.NodeDiscovery.build>` indexes every module on a
+    background thread while the widget answers single-module requests from
+    the kernel thread.
 
     Two locks keep the kernel thread from waiting on a build.  ``_lock``
     guards the index's state and the store, and is only ever held briefly.
@@ -257,90 +269,19 @@ class NodeIndex:
     the lock forever.
     """
 
-    def __init__(self, nodes_path: str | pathlib.Path):
-        self.nodes_path = pathlib.Path(nodes_path).resolve()
+    def __init__(self, root: str | pathlib.Path):
+        self.root = pathlib.Path(root).resolve()
         self._lock = threading.RLock()
         self._index_lock = threading.RLock()
         self.store = LocalSimAtlas(lock=self._lock)
         self._settings = ToolkitSettings(llm_docstrings="no", embed=False)
+        self._parser = AiflowParser()
         self._modules: dict[str, _ModuleEntry] = {}
         #: node id → modules whose listing refers to it.  An id is dropped
         #: from the store once no module refers to it any more.
         self._refs: dict[str, set[str]] = {}
-        self._build_thread: threading.Thread | None = None
-        self._build_callbacks: list = []
-        #: Set once the first full build has finished.
-        self.built_once = False
 
-    # -- building ---------------------------------------------------------
-
-    def module_files(self) -> list[pathlib.Path]:
-        """The ``.py`` files the sidebar shows under ``nodes_path``."""
-        files = []
-        for path in sorted(self.nodes_path.rglob("*.py")):
-            rel = path.relative_to(self.nodes_path)
-            if any(
-                p.startswith(".") or p in ("__pycache__", "node_modules")
-                for p in rel.parts[:-1]
-            ):
-                continue
-            if path.name.startswith(".") or path.stem.startswith("_"):
-                continue
-            files.append(path)
-        return files
-
-    def build(self) -> None:
-        """(Re)index every module, re-importing those changed on disk."""
-        try:
-            for path in self.module_files():
-                try:
-                    self.index_file(path)
-                except Exception:
-                    logger.exception("Indexing %s failed", path)
-            with self._index_lock:
-                # Listed afresh: a module another thread indexed after the
-                # walk above began is not gone.
-                present = {
-                    module_name_for(path, self.nodes_path)
-                    for path in self.module_files()
-                }
-                with self._lock:
-                    for gone in set(self._modules) - present:
-                        self._drop_module(gone)
-        finally:
-            self.built_once = True
-
-    def build_in_background(self, on_done=None) -> threading.Thread:
-        """Run :meth:`build` on a daemon thread, then call *on_done()*.
-
-        While a build is already running no second one starts; *on_done* is
-        called when the running one finishes.
-        """
-        with self._lock:
-            if on_done is not None:
-                self._build_callbacks.append(on_done)
-            if self.is_building:
-                return self._build_thread
-
-            def _run():
-                self.build()
-                with self._lock:
-                    callbacks, self._build_callbacks = self._build_callbacks, []
-                for callback in callbacks:
-                    try:
-                        callback()
-                    except Exception:
-                        logger.exception("NodeIndex on_done callback failed")
-
-            self._build_thread = threading.Thread(
-                target=_run, name="sim-atlas-index", daemon=True
-            )
-            self._build_thread.start()
-            return self._build_thread
-
-    @property
-    def is_building(self) -> bool:
-        return self._build_thread is not None and self._build_thread.is_alive()
+    # -- indexing ---------------------------------------------------------
 
     def index_file(self, file_path: str | pathlib.Path, force: bool = False) -> None:
         """Index one module, unless it is unchanged since it was last indexed.
@@ -349,7 +290,7 @@ class NodeIndex:
         imported afresh rather than taken from ``sys.modules``.
         """
         file_path = pathlib.Path(file_path).resolve()
-        name = module_name_for(file_path, self.nodes_path)
+        name = module_name_for(file_path, self.root)
         if not force and self._is_current(name, file_path.stat().st_mtime):
             return
         with self._index_lock:
@@ -393,8 +334,7 @@ class NodeIndex:
         return importlib.import_module(name)
 
     async def _parse_module(self, module) -> list[dict]:
-        ctx = ParseContext(settings=self._settings, store=self.store)
-        functions: list[dict] = []
+        objects: list[tuple[dict, Any]] = []
         for obj in collect_objects(module, recursive="no"):
             # Imports from sibling modules are listed where they are defined.
             if (
@@ -408,23 +348,48 @@ class NodeIndex:
                 "type": "function",
                 "importPath": f"{module.__name__}.{obj_name}",
             }
-            try:
-                results = await upload(ctx, obj, parsers=[aiflow_parser.parse])
-            except Exception as exc:
-                item.update(nodeType="error", error=f"{type(exc).__name__}: {exc}")
-                functions.append(item)
+            objects.append((item, obj))
+        parser = _RecordingParser(self._parser)
+        if objects:
+            ctx = ParseContext(settings=self._settings, store=self.store)
+            await run_pipeline(
+                {module.__name__: [obj for _, obj in objects]}, [parser], ctx
+            )
+        functions: list[dict] = []
+        prefix = module.__name__ + "."
+        for item, obj in objects:
+            error = parser.errors.get(id(obj))
+            identity = parser.identities.get(id(obj))
+            if error is None and (identity is None or identity.node_id is None):
+                continue  # not a node of aiflow's parser
+            node = None if error else await self.store.read_node(identity.node_id)
+            functions.append(item)
+            if node is None:
+                item.update(
+                    nodeType="error",
+                    error=(
+                        f"{type(error).__name__}: {error}"
+                        if error
+                        else "sim-atlas could not store this node"
+                    ),
+                )
                 continue
-            if not results:
-                continue
-            node = results[0].node
-            prefix = module.__name__ + "."
             if (node.python_import or "").startswith(prefix):
                 item["name"] = node.python_import[len(prefix) :]
                 item["importPath"] = node.python_import
             item["nodeType"], item["decorator"] = node_kind(node.keywords)
             item["atlasId"] = node.id
-            functions.append(item)
         return functions
+
+    def drop_module(self, name: str) -> None:
+        """Forget the module *name*, gone from disk, and every node only it held.
+
+        Without this, a node moved to another module would keep the import
+        path it was first stored under: the store holds a node once per
+        source.
+        """
+        with self._index_lock, self._lock:
+            self._drop_module(name)
 
     def _drop_module(self, name: str) -> None:
         entry = self._modules.pop(name, None)
@@ -458,7 +423,7 @@ class NodeIndex:
         file_path = pathlib.Path(file_path)
         self.index_file(file_path, force=force)
         with self._lock:
-            entry = self._modules[module_name_for(file_path, self.nodes_path)]
+            entry = self._modules[module_name_for(file_path, self.root)]
             if entry.error:
                 return [
                     {
@@ -551,9 +516,9 @@ _INDEXES: dict[pathlib.Path, NodeIndex] = {}
 _INDEXES_LOCK = threading.Lock()
 
 
-def get_index(nodes_path: str | pathlib.Path) -> NodeIndex:
-    """The shared index for *nodes_path* — every tab lists the same modules."""
-    key = pathlib.Path(nodes_path).resolve()
+def get_index(root: str | pathlib.Path) -> NodeIndex:
+    """The shared index for *root* — every tab lists the same modules."""
+    key = pathlib.Path(root).resolve()
     with _INDEXES_LOCK:
         if key not in _INDEXES:
             _INDEXES[key] = NodeIndex(key)
@@ -587,9 +552,9 @@ def _run_coroutine(coro):
 
 
 class LocalIndexSource(NodeSource):
-    """The node library under ``nodes_path``, as a :class:`NodeSource`.
+    """The node library under ``root``, as a :class:`NodeSource`.
 
-    Lives here rather than in :mod:`aiflow.gui.node_sources` because it is the
+    Lives here rather than in :mod:`aiflow.discovery.sources` because it is the
     only source that needs sim-atlas installed, and the HTTP source must stay
     importable where it is not.
     """
@@ -600,16 +565,6 @@ class LocalIndexSource(NodeSource):
         self.index = index
         self.label = label
 
-    @property
-    def status(self) -> str | None:
-        return "indexing…" if self.index.is_building else None
-
-    @property
-    def can_search(self) -> bool:
-        # Whatever is already indexed is queryable while the build continues,
-        # so a partial answer beats no answer on the first keystroke.
-        return True
-
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         return self.index.search_nodes(query, limit)
 
@@ -617,12 +572,3 @@ class LocalIndexSource(NodeSource):
         self, query: str, limit: int, *, case_sensitive: bool = False
     ) -> list[CatalogHit]:
         return self.index.filter_nodes(query, limit, case_sensitive=case_sensitive)
-
-    def start(self, on_ready=None) -> None:
-        if self.index.built_once and not self.index.is_building:
-            if on_ready is not None:
-                on_ready(self)
-            return
-        self.index.build_in_background(
-            on_done=(lambda: on_ready(self)) if on_ready is not None else None
-        )

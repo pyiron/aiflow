@@ -1,111 +1,44 @@
-"""Shared fixtures for the sidebar's node index and its two query modes.
+"""Shared fixtures for the GUI tests: widgets over node libraries or a chain.
 
-A throwaway, importable node package is built on disk per test so the index
-has real modules to import and parse — the sim-atlas ``aiflow`` parser works
-off live objects, not source text, so there is no faking it.
+The sidebar learns which node libraries exist from ``aiflow.discovery``: the
+installed plugins and the ``discovery`` settings.  Every GUI test starts with
+no plugin registered, so what a widget lists is what the test set up, never
+what happens to be installed.  The throwaway node package (``node_package``)
+comes from ``tests/unit/conftest.py``.
 """
-
-import sys
-import uuid
 
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.gui import node_catalog_client
-from aiflow.gui.sim_atlas_index import NodeIndex
+from aiflow.discovery import DiscoveryConfig
 from fixtures.nodes import Add, Mul
 
-OPS = """
-from aiflow.core import as_function_node, as_inp_dataclass_node
+
+@pytest.fixture(autouse=True)
+def _no_installed_node_libraries(register_node_libraries):
+    register_node_libraries()
 
 
-@as_function_node
-def Multiply(x: float = 1.0, y: float = 2.0):
-    product = x * y
-    return product
-
-
-@as_function_node
-def Negate(x: float = 1.0):
-    negated = -x
-    return negated
-
-
-@as_inp_dataclass_node
-class Settings:
-    cutoff: float = 1.0
-
-
-def not_a_node(x):
-    return x
-"""
-
-#: A CamelCase node beside a snake_case one of the same words.  sim-atlas
-#: tokenises on ``[a-z0-9]+`` after lowercasing, so the CamelCase name is a
-#: single token — which is exactly where ``filter`` and ``search`` part ways.
-STRUCTURE = """
-from aiflow.core import as_function_node
-
-
-@as_function_node
-def BuildMgGrainBoundary(size: int = 1):
-    structure = size
-    return structure
-
-
-@as_function_node
-def build_mg_grain_boundary(size: int = 2):
-    structure = size
-    return structure
-"""
-
-REEXPORT = """
-from {pkg}.ops import Multiply
-"""
-
-BROKEN = """
-import a_module_that_does_not_exist
-"""
+def _configure(widget, **config) -> None:
+    DiscoveryConfig(**config).save()
+    widget._refresh_tree_data()
+    widget._index_state["done"].wait(timeout=120)
 
 
 @pytest.fixture
-def ops_source():
-    """The body of ``ops.py``, for tests that append to it and re-save."""
-    return OPS
+def configure_discovery():
+    """``configure_discovery(widget, **config)`` saves *config* as the
+    ``discovery`` settings and lets *widget* index the libraries it names, as
+    the sidebar does on its first refresh."""
+    return _configure
 
 
 @pytest.fixture
-def package(tmp_path, monkeypatch):
-    """A throwaway node package ``<pkg>`` below ``tmp_path``, importable."""
-    name = f"atlas_nodes_{uuid.uuid4().hex[:8]}"
-    root = tmp_path / name
-    root.mkdir()
-    (root / "__init__.py").write_text("")
-    (root / "ops.py").write_text(OPS)
-    (root / "structure.py").write_text(STRUCTURE)
-    (root / "reexport.py").write_text(REEXPORT.format(pkg=name))
-    (root / "broken.py").write_text(BROKEN)
-    (root / "_private.py").write_text(OPS)
-    monkeypatch.syspath_prepend(str(tmp_path))
-    yield root
-    for mod in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
-        del sys.modules[mod]
-
-
-@pytest.fixture
-def index(package):
-    idx = NodeIndex(package)
-    idx.build()
-    return idx
-
-
-@pytest.fixture
-def widget(tmp_path, package, monkeypatch):
-    """A widget over *package*, with its index already built."""
+def widget(tmp_path, node_package, monkeypatch):
+    """A widget whose custom package is *node_package*, already indexed."""
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    monkeypatch.delenv(node_catalog_client.ENV_VAR, raising=False)
     wf_root = tmp_path / "wf"
     wf_root.mkdir()
 
@@ -114,12 +47,10 @@ def widget(tmp_path, package, monkeypatch):
 
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path=str(package),
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
-    w._refresh_tree_data()
-    w._node_index()._build_thread.join()
+    _configure(w, custom_nodes=node_package.name)
     return w
 
 
@@ -136,7 +67,6 @@ def chain_widget(tmp_path):
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -157,3 +87,63 @@ def _no_gui_update_delay(monkeypatch):
         return update_gui(self, *args, sleep_time=0, **kwargs)
 
     monkeypatch.setattr(PyironFlowWidget, "update_gui", without_delay)
+
+
+#: A node module for the installed libraries of ``library_widget``.
+_LIBRARY_NODE = """
+from aiflow.core import as_function_node
+
+
+@as_function_node
+def {name}(x: float = 1.0):
+    scaled = 2.0 * x
+    return scaled
+"""
+
+
+@pytest.fixture
+def library_widget(tmp_path, monkeypatch, node_package, register_node_libraries):
+    """A widget over two installed libraries and the custom package.
+
+    The libraries are packages in ``tmp_path/site`` (on ``sys.path``),
+    registered as plugins; *node_package* is the custom package, so only it
+    is writable.  Returns the widget and the libraries' names.
+    """
+    import importlib
+    import sys
+    import uuid
+
+    from aiflow.gui.flow_widget import PyironFlowWidget
+    from aiflow.gui.reactflow import ReactFlowWidget
+
+    site = tmp_path / "site"
+    names = []
+    for files in (
+        {"ops.py": "Double", "sub/__init__.py": None, "sub/more.py": "Triple"},
+        {"nodes.py": "Quadruple"},
+    ):
+        name = f"installed_{uuid.uuid4().hex[:8]}"
+        names.append(name)
+        root = site / name
+        root.mkdir(parents=True)
+        (root / "__init__.py").write_text("")
+        for rel, node in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(
+                "" if node is None else _LIBRARY_NODE.format(name=node)
+            )
+    monkeypatch.syspath_prepend(str(site))
+    importlib.invalidate_caches()
+    register_node_libraries(*names)
+
+    wf_root = tmp_path / "wf"
+    wf_root.mkdir()
+    w = PyironFlowWidget(
+        workflow_path=str(wf_root),
+        wf=Workflow("empty"),
+        flow_widget=ReactFlowWidget(),
+    )
+    _configure(w, custom_nodes=node_package.name)
+    yield w, names
+    for module in [m for m in sys.modules if m.split(".")[0] in names]:
+        del sys.modules[module]

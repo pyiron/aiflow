@@ -259,7 +259,9 @@ const SourceView: React.FC<{
           padding: { top: 8, bottom: 8 },
           renderLineHighlight: "none",
           overviewRulerBorder: false,
-          occurrencesHighlight: "off",
+          // monaco-editor 0.43 types this option boolean; the value is kept
+          // as it was and only cast, so that the file type-checks.
+          occurrencesHighlight: "off" as unknown as boolean,
           selectionHighlight: false,
         }}
       />
@@ -343,6 +345,9 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   const [nodeFilePath, setNodeFilePath] = useState("");
   const [nodeName, setNodeName] = useState("");
   const [lockedPath, setLockedPath] = useState(false);
+  // A module of an installed library: its source is shown, never saved.
+  // Python decides (`read_only`); only the custom_nodes package is writable.
+  const [readOnlyNode, setReadOnlyNode] = useState(false);
 
   // ── Description state ────────────────────────────────────────────────
   const [descriptionText, setDescriptionText] = useState("");
@@ -505,7 +510,8 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
     suggestOnTriggerCharacters: false,
     acceptSuggestionOnEnter: "off",
     tabCompletion: "off",
-    wordBasedSuggestions: "off",
+    // monaco-editor 0.43 types this option boolean; kept, cast to type-check.
+    wordBasedSuggestions: "off" as unknown as boolean,
     parameterHints: { enabled: false },
     hover: { enabled: false },
     links: false,
@@ -589,6 +595,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
       setEditedCode(extractCodeFromMime(outputMime));
       setNodeFilePath((meta.file_path as string) ?? "");
       setLockedPath(!!meta.locked_path);
+      setReadOnlyNode(!!meta.read_only);
       setNodeName("");
       setMode("node");
       onSelectSubTabRef.current("source");
@@ -667,10 +674,10 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
   }, []);
 
   const handleSaveNode = useCallback(() => {
-    if (!sendCommand) return;
+    if (!sendCommand || readOnlyNode) return;
     sendCommand("saveNodeSource", JSON.stringify({ code: editedCode, file_path: nodeFilePath, node_name: nodeName }));
     setMode("view");
-  }, [sendCommand, editedCode, nodeFilePath, nodeName]);
+  }, [sendCommand, editedCode, nodeFilePath, nodeName, readOnlyNode]);
 
   const handleNewNode = useCallback(() => {
     sendCommand?.("newNodeTemplate", JSON.stringify({ file_path: "" }));
@@ -936,7 +943,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
             </span>
           ) : (
             <input type="text" value={nodeFilePath} onChange={(e) => setNodeFilePath(e.target.value)}
-              placeholder="path/to/nodes/my_node.py"
+              placeholder="package/my_module.py (in custom_nodes)"
               style={{ ...nodeInputStyle, maxWidth: "220px", flexShrink: 1 }} />
           )}
           <span style={{ color: BORDER.darkMedium, flexShrink: 0, fontSize: "14px" }}>|</span>
@@ -945,15 +952,23 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
             placeholder="function_name"
             style={{ ...nodeInputStyle, maxWidth: "150px", flexShrink: 1 }} />
           <div style={{ flex: 1 }} />
-          <button onClick={handleSaveNode} disabled={btnDisabled || !nodeFilePath.trim()}
-            style={{
-              ...btn(true),
-              opacity: btnDisabled || !nodeFilePath.trim() ? 0.4 : 1,
-              cursor: btnDisabled || !nodeFilePath.trim() ? "not-allowed" : "pointer",
-              flexShrink: 0,
-            }}>
-            ✓ Save &amp; Reload
-          </button>
+          {readOnlyNode ? (
+            <span
+              title="This module belongs to an installed node library. Node files can be saved only in your custom_nodes package."
+              style={{ fontSize: "11px", color: TEXT.muted, flexShrink: 0 }}>
+              🔒 Read-only
+            </span>
+          ) : (
+            <button onClick={handleSaveNode} disabled={btnDisabled || !nodeFilePath.trim()}
+              style={{
+                ...btn(true),
+                opacity: btnDisabled || !nodeFilePath.trim() ? 0.4 : 1,
+                cursor: btnDisabled || !nodeFilePath.trim() ? "not-allowed" : "pointer",
+                flexShrink: 0,
+              }}>
+              ✓ Save &amp; Reload
+            </button>
+          )}
         </div>
       )}
 
@@ -1054,7 +1069,7 @@ const FlowPanel: React.FC<FlowPanelProps> = ({
                     onChange={(v) => { setEditedCode(v ?? ""); setValidStatus("idle"); setValidError(null); }}
                     onMount={handleEditorMount}
                     theme="vs-dark"
-                    options={monacoOptions}
+                    options={readOnlyNode ? { ...monacoOptions, readOnly: true } : monacoOptions}
                   />
                 ) : (
                   <textarea

@@ -14,7 +14,7 @@ authors = [
 ]
 license = { text = "BSD-3-Clause" }
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 version = "0.1.0"
 # The base install is everything aiflow.core needs, aiflow.database's HDF5
 # storage included: core stores and hashes nodes through it.  The other
@@ -37,7 +37,6 @@ dependencies = [
 classifiers = [
     "License :: OSI Approved :: BSD License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Operating System :: OS Independent",
@@ -47,9 +46,11 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-# The claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK,
-# tested on 0.2.190.
+# The workflow assistant reads node libraries through aiflow.discovery.  The
+# claude harness (aiflow.ai.harnesses.claude) is the Claude Agent SDK, tested
+# on 0.2.190.
 ai = [
+    "aiflow[discovery]",
     "keyring",
     "claude-agent-sdk>=0.2.190,<0.3",
 ]
@@ -58,16 +59,20 @@ database = [
     "sqlalchemy>=2.1",  # where a plain postgresql:// URL means psycopg (3)
     "psycopg[binary]",
 ]
-# The GUI has an assistant panel and a database panel.
+# Node discovery (aiflow.discovery): the local sim-atlas index of node modules.
+discovery = [
+    "sim-atlas==0.20.*",
+    "sim-atlas-toolkit==0.20.*",
+    "sim-atlas-models==0.20.*",
+]
+# The GUI has an assistant panel, a database panel and a node sidebar.
 gui = [
-    "aiflow[ai,database]",
+    "aiflow[ai,database,discovery]",
     "anywidget",
     "traitlets",
     "ipython",
     "ipywidgets",
     "pygments",
-    "sim-atlas==0.0.19",
-    "sim-atlas-toolkit==0.0.19",
 ]
 # The deepagents harness (aiflow.ai.harnesses.deepagents): LangChain Deep
 # Agents, with the chat models of Anthropic and of OpenAI-compatible endpoints.
@@ -121,6 +126,10 @@ dev = [
 [project.entry-points."aiflow.harnesses"]
 claude = "aiflow.ai.harnesses.claude:ClaudeHarness"
 deepagents = "aiflow.ai.harnesses.deepagents:DeepAgentsHarness"
+
+# aiflow's own sim-atlas parser: turns aiflow nodes into sim-atlas records.
+[project.entry-points."sim_atlas_toolkit.parsers"]
+aiflow = "aiflow.discovery.parser:AiflowParser"
 
 [project.urls]
 Homepage = "https://github.com/pyiron/aiflow"
@@ -193,7 +202,7 @@ build_cmd = "build"
 # and silently ignore this section.
 [tool.ruff]
 required-version = ">=0.17.5"
-target-version = "py311"
+target-version = "py312"
 # Apply the excludes below to paths passed explicitly too, as pre-commit does.
 force-exclude = true
 extend-exclude = [
@@ -264,8 +273,8 @@ score = false
 # the model's provider.
 DEP002 = ["aiflow", "psycopg", "langchain-anthropic", "langchain-openai"]
 # Imported only if installed, with a fallback otherwise: thread limits before a
-# fork (torch, threadpoolctl), rendering in the GUI (ase, matplotlib, markdown)
-# and the default node library.  Each is DEP001 where it is missing and DEP003
-# where something else installed it.
-DEP001 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
-DEP003 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
+# fork (torch, threadpoolctl) and rendering in the GUI (ase, matplotlib,
+# markdown).  Each is DEP001 where it is missing and DEP003 where something
+# else installed it.
+DEP001 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown"]
+DEP003 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown"]

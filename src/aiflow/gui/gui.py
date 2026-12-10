@@ -9,7 +9,6 @@ import logging
 import os
 import pathlib
 import re
-import sys
 import warnings
 from typing import TYPE_CHECKING, List
 
@@ -23,10 +22,16 @@ from aiflow.gui.reactflow import ReactFlowWidget
 
 from .flow_widget import PyironFlowWidget
 from .gui_utilities import _run_on_main_thread
-from .settings_manager import ControlSettings, load_settings, save_settings
+from .settings_manager import (
+    ControlSettings,
+    load_settings,
+    migrate_node_settings,
+    save_settings,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from aiflow.database.settings import DatabaseSettings
+    from aiflow.discovery import DiscoveryConfig
 
 
 def _given_or_saved(given, saved):
@@ -67,15 +72,19 @@ class PyironFlow:
         gui_layout: GUILayout | None = None,
         db=None,
         workflow_path: str | pathlib.Path | None = None,
-        nodes_path: str | pathlib.Path | None = None,
         force_module_reload: bool | None = None,
         debug: bool | None = None,
         extra_workflow_paths: List[str | pathlib.Path] | None = None,
-        # Accepted for backwards compatibility only.  Remote catalog search is
-        # switched on by the ``node_catalog_url`` setting (Settings → Node
-        # catalog), not by this argument.
+        # Accepted for backwards compatibility only.  Remote search is switched
+        # on by a server in Settings → Node libraries, not by this argument.
         node_store_path: str | None = None,
     ):
+        # An old config's node settings move to the discovery section here, so
+        # that what the migration has to say reaches the GUI log.
+        try:
+            migration_messages = migrate_node_settings()
+        except Exception as e:  # the GUI opens unmigrated, as load_settings does
+            migration_messages = [f"Failed to migrate the node settings: {e}"]
         # Every argument with a saved counterpart: given wins, None uses the
         # saved setting.
         self._settings = load_settings()
@@ -88,9 +97,6 @@ class PyironFlow:
             os.makedirs(workflow_path)
 
         self.workflow_path = workflow_path
-        self.nodes_path = _expanded(
-            _given_or_saved(nodes_path, self._settings.nodes_path)
-        )
         self.extra_workflow_paths = [
             _expanded(p)
             for p in _given_or_saved(
@@ -111,19 +117,12 @@ class PyironFlow:
             force_module_reload, self._settings.force_module_reload
         )
         self.debug = _given_or_saved(debug, self._settings.debug)
-        self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.recording_enabled: bool = self._settings.recording_enabled
-        self.node_catalog_url: str = self._settings.node_catalog_url
         self.active_tab_index = 0
         #: Copy/Cut clipboard shared by every tab — see
         #: ``PyironFlowWidget._clipboard_owner``.
         self._clipboard_nodes: dict = {}
         self._clipboard_edges: list = []
-
-        if self.nodes_path is not None:
-            abs_parent = str(pathlib.Path(os.path.abspath(str(self.nodes_path))).parent)
-            if abs_parent not in sys.path:
-                sys.path = [abs_parent] + sys.path
 
         if wf_list is None:
             wf_list = [Graph(label="Workflow", store=db)]
@@ -145,7 +144,6 @@ class PyironFlow:
                 main_widget=self,
                 db=self.db,
                 workflow_path=workflow_path,
-                nodes_path=self.nodes_path,
                 flow_widget=self._shared_flow_widget,
                 extra_workflow_paths=self.extra_workflow_paths,
                 node_store_path=self.node_store_path,
@@ -179,6 +177,9 @@ class PyironFlow:
 
         # Initialise active tab
         self.wf_widgets[self.active_tab_index].initialize()
+        # After initialize(), which starts the log afresh.
+        for message in migration_messages:
+            self.wf_widgets[self.active_tab_index]._add_log_entry("warning", message)
 
         # Push initial settings to frontend.  Routed through the widget so the
         # payload carries the same extras the panel gets on every later push
@@ -222,7 +223,7 @@ class PyironFlow:
             # here.  They fall through to the active widget's dispatch_command,
             # whose _cmd_update_settings calls self.update_settings() and then
             # refreshes the sidebar tree, the canvas and settings_data — which
-            # is what makes a changed nodes_path or workflow_path visible
+            # is what makes a changed library or workflow_path visible
             # without a kernel restart.  Answering them here would skip all of
             # that (and did, until this comment replaced those branches).
 
@@ -283,7 +284,6 @@ class PyironFlow:
             main_widget=self,
             db=self.db,
             workflow_path=self.workflow_path,
-            nodes_path=self.nodes_path,
             flow_widget=self._shared_flow_widget,
             extra_workflow_paths=self.extra_workflow_paths,
             node_store_path=self.node_store_path,
@@ -335,7 +335,6 @@ class PyironFlow:
                 main_widget=self,
                 db=self.db,
                 workflow_path=self.workflow_path,
-                nodes_path=self.nodes_path,
                 flow_widget=self._shared_flow_widget,
                 extra_workflow_paths=self.extra_workflow_paths,
                 node_store_path=self.node_store_path,
@@ -416,11 +415,8 @@ class PyironFlow:
             debug=self.debug,
             force_module_reload=self.force_module_reload,
             workflow_path=str(self.workflow_path),
-            nodes_path=str(self.nodes_path),
             extra_workflow_paths=[str(p) for p in self.extra_workflow_paths],
-            allow_remote_source_exec=self.allow_remote_source_exec,
             recording_enabled=self.recording_enabled,
-            node_catalog_url=self.node_catalog_url,
         )
 
     # -- database -----------------------------------------------------------
@@ -480,13 +476,14 @@ class PyironFlow:
         self,
         settings: ControlSettings,
         database: DatabaseSettings | None = None,
+        discovery: DiscoveryConfig | None = None,
     ) -> tuple[bool, str]:
         """Update control parameters from a ControlSettings object.
 
         This updates all instance variables and propagates changes to all
         workflow tabs. Settings are also saved to the configuration file, and
-        so is *database*, the instance database to use; ``None`` leaves the
-        database as it is.
+        so are *database*, the instance database to use, and *discovery*, the
+        node libraries and servers; ``None`` leaves either as it is.
 
         Returns ``(ok, message)`` describing the database part of the update —
         everything else either applies or is reported as a validation warning.
@@ -496,15 +493,17 @@ class PyironFlow:
         self.debug = settings.debug
         self.force_module_reload = settings.force_module_reload
         self.workflow_path = _expanded(settings.workflow_path)
-        self.nodes_path = _expanded(settings.nodes_path)
         self.extra_workflow_paths = [
             _expanded(p) for p in settings.extra_workflow_paths
         ]
-        self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
-        # node_catalog_client reads the saved URL on every call, so the new
-        # URL is live for the next catalog search once saved below.
-        self.node_catalog_url = settings.node_catalog_url
+        if discovery is not None:
+            # get_discovery() is rebuilt for a saved change, so the sidebar
+            # and the assistant see the new libraries from the next call on.
+            try:
+                discovery.save()
+            except Exception as e:  # as save_settings: warn, apply the rest
+                warnings.warn(f"Failed to save the node libraries to config: {e}")
 
         # Ensure workflow path exists
         if self.workflow_path and not os.path.exists(self.workflow_path):
@@ -515,16 +514,9 @@ class PyironFlow:
                     f"Failed to create workflow_path {self.workflow_path}: {e}"
                 )
 
-        # Update nodes_path in sys.path if needed
-        if self.nodes_path:
-            abs_parent = str(pathlib.Path(os.path.abspath(str(self.nodes_path))).parent)
-            if abs_parent not in sys.path:
-                sys.path = [abs_parent] + sys.path
-
         # Propagate to all workflow tabs
         for widget in self.wf_widgets:
             widget.workflow_path = self.workflow_path
-            widget.nodes_path = self.nodes_path
             # PyironFlowWidget keeps these as Path objects, not strings.
             widget.extra_workflow_paths = [
                 pathlib.Path(p) for p in self.extra_workflow_paths

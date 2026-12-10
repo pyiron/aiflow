@@ -1,6 +1,111 @@
 # Architecture
 
-## Workflow assistant (`aiflow.ai`)
+## Bird's eye view
+
+aiflow turns Python functions into workflow nodes and runs graphs of them for
+scientific computing. Decorators (`as_function_node`, `group_node`) make node
+classes; a `Workflow` (code-first, edges inferred) or a `Graph` connects them.
+Running a graph sorts it topologically, hashes each node (`get_hash`), reuses a
+stored result from a `ResultStore` where the hash is known, and runs the rest
+locally or on an executor (threads, processes, a fork, or Slurm/Flux through
+executorlib and pysqa). Outputs come back on ports and are stored as
+`<hash>.hdf5` files or rows in PostgreSQL. A graph is saved as a JSON document
+or as Python code, and loads back from either.
+
+Around this engine sit node discovery (which node libraries and nodes exist,
+locally and on sim-atlas servers), the AI workflow assistant (an agent writes
+`workflow.py`, a validation ladder judges it, the result lands on the canvas),
+the PostgreSQL result store and the Jupyter GUI. The assistant's benchmark is a
+separate distribution, `aiflow-evals`.
+
+## Code map
+
+One distribution, `aiflow`, with five subpackages under `src/aiflow/`, plus
+`frontend/` (the GUI's TypeScript) and `evals/` (`aiflow-evals`).
+
+**Layering.** A package imports only itself and the packages below it: `core` at
+the bottom; `database` and `discovery` on `core`; `ai` on `core` and
+`discovery`; `gui` on all four. No package imports another's `_private` names.
+The `LAYERS` table in `tests/unit/test_layout.py` is the rule and enforces it,
+for the source and for `tests/unit/<package>`. Nothing in `src/` imports a node
+library or `aiflow_evals` (`tests/unit/ai/test_no_node_library_dependency.py`),
+and `src/aiflow`, `frontend/js`, `docs/` and `README.md` name no node library
+(`tests/unit/test_no_node_library_names.py`). `src/aiflow/__init__.py`
+imports nothing: a node's hash records its module.
+
+### Engine (`aiflow.core`)
+
+The base install is everything `core` needs and is headless; each other
+subpackage has its own extra. Importing `aiflow.core` and its stdlib loads no
+heavy module (pandas, numpy, h5py, executorlib, sim-atlas, the higher packages),
+and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies.py`).
+
+- **Nodes and ports**: `node.py` (`Node`, `FunctionNode`, `GroupNode`, the
+  decorators, `get_node_from_path`), `ports.py` (`Port`, `PortList`, `NotData`),
+  `groups.py`, `edge.py`.
+- **Graphs**: `graph.py` (`Graph`: run, pull, save and load, grouping),
+  `workflow.py` (`Workflow`), `graph_utils.py`.
+- **Code ↔ graph**: `workflow_to_graph.py` (`workflow_code_to_graph`, which
+  `exec`s the code) and `graph_to_workflow.py` (`graph_to_workflow_code`).
+- **Serialization**: `graph_format.py`, the JSON save format
+  (`{"format": "aiflow.graph" | "aiflow.group", "version": 1, …}`);
+  `transport.py`, pickle and copy state.
+- **Identity**: `identity.py` (`get_hash`) hashes a JSON form of the node: its
+  module path, version, inputs and the hashes of the nodes its connected inputs
+  come from; the `store`, `executor` and `debug` ports are left out.
+- **Execution**: `cancellation.py` (`ForkExecutor`, `run_external`,
+  `GraphCancelled`) imports no other core module; `remote_cache.py` submits to
+  executorlib and queues and watches queued jobs (`NodeSubmitted`,
+  `watch_queue`).
+- **Result storage**: `result_store.py` (`ResultStore`, `CheckpointStore`,
+  `FileStore`, `resolve_store`, `run_cached`) over `storage/` (HDF5, JSON and
+  pickle storage groups; `storage/outputs.py` writes `<hash>.hdf5`).
+- **Sweeps and stdlib**: `sweep.py` (`run_sweep`, `run_fold`, `run_until`) is
+  the engine under `stdlib/` (`Map`, `Sweep`, `Reduce`, `WhileLoop`, `Branch`,
+  the executor nodes, value and list helpers, file I/O).
+- **Migration**: `migration.py` (`rename_node_type`, `rename_port`) rewrites
+  node paths and port names in workflow files and database rows.
+- **Configuration**: `settings.py` (the config file, `storage_paths`),
+  `secrets.py` (`SecretSlot`), `paths.py` (`expand_user_path`).
+
+### Database (`aiflow.database`)
+
+The PostgreSQL backend, extra `database` (SQLAlchemy). `PostgreSQLInstanceDatabase`
+is a `CheckpointStore`; `instance_database/node.py` stores, checkpoints and
+restores nodes as rows; `settings.py` (`DatabaseSettings`) holds the connection;
+`nodes.py` has nodes that show and filter tables. It imports only `core`.
+
+### Node discovery (`aiflow.discovery`)
+
+A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas,
+sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
+
+- **Libraries**: one `NodeDiscovery` (per process: `get_discovery()`) answers which
+  node libraries and nodes exist. Libraries are installed plugins (entry point group
+  `aiflow.node_libraries`, naming a package), plus module names and sim-atlas servers
+  listed in the `discovery` section of the config file, and the writable
+  `custom_nodes` package. That section is the only place libraries, servers and
+  `custom_nodes` are configured. A library is located with `find_spec` and never imported to
+  be found. Node source is written only into the `custom_nodes` package.
+- **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
+  modules of a library; `NodeDiscovery` decides which files are node modules
+  (`aiflow.discovery.library.node_modules`) and indexes them one by one.
+- **Sources**: `aiflow.discovery.sources` queries several catalogs (the local index,
+  sim-atlas servers over HTTP through `aiflow.discovery.catalog_client`) and merges
+  their hits by rank.
+- **Parsing**: modules are parsed through the sim-atlas-toolkit pipeline with
+  aiflow's own parser plugin, `aiflow.discovery.parser.AiflowParser` (entry point
+  `sim_atlas_toolkit.parsers: aiflow`). Parsing imports each module. aiflow never
+  imports `sim_atlas.server`.
+- **Remote nodes**: hits from sim-atlas servers that are not installed carry an
+  install hint; "use locally" (`NodeDiscovery.use_locally`) writes their source into
+  the `custom_nodes` package after consent for that node and imports it from there.
+
+Only `index` and `parser` load sim-atlas
+(`tests/unit/ai/test_package_dependencies.py`), and only `catalog_client` talks
+to the network.
+
+### Workflow assistant (`aiflow.ai`)
 
 - **Harness** (`aiflow.ai.harness`): an agent that works in a workspace. A
   `Harness` opens a `Session` for a `Policy`, `HarnessSettings` and a set of graph
@@ -15,17 +120,44 @@
     chat model, including OpenAI-compatible endpoints; file access through a
     backend that calls `Policy.check`.
 
+  Each SDK is imported only in its own harness package
+  (`tests/unit/ai/test_package_dependencies.py`).
+
 - **Loop** (`aiflow.ai.loop`): generate → validate → repair, then optional optimize
   and follow-up turns, for one `Artifact` (a file in the workspace and its
   validation ladder) and one `PromptSet` (versioned templates in
   `aiflow/ai/prompts/<id>/`). Harnesses deliver code only as the artifact file.
+  The guides in `aiflow/ai/guides/` are runtime prompts.
+
+- **Validation** (`aiflow.ai.validation`): the ladder `STAGES` (syntax,
+  constructs, executes, plausible, roundtrip). Only the syntax tier runs
+  in-process; the others run the generated code in a child
+  `python -m aiflow.ai.validation` with a timeout.
+
+- **Graph tools** (`aiflow.ai.graph_tools`): `TOOL_SPECS`, what the agent may do
+  to the host's graph, run through `GraphToolContext`; destructive tools wait
+  for the user through `PendingConfirmation`.
 
 - **Front ends**: `AssistantSession` runs the loop with the `assistant` prompt set
   on an `AssistantHost` (the GUI widget, or `WorkflowHost` headless), using the
   harness named in `AssistantConfig.harness`. The GUI offers the harnesses
-  `available_harnesses()` returns.
+  `available_harnesses()` returns. The assistant reads node libraries through
+  `aiflow.discovery` (every discovered library is readable; `NODE_INDEX.md` lists
+  their installed nodes) and writes new nodes only into the `custom_nodes` package.
+  `aiflow.ai.settings` holds the `ai` section of the config file and the API-key
+  slots.
 
-## Evaluation (`evals/`, `aiflow_evals`)
+### GUI (`aiflow.gui`, `frontend/`)
+
+A Jupyter widget, extra `gui` (which includes `ai`, `database` and
+`discovery`). `PyironFlow` (`gui.py`) lays out the app; `PyironFlowWidget`
+(`flow_widget.py`) holds the graph and runs commands, nodes and the assistant
+in threads; `ReactFlowWidget` (`reactflow.py`) is the anywidget. The browser
+sends commands through one string trait, `commands`; Python sends state back
+as JSON traits. The React source is `frontend/js/` (entry `widget.tsx`);
+`npm run build` writes `src/aiflow/gui/static/`.
+
+### Evaluation (`evals/`, `aiflow_evals`)
 
 The benchmark runs `aiflow.ai.loop` through any registered harness. The aiflow arm
 uses the `assistant` prompt set; the scratch arm has its own prompt set and
@@ -33,18 +165,56 @@ artifact. Everything that changes a measurement is a field of `RunCondition`; th
 run tag and the manifest are derived from it, and a result is reused only under an
 identical condition.
 
-Modules of `aiflow_evals`: `task_suite` (tasks, tiers, expected ranges), `arm_setup`
-(what each arm reads and is told: library mirror, node index, prompts, policy),
-`condition` (`RunCondition` and the run-directory layout), `ladder` (each arm's
-validation ladder and static measures), `runner` (one cell: policy, harness, loop,
-outcome; and a suite run's plan), `outcomes` (the record and resume), `chat_logs`,
-`aggregate` and `bench_stats` (statistics, their text and a suite run's results
-files), `plots` and `plot_style`, `writeup` (the agent's report of a run), `sweeps`
-(`IterToDataFrame`), `nodes` (node definitions by role, which delegate to the
-modules above) and `workflow_bench` (the command line).
+Modules of `aiflow_evals`: `task_suite` (the tasks), `arm_setup`
+(what each arm reads and is told: library mirror, node index, prompts, policy; the
+library comes from `aiflow.discovery`, and the agent gets exactly what the shipped
+assistant gets),
+`condition` (`RunCondition`, run directories), `ladder` (each arm's
+validation ladder), `runner` (one cell; a suite run's plan), `outcomes` (the
+record and resume), `chat_logs`, `aggregate` and `bench_stats` (statistics and
+results files), `plots` and `plot_style`, `writeup` (the agent's report of a
+run), `sweeps`, `nodes` (the benchmark as nodes) and `workflow_bench` (the
+command line).
+
+## Cross-cutting concerns
+
+- **Configuration**: one file, `~/.pyiron_aiflow_config.json`, with a section
+  per owner (`core`, `database`, `discovery`, `ai`, `gui`, `secrets`), read on
+  every call and written only through `aiflow.core.settings` (`save_section`),
+  under a lock, at mode 0600. Storage roots come from `storage_paths()`.
+- **Secrets**: every secret is a `SecretSlot`, resolved from the keyring, then
+  the config file, then the session, then the environment.
+- **Persistence**: graphs as JSON (`graph_format`) or Python code; node outputs
+  as `<hash>.hdf5` (`FileStore`) or database rows (`CheckpointStore`); the
+  assistant's sessions and conversations under `storage_paths().ai`; the
+  benchmark's runs under `storage_paths().ai / "bench_runs"`.
+- **Tests**: `tests/unit/<package>` per package and cross-package rules directly
+  in `tests/unit`; contract suites in `tests/unit/contracts`, run by each
+  implementation; shared helpers in `tests/unit/fixtures` (no test reaches a real
+  LLM: `FakeHarness`); the `docs/` code blocks and notebooks run as tests; the
+  evals in `evals/tests`. `@pytest.mark.slow` marks what the pre-push hook skips.
+  The public API is pinned in `tests/unit/test_public_api.py`.
 
 ## Boundaries and rules
 
+- Saved graphs: `Graph.save`/`load` → `graph_format`. Rule: a document of an
+  unknown format or version is refused; tests:
+  `tests/unit/core/test_graph_serialization.py`. Code export: `save_as_code`,
+  `load_from_code`; rule: graphs round-trip; tests:
+  `tests/unit/core/test_roundtrip_corpus.py`.
+- Node identity: `get_hash`. Rule: a graph loaded from its file hashes like the
+  graph that was saved, and a change to a hash is deliberate; tests:
+  `tests/unit/core/test_hash_pins.py`.
+- Result stores: `resolve_store` → `FileStore` or a `CheckpointStore`
+  (`PostgreSQLInstanceDatabase`). Rule: every store keeps one contract; tests:
+  `tests/unit/contracts/result_store.py`.
+- Config file: every owner → `aiflow.core.settings`. Rule: an owner writes only
+  its own section, never readable by group or others; tests:
+  `tests/unit/test_config_file_writers.py`. Secrets → `SecretSlot`; tests:
+  `tests/unit/test_secrets.py`.
+- Generated code: the assistant's and the benchmark's artifacts →
+  `aiflow.ai.validation`. Rule: beyond the syntax tier it runs only in a child
+  process, killed on timeout; tests: `tests/unit/ai/test_validation.py`.
 - Agent file access: every harness file operation → `Policy.check`. Rule: a session
   reads only its workspace and readable roots and writes only its workspace;
   enforced by `Policy.check`; tests: `tests/unit/ai/test_harness.py`,
@@ -61,6 +231,20 @@ modules above) and `workflow_bench` (the command line).
 - Forking: deciding whether and how to fork (`fork_unsafe_reason`, the
   `ForkExecutor` thread caps) reads `sys.modules` only and never imports a
   library; tests: `tests/unit/core/test_cancellation.py`.
+- Node libraries: plugin entry point, configured module names, `custom_nodes` →
+  `NodeDiscovery.libraries()`. Rule: finding a library runs none of its code;
+  tests: `tests/unit/discovery/test_discovery.py`.
+- sim-atlas servers: search over HTTP → `NodeDiscovery.search`. Rule: an unreachable
+  or malformed server degrades to `problems()`; tests: `tests/unit/discovery/`.
+- Writes of node source → `NodeDiscovery.write_module`, `create_package`,
+  `remove_module`, `rename_module`, each resolving its target through
+  `NodeDiscovery._custom_path`. Rule: only into the `custom_nodes` package; tests:
+  `tests/unit/discovery/test_discovery.py`.
+- Fetched node source → `NodeDiscovery.use_locally`. Rule: never executed in place;
+  written into `custom_nodes` only with consent for that node; tests:
+  `tests/unit/discovery/test_discovery.py`.
+- Jupyter: the browser → `ReactFlowWidget.commands` → `PyironFlowWidget`.
+- Executors and queues: `remote_cache` → executorlib and pysqa (Slurm, Flux).
 
 ## Deliberate choices
 
@@ -72,3 +256,10 @@ modules above) and `workflow_bench` (the command line).
 - The benchmark's aiflow arm uses the assistant's loop and prompt set: a benchmark
   number describes what ships. A prompt change shows up as a new run condition, not
   as a separate benchmark prompt.
+- aiflow's sim-atlas parser lives in aiflow (`aiflow.discovery.parser`), not in
+  sim-atlas-toolkit, so that sim-atlas never imports aiflow.
+- Node libraries are named by module, never by folder: aiflow does not change
+  `sys.path`, because process-wide path changes are missed by subprocesses and let
+  names shadow each other.
+- Fetched node source is written into the `custom_nodes` package and imported, never
+  `exec`ed: only an import path survives saving and reloading.

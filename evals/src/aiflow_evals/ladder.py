@@ -39,6 +39,13 @@ from aiflow_evals.arm_setup import (
 #: The command line whose ``--validate`` entry point runs tiers 2–5 of both arms.
 CHILD_MODULE = "aiflow_evals.workflow_bench"
 
+#: Version of how the ladder judges an artifact, here and in
+#: :mod:`aiflow.ai.validation`; part of the run condition, so results judged
+#: one way are never reused for another.  Bump it with any such change.
+#: 2: the workflow file runs as ``__main__``, so its own nodes are saved by
+#: source in the round-trip tier.
+LADDER_VERSION = 2
+
 
 def check_no_framework_imports(source: str) -> tuple[bool, str]:
     """Scratch-arm tier-2 gate: reject any import of the aiflow stack.
@@ -95,6 +102,7 @@ def validate_workflow_file(
         child_module=CHILD_MODULE,
         child_args=("--arm", arm),
         static_check=check_no_framework_imports if arm == "scratch" else None,
+        safe_path=arm != "scratch",  # the control arm as before
     )
 
 
@@ -171,7 +179,7 @@ def validate_child_scratch(
     # ── tier 2 — import, and find a callable main() ──────────────────────────
     try:
         with contextlib.redirect_stdout(buf):
-            module = _import_workflow_module(path)
+            module = _import_workflow_module(path, path.stem)  # not __main__
         main = getattr(module, "main", None)
         if not callable(main):
             result["error"] = (

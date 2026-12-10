@@ -1,9 +1,10 @@
 """aiflow must work without any particular node library installed.
 
 A node library pulls in a heavy scientific stack; everything that needs one
-lives in that library (its plugin) or in the evals.  aiflow finds a library
-only through the ``aiflow.node_libraries`` entry point.  These tests keep it
-that way for every module under ``src/aiflow``, not only ``aiflow.ai``.
+lives in that library or in the evals.  aiflow finds a library only through
+``aiflow.discovery``.  This test keeps it that way for every module under
+``src/aiflow``, not only ``aiflow.ai``; that aiflow does not even name one is
+checked in ``tests/unit/test_no_node_library_names.py``.
 """
 
 import os
@@ -17,7 +18,7 @@ import aiflow
 
 SOURCE = pathlib.Path(aiflow.__file__).resolve().parent
 
-#: Node libraries aiflow must never load or name.
+#: Node libraries aiflow must never load.
 NODE_LIBRARIES = ("aiflow_nodes", "pyiron_nodes")
 #: Top-level packages aiflow must never load: the node libraries, and the
 #: evals, which depend on one.
@@ -68,19 +69,3 @@ def test_no_aiflow_module_imports_a_node_library():
     )
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().endswith("[]"), out.stdout
-
-
-def test_aiflow_does_not_name_a_node_library():
-    """Not in code, not in prompts, not in examples: aiflow is library-agnostic.
-
-    This also catches what the check above cannot see, such as an import
-    inside a function.
-    """
-    offenders = [
-        f"{path.relative_to(SOURCE)}:{n}"
-        for path in SOURCE.rglob("*")
-        if path.is_file() and path.suffix in (".py", ".md", ".json", ".txt")
-        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
-        if any(name in line for name in NODE_LIBRARIES)
-    ]
-    assert offenders == []

@@ -1,8 +1,8 @@
 """The sidebar's catalog sources: kind detection, merging, and tree shaping.
 
-``node_sources`` must stay importable where sim-atlas is not installed — the
+``sources`` must stay importable where sim-atlas is not installed — the
 HTTP catalog is stdlib-only and the local index lives in
-``aiflow.gui.sim_atlas_index`` for exactly that reason.  The first test pins
+``aiflow.discovery.index`` for exactly that reason.  The first test pins
 that boundary; the rest cover the pure logic the sidebar depends on.
 """
 
@@ -10,9 +10,9 @@ import time
 
 import pytest
 
-from aiflow.gui import node_catalog_client, node_sources
-from aiflow.gui.node_catalog_client import CatalogError, RemoteFunctionArtifact
-from aiflow.gui.node_sources import (
+from aiflow.discovery import catalog_client, sources
+from aiflow.discovery.catalog_client import CatalogError, RemoteFunctionArtifact
+from aiflow.discovery.sources import (
     CatalogHit,
     HttpAtlasSource,
     NodeSource,
@@ -42,7 +42,7 @@ def _refs(*specs):
             label=f"{kind} catalog",
             kind=kind,
             artifact_id=artifact_id,
-            fingerprint=node_sources._fingerprint(source),
+            fingerprint=sources._fingerprint(source),
         )
         for kind, artifact_id, source in specs
     ]
@@ -55,10 +55,10 @@ def _refs(*specs):
 
 def test_node_sources_does_not_import_sim_atlas():
     """The HTTP catalog must work where sim-atlas is absent."""
-    source = node_sources.__file__
+    source = sources.__file__
     with open(source) as fh:
         text = fh.read()
-    assert "sim_atlas" not in text.replace("sim_atlas_index", "")
+    assert "sim_atlas" not in text
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +401,7 @@ def test_availability_fields_are_json_safe():
     import json
 
     hit = _hit("pkg.Add", refs=_refs(("local", "aaa", SRC)))
-    assert json.dumps(node_sources.availability_fields(hit))
+    assert json.dumps(sources.availability_fields(hit))
 
 
 # ---------------------------------------------------------------------------
@@ -483,7 +483,7 @@ def test_http_source_forwards_the_limit(monkeypatch):
         seen.update(query=query, base_url=base_url, limit=limit, mode=mode)
         return []
 
-    monkeypatch.setattr(node_catalog_client, "search", fake_search)
+    monkeypatch.setattr(catalog_client, "search", fake_search)
     HttpAtlasSource("https://atlas.example/api/v1").search("relax", 25)
     assert seen == {
         "query": "relax",
@@ -502,17 +502,16 @@ def test_http_source_carries_tags_through_as_keywords(monkeypatch):
         python_import="remote_pkg.Conf",
         tags=["aiflow", "inp_dataclass_node"],
     )
-    monkeypatch.setattr(node_catalog_client, "search", lambda *a, **k: [art])
+    monkeypatch.setattr(catalog_client, "search", lambda *a, **k: [art])
     (hit,) = HttpAtlasSource("https://atlas.example/api/v1").search("conf", 25)
     assert hit.keywords == ["aiflow", "inp_dataclass_node"]
     assert hit_kind(hit) == ("class", "as_inp_dataclass_node")
 
 
-def test_http_source_without_a_url_is_not_searchable(monkeypatch):
-    monkeypatch.delenv(node_catalog_client.ENV_VAR, raising=False)
+def test_http_source_without_a_url_is_not_searchable():
     source = HttpAtlasSource()
     assert source.can_search is False
-    assert "SIM_ATLAS_API_URL" in source.status
+    assert "Settings → Node libraries" in source.status
 
 
 def test_http_source_filters_with_the_substring_mode(monkeypatch):
@@ -531,7 +530,7 @@ def test_http_source_filters_with_the_substring_mode(monkeypatch):
             )
         ]
 
-    monkeypatch.setattr(node_catalog_client, "search", fake_search)
+    monkeypatch.setattr(catalog_client, "search", fake_search)
     hits = HttpAtlasSource("https://atlas.example/api/v1").filter("elax", 25)
     assert seen == {"query": "elax", "mode": "substring"}
     assert [h.python_import for h in hits] == ["remote_pkg.Relax"]
@@ -549,7 +548,7 @@ def test_http_source_narrows_a_case_sensitive_filter_itself(monkeypatch):
     badge, never invent one.
     """
     monkeypatch.setattr(
-        node_catalog_client,
+        catalog_client,
         "search",
         lambda *a, **k: [
             RemoteFunctionArtifact(

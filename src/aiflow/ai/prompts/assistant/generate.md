@@ -12,8 +12,9 @@ MANDATORY FIRST STEPS
 Hard requirements for the workflow module:
 1. It must end with a module-level, fully wired `wf = Workflow("...")`.
 2. It must NOT call `wf.run()` or `.pull()`, show plots, or do anything else at
-   import time. Anything at module scope other than imports, node definitions
-   and the `wf = ...` wiring is a failure.
+   import time, also not in an `if __name__ == "__main__":` block: the file is
+   run as `__main__`. Anything at module scope other than imports, node
+   definitions and the `wf = ...` wiring is a failure.
 3. No `input()`, no network access, no downloads.
 4. No `sys.path` manipulation — everything the workflow imports is installed.
 5. Use descriptive node labels (`wf.energy_sweep`, not `wf.n1`).

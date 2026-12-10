@@ -40,7 +40,7 @@ The notebooks are in [`docs/notebooks`](https://github.com/pyiron/aiflow/tree/ma
 Ensure you have installed PyIron AI Flow:
 
 ```bash
-pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]"
 ```
 
 ### Running Notebooks
@@ -55,79 +55,116 @@ jupyter notebook docs/notebooks/
 jupyter lab docs/notebooks/
 ```
 
-<!-- The pyiron_nodes examples on this page are marked notest: they are rewritten
-     with the node-discovery rework (see #101). -->
-
 ## Example Workflows by Use Case
+
+The examples below define their nodes on the page.  In practice, nodes come
+from a node library you have installed and from aiflow's standard library,
+`aiflow.core.stdlib`.
 
 ### Materials Science
 
-```{.python notest}
-# High-throughput screening workflow
-from pyiron_nodes.atomistic import StructureGenerator, EnergyCalculation, Analyzer
+```python
+# Lattice constant → volume → energy, with a toy energy model
+from aiflow.core import Workflow, as_function_node
 
-workflow = Graph("materials_screening")
 
-workflow.add_node(StructureGenerator("gen_struct"))
-workflow.add_node(EnergyCalculation("calc_energy"))
-workflow.add_node(Analyzer("analyze"))
+@as_function_node
+def CubicVolume(lattice_constant: float = 4.05):
+    volume = lattice_constant**3
+    return volume
 
-workflow.add_edge(Edge("gen_struct", "structure", "calc_energy", "structure"))
-workflow.add_edge(Edge("calc_energy", "energy", "analyze", "energy"))
 
-results = workflow.run()
+@as_function_node
+def ToyEnergy(volume: float, equilibrium_volume: float = 66.4, stiffness: float = 0.01):
+    energy = stiffness * (volume - equilibrium_volume) ** 2
+    return energy
+
+
+@as_function_node
+def IsStable(energy: float, tolerance: float = 0.1):
+    stable = energy < tolerance
+    return stable
+
+
+workflow = Workflow("materials_screening")
+workflow.volume = CubicVolume(lattice_constant=4.05)
+workflow.energy = ToyEnergy(volume=workflow.volume)
+workflow.analysis = IsStable(energy=workflow.energy)
+
+workflow.run()
+print(workflow.analysis.outputs.stable.value)
 ```
 
 ### Data Processing
 
-```{.python notest}
-# Data processing pipeline
-from pyiron_nodes.dataframe import LoadData, ProcessData, SaveData
+```python
+# Load → process → save, with the file nodes of aiflow's standard library
+import json
 
-workflow = Graph("data_pipeline")
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.stdlib.files import ReadJSON, WriteJSON
 
-workflow.add_node(LoadData("load", filepath="data.csv"))
-workflow.add_node(ProcessData("process"))
-workflow.add_node(SaveData("save", filepath="results.csv"))
+with open("data.json", "w") as f:
+    json.dump({"values": [3.0, 1.0, 2.0]}, f)
 
-workflow.add_edge(Edge("load", "data", "process", "data"))
-workflow.add_edge(Edge("process", "processed", "save", "data"))
 
-results = workflow.run()
+@as_function_node
+def Summarize(data: dict):
+    summary = {"count": len(data["values"]), "max": max(data["values"])}
+    return summary
+
+
+workflow = Workflow("data_pipeline")
+workflow.load = ReadJSON(path="data.json")
+workflow.process = Summarize(data=workflow.load)
+workflow.save = WriteJSON(data=workflow.process, path="results.json")
+
+workflow.run()
 ```
 
 ### Parameter Studies
 
-```{.python notest}
-# Parameter sweep
-from pyiron_nodes.math import Multiply
+```python
+# Parameter sweep: run a template node once per value with Map
+from aiflow.core import Workflow, as_function_node
+from aiflow.core.stdlib.controls import Map
 
-workflow = Graph("parameter_sweep")
 
-# Create nodes for different parameter values
-for i, factor in enumerate([1, 2, 3, 4, 5]):
-    node = Multiply(f"mult_{i}", factor=factor, base_value=10)
-    workflow.add_node(node)
+@as_function_node
+def Scale(base_value: float = 10.0, factor: float = 1.0):
+    result = base_value * factor
+    return result
 
-results = workflow.run()
+
+workflow = Workflow("parameter_sweep")
+workflow.scale_template = Scale(base_value=10.0)
+workflow.sweep = Map(
+    node=workflow.scale_template,
+    input_label="factor",
+    values=[1.0, 2.0, 3.0, 4.0, 5.0],
+)
+
+workflow.run()
+print(workflow.sweep.outputs.results.value)  # [10.0, 20.0, 30.0, 40.0, 50.0]
 ```
 
 ### Parallel Execution
 
-```{.python notest}
-# Parallel data processing
-from concurrent.futures import ThreadPoolExecutor
-from pyiron_nodes.dataframe import ProcessData
+```{.python continuation}
+# The same sweep, with its iterations run on a thread pool
+from aiflow.core.stdlib.executors import ThreadPoolExecutor
 
-workflow = Graph("parallel_processing")
+workflow = Workflow("parallel_processing")
+workflow.scale_template = Scale(base_value=10.0)
+workflow.pool = ThreadPoolExecutor(max_workers=4)
+workflow.sweep = Map(
+    node=workflow.scale_template,
+    input_label="factor",
+    values=[1.0, 2.0, 3.0, 4.0],
+    executor=workflow.pool,
+)
 
-# Add independent processing nodes
-for i in range(4):
-    workflow.add_node(ProcessData(f"process_{i}", data_partition=i))
-
-# Execute in parallel
-with ThreadPoolExecutor(max_workers=4) as executor:
-    results = workflow.run(executor=executor)
+workflow.run()
 ```
 
 ## Project-Based Examples

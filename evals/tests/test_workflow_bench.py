@@ -19,7 +19,7 @@ import pandas as pd
 import pytest
 
 from aiflow.ai.harness import Usage
-from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.ai.validation import STAGE_HINTS, STAGES, normalise_error
 from aiflow.core import Workflow
 from aiflow_evals import aggregate as ag
@@ -61,9 +61,16 @@ BARRIER = {"barrier_eV": (0.1, 1.2)}
 
 
 @pytest.mark.slow
-def test_scratch_ladder_passes_a_clean_solution():
+@pytest.mark.parametrize(
+    "guard", ["", '\nif __name__ == "__main__":\n    raise SystemExit(1)\n']
+)
+def test_scratch_ladder_passes_a_clean_solution(guard, tmp_path):
+    """The harness calls ``main()`` itself, never the program's entry point."""
+    solution = tmp_path / "solution.py"
+    solution.write_text((FIXTURES / "scratch_good.py").read_text() + guard)
+
     result = ld.validate_workflow_file(
-        FIXTURES / "scratch_good.py", timeout_s=120, arm="scratch", expect=BARRIER
+        solution, timeout_s=120, arm="scratch", expect=BARRIER
     )
 
     assert result.stage == "complete"
@@ -265,6 +272,7 @@ def test_the_mirror_hides_the_harness_that_is_grading_the_agent(tmp_path):
     index = ars.build_node_index(mirror)
     for leaked in ("BenchSettings", "RunBenchmarkSuite", "WorkflowAgent"):
         assert leaked not in index, f"{leaked} is harness machinery, not a library node"
+    assert f"is the file `{mirror}/a/b.py`" in index, "the agent reads the mirror"
 
 
 def test_mirror_can_be_switched_off_to_measure_the_contaminated_case():
@@ -1233,7 +1241,7 @@ def test_the_aiflow_arm_sends_the_assistants_own_prompts(
 
     timeout = str(ts.spec_of(task).timeout_s)
     values = {
-        **library_prompt_values(ars.arm_library(ars.NODE_LIBRARY_ROOT)),
+        **library_prompt_values([ars.arm_library(ars.NODE_LIBRARY_ROOT)]),
         "timeout": timeout,
     }
     assistant = load_prompt_set("assistant")

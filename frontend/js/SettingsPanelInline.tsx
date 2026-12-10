@@ -54,18 +54,31 @@ export interface DatabaseConfig {
   storage_path?: string | null;
 }
 
+/** The `discovery` section of the config file: node libraries beyond the
+ *  installed plugins, sim-atlas servers, and the package new nodes go to. */
+export interface DiscoveryConfig {
+  /** Module names of node libraries. */
+  libraries: string[];
+  /** sim-atlas base URLs, version prefix included (`…/api/v1`). */
+  servers: string[];
+  /** Module name of the package aiflow writes node modules into. */
+  custom_nodes: string;
+}
+
+export const EMPTY_DISCOVERY: DiscoveryConfig = {
+  libraries: [],
+  servers: [],
+  custom_nodes: "",
+};
+
 export interface ControlSettings {
   debug: boolean;
   force_module_reload: boolean | null;
   workflow_path: string;
-  nodes_path: string;
   extra_workflow_paths: string[];
   database: DatabaseConfig | null;
-  allow_remote_source_exec: boolean;
   recording_enabled: boolean;
-  /** Base URL of the Simulation Atlas node catalog, version prefix included.
-   *  Python exports it as SIM_ATLAS_API_URL on Save. */
-  node_catalog_url: string;
+  discovery: DiscoveryConfig;
 }
 
 /** Presence and origin of one secret — deliberately never its value. */
@@ -446,6 +459,10 @@ export default function SettingsPanelInline({
       database: { ...(d.database ?? newDb(dbDefaults)), ...patch } as DatabaseConfig,
     }));
 
+  const discovery = draft.discovery ?? EMPTY_DISCOVERY;
+  const setDiscovery = (patch: Partial<DiscoveryConfig>) =>
+    set("discovery", { ...discovery, ...patch });
+
   const extraPaths = draft.extra_workflow_paths ?? [];
   const setExtraPath = (i: number, value: string) =>
     set(
@@ -494,12 +511,6 @@ export default function SettingsPanelInline({
             onChange={(v) => set("recording_enabled", v)}
             title="Record results to the database"
             hint="When off, nodes with store=True stop writing new entries. Results already stored are still read back."
-          />
-          <CheckRow
-            checked={draft.allow_remote_source_exec}
-            onChange={(v) => set("allow_remote_source_exec", v)}
-            title="Allow remote source execution"
-            hint="Lets a node dragged in from the catalog be built by executing the source the catalog shipped, before falling back to importing it. Off by default — only turn it on for a catalog server you trust."
           />
 
           <div
@@ -563,17 +574,6 @@ export default function SettingsPanelInline({
             />
           </div>
 
-          <div style={{ marginBottom: "10px" }}>
-            <label style={labelStyle}>Nodes path</label>
-            <PathRow
-              field="nodes_path"
-              value={draft.nodes_path}
-              onChange={(v) => set("nodes_path", v)}
-              placeholder="/path/to/pyiron_nodes"
-              browseResult={browseResult}
-            />
-          </div>
-
           <label style={labelStyle}>Additional workflow paths</label>
           <div style={hintStyle}>
             Each becomes its own root in the sidebar tree and is searched when a
@@ -614,26 +614,63 @@ export default function SettingsPanelInline({
           </button>
         </Section>
 
-        {/* ── Node catalog ────────────────────────────────────────────── */}
+        {/* ── Node libraries ──────────────────────────────────────────── */}
         <Section
-          title="Node catalog"
-          subtitle="remote node search in the sidebar"
+          title="Node libraries"
+          subtitle="besides the installed plugins; applied on Save"
         >
-          <label style={labelStyle}>Catalog API URL</label>
+          <label style={labelStyle}>Libraries</label>
+          <textarea
+            aria-label="Node library modules"
+            value={discovery.libraries.join("\n")}
+            onChange={(e) =>
+              setDiscovery({ libraries: e.target.value.split("\n") })
+            }
+            placeholder="my_nodes"
+            rows={3}
+            style={{ ...monoInput, resize: "vertical" }}
+            {...focusProps}
+          />
+          <div style={hintStyle}>
+            Module names of installed packages, one per line. A folder of nodes
+            has to be installed as a package first (<code>pip install -e</code>
+            ).
+          </div>
+
+          <label style={{ ...labelStyle, marginTop: "10px" }}>
+            sim-atlas servers
+          </label>
+          <textarea
+            aria-label="sim-atlas servers"
+            value={discovery.servers.join("\n")}
+            onChange={(e) => setDiscovery({ servers: e.target.value.split("\n") })}
+            placeholder="https://host.example.org/api/v1"
+            rows={2}
+            style={{ ...monoInput, resize: "vertical" }}
+            {...focusProps}
+          />
+          <div style={hintStyle}>
+            One base URL per line, version prefix included (
+            <code>/api/v1</code>): search in the sidebar also finds their nodes.
+            Leave empty to search installed nodes only.
+          </div>
+
+          <label style={{ ...labelStyle, marginTop: "10px" }}>
+            Custom nodes package
+          </label>
           <input
             type="text"
-            value={draft.node_catalog_url ?? ""}
-            onChange={(e) => set("node_catalog_url", e.target.value)}
-            placeholder="https://host.example.org/api/v1"
+            aria-label="Custom nodes package"
+            value={discovery.custom_nodes}
+            onChange={(e) => setDiscovery({ custom_nodes: e.target.value })}
+            placeholder="my_custom_nodes"
             style={monoInput}
             {...focusProps}
           />
           <div style={hintStyle}>
-            Include the version prefix — every endpoint is formed relative to
-            this, so <code>/api/v1</code> has to be part of it. Saved here
-            instead of exporting <code>SIM_ATLAS_API_URL</code> before
-            importing aiflow.gui; it takes effect on the next search, with no
-            kernel restart. Leave empty to search local nodes only.
+            The module name of the one package new nodes are written into.
+            Create one with <code>create_custom_package</code> and install it
+            with <code>pip install -e</code>.
           </div>
         </Section>
 

@@ -29,9 +29,10 @@ from typing import Any
 
 from aiflow.ai.harness import get_harness
 from aiflow.ai.loop import WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, PromptSet
-from aiflow.ai.node_library import NODE_INDEX_NAME
+from aiflow.ai.node_index import NODE_INDEX_NAME
 from aiflow.core.settings import storage_paths
 from aiflow_evals import arm_setup
+from aiflow_evals.ladder import LADDER_VERSION
 
 #: The record of the condition a task ran under, in its task directory.
 MANIFEST_NAME = "freeze_manifest.json"
@@ -52,8 +53,8 @@ class RunCondition:
     prompt_sets :
         ``arm -> (prompt-set id, sha256)`` for every arm.
     guides_sha256 :
-        The guides the aiflow arm reads: ``llm_workflow_guide.md``,
-        ``workflow_optimization_guide.md`` and the node library's guide.
+        The guides the aiflow arm reads: ``llm_workflow_guide.md`` and
+        ``workflow_optimization_guide.md``.
     task_text_sha256 :
         What the benchmark adds to each task's text: the arms' result
         contracts and the pointer to the potentials catalogue.
@@ -65,6 +66,9 @@ class RunCondition:
     policy :
         Both arms' file access in words, without host paths
         (:func:`aiflow_evals.arm_setup.describe_policy`).
+    ladder_version :
+        How the validation ladder judges an artifact
+        (:data:`aiflow_evals.ladder.LADDER_VERSION`).
     max_repairs, exec_timeout_s, agent_timeout_s, budget_usd :
         The repair budget, the validation timeout, and the agent's wall clock
         and spend cap per turn.
@@ -83,6 +87,7 @@ class RunCondition:
     task_text_sha256: str
     library_sha256: str
     policy: str
+    ladder_version: int
     max_repairs: int
     exec_timeout_s: int
     agent_timeout_s: int
@@ -197,7 +202,7 @@ def task_text_digest() -> str:
 
 def guides_digest(guides=None) -> str:
     """The guides the aiflow arm is pointed at; *guides* replaces the list."""
-    paths = guides or (WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE, arm_setup.NODE_GUIDE)
+    paths = guides or (WORKFLOW_GUIDE, WORKFLOW_OPT_GUIDE)
     return _digest((Path(p).name, _file_bytes(Path(p))) for p in paths)
 
 
@@ -233,6 +238,7 @@ def build_condition(
         task_text_sha256=task_text_digest(),
         library_sha256=library_digest(lib_dir or arm_setup.NODE_LIBRARY_ROOT),
         policy=arm_setup.describe_policy(lib_dir),
+        ladder_version=LADDER_VERSION,
         max_repairs=int(max_repairs),
         exec_timeout_s=int(exec_timeout_s),
         agent_timeout_s=int(agent_timeout_s),

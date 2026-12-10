@@ -163,7 +163,6 @@ def test_the_children_of_an_expanded_group_get_their_own_badges(tmp_path):
 
     w = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -203,7 +202,6 @@ def _stored_chain_widget(tmp_path, where):
     wf.c = Add(x=wf.b, y=1)
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
         db=db,

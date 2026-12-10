@@ -16,10 +16,9 @@ Two settings matter because there is a user present:
   complete, ``verify="constructs"`` stops before anything is executed — for
   workflows whose cost or side effects make an automatic trial run unwelcome.
 
-The assistant does not depend on any node library.  The one it composes from,
-if any, is a :class:`~aiflow.ai.node_library.NodeLibrary` resolved from the
-host's ``nodes_path`` or an installed plugin; without one it writes every node
-itself.
+The assistant does not depend on any node library.  It composes from every
+library :mod:`aiflow.discovery` finds, and writes new nodes only into the
+``custom_nodes`` package; without a library it writes every node itself.
 """
 
 from __future__ import annotations
@@ -48,9 +47,10 @@ from aiflow.ai.loop import (  # noqa: F401  (the guides are re-exported for aifl
     run_loop,
     workflow_artifact,
 )
-from aiflow.ai.node_library import resolve_library
+from aiflow.ai.node_index import write_node_index
 from aiflow.ai.settings import AssistantConfig, load_config
 from aiflow.core.settings import storage_paths
+from aiflow.discovery import NodeDiscovery, get_discovery
 
 # --------------------------------------------------------------------------- #
 #  Models                                                                      #
@@ -151,11 +151,21 @@ class AssistantSession:
         What the assistant edits, see :class:`~aiflow.ai.host.AssistantHost`.
     config :
         The run's settings; the stored ones when omitted.
+    discovery :
+        Where the run finds node libraries and writes new nodes; the process's
+        :func:`~aiflow.discovery.get_discovery` when omitted.
     """
 
-    def __init__(self, host: AssistantHost, config: AssistantConfig | None = None):
+    def __init__(
+        self,
+        host: AssistantHost,
+        config: AssistantConfig | None = None,
+        discovery: NodeDiscovery | None = None,
+    ):
         self.host = host
         self.config = config or load_config()
+        #: The node libraries the run reads, and the package it writes nodes to.
+        self.discovery = discovery if discovery is not None else get_discovery()
         #: The run's scratch directory: the agent's workspace.
         self.session_dir = _session_dir()
         #: The tools the run acts through, asking ``host.request_confirmation``.
@@ -165,6 +175,7 @@ class AssistantSession:
             auto_apply_code=(self.config.mode == "edit"),
             session_dir=self.session_dir,
             verify=self.config.verify,
+            discovery=self.discovery,
         )
 
     def cancel_all(self) -> None:
@@ -251,16 +262,13 @@ class AssistantSession:
         try:
             harness = get_harness(config.harness)
             model = _model_for(config, harness)
-            library = resolve_library(host.nodes_path)
-            readable = [GUIDES_DIR]
-            if library is not None:
-                readable.insert(0, library.root)
-                if library.guide is not None:
-                    readable.append(library.guide.parent)
+            libraries = self.discovery.libraries()
+            readable = [*(library.root for library in libraries), GUIDES_DIR]
+            if libraries:
                 try:
-                    library.write_index(workspace)
+                    write_node_index(self.discovery, workspace)
                 except Exception:
-                    pass  # the prompt still names the library root
+                    pass  # the prompt still names the library roots
             session = harness.open(
                 Policy(workspace=workspace, readable=tuple(readable)),
                 HarnessSettings(
@@ -282,7 +290,7 @@ class AssistantSession:
                 max_repairs=config.max_repairs,
                 stop_after=config.verify,
                 values={
-                    **library_prompt_values(library),
+                    **library_prompt_values(libraries),
                     "timeout": str(config.exec_timeout_s),
                 },
                 edit=edit,
