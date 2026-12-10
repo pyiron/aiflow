@@ -273,8 +273,8 @@ score = false
 # the model's provider.
 DEP002 = ["aiflow", "psycopg", "langchain-anthropic", "langchain-openai"]
 # Imported only if installed, with a fallback otherwise: thread limits before a
-# fork (torch, threadpoolctl), rendering in the GUI (ase, matplotlib, markdown)
-# and the default node library.  Each is DEP001 where it is missing and DEP003
-# where something else installed it.
-DEP001 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
-DEP003 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown", "aiflow_nodes"]
+# fork (torch, threadpoolctl) and rendering in the GUI (ase, matplotlib,
+# markdown).  Each is DEP001 where it is missing and DEP003 where something
+# else installed it.
+DEP001 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown"]
+DEP003 = ["torch", "threadpoolctl", "ase", "matplotlib", "markdown"]
