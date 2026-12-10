@@ -77,7 +77,6 @@ export interface ControlSettings {
   workflow_path: string;
   extra_workflow_paths: string[];
   database: DatabaseConfig | null;
-  allow_remote_source_exec: boolean;
   recording_enabled: boolean;
   discovery: DiscoveryConfig;
 }
@@ -512,12 +511,6 @@ export default function SettingsPanelInline({
             onChange={(v) => set("recording_enabled", v)}
             title="Record results to the database"
             hint="When off, nodes with store=True stop writing new entries. Results already stored are still read back."
-          />
-          <CheckRow
-            checked={draft.allow_remote_source_exec}
-            onChange={(v) => set("allow_remote_source_exec", v)}
-            title="Allow remote source execution"
-            hint="Lets a node dragged in from the catalog be built by executing the source the catalog shipped, before falling back to importing it. Off by default — only turn it on for a catalog server you trust."
           />
 
           <div

@@ -101,6 +101,9 @@ class CatalogHit:
     source: str = ""
     #: sim-atlas ``keywords``; carries the node's kind (see :func:`node_kind`).
     keywords: list[str] = field(default_factory=list)
+    #: The command that installs the node, from a server's record; ``""``
+    #: when the record names no package.
+    install_hint: str = ""
     #: One entry per catalog that returned this node, first one first.
     refs: list[SourceRef] = field(default_factory=list)
 
@@ -401,6 +404,7 @@ def _hit_from_artifact(art: catalog_client.RemoteFunctionArtifact) -> CatalogHit
         # through is what lets a remote hit show the right decorator icon
         # instead of being assumed to be an ``as_function_node``.
         keywords=list(art.tags),
+        install_hint=art.install_hint,
     )
 
 
@@ -499,6 +503,7 @@ def merge_hits(
             # copy happened to rank highest rather than against all of them.
             if ref not in head.refs:
                 head.refs.append(ref)
+            head.install_hint = head.install_hint or hit.install_hint
             score += 1.0 / (_RRF_K + rank + 1)
         merged.append((score, members[0], head))
 

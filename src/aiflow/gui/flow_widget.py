@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
+import hashlib
 import importlib
 import io
 import json
@@ -294,6 +295,7 @@ _RUN_BLOCKED_COMMANDS = frozenset(
         "renameNode",
         "renamePort",
         "dropNode",
+        "useNodeLocally",
         "loadWorkflow",
         "loadWorkflowFile:",
         "clearFlow",
@@ -361,6 +363,7 @@ _UNDOABLE_COMMANDS = frozenset(
         "renameNode",
         "renamePort",
         "dropNode",
+        "useNodeLocally",
         "toggle_isolate",
         "groupSelectedNodes",
         "ungroup",
@@ -543,6 +546,9 @@ class PyironFlowWidget:
         #: Kept beside the tree rather than written into it, so clearing the
         #: filter gives every module all of its nodes back.
         self._filter_matches: dict = {}
+        #: The current search's entries of nodes not installed that "use
+        #: locally" may write, by ``(server, atlas id, sha256 of source)``.
+        self._offered: dict = {}
         #: The "Sim-Atlas Results" section appended in search mode.
         self._results_section: dict | None = None
         self.tab_id = str(uuid.uuid4())
@@ -3428,6 +3434,9 @@ class PyironFlowWidget:
         self._filter_matches = {}
         entries, problems = self._search_discovery(query, mode="rank", limit=limit)
 
+        discovery = self._discovery()
+        can_use_locally = any(lib.writable for lib in discovery.libraries())
+        self._offered = {}
         items = []
         for entry in entries:
             if not entry.import_path or entry.kind == "error":
@@ -3438,8 +3447,21 @@ class PyironFlowWidget:
             # Rendered verbatim: a ranked hit need not contain the query.
             item["nodeType"] = "remote"
             item["origins"] = list(entry.sources)
-            if entry.source:
-                item["source"] = entry.source
+            if not entry.installed:
+                # Not added as it is: the sidebar's dialog offers the install
+                # hint, and "use locally" where a custom package can take it
+                # and the user can read the source first.
+                item.update(
+                    installed=False,
+                    server=entry.library,
+                    installHint=entry.install_hint,
+                    canUseLocally=can_use_locally and bool(entry.source),
+                    source=entry.source,
+                )
+                if entry.source:
+                    sha = self._source_sha256(entry.source)
+                    item["sourceSha256"] = sha
+                    self._offered[(entry.library, entry.atlas_id, sha)] = entry
             items.append(item)
 
         self._set_results_section(self._results_header(query, items, problems), items)
@@ -3699,6 +3721,9 @@ class PyironFlowWidget:
 
             elif command == "dropNode":
                 self._cmd_drop_node(payload)
+
+            elif command == "useNodeLocally":
+                self._cmd_use_node_locally(payload)
 
             elif command == "showNodeError":
                 self._cmd_show_node_error(payload)
@@ -5299,100 +5324,75 @@ class PyironFlowWidget:
             self._add_log_entry("error", f"createNodeModule: {e}")
 
     def _cmd_drop_node(self, payload: str):
+        """Add the node a sidebar row was dropped as: by its import path.
+
+        A node of a server that is not installed is never added from here:
+        the sidebar asks first, and adds it through ``useNodeLocally``.  Any
+        source in *payload* is ignored.
+        """
+        opts: dict = {}
         try:
             opts = json.loads(payload)
             import_path = opts.get("import_path", "")
-            source = opts.get("source", "")
             name = opts.get("name", "")
             x = float(opts.get("x", 100))
             y = float(opts.get("y", 100))
-
-            if not name or (not import_path and not source):
-                self._add_log_entry(
-                    "warning",
-                    "dropNode: missing name or both import_path and source are empty",
-                )
+            if not name or not import_path:
+                self._add_log_entry("warning", "dropNode: missing name or import_path")
                 return
-
-            has_source = bool(source)
-            has_import = bool(import_path)
-            self._add_log_entry(
-                "info",
-                f"dropNode: '{name}' at ({x:.0f},{y:.0f})"
-                f" [source={'yes' if has_source else 'no'}"
-                f", import={'yes' if has_import else 'no'}]",
-            )
-
-            # Check whether remote source execution is enabled before exec()ing
-            # untrusted source code received over the network.
-            allow_remote_exec = bool(
-                getattr(self.main_widget, "allow_remote_source_exec", False)
-            )
-
-            # Try source-first when source is available and the user has
-            # explicitly opted in to remote source execution.
-            node_from_source = None
-            src_err = None
-            if source and allow_remote_exec:
-                from aiflow.core.node import create_node_from_source
-
-                # `name` may arrive as a fully dotted path (e.g. some catalog
-                # entries return "nodes.math.Adder" as-is); exec()'d source
-                # only ever defines the bare identifier, so reduce to that.
-                qualname = name.rsplit(".", 1)[-1]
-                node_from_source, src_err = create_node_from_source(source, qualname)
-                if node_from_source is not None:
-                    self._add_log_entry(
-                        "info", f"dropNode: '{name}' created from source"
-                    )
-                    node_from_source.label = qualname
-                    self.graph.add_node(node_from_source)
-                    self.update_gui(
-                        drop_positions={node_from_source.label: {"x": x, "y": y}}
-                    )
-                    return
-                self._add_log_entry(
-                    "warning",
-                    f"dropNode: source exec failed for '{name}': {src_err}; "
-                    f"falling back to import path",
-                )
-            elif source and not allow_remote_exec:
-                self._add_log_entry(
-                    "info",
-                    f"dropNode: '{name}' has source but remote source execution is disabled "
-                    f"(enable via Settings → allow_remote_source_exec); "
-                    f"falling back to import path",
-                )
-
-            # Fallback: import-path-based creation via self.add_node
-            if import_path:
-                self.add_node(f"{import_path}:{name}", name, position={"x": x, "y": y})
-                return
-
-            # Both failed
-            if source and not allow_remote_exec:
-                raise RuntimeError(
-                    f"Cannot create node '{name}': remote source execution is disabled. "
-                    f"Enable 'allow_remote_source_exec' in Settings to use source-based "
-                    f"node creation, or ensure an import path is available."
-                )
-            raise RuntimeError(
-                f"Cannot create node '{name}': source exec failed ({src_err}) "
-                f"and no import path was provided."
-            )
-
+            self._add_log_entry("info", f"dropNode: '{name}' at ({x:.0f},{y:.0f})")
+            self.add_node(f"{import_path}:{name}", name, position={"x": x, "y": y})
         except Exception as e:
             self._add_log_entry("error", f"dropNode failed: {e}")
             self._add_log_entry("error", traceback.format_exc()[:400])
-            self._set_mime_output(
-                [
-                    {
-                        "mime_type": "text/plain",
-                        "data": f"Cannot add node '{opts.get('name', '?')}'\n\n{e}",
-                        "metadata": {"error": True},
-                    }
-                ]
+            self._show_cannot_add(opts.get("name", "?"), str(e))
+
+    def _cmd_use_node_locally(self, payload: str):
+        """Use a server's node locally, which the user has just confirmed in
+        the sidebar's dialog, and add it to the canvas.
+
+        *payload* names the node the dialog showed (``server``, ``atlas_id``,
+        ``source_sha256``, optionally ``x``, ``y``).  What is written is the
+        source of the search entry it names (``self._offered``), so the
+        user consented to exactly that code; nothing is fetched again, and no
+        source comes from the frontend.
+        """
+        opts: dict = {}
+        try:
+            opts = json.loads(payload)
+            key = (opts["server"], opts["atlas_id"], opts["source_sha256"])
+            entry = self._offered.get(key)
+            if entry is None:
+                raise LookupError(
+                    "this search result is no longer offered; search again"
+                )
+            import_path = self._discovery().use_locally(entry, consent=True)
+            self._add_log_entry("info", f"useNodeLocally: {import_path}")
+            self._after_node_write()
+            position = {"x": float(opts.get("x", 100)), "y": float(opts.get("y", 100))}
+            self.add_node(f"{import_path}:{entry.name}", entry.name, position=position)
+        except (Exception, SystemExit) as e:  # a source may exit at import
+            self._add_log_entry("error", f"useNodeLocally failed: {e!r}")
+            hint = opts.get("install_hint", "")
+            self._show_cannot_add(
+                opts.get("name", "?"),
+                f"{e}" + (f"\n\nInstall it instead: {hint}" if hint else ""),
             )
+
+    @staticmethod
+    def _source_sha256(source: str) -> str:
+        return hashlib.sha256(source.encode()).hexdigest()
+
+    def _show_cannot_add(self, name: str, reason: str) -> None:
+        self._set_mime_output(
+            [
+                {
+                    "mime_type": "text/plain",
+                    "data": f"Cannot add node '{name}'\n\n{reason}",
+                    "metadata": {"error": True},
+                }
+            ]
+        )
 
     def _clone_node_for_paste(self, node: Node) -> Node:
         """Duplicate ``node`` (type, function/state, and current port
@@ -5413,8 +5413,7 @@ class PyironFlowWidget:
         (the shared ``PyironFlow`` coordinator) is common to every tab, so
         the clipboard lives there instead. Falls back to ``self`` when
         there is no ``main_widget`` (e.g. a widget built standalone in
-        tests) — same fallback pattern already used for
-        ``allow_remote_source_exec`` in ``_cmd_drop_node``.
+        tests).
         """
         return getattr(self, "main_widget", None) or self
 

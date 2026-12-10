@@ -47,7 +47,6 @@ A complete file looks like this; every section and every entry is optional:
     "force_module_reload": null,
     "workflow_path": "",
     "extra_workflow_paths": [],
-    "allow_remote_source_exec": false,
     "recording_enabled": true,
     "layout": {"flow_widget_width": 1200, "flow_widget_height": 800,
                "output_widget_width": 400}
@@ -266,13 +265,11 @@ searched when a workflow file is opened.
 flow = PyironFlow(extra_workflow_paths=["shared_workflows"])
 ```
 
-### Recording and Remote Source
+### Recording
 
 - `recording_enabled` (default `true`): whether graphs in newly opened tabs
   start with storing results switched on.  Each tab switches it for its own
   graph from the toolbar.
-- `allow_remote_source_exec` (default `false`): whether a node dragged in from
-  a sim-atlas server may run the source code it carries.
 
 ### Node libraries
 
@@ -287,7 +284,15 @@ installed as plugins, and no server is asked anything.
   (`pip install -e <folder>`).
 - `servers` (default `[]`): base URLs of sim-atlas servers, including their
   version prefix, e.g. `https://host/api/v1`.  Search in the sidebar also
-  finds their nodes.
+  finds their nodes.  aiflow never runs a server's source in place: dropping
+  or choosing a node that is not installed opens a dialog with its install
+  hint (`pip install <name>==<version>`, or `conda install` when the server
+  names a conda package) and, when a custom nodes package is set, **Use
+  locally**, with the node's source.  Confirming it saves exactly the source
+  shown into the custom package's `atlas` package (`<custom_nodes>.atlas.<module>`,
+  headed by a comment naming the server and the node's sim-atlas id) and adds
+  the node from there, so a saved workflow reloads it like any other node.
+  The workflow assistant cannot confirm it; it shows the install hint instead.
 - `custom_nodes` (default `""`): the module name of the one package new nodes
   are written into.  `NodeDiscovery.create_custom_package` writes a skeleton;
   install it with `pip install -e`, then name it here.
@@ -350,7 +355,6 @@ ControlSettings(
     force_module_reload=None,
     workflow_path="",
     extra_workflow_paths=[],
-    allow_remote_source_exec=False,
     recording_enabled=True,
 )
 ```
@@ -399,7 +403,7 @@ flow = PyironFlow(force_module_reload=True)
 The panel is one form, always editable, in sections:
 
 - **General**: debug mode, force module reload, recording results to the
-  database, allowing remote source execution
+  database
 - **Paths**: workflow path, additional workflow paths
 - **Node libraries**: the module names of node libraries, sim-atlas servers,
   and the custom nodes package

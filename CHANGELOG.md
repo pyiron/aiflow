@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **`allow_remote_source_exec` is removed, and aiflow no longer runs a
+  server's node source in place.**  A sim-atlas node that is not installed
+  shows its install hint (`pip install …` / `conda install …`, from the
+  server's record) in a dialog, and, with a `custom_nodes` package set,
+  **Use locally**: after consent for that node its source is saved into
+  `<custom_nodes>.atlas.<module>` and imported from there
+  (`NodeDiscovery.use_locally`), so it saves, reloads and hashes like any
+  other node.  The workflow assistant's `add_node` names the install hint
+  instead.  The setting in an old config file is ignored.
 - **The GUI's `nodes_path` and `node_catalog_url` settings are replaced by
   the `discovery` settings** (Settings → Node libraries: library modules, one
   per line; sim-atlas servers, one per line; the `custom_nodes` package).  An
@@ -622,6 +631,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- The catalog client fetches a node by id from `GET /nodes/{id}`, the route
+  sim-atlas servers have, instead of `artifacts/{id}`, and keeps a record's
+  `packages` and `source_url`.
 - **`ForkExecutor` no longer imports torch on every fork.**  It capped torch's
   threads before forking by importing torch, which cost seconds per fork
   wherever torch is installed; the cap now applies only when torch is already

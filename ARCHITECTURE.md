@@ -95,6 +95,9 @@ sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
   aiflow's own parser plugin, `aiflow.discovery.parser.AiflowParser` (entry point
   `sim_atlas_toolkit.parsers: aiflow`). Parsing imports each module. aiflow never
   imports `sim_atlas.server`.
+- **Remote nodes**: hits from sim-atlas servers that are not installed carry an
+  install hint; "use locally" (`NodeDiscovery.use_locally`) writes their source into
+  the `custom_nodes` package after consent for that node and imports it from there.
 
 Only `index` and `parser` load sim-atlas
 (`tests/unit/ai/test_package_dependencies.py`), and only `catalog_client` talks
@@ -235,6 +238,9 @@ command line).
   `remove_module`, `rename_module`, each resolving its target through
   `NodeDiscovery._custom_path`. Rule: only into the `custom_nodes` package; tests:
   `tests/unit/discovery/test_discovery.py`.
+- Fetched node source → `NodeDiscovery.use_locally`. Rule: never executed in place;
+  written into `custom_nodes` only with consent for that node; tests:
+  `tests/unit/discovery/test_discovery.py`.
 - Jupyter: the browser → `ReactFlowWidget.commands` → `PyironFlowWidget`.
 - Executors and queues: `remote_cache` → executorlib and pysqa (Slurm, Flux).
 
@@ -253,3 +259,5 @@ command line).
 - Node libraries are named by module, never by folder: aiflow does not change
   `sys.path`, because process-wide path changes are missed by subprocesses and let
   names shadow each other.
+- Fetched node source is written into the `custom_nodes` package and imported, never
+  `exec`ed: only an import path survives saving and reloading.

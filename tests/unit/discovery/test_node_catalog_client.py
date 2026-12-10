@@ -287,11 +287,45 @@ class TestGetArtifact(unittest.TestCase):
         self.assertIsNotNone(art)
         self.assertEqual(art.artifact_id, "xyz")
 
+    def test_a_record_keeps_its_source_packages_and_source_url(self):
+        record = {
+            **self._artifact_dict(),
+            "source_code": "def SingleArtifact(): ...",
+            "source_url": "https://example.org/pkg/single.py",
+            "packages": [
+                {"ecosystem": "conda", "name": "pkg", "version": "1.2"},
+                {
+                    "ecosystem": "conda",
+                    "name": "pkg",
+                    "version": "1.2",
+                    "channel": "conda-forge",
+                },
+                {"ecosystem": "pypi", "name": "pkg-dist", "version": None},
+            ],
+        }
+        with _patch_urlopen(_make_response(record)):
+            art = get_artifact("xyz", base_url="http://catalog.example.com")
+        self.assertEqual(art.source, "def SingleArtifact(): ...")
+        self.assertEqual(art.source_url, "https://example.org/pkg/single.py")
+        self.assertEqual(
+            [(p.ecosystem, p.name, p.version, p.channel) for p in art.packages],
+            [
+                ("conda", "pkg", "1.2", ""),
+                ("conda", "pkg", "1.2", "conda-forge"),
+                ("pypi", "pkg-dist", "", ""),
+            ],
+        )
+
+    def test_a_record_without_source_or_packages_has_neither(self):
+        with _patch_urlopen(_make_response(self._artifact_dict())):
+            art = get_artifact("xyz", base_url="http://catalog.example.com")
+        self.assertEqual((art.source, art.packages, art.source_url), ("", [], ""))
+
     def test_returns_none_on_404(self):
         import urllib.error
 
         http_err = urllib.error.HTTPError(
-            url="http://catalog.example.com/api/v1/artifacts/xyz",
+            url="http://catalog.example.com/api/v1/nodes/xyz",
             code=404,
             msg="Not Found",
             hdrs=None,
@@ -305,7 +339,7 @@ class TestGetArtifact(unittest.TestCase):
         import urllib.error
 
         http_err = urllib.error.HTTPError(
-            url="http://catalog.example.com/api/v1/artifacts/xyz",
+            url="http://catalog.example.com/api/v1/nodes/xyz",
             code=503,
             msg="Service Unavailable",
             hdrs=None,
@@ -356,7 +390,7 @@ class TestEndpointConstruction(unittest.TestCase):
             }
         )
         url = self._captured_url(resp, lambda: get_artifact("xyz", base_url=self._BASE))
-        self.assertEqual(url, f"{self._BASE}/artifacts/xyz")
+        self.assertEqual(url, f"{self._BASE}/nodes/xyz")
 
     def test_no_endpoint_double_prefixes_api_v1(self):
         """A base URL ending in /api/v1 must never yield /api/v1/api/v1/...."""
