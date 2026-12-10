@@ -19,8 +19,7 @@ def _index_package(index, *, force=False):
 @pytest.fixture
 def index_package():
     """``index_package(index, force=False)`` indexes every node module below
-    ``index.root``, the modules ``node_modules`` lists, as
-    ``NodeDiscovery.build`` does."""
+    ``index.root``: the modules ``node_modules`` lists."""
     return _index_package
 
 

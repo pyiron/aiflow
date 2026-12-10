@@ -69,7 +69,6 @@ __all__ = [
     "node_kind",
 ]
 
-logger = logging.getLogger(__name__)
 # The pipeline logs every node it fails to parse, with its traceback; the index
 # shows that error on the node's row.  Unless logging is configured, Python
 # would print each one to stderr, i.e. into the notebook.  Deliberately, this
