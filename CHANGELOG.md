@@ -15,6 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `SIM_ATLAS_API_URL` environment variable.
 - **`PyironFlow(nodes_path=)`, `PyironFlowWidget(nodes_path=)`,
   `WorkflowHost(nodes_path=)` and `AssistantHost.nodes_path` are removed.**
+  `aiflow.ai.node_library.resolve_library`'s argument is renamed `path`.
 - **Node folders must be installed as packages.**  aiflow no longer adds a
   node folder's parent to `sys.path`; install the folder with
   `pip install -e <folder>` and name its module under Settings → Node

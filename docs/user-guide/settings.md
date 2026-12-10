@@ -20,6 +20,7 @@ that uses it:
 | `core` | Where workflows, stored results and the assistant's files go | `aiflow.core.settings` |
 | `database` | The instance database connection, without its password | `aiflow.database.settings` |
 | `ai` | The assistant's options and the OpenAI-compatible endpoint | `aiflow.ai.settings` |
+| `discovery` | Node libraries beyond the installed plugins, sim-atlas servers, the custom nodes package | `aiflow.discovery.config` |
 | `gui` | The GUI's own controls and its layout | `aiflow.gui.settings_manager` |
 | `secrets` | API keys and passwords, only on a machine without a keyring | `aiflow.core.secrets` |
 
