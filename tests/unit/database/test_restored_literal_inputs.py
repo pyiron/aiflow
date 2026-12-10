@@ -12,14 +12,14 @@ from aiflow.database.instance_database.node import (
     restore_node_from_database,
 )
 from fixtures.memory_db import MemoryDB
-from fixtures.nodes import Add, Scale
+from fixtures.nodes import Add, ScaleBy
 
 
 def _stored_chain(tmp_path):
     db = MemoryDB(storage_path=tmp_path)
     wf = Workflow("restore_literals", store=db)
     wf.add = Add(x=1.0, y=2.0)
-    wf.mul = Scale(x=wf.add, factor=4.0)
+    wf.mul = ScaleBy(x=wf.add, factor=4.0)
     wf.run(store_all=True)
     return wf, db
 
@@ -34,7 +34,7 @@ def test_restored_literal_input_is_ready(tmp_path):
 def test_restored_graph_runs_with_its_literal_inputs(tmp_path):
     wf, db = _stored_chain(tmp_path)
     _, graph = restore_node_from_database(db=db, node_hash=get_hash(wf.mul))
-    result = graph.run()["Scale"]["result"]
+    result = graph.run()["ScaleBy"]["result"]
     assert result == 12.0  # (1 + 2) * 4; a not-ready factor would read its default
 
 

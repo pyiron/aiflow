@@ -39,7 +39,7 @@ def Mul(x: float = 1.0, y: float = 1.0, store=False) -> float:
 
 
 @as_function_node
-def Scale(x: float, factor: float) -> float:
+def ScaleBy(x: float, factor: float) -> float:
     """Both parameters are required: neither has a default to fall back on."""
     result = x * factor
     return result
