@@ -486,8 +486,9 @@ WARNED = "is no longer used: install it as a package"
 @pytest.fixture
 def old_node_folders(tmp_path, monkeypatch, register_node_libraries):
     """Folders an old config's ``nodes_path`` may name: a registered plugin's
-    root, an installed (importable) package, a plain folder, and the workflow
-    folder the GUI used to save as the default."""
+    root, an installed (importable) package, a copy of that package elsewhere
+    (its name resolves to the installed one, not to it), a plain folder, and
+    the workflow folder the GUI used to save as the default."""
     import importlib
     import uuid
 
@@ -501,6 +502,9 @@ def old_node_folders(tmp_path, monkeypatch, register_node_libraries):
     monkeypatch.syspath_prepend(str(site))
     importlib.invalidate_caches()
     register_node_libraries(folders["plugin"].name)
+    folders["shadowed"] = tmp_path / "elsewhere" / folders["package"].name
+    folders["shadowed"].mkdir(parents=True)
+    (folders["shadowed"] / "__init__.py").write_text("")
     folders["plain"] = tmp_path / "my_nodes"
     folders["plain"].mkdir()
     folders["workflows"] = tmp_path / "wf"
@@ -524,6 +528,9 @@ _MIGRATIONS = [
         False,
     ),
     ("plain-folder", {"nodes_path": "plain"}, None, True),
+    ("shadowed-name", {"nodes_path": "shadowed"}, None, True),
+    # Older GUIs saved the workflow folder as the default nodes_path; it was
+    # never a node library, so it is dropped without a warning.
     (
         "saved-default",
         {"nodes_path": "workflows", "workflow_path": "workflows"},
@@ -582,17 +589,26 @@ def test_an_old_config_is_migrated_once_to_the_discovery_section(
     assert config_path.read_text() == before, "a second run changes nothing"
 
 
-def test_a_migrated_config_is_left_alone(config_path, old_node_folders):
-    """With a discovery section, the old keys only leave the gui section."""
-    core_settings.save_section("discovery", {"libraries": ["lab_nodes"]})
-    core_settings.save_section(
-        "gui", {"nodes_path": str(old_node_folders["package"]), "debug": True}
-    )
+@pytest.mark.parametrize(
+    "discovery, after",
+    [
+        ({"libraries": ["lab_nodes"]}, {"libraries": ["lab_nodes"]}),
+        ({}, {"libraries": [], "servers": [URL], "custom_nodes": ""}),
+    ],
+    ids=["configured", "empty"],
+)
+def test_a_configured_discovery_section_is_left_alone(
+    discovery, after, config_path, old_node_folders
+):
+    """With a discovery section, the old keys only leave the gui section; an
+    empty section counts as none."""
+    core_settings.save_section("discovery", discovery)
+    core_settings.save_section("gui", {"node_catalog_url": URL, "debug": True})
 
     assert settings_manager.migrate_node_settings() == []
 
     saved = json.loads(config_path.read_text())
-    assert saved["discovery"] == {"libraries": ["lab_nodes"]}
+    assert saved["discovery"] == after
     assert saved["gui"] == {"debug": True}
 
 

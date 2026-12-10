@@ -13,6 +13,9 @@ import pytest
 
 SRC = pathlib.Path(__file__).resolve().parents[2] / "src" / "aiflow"
 
+#: The list methods that change ``sys.path`` in place.
+_PATH_CHANGES = ("insert", "append", "extend", "remove", "pop", "clear")
+
 
 def _aliases(tree: ast.AST) -> tuple[set[str], set[str], set[str]]:
     """The names *tree* binds to ``sys``, to ``sys.path`` and to ``site``."""
@@ -63,7 +66,7 @@ def violations(source: str) -> list[str]:
                     found.append(f"{line}: sets PYTHONPATH")
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             func = node.func
-            if is_sys_path(func.value) and func.attr in ("insert", "append", "extend"):
+            if is_sys_path(func.value) and func.attr in _PATH_CHANGES:
                 found.append(f"{line}: calls sys.path.{func.attr}")
             if (
                 func.attr == "addsitedir"
@@ -71,12 +74,15 @@ def violations(source: str) -> list[str]:
                 and func.value.id in site_names
             ):
                 found.append(f"{line}: calls site.addsitedir")
-            if func.attr in ("setdefault", "putenv", "update", "__setitem__") and (
-                any(is_pythonpath(arg) for arg in node.args[:1])
-                or any(k.arg == "PYTHONPATH" for k in node.keywords)
+            if func.attr in ("setdefault", "putenv", "update", "__setitem__") and any(
+                is_pythonpath(arg) for arg in node.args[:1]
             ):
                 found.append(f"{line}: sets PYTHONPATH")
-        elif isinstance(node, ast.Dict) and any(is_pythonpath(k) for k in node.keys):
+        if isinstance(node, ast.Call) and any(
+            k.arg == "PYTHONPATH" for k in node.keywords
+        ):  # dict(os.environ, PYTHONPATH=...), env.update(PYTHONPATH=...)
+            found.append(f"{line}: sets PYTHONPATH")
+        if isinstance(node, ast.Dict) and any(is_pythonpath(k) for k in node.keys):
             found.append(f"{line}: sets PYTHONPATH")
     return found
 
@@ -101,6 +107,9 @@ def test_no_module_of_aiflow_changes_sys_path():
         "import sys\nsys.path.insert(0, 'x')\n",
         "import sys\nsys.path.append('x')\n",
         "import sys\nsys.path.extend(['x'])\n",
+        "import sys\nsys.path.remove('x')\n",
+        "import sys\nsys.path.pop(0)\n",
+        "import sys\nsys.path.clear()\n",
         "import sys as s\ns.path.insert(0, 'x')\n",
         "from sys import path\npath.insert(0, 'x')\n",
         "import site\nsite.addsitedir('x')\n",
@@ -110,6 +119,7 @@ def test_no_module_of_aiflow_changes_sys_path():
         "import os\nos.environ.setdefault('PYTHONPATH', 'x')\n",
         "import os\nos.putenv('PYTHONPATH', 'x')\n",
         "env = {}\nenv.update(PYTHONPATH='x')\n",
+        "import os\nenv = dict(os.environ, PYTHONPATH='x')\n",
     ],
 )
 def test_every_way_of_changing_the_path_is_found(source):
