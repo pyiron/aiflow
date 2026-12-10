@@ -261,8 +261,8 @@ The canvas shows nodes as cards, ports as coloured handles, and edges as draggab
 The AI panel in `aiflow.gui` is backed by `aiflow.ai`: an agent (Claude Code or
 any OpenAI-compatible model) that writes a workflow from a natural-language
 request, validates it, and repairs it until it builds and runs. It composes
-workflows from the node libraries named in the `discovery` settings
-(Settings → Node libraries: installed packages, by module name), and writes its
+workflows from the installed node libraries and those named in the `discovery`
+settings (Settings → Node libraries: installed packages, by module name), and writes its
 own nodes when there is none. `aiflow.ai` itself does not depend
 on any node library; a library registers itself with it (`aiflow_nodes`
 does).  The agentic-workflow benchmark that evaluates the assistant lives in

@@ -16,14 +16,11 @@ from fixtures.nodes import Add
 
 
 @pytest.fixture
-def widget(tmp_path, monkeypatch):
+def widget(tmp_path):
     """A widget built without ``node_store_path`` — as the notebooks build it,
     with no node library and no server."""
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
-
-    nodes = tmp_path / "nodes"
-    nodes.mkdir()
 
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)

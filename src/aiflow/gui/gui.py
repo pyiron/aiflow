@@ -81,7 +81,10 @@ class PyironFlow:
     ):
         # An old config's node settings move to the discovery section here, so
         # that what the migration has to say reaches the GUI log.
-        migration_messages = migrate_node_settings()
+        try:
+            migration_messages = migrate_node_settings()
+        except Exception as e:  # the GUI opens unmigrated, as load_settings does
+            migration_messages = [f"Failed to migrate the node settings: {e}"]
         # Every argument with a saved counterpart: given wins, None uses the
         # saved setting.
         self._settings = load_settings()
@@ -500,7 +503,10 @@ class PyironFlow:
         if discovery is not None:
             # get_discovery() is rebuilt for a saved change, so the sidebar
             # and the assistant see the new libraries from the next call on.
-            discovery.save()
+            try:
+                discovery.save()
+            except Exception as e:  # as save_settings: warn, apply the rest
+                warnings.warn(f"Failed to save the node libraries to config: {e}")
 
         # Ensure workflow path exists
         if self.workflow_path and not os.path.exists(self.workflow_path):

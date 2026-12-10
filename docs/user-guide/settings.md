@@ -80,8 +80,10 @@ the old keys from the file.
 The node settings of the `gui` section, `nodes_path` and `node_catalog_url`,
 are migrated once, the first time the GUI starts: the catalog URL becomes the
 only entry of `discovery.servers`, and a node folder that is an installed
-package becomes `discovery.custom_nodes`.  Any other node folder is no longer
-used, and the GUI log says so: install it as a package (`pip install -e`) and
+package becomes `discovery.custom_nodes`.  The root of a node library installed
+as a plugin, and the workflow folder that older versions saved as the default,
+are dropped silently, since both are found without it.  Any other node folder
+is no longer used, and the GUI log says so: install it as a package (`pip install -e`) and
 name it under [Node libraries](#node-libraries).
 
 The assistant's files moved from `<root>/pyiron_core_data/ai_storage` to

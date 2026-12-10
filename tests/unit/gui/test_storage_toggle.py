@@ -26,9 +26,6 @@ def widget(tmp_path):
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    nodes = tmp_path / "nodes"
-    nodes.mkdir()
-
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)
 

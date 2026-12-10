@@ -155,6 +155,8 @@ def _migrated_node_folder(folder: str, gui: dict) -> tuple[str, str]:
     from aiflow.discovery import NodeDiscovery
 
     path = expand_user_path(folder).resolve()
+    # A dotted name would import its parent package to be looked up.
+    named = path.name.isidentifier()
     defaults = {default_workflow_path(), str(gui.get("workflow_path") or "")}
     plugins = NodeDiscovery(DiscoveryConfig()).libraries()
     if any(expand_user_path(d).resolve() == path for d in defaults if d) or any(
@@ -162,7 +164,7 @@ def _migrated_node_folder(folder: str, gui: dict) -> tuple[str, str]:
     ):
         return "", ""
     try:
-        spec = importlib.util.find_spec(path.name)
+        spec = importlib.util.find_spec(path.name) if named else None
     except (ImportError, ValueError):
         spec = None
     locations = spec.submodule_search_locations if spec else None
