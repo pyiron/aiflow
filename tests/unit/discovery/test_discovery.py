@@ -19,7 +19,11 @@ the ``discovery`` extra.
 import importlib
 import importlib.util
 import json
+import os
+import pathlib
+import subprocess
 import sys
+import textwrap
 import threading
 import tomllib
 import urllib.error
@@ -29,6 +33,7 @@ from dataclasses import replace
 
 import pytest
 
+import aiflow
 from aiflow.core import settings
 from aiflow.discovery import (
     DiscoveryConfig,
@@ -1143,6 +1148,50 @@ def test_a_source_that_does_not_import_leaves_its_module_as_it_was(remote, tmp_p
     module = importlib.import_module(f"{name}.atlas.far_lib_mod")
     assert hasattr(module, "Remote") and not hasattr(module, "Broken")
     assert [e.import_path for e in discovery.nodes(module.__name__)] == [used]
+
+
+@needs_index
+@pytest.mark.slow
+def test_a_node_used_locally_saves_and_reloads_as_itself_in_a_fresh_process(
+    remote, tmp_path
+):
+    """The local copy has a stable import path, so a workflow saved as JSON
+    reloads the same node type, with the same hash, wherever the custom
+    package is importable."""
+    from aiflow.core import Workflow, get_hash
+
+    path = "far_lib.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(tmp_path / "ran"), name="Remote")
+    discovery, _, root, _ = remote({path: _record(path, source)})
+    module, _, name = discovery.use_locally(
+        _remote_entry(path), consent=True
+    ).rpartition(".")
+    wf = Workflow("used_locally")
+    wf.remote = getattr(importlib.import_module(module), name)(x=3.0)
+    saved = wf.save(tmp_path / "used_locally.json", format="json")
+    node = wf._graph.nodes["remote"]
+    code = textwrap.dedent(
+        f"""
+        from aiflow.core import Workflow, get_hash
+
+        node = Workflow.load({str(saved)!r})._graph.nodes["remote"]
+        print(type(node).__module__, type(node).__qualname__)
+        print(get_hash(node))
+        """
+    )
+    src = str(pathlib.Path(aiflow.__file__).parents[1])
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([src, str(root.parent)])},
+    )
+
+    assert out.returncode == 0, out.stderr
+    reloaded_type, reloaded_hash = out.stdout.strip().splitlines()[-2:]
+    assert reloaded_type == f"{module} {name}"
+    assert reloaded_hash == get_hash(node)
 
 
 def test_a_custom_package_skeleton_registers_itself_as_a_node_library(tmp_path):
