@@ -133,26 +133,6 @@ def _close_widgets():
         ipywidgets.Widget.close_all()
 
 
-class _EntryPoint:
-    """An entry point of the pre-``aiflow.discovery`` form, loading *obj*.
-
-    Named like a real one, so that discovery, which reads entry points
-    without loading them, finds a package it cannot locate and skips it.
-    """
-
-    name = "object_plugin"
-    value = "object_plugin:library"
-    module = "object_plugin"
-
-    def __init__(self, obj):
-        self._obj = obj
-
-    def load(self):
-        if isinstance(self._obj, Exception):
-            raise self._obj
-        return self._obj
-
-
 @pytest.fixture(autouse=True)
 def _no_installed_node_libraries(monkeypatch):
     """Show every test only the node libraries it registers or configures.
@@ -167,7 +147,7 @@ def _no_installed_node_libraries(monkeypatch):
 
     # Literal names: core's tests must not import aiflow.discovery.
     def entry_points(**params):
-        if params.get("group") in ("aiflow.node_libraries", "pyiron_ai.node_libraries"):
+        if params.get("group") == "aiflow.node_libraries":
             return importlib.metadata.EntryPoints(())
         return installed(**params)
 
@@ -180,12 +160,9 @@ def register_node_libraries(monkeypatch):
 
     Entry points of every other group are left as installed.
 
-    ``register_node_libraries(*plugins, legacy=())`` registers *plugins* under
-    the ``aiflow.node_libraries`` entry point and *legacy* under the group's
-    pre-aiflow name.  A string is a real entry point's value (``"my_nodes"``,
-    ``"my_nodes.plugin:library"``), which is imported only when loaded; any
-    other object is what the entry point loads: a ``NodeLibrary``, a callable
-    returning one, or an exception to raise.
+    ``register_node_libraries(*plugins)`` registers *plugins*, each an entry
+    point's value (``"my_nodes"``, ``"my_nodes.plugin:library"``), under the
+    ``aiflow.node_libraries`` entry point.
     """
     import importlib.metadata
 
@@ -193,25 +170,18 @@ def register_node_libraries(monkeypatch):
 
     real_entry_points = importlib.metadata.entry_points
 
-    def entry_point(plugin, group):
-        if isinstance(plugin, str):
-            name = plugin.partition(":")[0]
-            return importlib.metadata.EntryPoint(name, plugin, group)
-        return _EntryPoint(plugin)
-
-    def register(*plugins, legacy=()):
-        groups = {
-            group: [entry_point(p, group) for p in members]
-            for group, members in (
-                (ENTRY_POINT_GROUP, plugins),
-                ("pyiron_ai.node_libraries", legacy),
+    def register(*plugins):
+        registered = [
+            importlib.metadata.EntryPoint(
+                plugin.partition(":")[0], plugin, ENTRY_POINT_GROUP
             )
-        }
+            for plugin in plugins
+        ]
 
         def entry_points(group=None, **kwargs):
             # Other groups (sim-atlas's parsers, say) stay as installed.
-            if group in groups:
-                return list(groups[group])
+            if group == ENTRY_POINT_GROUP:
+                return list(registered)
             if group is not None:
                 kwargs["group"] = group
             return real_entry_points(**kwargs)

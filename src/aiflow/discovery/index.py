@@ -3,7 +3,8 @@ index.py
 ========
 In-process Simulation Atlas index backing the sidebar's Nodes section.
 
-Each ``.py`` module under ``root`` is imported and run through the
+Each node module under ``root`` that :class:`aiflow.discovery.NodeDiscovery`
+hands to :meth:`NodeIndex.index_file` is imported and run through the
 sim-atlas-toolkit pipeline with aiflow's parser
 (:class:`aiflow.discovery.parser.AiflowParser`); the resulting records live in a
 local :class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
@@ -68,7 +69,6 @@ __all__ = [
     "node_kind",
 ]
 
-logger = logging.getLogger(__name__)
 # The pipeline logs every node it fails to parse, with its traceback; the index
 # shows that error on the node's row.  Unless logging is configured, Python
 # would print each one to stderr, i.e. into the notebook.  Deliberately, this
@@ -253,8 +253,10 @@ def _object_name(obj: Any) -> str:
 class NodeIndex:
     """Index of the node modules below *root* in a local sim-atlas store.
 
-    Every method is thread-safe: a full build runs on a background thread
-    while the widget answers single-module requests from the kernel thread.
+    Every method is thread-safe: :meth:`NodeDiscovery.build
+    <aiflow.discovery.NodeDiscovery.build>` indexes every module on a
+    background thread while the widget answers single-module requests from
+    the kernel thread.
 
     Two locks keep the kernel thread from waiting on a build.  ``_lock``
     guards the index's state and the store, and is only ever held briefly.
@@ -278,79 +280,8 @@ class NodeIndex:
         #: node id → modules whose listing refers to it.  An id is dropped
         #: from the store once no module refers to it any more.
         self._refs: dict[str, set[str]] = {}
-        self._build_thread: threading.Thread | None = None
-        self._build_callbacks: list = []
-        #: Set once the first full build has finished.
-        self.built_once = False
 
-    # -- building ---------------------------------------------------------
-
-    def module_files(self) -> list[pathlib.Path]:
-        """The ``.py`` files the sidebar shows under ``root``."""
-        files = []
-        for path in sorted(self.root.rglob("*.py")):
-            rel = path.relative_to(self.root)
-            if any(
-                p.startswith(".") or p in ("__pycache__", "node_modules")
-                for p in rel.parts[:-1]
-            ):
-                continue
-            if path.name.startswith(".") or path.stem.startswith("_"):
-                continue
-            files.append(path)
-        return files
-
-    def build(self) -> None:
-        """(Re)index every module, re-importing those changed on disk."""
-        try:
-            for path in self.module_files():
-                try:
-                    self.index_file(path)
-                except Exception:
-                    logger.exception("Indexing %s failed", path)
-            with self._index_lock:
-                # Listed afresh: a module another thread indexed after the
-                # walk above began is not gone.
-                present = {
-                    module_name_for(path, self.root) for path in self.module_files()
-                }
-                with self._lock:
-                    for gone in set(self._modules) - present:
-                        self._drop_module(gone)
-        finally:
-            self.built_once = True
-
-    def build_in_background(self, on_done=None) -> threading.Thread:
-        """Run :meth:`build` on a daemon thread, then call *on_done()*.
-
-        While a build is already running no second one starts; *on_done* is
-        called when the running one finishes.
-        """
-        with self._lock:
-            if on_done is not None:
-                self._build_callbacks.append(on_done)
-            if self.is_building:
-                return self._build_thread
-
-            def _run():
-                self.build()
-                with self._lock:
-                    callbacks, self._build_callbacks = self._build_callbacks, []
-                for callback in callbacks:
-                    try:
-                        callback()
-                    except Exception:
-                        logger.exception("NodeIndex on_done callback failed")
-
-            self._build_thread = threading.Thread(
-                target=_run, name="sim-atlas-index", daemon=True
-            )
-            self._build_thread.start()
-            return self._build_thread
-
-    @property
-    def is_building(self) -> bool:
-        return self._build_thread is not None and self._build_thread.is_alive()
+    # -- indexing ---------------------------------------------------------
 
     def index_file(self, file_path: str | pathlib.Path, force: bool = False) -> None:
         """Index one module, unless it is unchanged since it was last indexed.
@@ -634,16 +565,6 @@ class LocalIndexSource(NodeSource):
         self.index = index
         self.label = label
 
-    @property
-    def status(self) -> str | None:
-        return "indexing…" if self.index.is_building else None
-
-    @property
-    def can_search(self) -> bool:
-        # Whatever is already indexed is queryable while the build continues,
-        # so a partial answer beats no answer on the first keystroke.
-        return True
-
     def search(self, query: str, limit: int) -> list[CatalogHit]:
         return self.index.search_nodes(query, limit)
 
@@ -651,12 +572,3 @@ class LocalIndexSource(NodeSource):
         self, query: str, limit: int, *, case_sensitive: bool = False
     ) -> list[CatalogHit]:
         return self.index.filter_nodes(query, limit, case_sensitive=case_sensitive)
-
-    def start(self, on_ready=None) -> None:
-        if self.index.built_once and not self.index.is_building:
-            if on_ready is not None:
-                on_ready(self)
-            return
-        self.index.build_in_background(
-            on_done=(lambda: on_ready(self)) if on_ready is not None else None
-        )

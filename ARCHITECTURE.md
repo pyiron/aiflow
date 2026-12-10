@@ -28,8 +28,9 @@ the bottom; `database` and `discovery` on `core`; `ai` on `core` and
 `discovery`; `gui` on all four. No package imports another's `_private` names.
 The `LAYERS` table in `tests/unit/test_layout.py` is the rule and enforces it,
 for the source and for `tests/unit/<package>`. Nothing in `src/` imports a node
-library (`aiflow_nodes`) or `aiflow_evals`
-(`tests/unit/ai/test_no_node_library_dependency.py`). `src/aiflow/__init__.py`
+library or `aiflow_evals` (`tests/unit/ai/test_no_node_library_dependency.py`),
+and `src/aiflow`, `frontend/js`, `docs/` and `README.md` name no node library
+(`tests/unit/test_no_node_library_names.py`). `src/aiflow/__init__.py`
 imports nothing: a node's hash records its module.
 
 ### Engine (`aiflow.core`)
@@ -87,7 +88,8 @@ sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
   `custom_nodes` are configured. A library is located with `find_spec` and never imported to
   be found. Node source is written only into the `custom_nodes` package.
 - **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
-  modules of a library.
+  modules of a library; `NodeDiscovery` decides which files are node modules
+  (`aiflow.discovery.library.node_modules`) and indexes them one by one.
 - **Sources**: `aiflow.discovery.sources` queries several catalogs (the local index,
   sim-atlas servers over HTTP through `aiflow.discovery.catalog_client`) and merges
   their hits by rank.

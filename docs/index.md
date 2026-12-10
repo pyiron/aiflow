@@ -85,10 +85,15 @@ The system consists of several key components:
 Install the complete PyIron AI Flow system:
 
 ```bash
-pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]"
 ```
 
-For detailed installation instructions, see the [Installation Guide](getting-started.md).
+Nodes beyond aiflow's standard library come from node libraries, installed on
+their own: a library that registers under the `aiflow.node_libraries` entry
+point is found when it is installed, and any other is named by its module under
+**Settings → Node libraries**.  For detailed installation instructions, see the
+[Installation Guide](getting-started.md), and for node libraries,
+[Node libraries](getting-started.md#node-libraries).
 
 ## 🔄 Execution Modes
 

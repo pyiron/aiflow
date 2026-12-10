@@ -160,10 +160,7 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
     old_form, old_form_root = site({"plugin.py": "library = None"})
     configured, configured_root = site()
     custom, custom_root = site()
-    legacy, _ = site()
-    register_node_libraries(
-        plugin, f"{old_form}.plugin:library", custom, plugin, legacy=[legacy]
-    )
+    register_node_libraries(plugin, f"{old_form}.plugin:library", custom, plugin)
     config = DiscoveryConfig(
         libraries=(configured, plugin, f"{configured}"), custom_nodes=custom
     )
@@ -175,7 +172,7 @@ def test_plugins_configured_libraries_and_the_custom_package_are_listed_once_eac
         NodeLibrary(old_form, old_form_root, "plugin", writable=False),
         NodeLibrary(custom, custom_root, "custom", writable=True),
         NodeLibrary(configured, configured_root, "configured", writable=False),
-    ]  # and not the plugin registered under the pre-aiflow group
+    ]
 
 
 def test_a_configured_subpackage_is_a_library_of_its_own(site, register_node_libraries):
@@ -484,6 +481,44 @@ def test_building_the_index_survives_broken_modules(
     assert done.wait(timeout=30)
     assert calls == [1]
     assert [e.import_path for e in discovery.search("Scale")] == [f"{name}.nodes.Scale"]
+
+
+@needs_index
+@pytest.mark.parametrize("mode", ["rank", "contains"])
+def test_a_rebuild_reimports_exactly_the_modules_changed_on_disk(
+    site, register_node_libraries, tmp_path, mode
+):
+    """Importing a node module can take seconds, so a rebuild imports only
+    what changed; what changed is seen, under its new names only, and a
+    module deleted outside aiflow is no longer found."""
+    imports = tmp_path / "imports.log"
+    logged = f"open({str(imports)!r}, 'a').write(__name__ + '\\n')\n"
+    name, root = site(
+        {
+            "kept.py": logged + NODE,
+            "changed.py": logged + NODE.replace("Scale", "Shift"),
+            "gone.py": logged + NODE.replace("Scale", "Vanish"),
+        }
+    )
+    register_node_libraries(name)
+    discovery = NodeDiscovery(DiscoveryConfig())
+    discovery.build()
+    imports.write_text("")
+    changed = root / "changed.py"
+    before = changed.stat().st_mtime
+    changed.write_text(logged + NODE.replace("Scale", "Push"))
+    os.utime(changed, (before + 10, before + 10))
+    (root / "gone.py").unlink()
+
+    discovery.build()
+
+    assert imports.read_text().splitlines() == [f"{name}.changed"]
+    found = {
+        e.import_path
+        for query in ("Scale", "Shift", "Push", "Vanish")
+        for e in discovery.search(query, mode=mode)
+    }
+    assert found == {f"{name}.changed.Push", f"{name}.kept.Scale"}
 
 
 def _unreachable(request):

@@ -23,10 +23,9 @@ cd aiflow
 
 # Install aiflow with all extras (building the GUI widget needs Node.js)
 pip install ".[all]"
-
-# Install the node library (separate repo)
-pip install git+https://github.com/pyiron/pyiron_nodes.git
 ```
+
+Then install the node libraries you want to use (see [Node libraries](#node-libraries)).
 
 ### Option 2: Install Only What You Need
 
@@ -35,9 +34,6 @@ aiflow is one distribution; its extras select the optional parts:
 ```bash
 # Headless engine and storage only (aiflow.core, aiflow.database)
 pip install .
-
-# Pre-built nodes (required for most examples; external repo)
-pip install git+https://github.com/pyiron/pyiron_nodes.git
 
 # GUI and visualization (building the widget needs Node.js); the AI assistant
 pip install ".[gui]"
@@ -53,9 +49,32 @@ Node.js the GUI widget build is skipped with a warning):
 python -m venv .venv && . .venv/bin/activate
 pip install --upgrade "pip>=25.1"   # for --group
 pip install -e ".[all]" --group dev
-pip install git+https://github.com/pyiron/pyiron_nodes.git
 pre-commit install
 ```
+
+### Node libraries
+
+Nodes come from aiflow's standard library (`aiflow.core.stdlib`: control flow,
+sweeps, executors, values and lists, conditions, file I/O), from nodes you
+define yourself, and from node libraries: Python packages of nodes, installed
+on their own.  aiflow finds an installed node library in one of two ways:
+
+- **It registers itself.**  A library with an entry point in the
+  `aiflow.node_libraries` group, naming its package, is found as soon as it is
+  installed:
+
+  ```toml
+  # the node library's pyproject.toml
+  [project.entry-points."aiflow.node_libraries"]
+  my_nodes = "my_nodes"
+  ```
+
+- **You name it.**  Any other installed package of nodes is named by its module
+  under **Settings → Node libraries** in the GUI.  A folder of nodes has to be
+  installed first (`pip install -e <folder>`).
+
+The same settings list sim-atlas servers to search and the custom package new
+nodes are written into; see [Node libraries](user-guide/settings.md#node-libraries).
 
 ## Verification
 
@@ -109,6 +128,7 @@ aiflow/
 │   ├── core/              # Engine: nodes, ports, graphs, workflows, executors
 │   │   └── stdlib/        # Control flow, sweeps, executors, helpers, file I/O
 │   ├── database/          # Result storage (HDF5/JSON/pickle, PostgreSQL)
+│   ├── discovery/         # Node discovery: node libraries, their index, sim-atlas
 │   ├── ai/                # AI workflow assistant
 │   │   └── guides/        # Prompts shipped with the assistant
 │   └── gui/               # Jupyter widget (Python side)
@@ -117,8 +137,8 @@ aiflow/
 └── docs/notebooks/        # Example notebooks
 ```
 
-The pre-built nodes live in the separate
-[pyiron_nodes](https://github.com/pyiron/pyiron_nodes) repository.
+Nodes beyond the standard library come from node libraries, installed on
+their own (see [Node libraries](#node-libraries)).
 
 ## Configuration
 
@@ -153,11 +173,9 @@ flow = PyironFlow(
 print("Workflow initialized with custom settings!")
 ```
 
-Node libraries are installed packages, named by module: list them under
-**Settings → Node libraries** in the GUI, together with any sim-atlas servers
-and the custom package new nodes are written into.  A folder of nodes has to be
-installed first (`pip install -e <folder>`).  See
-[Node libraries](user-guide/settings.md#node-libraries).
+Node libraries, sim-atlas servers and the custom package new nodes are written
+into are set under **Settings → Node libraries** (see
+[Node libraries](#node-libraries)).
 
 ## Quick Start Example
 
@@ -240,7 +258,7 @@ source aiflow_env/bin/activate
 aiflow_env\Scripts\activate
 
 # Install packages
-pip install ".[all]" git+https://github.com/pyiron/pyiron_nodes.git
+pip install ".[all]"
 ```
 
 ## Getting Help

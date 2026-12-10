@@ -46,7 +46,7 @@ def test_an_unimportable_module_shows_its_import_error(index, node_package):
 
     assert entry["type"] == "error"
     assert "a_module_that_does_not_exist" in entry["error"]
-    # The build went on with every other module of the package.
+    # Indexing went on with every other module of the package.
     assert [n.python_import for n in index.filter_nodes("Multiply")] == [
         f"{node_package.name}.ops.Multiply"
     ]
@@ -80,16 +80,11 @@ FAULTY = textwrap.dedent(
 def test_a_node_that_fails_to_parse_shows_its_own_error(node_package):
     (node_package / "faulty.py").write_text(FAULTY)
     index = NodeIndex(node_package)
-    index.build()
     faulty, fine = index.functions_for_file(node_package / "faulty.py")
 
     assert faulty["type"] == "error"
     assert "this factory cannot build its group" in faulty["error"]
     assert fine["type"] == "function" and "error" not in fine
-
-
-def test_underscore_modules_are_not_indexed(index, node_package):
-    assert f"{node_package.name}._private" not in index._modules
 
 
 # --------------------------------------------------------------------------- #
@@ -125,37 +120,6 @@ def _rewrite(path, text):
     os.utime(path, (before + 10, before + 10))
 
 
-def test_a_changed_module_is_reimported_on_rebuild(index, node_package, ops_source):
-    _rewrite(
-        node_package / "ops.py",
-        ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
-    )
-
-    index.build()
-
-    names = [f["name"] for f in index.functions_for_file(node_package / "ops.py")]
-    assert names == ["Multiply", "Invert", "Settings"]
-    # The old record is gone from the store, not just from the listing.
-    assert [n.python_import for n in index.search_nodes("negate")] == []
-
-
-def test_an_unchanged_module_is_not_reparsed(index, node_package, monkeypatch):
-    calls = []
-    monkeypatch.setattr(index, "_import", lambda *a, **k: calls.append(a))
-
-    index.build()
-
-    assert calls == []
-
-
-def test_a_deleted_module_leaves_the_index(index, node_package):
-    (node_package / "ops.py").unlink()
-
-    index.build()
-
-    assert index.search_nodes("multiply") == []
-
-
 # --------------------------------------------------------------------------- #
 #  Resolving a hit back to its file                                             #
 # --------------------------------------------------------------------------- #
@@ -180,7 +144,7 @@ def test_both_modes_forget_a_node_deleted_from_its_module(
         node_package / "ops.py",
         ops_source.replace("Negate", "Invert").replace("negated", "inverted"),
     )
-    index.build()
+    index.index_file(node_package / "ops.py")
 
     assert index.search_nodes("negate") == []
     assert [h.name for h in index.filter_nodes("Negate")] == []
@@ -193,9 +157,11 @@ def test_both_modes_forget_a_node_deleted_from_its_module(
 
 
 @pytest.mark.slow
-def test_querying_while_a_build_runs_does_not_blow_up(node_package):
+def test_querying_while_modules_are_indexed_does_not_blow_up(
+    node_package, index_package
+):
     """``FileSystemStorage`` keeps its nodes in a plain dict and does no
-    locking, so a query iterating it while the build thread writes would raise
+    locking, so a query iterating it while indexing writes would raise
     "dictionary changed size during iteration".  Every storage call therefore
     runs under the index lock; this is what notices if one escapes.
     """
@@ -219,7 +185,7 @@ def test_querying_while_a_build_runs_does_not_blow_up(node_package):
         reader.start()
     try:
         for _ in range(5):
-            idx.build()
+            index_package(idx, force=True)
     finally:
         stop.set()
         for reader in readers:
@@ -244,39 +210,11 @@ def test_reindexing_an_unchanged_module_keeps_its_nodes_findable(
     assert index.file_for_node_id(hit.artifact_id) == ops
 
 
-def test_a_build_keeps_a_module_indexed_after_it_listed_the_files(
-    index, node_package, monkeypatch
-):
-    """A build forgets modules gone from disk, not ones it did not walk."""
-    fresh = node_package / "fresh.py"
-    listed = index.module_files
-
-    def _listing_then_the_user_adds_a_module():
-        files = listed()
-        if not fresh.exists():
-            fresh.write_text(
-                "from aiflow.core import as_function_node\n\n\n"
-                "@as_function_node\n"
-                "def Halve(x: float = 1.0):\n"
-                "    half = x / 2\n"
-                "    return half\n"
-            )
-            index.functions_for_file(fresh)
-        return files
-
-    monkeypatch.setattr(index, "module_files", _listing_then_the_user_adds_a_module)
-    index.build()
-
-    assert [h.python_import for h in index.search_nodes("halve")] == [
-        f"{node_package.name}.fresh.Halve"
-    ]
-
-
 def test_the_index_answers_while_a_module_is_being_imported(
     index, node_package, tmp_path
 ):
     """Importing a node module can take seconds; the widget asks the index
-    for listings, searches and new builds from the kernel thread meanwhile.
+    for listings and searches from the kernel thread meanwhile.
     None of those needs the module being imported, so none may wait for it.
     """
     import threading
@@ -296,11 +234,13 @@ def test_the_index_answers_while_a_module_is_being_imported(
             """
         )
     )
-    build = index.build_in_background()
+    build = threading.Thread(
+        target=index.index_file, args=(node_package / "stalls.py",), daemon=True
+    )
+    build.start()
     answered = threading.Event()
 
     def _ask():
-        index.build_in_background()
         index.search_nodes("multiply")
         index.filter_nodes("mul")
         index.file_for_node_id("unknown")
@@ -310,7 +250,7 @@ def test_the_index_answers_while_a_module_is_being_imported(
     try:
         deadline = time.monotonic() + 30
         while not started.exists():
-            assert time.monotonic() < deadline, "the build never imported stalls.py"
+            assert time.monotonic() < deadline, "stalls.py was never imported"
             time.sleep(0.01)
         threading.Thread(target=_ask, daemon=True).start()
         assert answered.wait(10), "a query waited for an unrelated module import"
@@ -359,7 +299,8 @@ def test_a_fresh_interpreter_indexes_without_the_sim_atlas_server(index, node_pa
         from aiflow.discovery.index import NodeIndex
 
         index = NodeIndex({str(node_package)!r})
-        index.build()
+        for path in index.root.glob("[!_]*.py"):
+            index.index_file(path)
         assert index.search_nodes("multiply") and index.filter_nodes("Negate")
         print(index.filter_nodes("Multiply")[0].artifact_id)
         print([m for m in sys.modules if m.split(".")[:2] == ["sim_atlas", "server"]])

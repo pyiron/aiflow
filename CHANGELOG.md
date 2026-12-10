@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **A node library registers itself with an entry point in
+  `aiflow.node_libraries` that names its package** (`my_nodes = "my_nodes"`
+  in the `[project.entry-points."aiflow.node_libraries"]` table of its
+  `pyproject.toml`).  aiflow locates the package without importing it and
+  reads no description from it; an entry point of the old form
+  (`my_nodes.plugin:library`) still finds the package `my_nodes`, but what
+  it names is never loaded.
 - **`allow_remote_source_exec` is removed, and aiflow no longer runs a
   server's node source in place.**  A sim-atlas node that is not installed
   shows its install hint (`pip install …` / `conda install …`, from the
@@ -24,7 +31,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `SIM_ATLAS_API_URL` environment variable.
 - **`PyironFlow(nodes_path=)`, `PyironFlowWidget(nodes_path=)`,
   `WorkflowHost(nodes_path=)` and `AssistantHost.nodes_path` are removed.**
-  `aiflow.ai.node_library.resolve_library`'s argument is renamed `path`.
 - **Node folders must be installed as packages.**  aiflow no longer adds a
   node folder's parent to `sys.path`; install the folder with
   `pip install -e <folder>` and name its module under Settings → Node
@@ -207,8 +213,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   differently; old rows and files in `~/pyiron_core_data/.storage` are no
   longer found and can be deleted.  Data and config locations are unchanged.
 - Generated workflow code imports `from aiflow.core`.
-- The node-library entry-point group is `aiflow.node_libraries`; plugins
-  registered under `pyiron_ai.node_libraries` are still found.
+- The node-library entry-point group is `aiflow.node_libraries`.
 - `SubgraphExecutorNode` and `aiflow.core.subgraph_executor` are removed.  They
   subclassed `executorlib.Executor`, which executorlib dropped in 0.1.0, so
   they never worked.  Use `SlurmExecutor` or `FluxClusterExecutor`.  Saved
@@ -542,6 +547,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `ReadJSON` and `WriteJSON`.
 
 ### Removed
+- `aiflow.ai.node_library`, and what `aiflow.ai` exported from it:
+  `aiflow.ai.NodeLibrary`, `aiflow.ai.ENTRY_POINT_GROUP` and
+  `aiflow.ai.registered_libraries`.  Node libraries are found through
+  `aiflow.discovery` (`NodeDiscovery`, `get_discovery`).  The pre-aiflow
+  entry-point group `pyiron_ai.node_libraries` is no longer read.
 - `aiflow.ai.claude_cli`, the `claude -p` driver (`run_claude_code`,
   `ClaudeRun`, `claude_bin`, `AGENT_TOOLS`, `ISOLATION_ARGS`, …) and the
   `AIFLOW_CLAUDE_BIN` variable it read: the assistant and the benchmark run on
