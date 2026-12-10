@@ -202,12 +202,21 @@ def test_from_imports_get_the_exec_safe_decorator(load, indent):
     """
     header = "from aiflow.core import Workflow, as_function_node"
     code = header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
+    code += (
+        "\n@as_function_node\n"
+        "def Add(a: int = 1):\n"
+        "    result = a + 1\n"
+        "    return result\n"
+        "\nwf.a = Add()\n"
+    )
     graph = load(textwrap.indent(code, indent))
 
     duplicate = copy.deepcopy(graph.nodes["t"])
 
     assert list(duplicate.inputs.ports) == ["x"]
     assert duplicate.inputs["x"].value == 4
+    # The output label is inferred from the captured source.
+    assert list(graph.nodes["a"].outputs.ports) == ["result"]
 
 
 def test_a_plain_module_import_builds_the_graph(load):
@@ -264,13 +273,16 @@ def test_a_bare_run_call_is_not_executed_while_the_graph_is_built(tmp_path):
     assert not marker.exists()
 
 
-def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path):
-    """The GUI's run action runs the graph itself, so only once."""
+def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path, capsys):
+    """The GUI's run action runs the graph itself, so only once, and returns
+    what the code printed while loading and running."""
     log = tmp_path / "runs"
     code = (
         "from aiflow.core import Workflow, as_function_node\n"
+        "print('loading')\n"
         "\n@as_function_node\n"
         "def Count(path: str):\n"
+        "    print('running')\n"
         "    with open(path, 'a') as f:\n"
         "        f.write('x')\n"
         "    done = True\n"
@@ -279,9 +291,11 @@ def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path):
         f"wf.c = Count(path={str(log)!r})\n"
         "wf.run()\n"
     )
-    workflow_code_to_graph_and_run(code)
+    _, _, stdout_output = workflow_code_to_graph_and_run(code)
 
     assert log.read_text() == "x"
+    assert stdout_output == "loading\nrunning\n"
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(
