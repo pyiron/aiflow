@@ -42,6 +42,7 @@ from aiflow.discovery.sources import (
     CatalogHit,
     HttpAtlasSource,
     NodeSource,
+    availability,
     filter_all,
     hit_kind,
     search_all,
@@ -70,6 +71,14 @@ class NodeEntry:
     #: Every library and server that returned the node.
     sources: tuple[str, ...] = ()
     install_hint: str = ""
+    #: From :meth:`NodeDiscovery.search`: which places hold the node --
+    #: ``"local"``, ``"remote"``, ``"synced"`` (both, agreeing) or ``"differs"``
+    #: (both, the copies deviating) -- and a sentence saying so.  ``""`` when
+    #: unknown, and on entries :meth:`NodeDiscovery.nodes` lists.
+    availability: str = ""
+    availability_detail: str = ""
+    #: The source a server returned with a hit that is not installed.
+    source: str = ""
     #: Why the module or node could not be parsed (``kind == "error"``).
     error: str = ""
     #: The sim-atlas record of an installed node, kept for publishing.
@@ -314,13 +323,16 @@ class NodeDiscovery:
         *,
         mode: Literal["rank", "contains"] = "rank",
         limit: int = 25,
+        case_sensitive: bool = False,
     ) -> list[NodeEntry]:
         """Nodes of every library and server matching *query*, best first.
 
         ``"rank"`` ranks by relevance; ``"contains"`` lists the nodes whose
-        name or import path contains *query*.  A node found in several places
-        is one entry, installed when a library holds it.  Servers that fail
-        are reported by :meth:`problems`; the other results still come back.
+        name or import path contains *query*, ignoring case unless
+        *case_sensitive*.  A node found in several places is one entry,
+        installed when a library holds it, with its ``availability``.
+        Servers that fail are reported by :meth:`problems`; the other results
+        still come back.
         """
         self._search_problems = []
         libraries = self.libraries()
@@ -328,7 +340,9 @@ class NodeDiscovery:
             self.build()
         sources = self._sources(libraries)
         if mode == "contains":
-            outcome = filter_all(sources, query, limit=limit)
+            outcome = filter_all(
+                sources, query, limit=limit, case_sensitive=case_sensitive
+            )
         else:
             outcome = search_all(sources, query, limit=limit)
         self._search_problems += [
@@ -370,12 +384,18 @@ class NodeDiscovery:
             elif local:
                 labels.append(owner[0].name)
         sources = tuple(dict.fromkeys(labels))
+        state, detail = availability(hit)
         if local:
             if module not in listed:
                 listed[module] = self.nodes(module)
             for entry in listed[module]:
                 if entry.import_path == hit.python_import:
-                    return replace(entry, sources=sources)
+                    return replace(
+                        entry,
+                        sources=sources,
+                        availability=state,
+                        availability_detail=detail,
+                    )
         node_type, decorator = hit_kind(hit)
         return NodeEntry(
             name=hit.name,
@@ -386,11 +406,14 @@ class NodeDiscovery:
             description=hit.description,
             atlas_id=hit.artifact_id,
             sources=sources,
+            availability=state,
+            availability_detail=detail,
+            source="" if local else hit.source,
         )
 
     def source(self, entry: NodeEntry) -> str:
         """The source code of *entry*; ``""`` when it cannot be had."""
-        record_source = getattr(entry.record, "source_code", "")
+        record_source = getattr(entry.record, "source_code", "") or entry.source
         if record_source:
             return record_source
         if entry.installed:

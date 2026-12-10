@@ -211,7 +211,7 @@ def test_refuses_to_delete_outside_the_allowed_roots(widget, tmp_path):
     widget._dispatch_command("deleteTreeItem", json.dumps({"path": str(outside)}))
 
     assert outside.exists()
-    assert "outside allowed paths" in _errors(widget)
+    assert "refused" in _errors(widget)
 
 
 def test_renames_a_workflow_subdirectory(widget):

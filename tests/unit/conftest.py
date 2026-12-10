@@ -134,6 +134,16 @@ def _close_widgets():
 
 
 class _EntryPoint:
+    """An entry point of the pre-``aiflow.discovery`` form, loading *obj*.
+
+    Named like a real one, so that discovery, which reads entry points
+    without loading them, finds a package it cannot locate and skips it.
+    """
+
+    name = "object_plugin"
+    value = "object_plugin:library"
+    module = "object_plugin"
+
     def __init__(self, obj):
         self._obj = obj
 
@@ -168,6 +178,8 @@ def _no_installed_node_libraries(monkeypatch):
 def register_node_libraries(monkeypatch):
     """Pretend exactly the given plugins are registered as node libraries.
 
+    Entry points of every other group are left as installed.
+
     ``register_node_libraries(*plugins, legacy=())`` registers *plugins* under
     the ``aiflow.node_libraries`` entry point and *legacy* under the group's
     pre-aiflow name.  A string is a real entry point's value (``"my_nodes"``,
@@ -178,6 +190,8 @@ def register_node_libraries(monkeypatch):
     import importlib.metadata
 
     from aiflow.discovery import ENTRY_POINT_GROUP
+
+    real_entry_points = importlib.metadata.entry_points
 
     def entry_point(plugin, group):
         if isinstance(plugin, str):
@@ -194,8 +208,13 @@ def register_node_libraries(monkeypatch):
             )
         }
 
-        def entry_points(group=None):
-            return list(groups.get(group, ()))
+        def entry_points(group=None, **kwargs):
+            # Other groups (sim-atlas's parsers, say) stay as installed.
+            if group in groups:
+                return list(groups[group])
+            if group is not None:
+                kwargs["group"] = group
+            return real_entry_points(**kwargs)
 
         monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
 

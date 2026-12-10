@@ -188,8 +188,9 @@ export interface TreeNode {
   functions?: FunctionNode[];
   /** Whether this file/directory is expanded */
   expanded?: boolean;
-  /** Subtype for special handling */
-  nodeType?: "file" | "directory" | "function" | "class" | "error" | "remote";
+  /** Subtype for special handling; `"hint"` is a note row with nothing
+   *  behind it (its text is `name`, its explanation `errorMessage`). */
+  nodeType?: "file" | "directory" | "function" | "class" | "error" | "remote" | "hint";
   /** Import path for function nodes */
   importPath?: string;
   /** Decorator name for function nodes */
@@ -209,6 +210,17 @@ export interface TreeNode {
    *  decides which folder actions a directory gets — a workflow folder is a
    *  plain directory, a node folder is a Python package. */
   section?: TreeSection;
+  /** Nodes section only, set by `_nodes_section` from `NodeDiscovery`:
+   *  whether the entry may be changed (created in, edited, renamed,
+   *  deleted).  True only inside the `custom_nodes` package; installed
+   *  libraries are read-only.  The section holds one directory per library
+   *  (`library` set), its packages as directories and its node modules as
+   *  `.py` files (`module` set). */
+  writable?: boolean;
+  /** On a library's own entry: the library's import name. */
+  library?: string;
+  /** On a node module's entry: its import name. */
+  module?: string;
   /** Which catalogs hold this node, set by `aiflow.discovery.sources.availability`. */
   availability?: NodeAvailability;
   /** Sentence for the badge's tooltip, composed in Python so it can name the
@@ -237,6 +249,8 @@ export interface FunctionNode {
   nodeType: "function" | "class" | "error" | "remote";
   importPath?: string;
   decorator?: string;
+  /** The node's sim-atlas id, when it has one. */
+  atlasId?: string;
   error?: string;
   /** Optional source code for the node, used for source-first drag-and-drop */
   source?: string;

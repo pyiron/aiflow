@@ -253,12 +253,105 @@ def test_a_node_installed_and_on_a_server_is_one_installed_entry(
     assert entries[installed].installed
     assert entries[installed].sources == (node_package.name, SERVER)
     assert entries[installed].record is not None
-    # The same node however it was found.
-    assert entries[installed] == replace(listed, sources=(node_package.name, SERVER))
+    # The same node however it was found, and where it was found.
+    assert entries[installed] == replace(
+        listed,
+        sources=(node_package.name, SERVER),
+        availability=entries[installed].availability,
+        availability_detail=entries[installed].availability_detail,
+    )
     remote = entries["far_lib.mod.Remote"]
     assert not remote.installed
     assert (remote.library, remote.sources) == (SERVER, (SERVER,))
     assert discovery.problems() == []
+
+
+@needs_index
+@pytest.mark.parametrize("mode", ["rank", "contains"])
+@pytest.mark.parametrize(
+    "served, expected",
+    [
+        ("nothing", "local"),
+        ("same node", "synced"),
+        ("same code, another id", "synced"),
+        ("other code", "differs"),
+    ],
+)
+def test_search_says_which_places_hold_a_node_and_whether_they_agree(
+    node_package, register_node_libraries, monkeypatch, mode, served, expected
+):
+    register_node_libraries(node_package.name)
+    module = f"{node_package.name}.ops"
+    discovery = NodeDiscovery(DiscoveryConfig(servers=(SERVER,)))
+    listed = discovery.nodes(module)[0]
+    local_source = discovery.source(listed)
+    node = {
+        "nothing": None,
+        "same node": (listed.atlas_id, local_source),
+        "same code, another id": ("another-id", local_source),
+        "other code": ("another-id", "def Multiply(x, y):\n    return x / y\n"),
+    }[served]
+    data = (
+        [
+            {
+                "score": 1.0,
+                "node": {
+                    "id": node[0],
+                    "name": "Multiply",
+                    "python_import": listed.import_path,
+                    "keywords": ["aiflow", "function_node"],
+                    "source_code": node[1],
+                },
+            }
+        ]
+        if node
+        else []
+    )
+    body = json.dumps({"results": {"data": data}}).encode()
+    _serve(monkeypatch, lambda _: _Response(body))
+
+    (entry,) = [
+        e for e in discovery.search("Multiply", mode=mode) if e.name == "Multiply"
+    ]
+
+    assert entry.installed and entry.availability == expected
+    assert entry.availability_detail
+    assert discovery.nodes(module)[0].availability == ""
+
+
+@needs_index
+@pytest.mark.parametrize("mode", ["rank", "contains"])
+def test_a_node_only_on_a_server_is_found_with_its_source(
+    register_node_libraries, monkeypatch, mode
+):
+    register_node_libraries()
+    calls = _serve(monkeypatch, lambda _: _search_response("far_lib.mod.Remote"))
+    discovery = NodeDiscovery(DiscoveryConfig(servers=(SERVER,)))
+
+    (entry,) = discovery.search("remote", mode=mode)
+    asked = len(calls)
+
+    assert (entry.installed, entry.availability) == (False, "remote")
+    assert SERVER in entry.availability_detail
+    assert entry.source == "def Remote(): ..."
+    assert discovery.source(entry) == entry.source
+    assert len(calls) == asked  # the source came with the hit
+
+
+@needs_index
+def test_a_contains_search_ignores_case_unless_asked_not_to(
+    site, register_node_libraries
+):
+    name, _ = site({"nodes.py": _node("ScaleUp")})
+    register_node_libraries(name)
+    discovery = NodeDiscovery(DiscoveryConfig())
+
+    def found(query, **kwargs):
+        return [e.name for e in discovery.search(query, mode="contains", **kwargs)]
+
+    assert found("scaleup") == ["ScaleUp"]
+    assert found("scaleup", case_sensitive=True) == []
+    assert found("ScaleUp", case_sensitive=True) == ["ScaleUp"]
 
 
 @needs_index
