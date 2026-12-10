@@ -371,10 +371,9 @@ Do you want me to also prepare a **sequence diagram** that shows what happens wh
 > npm install --save-dev jest ts-jest @testing-library/react @testing-library/jest-dom @testing-library/user-event
 > npm run test -- --coverage
 
-> export PYTHONPATH=$PYTHONPATH:/Users/jorgneugebauer/git_libs/pyiron_core
-> pytest --cov=pyiron_database --cov=pyiron_nodes --cov=pyiron_workflow --cov-report=term-missing tests/
+> python -m pytest --cov=aiflow --cov-report=term-missing tests/
 
 # or for html output
-> pytest --cov=pyiron_database --cov=pyiron_nodes --cov=pyiron_workflow --cov-report=html tests/
+> python -m pytest --cov=aiflow --cov-report=html tests/
 
 ```
