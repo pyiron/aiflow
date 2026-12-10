@@ -195,23 +195,17 @@ class TestSearch(unittest.TestCase):
 
     # -- no-catalog-URL behaviour -------------------------------------------
 
-    def test_no_env_var_returns_empty_without_raising(self):
-        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
-        try:
-            results = search("relax")
-        finally:
-            if env_backup is not None:
-                os.environ["SIM_ATLAS_API_URL"] = env_backup
-        self.assertEqual(results, [])
-
-    def test_env_var_used_when_base_url_is_none(self):
-        resp = _make_response(_scored_response([self._artifact_dict()]))
-        with _patch_urlopen(resp):
-            with patch.dict(
-                os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}
-            ):
-                results = search("relax")
-        self.assertEqual(len(results), 1)
+    def test_without_a_base_url_nothing_is_asked_whatever_is_exported(self):
+        """Servers are opt-in, through the discovery settings only."""
+        with (
+            patch.dict(os.environ, {"SIM_ATLAS_API_URL": "http://env.example.com"}),
+            patch.object(
+                _ncc_mod.urllib.request, "urlopen", side_effect=AssertionError
+            ),
+        ):
+            self.assertEqual(search("relax"), [])
+            self.assertEqual(get_filter_options(), {})
+            self.assertIsNone(get_artifact("xyz"))
 
     # -- error handling ------------------------------------------------------
 
@@ -258,15 +252,6 @@ class TestGetFilterOptions(unittest.TestCase):
         self.assertIsInstance(result, dict)
         self.assertIn("categories", result)
 
-    def test_returns_empty_dict_when_no_url(self):
-        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
-        try:
-            result = get_filter_options()
-        finally:
-            if env_backup is not None:
-                os.environ["SIM_ATLAS_API_URL"] = env_backup
-        self.assertEqual(result, {})
-
     def test_raises_catalog_error_on_http_failure(self):
         import urllib.error
 
@@ -301,15 +286,6 @@ class TestGetArtifact(unittest.TestCase):
             art = get_artifact("xyz", base_url="http://catalog.example.com")
         self.assertIsNotNone(art)
         self.assertEqual(art.artifact_id, "xyz")
-
-    def test_returns_none_when_no_url(self):
-        env_backup = os.environ.pop("SIM_ATLAS_API_URL", None)
-        try:
-            result = get_artifact("xyz")
-        finally:
-            if env_backup is not None:
-                os.environ["SIM_ATLAS_API_URL"] = env_backup
-        self.assertIsNone(result)
 
     def test_returns_none_on_404(self):
         import urllib.error

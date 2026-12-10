@@ -68,6 +68,7 @@ import AIChat from "./AIChat";
 import {
   ControlSettings,
   DatabaseConfig,
+  EMPTY_DISCOVERY,
   SecretStatus,
   SettingsStatus,
 } from "./SettingsPanelInline";
@@ -946,12 +947,11 @@ function AppInner({ model, dbg }: AppProps) {
     debug: false,
     force_module_reload: false,
     workflow_path: "",
-    nodes_path: "",
     extra_workflow_paths: [],
     database: null,
     allow_remote_source_exec: false,
     recording_enabled: true,
-    node_catalog_url: "",
+    discovery: EMPTY_DISCOVERY,
   });
   // Pushed alongside the settings, but deliberately not part of them: whether
   // the configured connection has a password stored, and where it came from.
@@ -1606,12 +1606,11 @@ function AppInner({ model, dbg }: AppProps) {
           debug: d.debug ?? false,
           force_module_reload: d.force_module_reload ?? false,
           workflow_path: d.workflow_path ?? "",
-          nodes_path: d.nodes_path ?? "",
           extra_workflow_paths: d.extra_workflow_paths ?? [],
           database: d.database ?? null,
           allow_remote_source_exec: d.allow_remote_source_exec ?? false,
           recording_enabled: d.recording_enabled ?? true,
-          node_catalog_url: d.node_catalog_url ?? "",
+          discovery: { ...EMPTY_DISCOVERY, ...(d.discovery ?? {}) },
         });
         // Ride along with the settings but are not settings themselves — kept
         // out of `currentSettings` so they can never be sent back on Save.

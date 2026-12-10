@@ -508,11 +508,10 @@ def test_http_source_carries_tags_through_as_keywords(monkeypatch):
     assert hit_kind(hit) == ("class", "as_inp_dataclass_node")
 
 
-def test_http_source_without_a_url_is_not_searchable(monkeypatch):
-    monkeypatch.delenv(catalog_client.ENV_VAR, raising=False)
+def test_http_source_without_a_url_is_not_searchable():
     source = HttpAtlasSource()
     assert source.can_search is False
-    assert "SIM_ATLAS_API_URL" in source.status
+    assert "Settings → Node libraries" in source.status
 
 
 def test_http_source_filters_with_the_substring_mode(monkeypatch):

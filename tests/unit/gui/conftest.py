@@ -10,7 +10,7 @@ comes from ``tests/unit/conftest.py``.
 import pytest
 
 from aiflow.core import Workflow
-from aiflow.discovery import DiscoveryConfig, catalog_client
+from aiflow.discovery import DiscoveryConfig
 from fixtures.nodes import Add, Mul
 
 
@@ -39,7 +39,6 @@ def widget(tmp_path, node_package, monkeypatch):
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    monkeypatch.delenv(catalog_client.ENV_VAR, raising=False)
     wf_root = tmp_path / "wf"
     wf_root.mkdir()
 
@@ -48,7 +47,6 @@ def widget(tmp_path, node_package, monkeypatch):
 
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -69,7 +67,6 @@ def chain_widget(tmp_path):
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )
@@ -109,10 +106,8 @@ def library_widget(tmp_path, monkeypatch, node_package, register_node_libraries)
     """A widget over two installed libraries and the custom package.
 
     The libraries are packages in ``tmp_path/site`` (on ``sys.path``),
-    registered as plugins; *node_package* is the custom package.  The widget's
-    ``nodes_path`` is the site folder, so a check against ``nodes_path``
-    would take the installed libraries for writable.  Returns the widget and
-    the libraries' names.
+    registered as plugins; *node_package* is the custom package, so only it
+    is writable.  Returns the widget and the libraries' names.
     """
     import importlib
     import sys
@@ -145,7 +140,6 @@ def library_widget(tmp_path, monkeypatch, node_package, register_node_libraries)
     wf_root.mkdir()
     w = PyironFlowWidget(
         workflow_path=str(wf_root),
-        nodes_path=str(site),
         wf=Workflow("empty"),
         flow_widget=ReactFlowWidget(),
     )

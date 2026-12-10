@@ -3,7 +3,7 @@ index.py
 ========
 In-process Simulation Atlas index backing the sidebar's Nodes section.
 
-Each ``.py`` module under ``nodes_path`` is imported and run through the
+Each ``.py`` module under ``root`` is imported and run through the
 sim-atlas-toolkit pipeline with aiflow's parser
 (:class:`aiflow.discovery.parser.AiflowParser`); the resulting records live in a
 local :class:`sim_atlas.storage.FileSystemStorage`.  The sidebar reads its function
@@ -188,11 +188,9 @@ class LocalSimAtlas(NodeStore):
         return None
 
 
-def module_name_for(
-    file_path: str | pathlib.Path, nodes_path: str | pathlib.Path
-) -> str:
-    """Dotted module name of *file_path*, rooted at the ``nodes_path`` package."""
-    nodes_root = pathlib.Path(nodes_path).resolve()
+def module_name_for(file_path: str | pathlib.Path, root: str | pathlib.Path) -> str:
+    """Dotted module name of *file_path*, rooted at the ``root`` package."""
+    nodes_root = pathlib.Path(root).resolve()
     rel = pathlib.Path(file_path).resolve().relative_to(nodes_root.parent)
     return ".".join(rel.with_suffix("").parts)
 
@@ -253,7 +251,7 @@ def _object_name(obj: Any) -> str:
 
 
 class NodeIndex:
-    """Index of the node modules below *nodes_path* in a local sim-atlas store.
+    """Index of the node modules below *root* in a local sim-atlas store.
 
     Every method is thread-safe: a full build runs on a background thread
     while the widget answers single-module requests from the kernel thread.
@@ -269,8 +267,8 @@ class NodeIndex:
     the lock forever.
     """
 
-    def __init__(self, nodes_path: str | pathlib.Path):
-        self.nodes_path = pathlib.Path(nodes_path).resolve()
+    def __init__(self, root: str | pathlib.Path):
+        self.root = pathlib.Path(root).resolve()
         self._lock = threading.RLock()
         self._index_lock = threading.RLock()
         self.store = LocalSimAtlas(lock=self._lock)
@@ -288,10 +286,10 @@ class NodeIndex:
     # -- building ---------------------------------------------------------
 
     def module_files(self) -> list[pathlib.Path]:
-        """The ``.py`` files the sidebar shows under ``nodes_path``."""
+        """The ``.py`` files the sidebar shows under ``root``."""
         files = []
-        for path in sorted(self.nodes_path.rglob("*.py")):
-            rel = path.relative_to(self.nodes_path)
+        for path in sorted(self.root.rglob("*.py")):
+            rel = path.relative_to(self.root)
             if any(
                 p.startswith(".") or p in ("__pycache__", "node_modules")
                 for p in rel.parts[:-1]
@@ -314,8 +312,7 @@ class NodeIndex:
                 # Listed afresh: a module another thread indexed after the
                 # walk above began is not gone.
                 present = {
-                    module_name_for(path, self.nodes_path)
-                    for path in self.module_files()
+                    module_name_for(path, self.root) for path in self.module_files()
                 }
                 with self._lock:
                     for gone in set(self._modules) - present:
@@ -362,7 +359,7 @@ class NodeIndex:
         imported afresh rather than taken from ``sys.modules``.
         """
         file_path = pathlib.Path(file_path).resolve()
-        name = module_name_for(file_path, self.nodes_path)
+        name = module_name_for(file_path, self.root)
         if not force and self._is_current(name, file_path.stat().st_mtime):
             return
         with self._index_lock:
@@ -495,7 +492,7 @@ class NodeIndex:
         file_path = pathlib.Path(file_path)
         self.index_file(file_path, force=force)
         with self._lock:
-            entry = self._modules[module_name_for(file_path, self.nodes_path)]
+            entry = self._modules[module_name_for(file_path, self.root)]
             if entry.error:
                 return [
                     {
@@ -588,9 +585,9 @@ _INDEXES: dict[pathlib.Path, NodeIndex] = {}
 _INDEXES_LOCK = threading.Lock()
 
 
-def get_index(nodes_path: str | pathlib.Path) -> NodeIndex:
-    """The shared index for *nodes_path* — every tab lists the same modules."""
-    key = pathlib.Path(nodes_path).resolve()
+def get_index(root: str | pathlib.Path) -> NodeIndex:
+    """The shared index for *root* — every tab lists the same modules."""
+    key = pathlib.Path(root).resolve()
     with _INDEXES_LOCK:
         if key not in _INDEXES:
             _INDEXES[key] = NodeIndex(key)
@@ -624,7 +621,7 @@ def _run_coroutine(coro):
 
 
 class LocalIndexSource(NodeSource):
-    """The node library under ``nodes_path``, as a :class:`NodeSource`.
+    """The node library under ``root``, as a :class:`NodeSource`.
 
     Lives here rather than in :mod:`aiflow.discovery.sources` because it is the
     only source that needs sim-atlas installed, and the HTTP source must stay

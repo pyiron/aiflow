@@ -25,16 +25,11 @@ def widget(tmp_path, monkeypatch):
     nodes = tmp_path / "nodes"
     nodes.mkdir()
 
-    # No catalog unless a test says otherwise, whatever the developer running
-    # the suite happens to have exported.
-    monkeypatch.delenv(catalog_client.ENV_VAR, raising=False)
-
     wf = Workflow("chain")
     wf.a = Add(x=1, y=2)
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(nodes),
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

@@ -542,8 +542,7 @@ def test_a_server_answer_of_the_wrong_shape_holds_no_nodes(
 
 def test_without_servers_search_sends_no_request(register_node_libraries, monkeypatch):
     register_node_libraries()
-    # Neither the GUI's old catalog URL nor the environment variable counts.
-    settings.save_section("gui", {"node_catalog_url": SERVER})
+    # The environment variable the catalog client once read does not count.
     monkeypatch.setenv("SIM_ATLAS_API_URL", SERVER)
     calls = _serve(monkeypatch, _unreachable)
 

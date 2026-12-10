@@ -35,8 +35,6 @@ class WorkflowHost:
         The graph to edit; a new empty one when omitted.
     workflow_dir:
         Where workflows are saved and loaded.
-    nodes_path:
-        The node library's location.
     emit:
         ``emit(role, text, **meta)``, called for each message of the
         conversation.
@@ -50,12 +48,10 @@ class WorkflowHost:
         graph: Graph | None = None,
         *,
         workflow_dir: str | os.PathLike = ".",
-        nodes_path: str | None = None,
         emit: Callable[..., None] | None = None,
         request_confirmation: Callable[..., None] | None = None,
     ):
         self._graph = graph if graph is not None else Graph()
-        self.nodes_path = nodes_path
         self._workflow_dirs = [Path(workflow_dir)]
         self._emit = emit
         self._request_confirmation = request_confirmation
