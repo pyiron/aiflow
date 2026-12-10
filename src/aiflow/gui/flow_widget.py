@@ -5330,6 +5330,7 @@ class PyironFlowWidget:
         the sidebar asks first, and adds it through ``useNodeLocally``.  Any
         source in *payload* is ignored.
         """
+        opts: dict = {}
         try:
             opts = json.loads(payload)
             import_path = opts.get("import_path", "")
