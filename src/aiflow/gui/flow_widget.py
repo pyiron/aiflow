@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime
 import importlib
 import io
@@ -40,7 +41,13 @@ from aiflow.core import (
 )
 from aiflow.core.paths import expand_user_path
 from aiflow.core.settings import storage_paths
-from aiflow.discovery import NodeDiscovery, NodeEntry, NodeLibrary, get_discovery
+from aiflow.discovery import (
+    DiscoveryConfig,
+    NodeDiscovery,
+    NodeEntry,
+    NodeLibrary,
+    get_discovery,
+)
 from aiflow.discovery.library import is_node_module
 from aiflow.gui.gui_config import GUILayout
 from aiflow.gui.reactflow import ReactFlowWidget
@@ -490,7 +497,6 @@ class PyironFlowWidget:
     def __init__(
         self,
         workflow_path: str,
-        nodes_path: str,
         wf: Workflow | Graph | None = None,
         gui_layout: GUILayout | None = None,
         main_widget: PyironFlow | None = None,
@@ -504,12 +510,12 @@ class PyironFlowWidget:
         self.main_widget = main_widget
         self.db = db
         self.workflow_path = workflow_path
-        self.nodes_path = nodes_path
         self.extra_workflow_paths = [
             pathlib.Path(p) for p in (extra_workflow_paths or [])
         ]
         #: Kept for callers that pass it; it no longer enables anything.  The
-        #: remote catalog is switched on by ``Settings → Node catalog`` — see
+        #: remote catalog is switched on by a server in ``Settings → Node
+        #: libraries`` — see
         #: ``_cmd_search_catalog``.
         self.node_store_path = node_store_path
         self._loaded_from_path: pathlib.Path | None = None
@@ -764,7 +770,6 @@ class PyironFlowWidget:
     def _log_diagnostics(self):
         """Startup diagnostics → log_data traitlet only."""
         wp = pathlib.Path(self.workflow_path)
-        np_ = pathlib.Path(self.nodes_path)
 
         def _e(level, msg):
             return {
@@ -789,25 +794,6 @@ class PyironFlowWidget:
         else:
             entries.append(
                 _e("warning", "  ⚠ workflow_path does not exist or is not a directory")
-            )
-
-        entries.append(_e("info", f"nodes_path    : {np_.resolve()}"))
-        entries.append(_e("info", f"  exists      : {np_.exists()}"))
-        entries.append(_e("info", f"  is_dir      : {np_.is_dir()}"))
-
-        if np_.is_dir():
-            py_files = list(np_.rglob("*.py"))
-            entries.append(_e("info", f"  .py files   : {len(py_files)}"))
-            for f in py_files[:5]:
-                try:
-                    entries.append(_e("info", f"    {f.relative_to(np_)}"))
-                except ValueError:
-                    entries.append(_e("info", f"    {f.name}"))
-            if len(py_files) > 5:
-                entries.append(_e("info", f"    ... and {len(py_files) - 5} more"))
-        else:
-            entries.append(
-                _e("warning", "  ⚠ nodes_path does not exist or is not a directory")
             )
 
         self._push_tab_trait("log_data", json.dumps(entries))
@@ -4127,6 +4113,7 @@ class PyironFlowWidget:
             # configured connection, but never the password itself.
             payload["database_password"] = self._db_password_status(database)
             payload["db_defaults"] = self._db_defaults()
+            payload["discovery"] = dataclasses.asdict(DiscoveryConfig.load())
             self.flow_widget.settings_data = json.dumps(payload)
         except Exception as e:
             self._add_log_entry("error", f"Failed to get settings: {e}")
@@ -4218,6 +4205,17 @@ class PyironFlowWidget:
 
             settings = ControlSettings.from_dict(raw)
             database = DatabaseSettings.from_dict(raw.get("database"))
+            # Absent from an older panel: leave the saved section alone.
+            fields = raw.get("discovery")
+            discovery = (
+                DiscoveryConfig(
+                    libraries=fields.get("libraries", ()),
+                    servers=fields.get("servers", ()),
+                    custom_nodes=fields.get("custom_nodes", ""),
+                )
+                if isinstance(fields, dict)
+                else None
+            )
 
             # Before update_settings, so the connect below uses the new
             # password rather than whatever was stored previously.
@@ -4232,13 +4230,15 @@ class PyironFlowWidget:
                     "info" if cred_status == "ok" else cred_status, cred_message
                 )
 
-            db_ok, db_message = self.main_widget.update_settings(settings, database)
+            db_ok, db_message = self.main_widget.update_settings(
+                settings, database, discovery
+            )
             self._cmd_get_settings()
             self._refresh_tree_data()
             self.update_gui()
             self.main_widget._broadcast_app_state()
 
-            _, warnings_list = validate_settings(settings, database)
+            _, warnings_list = validate_settings(settings, database, discovery)
             for warning in warnings_list:
                 self._add_log_entry("warning", f"Settings: {warning}")
 

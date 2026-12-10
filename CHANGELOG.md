@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **The GUI's `nodes_path` and `node_catalog_url` settings are replaced by
+  the `discovery` settings** (Settings → Node libraries: library modules, one
+  per line; sim-atlas servers, one per line; the `custom_nodes` package).  An
+  old config file is migrated once, when the GUI starts: the catalog URL
+  becomes the only server, and a node folder that is an installed package
+  becomes `custom_nodes`.  The catalog client no longer reads the
+  `SIM_ATLAS_API_URL` environment variable.
+- **`PyironFlow(nodes_path=)`, `PyironFlowWidget(nodes_path=)`,
+  `WorkflowHost(nodes_path=)` and `AssistantHost.nodes_path` are removed.**
+  `aiflow.ai.node_library.resolve_library`'s argument is renamed `path`.
+- **Node folders must be installed as packages.**  aiflow no longer adds a
+  node folder's parent to `sys.path`; install the folder with
+  `pip install -e <folder>` and name its module under Settings → Node
+  libraries.  The GUI log says which folder an old config named.
 - **The workflow assistant reads node libraries through `aiflow.discovery`.**
   It reads every discovered library (installed plugins, and the libraries of
   the `discovery` settings), not one taken from `nodes_path` or the first

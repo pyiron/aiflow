@@ -405,7 +405,8 @@ export default function TreeView({
     (parentPath: string, name: string, section?: TreeSection) => {
       if (!sendCommand) return;
       // Two commands, because the backends differ: createNodeDirectory
-      // scaffolds an __init__.py and refuses anything outside nodes_path,
+      // scaffolds an __init__.py and refuses anything outside the custom
+      // nodes package,
       // which is exactly wrong for a workflow folder.
       sendCommand(
         section === "workflow" ? "createWorkflowDirectory" : "createNodeDirectory",

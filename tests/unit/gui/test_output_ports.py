@@ -51,7 +51,6 @@ def make_widget(wf, tmp_path):
 
     return PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path="pyiron_nodes",
         wf=wf,
         flow_widget=ReactFlowWidget(),
     )

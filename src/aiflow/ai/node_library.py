@@ -5,7 +5,7 @@ described by a :class:`NodeLibrary`: where its source tree is, what it is
 imported as, and optionally a guide and a few words for the prompts.  It is
 found by :func:`resolve_library`, from
 
-1. an explicit directory (the GUI passes the widget's ``nodes_path``), or
+1. an explicit directory, or
 2. a plugin registered under the :data:`ENTRY_POINT_GROUP` entry point, e.g.
    in a plugin's ``pyproject.toml``::
 
@@ -124,17 +124,17 @@ def registered_libraries() -> list[NodeLibrary]:
     return libraries
 
 
-def resolve_library(nodes_path: str | Path | None = None) -> NodeLibrary | None:
+def resolve_library(path: str | Path | None = None) -> NodeLibrary | None:
     """The node library to work with, or ``None`` when there is none.
 
-    An existing *nodes_path* directory wins.  If a registered plugin describes
+    An existing *path* directory wins.  If a registered plugin describes
     that same directory its richer description is used, otherwise a plain one
-    is built from the directory.  Without a usable *nodes_path* the first
+    is built from the directory.  Without a usable *path* the first
     registered plugin is used.
     """
     libraries = registered_libraries()
-    if nodes_path:
-        root = expand_user_path(nodes_path)
+    if path:
+        root = expand_user_path(path)
         if root.is_dir():
             root = root.resolve()
             for library in libraries:

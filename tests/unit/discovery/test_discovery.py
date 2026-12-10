@@ -542,8 +542,7 @@ def test_a_server_answer_of_the_wrong_shape_holds_no_nodes(
 
 def test_without_servers_search_sends_no_request(register_node_libraries, monkeypatch):
     register_node_libraries()
-    # Neither the GUI's old catalog URL nor the environment variable counts.
-    settings.save_section("gui", {"node_catalog_url": SERVER})
+    # The environment variable the catalog client once read does not count.
     monkeypatch.setenv("SIM_ATLAS_API_URL", SERVER)
     calls = _serve(monkeypatch, _unreachable)
 
@@ -821,8 +820,11 @@ def test_a_custom_package_skeleton_is_never_written_over_files(tmp_path):
 
 def test_the_configuration_is_its_own_section_of_the_config_file():
     settings.save_section("gui", {"theme": "dark"})
+    # As the settings panel sends it: one entry per line of a text field.
     config = DiscoveryConfig(
-        libraries=("lab_nodes",), servers=(SERVER + "/",), custom_nodes="mine"
+        libraries=(" lab_nodes ", "", "lab_nodes"),
+        servers=(SERVER + "/", " "),
+        custom_nodes=" mine ",
     )
 
     config.save()

@@ -11,10 +11,10 @@ Catalog URL
 Base URL of the catalog service **including any version prefix**, e.g.
 ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de/api/v1``.  All endpoints
 (``search``, ``artifacts/<id>``, ``filter_options``) are formed relative to this
-base, so the prefix must be part of the value.  It is read on every call: the
-``node_catalog_url`` the settings panel saved, else the ``SIM_ATLAS_API_URL``
-environment variable.  With neither, the module is inert: ``search()`` returns
-``[]`` without raising.
+base, so the prefix must be part of the value.  Every call is given it
+(``base_url``); the servers to ask are configured only in the ``discovery``
+section of the config file (:class:`aiflow.discovery.DiscoveryConfig`).
+Without one, ``search()`` returns ``[]`` without raising.
 
 No credentials are sent; the catalog is treated as a public read-only API.
 """
@@ -23,32 +23,19 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Any
 
-from aiflow.core import settings
-
-#: The config-file section the GUI saves ``node_catalog_url`` in.
-SECTION = "gui"
-
 __all__ = [
     "CatalogError",
     "RemoteFunctionArtifact",
-    "ENV_VAR",
     "search",
     "get_filter_options",
     "get_artifact",
-    "get_base_url",
-    "catalog_url",
 ]
-
-#: The environment variable this module falls back to when no catalog URL is
-#: saved in the settings.
-ENV_VAR = "SIM_ATLAS_API_URL"
 
 #: The range the server's ``SearchRequest.limit`` accepts.  Outside it the
 #: request is a 422, so a caller asking for more gets nothing at all rather
@@ -85,30 +72,11 @@ class RemoteFunctionArtifact:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-_ENV_VAR = ENV_VAR
-
-
-def catalog_url(value) -> str:
-    """A saved ``node_catalog_url``, cleaned up; ``""`` for none.
-
-    Trailing slashes are stripped here rather than at every use, so a URL
-    pasted with one still forms "<base>/search" and not "<base>//search".
-    """
-    return str(value or "").strip().rstrip("/")
-
 
 def _resolve_base_url(explicit: str | None) -> str | None:
-    """*explicit* if given, else the saved URL, else the env variable."""
-    if explicit is not None:
-        return explicit.rstrip("/")
-    saved = catalog_url(settings.load_section(SECTION).get("node_catalog_url"))
-    url = saved or os.environ.get(_ENV_VAR, "").strip()
-    return url.rstrip("/") if url else None
-
-
-def get_base_url() -> str | None:
-    """Return the catalog base URL that ``search()`` would use, or ``None``."""
-    return _resolve_base_url(None)
+    """*explicit* without trailing slashes, or ``None`` for none."""
+    url = (explicit or "").strip().rstrip("/")
+    return url or None
 
 
 def _http_post(url: str, body: dict[str, Any], timeout: float) -> Any:
@@ -201,9 +169,7 @@ def search(
     query:
         Free-text search query.
     base_url:
-        Override the catalog URL.  Falls back to the saved setting, then to
-        the ``SIM_ATLAS_API_URL`` environment variable.  Returns ``[]`` when
-        none is set.
+        The server's base URL.  Returns ``[]`` when none is given.
     timeout:
         Request timeout in seconds.
     limit:

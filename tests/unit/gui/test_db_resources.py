@@ -65,11 +65,8 @@ def widget(tmp_path, db):
     from aiflow.gui.flow_widget import PyironFlowWidget
     from aiflow.gui.reactflow import ReactFlowWidget
 
-    nodes = tmp_path / "nodes"
-    nodes.mkdir()
     w = PyironFlowWidget(
         workflow_path=str(tmp_path),
-        nodes_path=str(nodes),
         wf=Workflow("empty"),
         flow_widget=ReactFlowWidget(),
     )

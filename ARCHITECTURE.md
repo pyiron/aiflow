@@ -83,7 +83,8 @@ sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
   node libraries and nodes exist. Libraries are installed plugins (entry point group
   `aiflow.node_libraries`, naming a package), plus module names and sim-atlas servers
   listed in the `discovery` section of the config file, and the writable
-  `custom_nodes` package. A library is located with `find_spec` and never imported to
+  `custom_nodes` package. That section is the only place libraries, servers and
+  `custom_nodes` are configured. A library is located with `find_spec` and never imported to
   be found. Node source is written only into the `custom_nodes` package.
 - **Index**: `aiflow.discovery.index` keeps a local sim-atlas index of the node
   modules of a library.
@@ -249,3 +250,6 @@ command line).
   as a separate benchmark prompt.
 - aiflow's sim-atlas parser lives in aiflow (`aiflow.discovery.parser`), not in
   sim-atlas-toolkit, so that sim-atlas never imports aiflow.
+- Node libraries are named by module, never by folder: aiflow does not change
+  `sys.path`, because process-wide path changes are missed by subprocesses and let
+  names shadow each other.

@@ -43,11 +43,6 @@ class AssistantHost(Protocol):
         ...
 
     @property
-    def nodes_path(self) -> str | None:
-        """The node library's location, as ``resolve_library`` takes it."""
-        ...
-
-    @property
     def workflow_dirs(self) -> Sequence[Path]:
         """Where :meth:`load` looks; the first is the directory a graph that
         was not loaded from a file is saved into."""

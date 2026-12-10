@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 from aiflow.core import settings
-from aiflow.discovery.catalog_client import catalog_url
 
 __all__ = ["SECTION", "DiscoveryConfig"]
 
@@ -38,7 +37,8 @@ class DiscoveryConfig:
 
     def __post_init__(self):
         object.__setattr__(self, "libraries", _strings(self.libraries))
-        servers = (catalog_url(url) for url in _strings(self.servers))
+        # Without trailing slashes, so "<base>/search" never doubles one.
+        servers = (url.rstrip("/") for url in _strings(self.servers))
         object.__setattr__(self, "servers", tuple(dict.fromkeys(filter(None, servers))))
         custom = self.custom_nodes
         object.__setattr__(

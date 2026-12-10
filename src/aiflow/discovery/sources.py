@@ -13,7 +13,7 @@ both as explicit modes, because sim-atlas's keyword ranking tokenises on
 Two kinds of source exist:
 
 ``LocalIndexSource``
-    The in-process index of ``nodes_path``.  It lives in
+    The in-process index of one library's folder.  It lives in
     :mod:`aiflow.discovery.index` because it is the only part that needs
     sim-atlas installed.
 ``HttpAtlasSource``
@@ -316,9 +316,8 @@ class NodeSource:
 class HttpAtlasSource(NodeSource):
     """A Simulation Atlas server reached over HTTP.
 
-    *base_url* includes the version prefix (``…/api/v1``).  Without it the
-    saved node catalog URL, else the ``SIM_ATLAS_API_URL`` environment
-    variable, is read at query time.
+    *base_url* includes the version prefix (``…/api/v1``); without it the
+    source answers nothing.
     """
 
     kind = "remote"
@@ -336,7 +335,7 @@ class HttpAtlasSource(NodeSource):
 
     @property
     def base_url(self) -> str | None:
-        return self._base_url or catalog_client.get_base_url()
+        return self._base_url
 
     @property
     def label(self) -> str:
@@ -345,9 +344,7 @@ class HttpAtlasSource(NodeSource):
     @property
     def status(self) -> str | None:
         return (
-            None
-            if self.base_url
-            else ("no URL configured (Settings → Node catalog, or SIM_ATLAS_API_URL)")
+            None if self.base_url else "no URL configured (Settings → Node libraries)"
         )
 
     def search(self, query: str, limit: int) -> list[CatalogHit]:

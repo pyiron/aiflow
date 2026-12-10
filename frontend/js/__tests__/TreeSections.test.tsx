@@ -13,7 +13,7 @@ import { TreeNode } from "../types";
  * actions at all — there was no way to create a top-level folder — while every
  * extra workflow root, named after its own directory, was offered "Add Python
  * module" and a 📁 that sent `createNodeDirectory`, which the backend refuses
- * outside `nodes_path` and which would have written an `__init__.py` into a
+ * outside the custom nodes package and which would have written an `__init__.py` into a
  * folder that is not a package.  Python now marks each section root and the
  * marker is inherited downwards.
  *
