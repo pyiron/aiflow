@@ -23,13 +23,16 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import re
 import shutil
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Literal
 
+from aiflow.discovery import catalog_client
 from aiflow.discovery.config import DiscoveryConfig
 from aiflow.discovery.library import (
     NodeLibrary,
@@ -49,6 +52,22 @@ from aiflow.discovery.sources import (
 )
 
 __all__ = ["NodeEntry", "NodeDiscovery", "get_discovery"]
+
+#: A sim-atlas id as it may appear in the header of a node used locally.
+_ATLAS_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*")
+
+#: What a node module of the custom package's ``atlas`` package imports: the
+#: names a record's source uses without importing them (a function node's
+#: source is the decorated function alone).
+_ATLAS_IMPORTS = (
+    "from aiflow.core import (\n"
+    "    Node,\n"
+    "    as_function_node,\n"
+    "    as_inp_dataclass_node,\n"
+    "    as_out_dataclass_node,\n"
+    "    group_node,\n"
+    ")\n"
+)
 
 
 @dataclass(frozen=True)
@@ -70,6 +89,9 @@ class NodeEntry:
     atlas_id: str = ""
     #: Every library and server that returned the node.
     sources: tuple[str, ...] = ()
+    #: For a node not installed: the command that installs it, from the
+    #: server's record (``pip install …`` or ``conda install …``); ``""`` when
+    #: the record names no package.
     install_hint: str = ""
     #: From :meth:`NodeDiscovery.search`: which places hold the node --
     #: ``"local"``, ``"remote"``, ``"synced"`` (both, agreeing) or ``"differs"``
@@ -409,6 +431,7 @@ class NodeDiscovery:
             availability=state,
             availability_detail=detail,
             source="" if local else hit.source,
+            install_hint="" if local else hit.install_hint,
         )
 
     def source(self, entry: NodeEntry) -> str:
@@ -547,6 +570,97 @@ class NodeDiscovery:
         path.with_suffix(".py").write_text(source)
         self._reindex(library, path)
         return f"{library.name}.{module}"
+
+    def use_locally(self, entry: NodeEntry, *, consent: bool) -> str:
+        """Write the server's node *entry* into the custom package and import
+        it from there; the node's new import path.
+
+        Fetched source is never run in place.  With the user's *consent* for
+        this node, it is written into the module ``atlas.<module>`` of the
+        custom package (``<module>``: the remote import path's module part,
+        ``.`` replaced by ``_``), headed by a comment naming its sim-atlas id
+        and server, and imported, so it saves, reloads and hashes like any
+        other node.  The nodes of one remote module share one module; a node
+        already there is not written again.  The source is the one that came
+        with *entry*, else the server's record of its id.
+
+        Raises :class:`PermissionError` without consent or without a custom
+        package, :class:`ValueError` for an entry of no configured server,
+        :class:`LookupError` when the server has no source for it,
+        :class:`FileExistsError` when another version of the node is used
+        locally already, and the import's error when the written source does
+        not import, after taking the write back.
+        """
+        if not consent:
+            raise PermissionError(
+                f"{entry.import_path} is used locally only with consent: its "
+                "source is saved into the custom package and run."
+            )
+        if entry.installed:
+            return entry.import_path
+        remote_module, _, name = entry.import_path.rpartition(".")
+        server = entry.library
+        if server not in self.config.servers:
+            raise ValueError(
+                f"{entry.import_path} is from {server!r}, which is no configured server"
+            )
+        if not name.isidentifier() or not _ATLAS_ID.fullmatch(entry.atlas_id):
+            raise ValueError(f"{entry.import_path!r} has no usable name and id")
+        module = f"atlas.{remote_module.replace('.', '_')}"
+        library, path = self._custom_path(module)
+        full = f"{library.name}.{module}"
+        file = path.with_suffix(".py")
+        previous = file.read_text() if file.is_file() else None
+        header = (
+            f"# Used locally from sim-atlas: {name}\n"
+            f"#   id:     {entry.atlas_id}\n"
+            f"#   server: {server}\n"
+        )
+        if previous is not None and header in previous:
+            return f"{full}.{name}"
+        if previous is not None and header.partition("\n")[0] + "\n" in previous:
+            raise FileExistsError(
+                f"{full} already holds another version of {name}; remove it from "
+                f"there first."
+            )
+        source = entry.source
+        if not source:
+            record = catalog_client.get_artifact(entry.atlas_id, base_url=server)
+            source = record.source if record is not None else ""
+        if not source:
+            raise LookupError(
+                f"{server} has no source for {entry.import_path}"
+                + (
+                    f"; install it instead: {entry.install_hint}"
+                    if entry.install_hint
+                    else ""
+                )
+            )
+        self.write_module(
+            module,
+            f"{header}{_ATLAS_IMPORTS}\n\n{source.strip()}\n"
+            if previous is None
+            else f"{previous.rstrip()}\n\n\n{header}{source.strip()}\n",
+        )
+        try:
+            loaded = (
+                importlib.reload(sys.modules[full])
+                if full in sys.modules
+                else importlib.import_module(full)
+            )
+            if not hasattr(loaded, name):
+                raise ImportError(
+                    f"the source of {entry.import_path} defines no {name}"
+                )
+        except BaseException:
+            if previous is None:
+                self.remove_module(module)
+                sys.modules.pop(full, None)
+            else:
+                self.write_module(module, previous)
+                importlib.reload(sys.modules[full])
+            raise
+        return f"{full}.{name}"
 
     def create_package(self, package: str) -> str:
         """Create the package *package* in the custom package; its import name."""

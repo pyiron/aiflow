@@ -10,7 +10,7 @@ Catalog URL
 -----------
 Base URL of the catalog service **including any version prefix**, e.g.
 ``https://pyiron-susmat.seibl-dev.hpccloud.mpg.de/api/v1``.  All endpoints
-(``search``, ``artifacts/<id>``, ``filter_options``) are formed relative to this
+(``search``, ``nodes/<id>``, ``filter_options``) are formed relative to this
 base, so the prefix must be part of the value.  Every call is given it
 (``base_url``); the servers to ask are configured only in the ``discovery``
 section of the config file (:class:`aiflow.discovery.DiscoveryConfig`).
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -31,6 +32,7 @@ from typing import Any
 
 __all__ = [
     "CatalogError",
+    "PackageRef",
     "RemoteFunctionArtifact",
     "search",
     "get_filter_options",
@@ -56,6 +58,35 @@ class CatalogError(Exception):
 # ---------------------------------------------------------------------------
 
 
+#: What a package name, version or channel may hold in an install hint: the
+#: hint is a command the user copies into a shell, and the record is the
+#: server's word, not ours.
+_INSTALL_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+/:-]*")
+
+
+@dataclass(frozen=True)
+class PackageRef:
+    """How to install the distribution a node was parsed from (a record's
+    ``packages`` entry)."""
+
+    #: ``"pypi"`` or ``"conda"``.
+    ecosystem: str
+    name: str
+    version: str = ""
+    channel: str = ""
+
+    @property
+    def install_command(self) -> str:
+        """``pip install name==version``, or ``conda install [-c channel]
+        name=version``; without a version, the name alone."""
+        if self.ecosystem == "pypi":
+            pin = f"=={self.version}" if self.version else ""
+            return f"pip install {self.name}{pin}"
+        channel = f"-c {self.channel} " if self.channel else ""
+        pin = f"={self.version}" if self.version else ""
+        return f"conda install {channel}{self.name}{pin}"
+
+
 @dataclass
 class RemoteFunctionArtifact:
     """Represents a single function artifact returned by the catalog."""
@@ -66,6 +97,20 @@ class RemoteFunctionArtifact:
     description: str = ""
     tags: list[str] = field(default_factory=list)
     source: str = ""
+    #: The distributions the node was parsed from, as the record lists them.
+    packages: list[PackageRef] = field(default_factory=list)
+    #: Where the node's source lives upstream; ``""`` when not given.
+    source_url: str = ""
+
+    @property
+    def install_hint(self) -> str:
+        """The command that installs the node: from its first PyPI package,
+        else its first conda package; ``""`` when the record names none."""
+        for ecosystem in ("pypi", "conda"):
+            for package in self.packages:
+                if package.ecosystem == ecosystem:
+                    return package.install_command
+        return ""
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +162,23 @@ def _http_get(url: str, timeout: float) -> Any:
         raise CatalogError(f"Unexpected error calling {url}: {exc}") from exc
 
 
+def _parse_packages(raw: Any) -> list[PackageRef]:
+    """The well-formed entries of a record's ``packages``; others are
+    dropped, so a malformed entry cannot end up in an install hint."""
+    packages = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("ecosystem") not in ("pypi", "conda"):
+            continue
+        words = {key: item.get(key) or "" for key in ("name", "version", "channel")}
+        if not words["name"] or not all(
+            isinstance(word, str) and (not word or _INSTALL_WORD.fullmatch(word))
+            for word in words.values()
+        ):
+            continue
+        packages.append(PackageRef(ecosystem=item["ecosystem"], **words))
+    return packages
+
+
 def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
     """
     Convert a raw API dict to ``RemoteFunctionArtifact``.
@@ -145,6 +207,8 @@ def _parse_artifact(raw: dict[str, Any]) -> RemoteFunctionArtifact | None:
         ).strip(),
         tags=list(raw.get("keywords") or []),
         source=(raw.get("source_code") or "").strip(),
+        packages=_parse_packages(raw.get("packages")),
+        source_url=(raw.get("source_url") or "").strip(),
     )
 
 
@@ -269,9 +333,9 @@ def get_artifact(
     timeout: float = 5.0,
 ) -> RemoteFunctionArtifact | None:
     """
-    Retrieve a single artifact by ID.
+    Retrieve a single node record by its id (``GET /nodes/{id}``).
 
-    Returns ``None`` when the artifact is not found or the catalog URL is not
+    Returns ``None`` when the node is not found or the catalog URL is not
     configured.
 
     Raises
@@ -283,7 +347,7 @@ def get_artifact(
     if not url:
         return None
 
-    endpoint = f"{url}/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
+    endpoint = f"{url}/nodes/{urllib.parse.quote(artifact_id, safe='')}"
     try:
         raw = _http_get(endpoint, timeout)
     except CatalogError as exc:

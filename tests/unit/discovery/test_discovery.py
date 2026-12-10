@@ -33,6 +33,7 @@ from aiflow.core import settings
 from aiflow.discovery import (
     DiscoveryConfig,
     NodeDiscovery,
+    NodeEntry,
     NodeLibrary,
     get_discovery,
 )
@@ -780,6 +781,367 @@ def test_moved_and_removed_modules_leave_the_listing_and_search(custom):
     assert sorted(e.import_path for e in found) == sorted(
         [f"{name}.moved.pkg.inner.InnerScale", f"{custom[3]}.ops.OtherScale"]
     )
+
+
+# --------------------------------------------------------------------------- #
+#  "Use locally": fetched source is written only with consent, never run       #
+#  in place                                                                     #
+# --------------------------------------------------------------------------- #
+
+#: A record's source, as aiflow's parser stores a function node: the decorated
+#: function alone.  Importing it leaves a marker file, so a test sees whether
+#: and when it ran.
+REMOTE_SOURCE = """\
+import pathlib
+
+pathlib.Path({marker!r}).write_text("ran")
+
+
+@as_function_node
+def {name}(x: float = 1.0):
+    y = x + 1
+    return y
+"""
+
+
+def _record(path, source, **fields):
+    """A sim-atlas node record of the node *path* with *source*."""
+    return {
+        "id": f"id-{path}",
+        "name": path.rpartition(".")[2],
+        "python_import": path,
+        "artifact_type": "function",
+        "keywords": ["aiflow", "function_node"],
+        "source_code": source,
+        **fields,
+    }
+
+
+@pytest.fixture
+def remote(site, register_node_libraries, monkeypatch):
+    """A discovery with an empty custom package and one server.
+
+    ``remote(records, custom_nodes=None)`` serves *records* (import path →
+    record) for search and ``GET /nodes/{id}``; returns the discovery, the
+    custom package's name and folder, and the requested URLs.
+    """
+
+    def make(records, custom_nodes=None):
+        name, root = site()
+        register_node_libraries()
+
+        def respond(request):
+            if request.full_url.startswith(f"{SERVER}/nodes/"):
+                for record in records.values():
+                    if request.full_url == f"{SERVER}/nodes/{record['id']}":
+                        return _Response(json.dumps(record).encode())
+                raise urllib.error.HTTPError(request.full_url, 404, "", None, None)
+            data = [{"score": 1.0, "node": r} for r in records.values()]
+            return _Response(json.dumps({"results": {"data": data}}).encode())
+
+        calls = _serve(monkeypatch, respond)
+        config = DiscoveryConfig(
+            servers=(SERVER,),
+            custom_nodes=name if custom_nodes is None else custom_nodes,
+        )
+        return NodeDiscovery(config), name, root, calls
+
+    return make
+
+
+def _remote_entry(path, *, source=""):
+    """The entry of the server's node *path*, as the GUI rebuilds it from a
+    sidebar row: without its source."""
+    return NodeEntry(
+        name=path.rpartition(".")[2],
+        import_path=path,
+        kind="function",
+        library=SERVER,
+        installed=False,
+        atlas_id=f"id-{path}",
+        sources=(SERVER,),
+        source=source,
+    )
+
+
+@pytest.mark.parametrize(
+    "packages, hint",
+    [
+        (
+            [{"ecosystem": "pypi", "name": "far-lib", "version": "1.2"}],
+            "pip install far-lib==1.2",
+        ),
+        ([{"ecosystem": "pypi", "name": "far-lib"}], "pip install far-lib"),
+        (
+            [
+                {
+                    "ecosystem": "conda",
+                    "name": "far-lib",
+                    "version": "1.2",
+                    "channel": "conda-forge",
+                }
+            ],
+            "conda install -c conda-forge far-lib=1.2",
+        ),
+        (
+            [{"ecosystem": "conda", "name": "far-lib", "version": "1.2"}],
+            "conda install far-lib=1.2",
+        ),
+        (
+            [
+                {"ecosystem": "conda", "name": "far-lib", "channel": "conda-forge"},
+                {"ecosystem": "pypi", "name": "far-lib", "version": "1.2"},
+            ],
+            "pip install far-lib==1.2",
+        ),
+        ([], ""),
+        (None, ""),
+        ([{"ecosystem": "npm", "name": "far-lib"}], ""),
+        ([{"ecosystem": "pypi", "name": "far-lib; rm -rf ~"}], ""),
+        ([{"ecosystem": "pypi", "name": "far-lib", "version": "1 && curl x"}], ""),
+    ],
+    ids=[
+        "pypi",
+        "pypi-unversioned",
+        "conda-channel",
+        "conda",
+        "pypi-first",
+        "none",
+        "missing",
+        "other-ecosystem",
+        "shell-in-name",
+        "shell-in-version",
+    ],
+)
+def test_a_node_only_on_a_server_carries_the_install_hint_of_its_record(
+    register_node_libraries, monkeypatch, packages, hint
+):
+    register_node_libraries()
+    record = _record("far_lib.mod.Remote", "def Remote(): ...")
+    if packages is not None:
+        record["packages"] = packages
+    body = json.dumps({"results": {"data": [{"score": 1.0, "node": record}]}})
+    _serve(monkeypatch, lambda _: _Response(body.encode()))
+
+    (entry,) = NodeDiscovery(DiscoveryConfig(servers=(SERVER,))).search("remote")
+
+    assert entry.install_hint == hint
+
+
+@needs_index
+@pytest.mark.parametrize("from_search", [True, False], ids=["hit", "by-id"])
+def test_without_consent_nothing_is_fetched_written_or_run(
+    remote, tmp_path, from_search
+):
+    marker = tmp_path / "ran"
+    path = "far_lib.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(marker), name="Remote")
+    discovery, _, _, calls = remote({path: _record(path, source)})
+    entry = discovery.search("remote")[0] if from_search else _remote_entry(path)
+    asked, before = len(calls), _tree(tmp_path)
+
+    with pytest.raises(PermissionError, match="consent"):
+        discovery.use_locally(entry, consent=False)
+
+    assert _tree(tmp_path) == before
+    assert not marker.exists()
+    assert len(calls) == asked
+
+
+@needs_index
+@pytest.mark.parametrize("from_search", [True, False], ids=["hit", "by-id"])
+def test_a_node_used_locally_is_written_into_atlas_and_imported_from_there(
+    remote, tmp_path, from_search
+):
+    marker = tmp_path / "ran"
+    path = "far_lib.sub.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(marker), name="Remote")
+    discovery, name, root, calls = remote({path: _record(path, source)})
+    entry = discovery.search("remote")[0] if from_search else _remote_entry(path)
+    assert not marker.exists()
+
+    import_path = discovery.use_locally(entry, consent=True)
+
+    module = f"{name}.atlas.far_lib_sub_mod"
+    assert import_path == f"{module}.Remote"
+    text = (root / "atlas" / "far_lib_sub_mod.py").read_text()
+    header = text.split("\n\n")[0]
+    assert header.startswith("#")
+    assert f"id-{path}" in header and SERVER in header
+    assert source.strip() in text
+    assert marker.exists(), "the source runs when it is imported"
+    node_class = importlib.import_module(module).Remote
+    assert node_class.__module__ == module, "imported, not executed in place"
+    assert [e.import_path for e in discovery.nodes(module)] == [import_path]
+    if not from_search:
+        assert f"{SERVER}/nodes/id-{path}" in calls
+
+
+@needs_index
+def test_a_node_used_locally_again_is_not_written_again(remote, tmp_path):
+    path = "far_lib.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(tmp_path / "ran"), name="Remote")
+    discovery, _, root, calls = remote({path: _record(path, source)})
+    first = discovery.use_locally(_remote_entry(path), consent=True)
+    before, asked = _tree(root), len(calls)
+
+    assert discovery.use_locally(_remote_entry(path), consent=True) == first
+    assert _tree(root) == before
+    assert len(calls) == asked
+
+
+@needs_index
+def test_nodes_of_one_remote_module_share_its_local_module(remote, tmp_path):
+    names = ["Remote", "Other"]
+    records = {
+        f"far_lib.mod.{n}": _record(
+            f"far_lib.mod.{n}",
+            REMOTE_SOURCE.format(marker=str(tmp_path / n), name=n),
+        )
+        for n in names
+    }
+    discovery, name, _, _ = remote(records)
+
+    used = [discovery.use_locally(_remote_entry(p), consent=True) for p in records]
+
+    module = f"{name}.atlas.far_lib_mod"
+    assert used == [f"{module}.{n}" for n in names]
+    loaded = importlib.import_module(module)
+    assert all(hasattr(loaded, n) for n in names)
+    assert sorted(e.import_path for e in discovery.nodes(module)) == sorted(used)
+
+
+@needs_index
+def test_another_version_of_a_node_used_locally_is_refused(remote, tmp_path):
+    path = "far_lib.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(tmp_path / "ran"), name="Remote")
+    discovery, _, root, _ = remote({path: _record(path, source)})
+    discovery.use_locally(_remote_entry(path), consent=True)
+    before = _tree(root)
+    newer = replace(_remote_entry(path, source=source), atlas_id="id-newer")
+
+    with pytest.raises(FileExistsError):
+        discovery.use_locally(newer, consent=True)
+
+    assert _tree(root) == before
+
+
+@needs_index
+@pytest.mark.parametrize("custom_nodes", ["", "missing_custom_package_for_tests"])
+def test_without_a_custom_package_nothing_is_used_locally(
+    remote, tmp_path, custom_nodes
+):
+    marker = tmp_path / "ran"
+    path = "far_lib.mod.Remote"
+    source = REMOTE_SOURCE.format(marker=str(marker), name="Remote")
+    discovery, _, _, _ = remote({path: _record(path, source)}, custom_nodes)
+    before = _tree(tmp_path)
+
+    with pytest.raises(PermissionError, match="custom_nodes"):
+        discovery.use_locally(_remote_entry(path), consent=True)
+
+    assert _tree(tmp_path) == before
+    assert not marker.exists()
+
+
+@needs_index
+@pytest.mark.parametrize(
+    "entry",
+    [
+        replace(_remote_entry("far_lib.mod.Remote"), library="https://other.example"),
+        replace(_remote_entry("far_lib.mod.Remote"), atlas_id=""),
+        replace(_remote_entry("far_lib.mod.Remote"), atlas_id="x\nimport os"),
+        _remote_entry("far_lib.mod.not-a-name"),
+    ],
+    ids=["unconfigured-server", "no-id", "id-with-code", "bad-name"],
+)
+def test_a_node_of_no_configured_server_or_without_an_id_is_refused(
+    remote, tmp_path, entry
+):
+    discovery, _, _, calls = remote({})
+    before = _tree(tmp_path)
+
+    with pytest.raises(ValueError):
+        discovery.use_locally(entry, consent=True)
+
+    assert _tree(tmp_path) == before
+    assert calls == []
+
+
+@needs_index
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"source_code": ""},
+        {"source_code": "", "packages": [{"ecosystem": "pypi", "name": "far-lib"}]},
+        None,
+    ],
+    ids=["no-source", "no-source-but-a-package", "unknown-id"],
+)
+def test_a_node_whose_source_is_unavailable_is_not_used_locally(
+    remote, tmp_path, record
+):
+    path = "far_lib.mod.Remote"
+    records = {} if record is None else {path: {**_record(path, ""), **record}}
+    discovery, _, _, _ = remote(records)
+    before = _tree(tmp_path)
+
+    with pytest.raises(LookupError, match="no source"):
+        discovery.use_locally(_remote_entry(path), consent=True)
+
+    assert _tree(tmp_path) == before
+
+
+BROKEN_SOURCES = {
+    "raises": "raise RuntimeError('broken on import')\n",
+    "syntax": "def Remote(:\n",
+    "missing-import": "@as_function_node\ndef Remote(x: Atoms):\n    return x\n",
+    "other-name": (
+        "@as_function_node\ndef Elsewhere(x: float = 1.0):\n    y = x\n    return y\n"
+    ),
+}
+
+
+@needs_index
+@pytest.mark.parametrize("broken", list(BROKEN_SOURCES))
+def test_a_source_that_does_not_import_is_taken_back(remote, broken):
+    path = "far_lib.mod.Remote"
+    discovery, name, root, _ = remote({path: _record(path, BROKEN_SOURCES[broken])})
+    # A module of its own, already there: it is left alone.
+    kept = replace(
+        _remote_entry("far_lib.keep.Kept"), source=NODE.replace("Scale", "Kept")
+    )
+    discovery.use_locally(kept, consent=True)
+    before = _tree(root)
+
+    with pytest.raises(Exception) as raised:
+        discovery.use_locally(_remote_entry(path), consent=True)
+
+    assert not isinstance(raised.value, PermissionError | ValueError | LookupError)
+    assert _tree(root) == before
+    assert f"{name}.atlas.far_lib_mod" not in discovery.modules(name)
+
+
+@needs_index
+def test_a_source_that_does_not_import_leaves_its_module_as_it_was(remote, tmp_path):
+    paths = ["far_lib.mod.Remote", "far_lib.mod.Broken"]
+    records = {
+        paths[0]: _record(
+            paths[0], REMOTE_SOURCE.format(marker=str(tmp_path / "ran"), name="Remote")
+        ),
+        paths[1]: _record(paths[1], BROKEN_SOURCES["raises"]),
+    }
+    discovery, name, root, _ = remote(records)
+    used = discovery.use_locally(_remote_entry(paths[0]), consent=True)
+    before = _tree(root)
+
+    with pytest.raises(RuntimeError, match="broken on import"):
+        discovery.use_locally(_remote_entry(paths[1]), consent=True)
+
+    assert _tree(root) == before
+    module = importlib.import_module(f"{name}.atlas.far_lib_mod")
+    assert hasattr(module, "Remote") and not hasattr(module, "Broken")
+    assert [e.import_path for e in discovery.nodes(module.__name__)] == [used]
 
 
 def test_a_custom_package_skeleton_registers_itself_as_a_node_library(tmp_path):
