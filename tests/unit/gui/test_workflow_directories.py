@@ -267,7 +267,6 @@ def test_a_save_root_orphaned_by_a_settings_change_is_dropped(widget, tmp_path):
     gui.force_module_reload = None
     gui.workflow_path = str(widget.workflow_path)
     gui.extra_workflow_paths = [str(extra)]
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.database_config = DatabaseSettings()
     gui.db = None
@@ -301,7 +300,6 @@ def test_a_save_root_still_inside_the_roots_is_kept(widget):
     gui.force_module_reload = None
     gui.workflow_path = str(wf_root)
     gui.extra_workflow_paths = [str(extra)]
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.database_config = DatabaseSettings()
     gui.db = None

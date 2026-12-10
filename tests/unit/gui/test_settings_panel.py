@@ -208,7 +208,6 @@ _CONTROL_FIELDS = (
     "force_module_reload",
     "workflow_path",
     "extra_workflow_paths",
-    "allow_remote_source_exec",
     "recording_enabled",
 )
 
@@ -307,7 +306,6 @@ def _control(tmp: pathlib.Path, **changes) -> dict:
         "force_module_reload": None,
         "workflow_path": str(tmp / "wf"),
         "extra_workflow_paths": [],
-        "allow_remote_source_exec": False,
         "recording_enabled": True,
         **changes,
     }
@@ -327,7 +325,6 @@ _VALUES = {
                 extra_workflow_paths=[str(t / "extra_a"), str(t / "extra_b")],
             ),
         ),
-        ("remote-exec", lambda t: _control(t, allow_remote_source_exec=True)),
         ("recording-off", lambda t: _control(t, recording_enabled=False)),
     ],
     "discovery": [
@@ -703,6 +700,10 @@ def test_a_given_argument_wins_over_the_saved_setting_and_none_uses_it(
 _OLD_CONFIG_FILES = {
     "hash_nodes": lambda t: (
         {"gui": {**_control(t), "hash_nodes": True}},
+        _control(t),
+    ),
+    "allow_remote_source_exec": lambda t: (
+        {"gui": {**_control(t), "allow_remote_source_exec": True}},
         _control(t),
     ),
     "database-in-the-gui-section": lambda t: (
@@ -1245,7 +1246,6 @@ def _fake_gui(tabs: int = 2) -> PyironFlow:
     gui.force_module_reload = None
     gui.workflow_path = ""
     gui.extra_workflow_paths = []
-    gui.allow_remote_source_exec = False
     gui.recording_enabled = True
     gui.database_config = DatabaseSettings()
     gui.db = None

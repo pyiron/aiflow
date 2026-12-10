@@ -611,6 +611,8 @@ class NodeDiscovery:
         full = f"{library.name}.{module}"
         file = path.with_suffix(".py")
         previous = file.read_text() if file.is_file() else None
+        # What to take back if the source does not import: all this writes.
+        created = "atlas" if not path.parent.exists() else module
         header = (
             f"# Used locally from sim-atlas: {name}\n"
             f"#   id:     {entry.atlas_id}\n"
@@ -654,8 +656,9 @@ class NodeDiscovery:
                 )
         except BaseException:
             if previous is None:
-                self.remove_module(module)
+                self.remove_module(created)
                 sys.modules.pop(full, None)
+                sys.modules.pop(f"{library.name}.{created}", None)
             else:
                 self.write_module(module, previous)
                 importlib.reload(sys.modules[full])

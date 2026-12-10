@@ -1103,15 +1103,16 @@ BROKEN_SOURCES = {
 
 
 @needs_index
+@pytest.mark.parametrize("first", [True, False], ids=["first", "beside-another"])
 @pytest.mark.parametrize("broken", list(BROKEN_SOURCES))
-def test_a_source_that_does_not_import_is_taken_back(remote, broken):
+def test_a_source_that_does_not_import_is_taken_back(remote, broken, first):
     path = "far_lib.mod.Remote"
     discovery, name, root, _ = remote({path: _record(path, BROKEN_SOURCES[broken])})
-    # A module of its own, already there: it is left alone.
-    kept = replace(
-        _remote_entry("far_lib.keep.Kept"), source=NODE.replace("Scale", "Kept")
-    )
-    discovery.use_locally(kept, consent=True)
+    if not first:  # a module of its own, already there: it is left alone
+        kept = replace(
+            _remote_entry("far_lib.keep.Kept"), source=NODE.replace("Scale", "Kept")
+        )
+        discovery.use_locally(kept, consent=True)
     before = _tree(root)
 
     with pytest.raises(Exception) as raised:

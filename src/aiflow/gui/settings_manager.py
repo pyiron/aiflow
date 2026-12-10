@@ -67,10 +67,6 @@ class ControlSettings:
     """Additional directories shown as their own roots in the sidebar tree and
     searched when a workflow file is opened.  Equivalent to the
     ``extra_workflow_paths`` argument of :class:`~aiflow.gui.gui.PyironFlow`."""
-    allow_remote_source_exec: bool = False
-    """When True, dragging a catalog node onto the canvas is allowed to exec
-    the remote source code it carries.  Defaults to False to prevent
-    unintended remote code execution."""
     recording_enabled: bool = True
     """When False, nodes with store=True stop writing new entries to the
     database (and file storage). Existing stored results are still restored
@@ -84,7 +80,6 @@ class ControlSettings:
             "force_module_reload": self.force_module_reload,
             "workflow_path": self.workflow_path,
             "extra_workflow_paths": list(self.extra_workflow_paths),
-            "allow_remote_source_exec": self.allow_remote_source_exec,
             "recording_enabled": self.recording_enabled,
         }
 
@@ -96,7 +91,6 @@ class ControlSettings:
             force_module_reload=data.get("force_module_reload"),
             workflow_path=data.get("workflow_path", ""),
             extra_workflow_paths=_as_path_list(data.get("extra_workflow_paths")),
-            allow_remote_source_exec=data.get("allow_remote_source_exec", False),
             recording_enabled=data.get("recording_enabled", True),
         )
 

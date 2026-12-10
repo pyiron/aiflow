@@ -117,7 +117,6 @@ class PyironFlow:
             force_module_reload, self._settings.force_module_reload
         )
         self.debug = _given_or_saved(debug, self._settings.debug)
-        self.allow_remote_source_exec: bool = self._settings.allow_remote_source_exec
         self.recording_enabled: bool = self._settings.recording_enabled
         self.active_tab_index = 0
         #: Copy/Cut clipboard shared by every tab — see
@@ -417,7 +416,6 @@ class PyironFlow:
             force_module_reload=self.force_module_reload,
             workflow_path=str(self.workflow_path),
             extra_workflow_paths=[str(p) for p in self.extra_workflow_paths],
-            allow_remote_source_exec=self.allow_remote_source_exec,
             recording_enabled=self.recording_enabled,
         )
 
@@ -498,7 +496,6 @@ class PyironFlow:
         self.extra_workflow_paths = [
             _expanded(p) for p in settings.extra_workflow_paths
         ]
-        self.allow_remote_source_exec = settings.allow_remote_source_exec
         self.recording_enabled = settings.recording_enabled
         if discovery is not None:
             # get_discovery() is rebuilt for a saved change, so the sidebar
