@@ -10,7 +10,9 @@ import dataclasses
 import functools
 import operator
 import pathlib
+import re
 import threading
+import types
 
 import pytest
 
@@ -18,6 +20,7 @@ from aiflow.ai import loop
 from aiflow.ai.harness import HarnessSettings, Policy, Usage
 from aiflow.ai.loop import (
     TEMPLATE_KINDS,
+    WORKFLOW_GUIDE,
     Artifact,
     Followup,
     PromptSet,
@@ -26,14 +29,14 @@ from aiflow.ai.loop import (
     run_loop,
     workflow_artifact,
 )
-from aiflow.ai.node_library import NodeLibrary
 from aiflow.ai.validation import ValidationResult
+from aiflow.discovery import NodeLibrary
 from fixtures.fake_harness import FakeHarness, FileOp, Script
 
 FIXTURES = pathlib.Path(__file__).resolve().parents[1] / "fixtures" / "bench_workflows"
 
 PROMPTS = load_prompt_set("assistant")
-VALUES = library_prompt_values(None) | {"timeout": "60"}
+VALUES = library_prompt_values([]) | {"timeout": "60"}
 
 
 def fixture(name: str) -> str:
@@ -728,7 +731,7 @@ def test_every_template_renders_with_what_the_loop_and_the_caller_supply(tmp_pat
 
 def test_without_a_library_the_prompts_send_the_agent_nowhere_to_look():
     prompt = PROMPTS.render(
-        "generate", task="t", **library_prompt_values(None), timeout="1"
+        "generate", task="t", **library_prompt_values([]), timeout="1"
     )
 
     assert "No node library is configured" in prompt
@@ -737,22 +740,44 @@ def test_without_a_library_the_prompts_send_the_agent_nowhere_to_look():
     assert "create_node_in_library" not in prompt
 
 
-def test_a_library_brings_its_index_guide_and_location(tmp_path, toy_library):
+def test_libraries_bring_the_index_and_their_locations_and_nothing_else(tmp_path):
+    """Only a library's name and root reach the prompts, whatever else the
+    library object carries: no library guide, no description."""
+    first = NodeLibrary("toy_nodes", tmp_path / "toy_nodes", "plugin")
     guide = tmp_path / "toy_guide.md"
-    guide.write_text("# toy nodes\n")
-    library = NodeLibrary(
-        name="toy_nodes", root=toy_library, guide=guide, description="toy physics"
+    second = types.SimpleNamespace(
+        name="lab_nodes",
+        root=tmp_path / "lab_nodes",
+        writable=False,
+        guide=guide,
+        description="toy physics",
     )
 
-    values = library_prompt_values(library) | {"timeout": "1"}
+    values = library_prompt_values([first, second]) | {"timeout": "1"}
     generate = PROMPTS.render("generate", task="t", **values)
+    edit = PROMPTS.render("edit", task="t", code="c", **values)
     repair = PROMPTS.render(
         "repair", stage="executes", stage_hint="h", error="e", **values
     )
 
-    assert str(guide) in generate
-    assert "toy physics" in generate
-    assert str(toy_library) in generate
-    assert "NODE_INDEX.md" in generate
+    for library in (first, second):
+        assert f"`{library.root}`, importable as `{library.name}`" in generate
+        assert f"`{library.name}`" in repair, "the traceback hint names it"
+    for prompt in (generate, edit):
+        assert "NODE_INDEX.md" in prompt
+        assert str(guide) not in prompt and "toy physics" not in prompt
+        paths = set(re.findall(r"`(/[^`]+)`", prompt))
+        assert paths <= {str(WORKFLOW_GUIDE), str(first.root), str(second.root)}
     assert "8. Prefer existing library nodes" in generate
+    assert "create_node_in_library" not in generate, "no library takes new nodes"
     assert "NODE_INDEX.md" in repair
+
+
+def test_the_prompts_offer_saving_a_node_only_with_a_writable_library(tmp_path):
+    custom = NodeLibrary("my_nodes", tmp_path / "my_nodes", "custom", writable=True)
+    plugin = NodeLibrary("toy_nodes", tmp_path / "toy_nodes", "plugin")
+
+    for libraries, offered in (([plugin], False), ([plugin, custom], True)):
+        values = library_prompt_values(libraries) | {"timeout": "1"}
+        prompt = PROMPTS.render("generate", task="t", **values)
+        assert ("create_node_in_library" in prompt) == offered

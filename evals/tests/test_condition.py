@@ -8,19 +8,23 @@ disk is what the run hands the agent.
 """
 
 import dataclasses
+import importlib.metadata
 import json
 import os
 import pathlib
+import re
+import sys
 
 import pytest
 
-from aiflow.ai.loop import PromptSet, load_prompt_set
+from aiflow.ai.loop import GUIDES_DIR, PromptSet, load_prompt_set
 from aiflow_evals import arm_setup as ars
 from aiflow_evals import condition as condition_module
 from aiflow_evals import nodes
 from aiflow_evals.condition import (
     RunCondition,
     build_condition,
+    guides_digest,
     library_digest,
     library_for,
 )
@@ -30,7 +34,7 @@ FIXTURES = pathlib.Path(__file__).resolve().parents[2] / "tests" / "unit" / "fix
 
 #: The tag of ``make_condition()``; it changes only when a field or the
 #: digest's serialization does, and then every earlier result is re-measured.
-GOLDEN_TAG = "claude-sonnet_5e4f7f9140"
+GOLDEN_TAG = "claude-sonnet_1b8c0db681"
 
 
 def _changed(value):
@@ -124,23 +128,39 @@ def test_one_changed_character_of_a_prompt_is_a_new_condition():
     assert _build(prompt_sets=sets).tag() != _build().tag()
 
 
-@pytest.mark.parametrize(
-    "guide", ["WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"]
-)
+@pytest.mark.parametrize("guide", ["WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE"])
 def test_one_changed_character_of_a_guide_is_a_new_condition(
     monkeypatch, tmp_path, guide
 ):
     """Each guide the run points the agent at, as the builder finds it."""
     copies = {}
-    for name in ("WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE", "NODE_GUIDE"):
+    for name in ("WORKFLOW_GUIDE", "WORKFLOW_OPT_GUIDE"):
         copy = tmp_path / f"{name}.md"
         copy.write_text(f"the {name}\n")
         copies[name] = copy
-        target = ars if name == "NODE_GUIDE" else condition_module
-        monkeypatch.setattr(target, name, copy)
+        monkeypatch.setattr(condition_module, name, copy)
     same = _build()
     assert _build() == same
     copies[guide].write_text(copies[guide].read_text() + ".")
+
+    assert _build().tag() != same.tag()
+
+
+def test_the_guides_are_exactly_those_the_aiflow_arms_prompts_name(tmp_path):
+    """No library guide: the benchmark hands the agent what the shipped
+    assistant gets, the aiflow guides and nothing else."""
+    values = ars.arm_prompt_values("aiflow", _library(tmp_path), 1)
+    text = "\n".join(values.values())
+    named = dict.fromkeys(re.findall(r"(?:^|[\s`])(/[^\s`]+\.md)", text, re.M))
+
+    assert guides_digest() == guides_digest(list(named)), named
+    assert all(pathlib.Path(p).parent == GUIDES_DIR for p in named), named
+
+
+def test_a_new_way_of_judging_artifacts_is_a_new_condition(monkeypatch):
+    """Results judged by an older ladder are not reused (``LADDER_VERSION``)."""
+    same = _build()
+    monkeypatch.setattr(condition_module, "LADDER_VERSION", same.ladder_version + 1)
 
     assert _build().tag() != same.tag()
 
@@ -170,6 +190,50 @@ def _library(root: pathlib.Path) -> pathlib.Path:
         "    return 2 * x\n"
     )
     return lib
+
+
+@pytest.fixture
+def stand_in_library(tmp_path, monkeypatch):
+    """A node library ``bench_stand_in`` installed as a plugin and taken for
+    the benchmark's library; returns its folder."""
+    root = tmp_path / "site" / "bench_stand_in"
+    (root / "atomistic").mkdir(parents=True)
+    (root / "__init__.py").write_text("")
+    (root / "benchmark.py").write_text(
+        (_library(tmp_path / "x") / "atomistic" / "nodes.py").read_text()
+    )
+    (root / "atomistic" / "nodes.py").write_text(
+        (_library(tmp_path / "y") / "atomistic" / "nodes.py").read_text()
+    )
+    monkeypatch.syspath_prepend(str(root.parent))
+    monkeypatch.setattr(ars, "LIBRARY_NAME", "bench_stand_in")
+    installed = importlib.metadata.entry_points
+    group = "aiflow.node_libraries"
+    plugin = importlib.metadata.EntryPoint("bench_stand_in", "bench_stand_in", group)
+
+    def entry_points(**params):
+        if params.get("group") == group:
+            return importlib.metadata.EntryPoints([plugin])
+        return installed(**params)
+
+    monkeypatch.setattr(importlib.metadata, "entry_points", entry_points)
+    yield root
+    for name in [m for m in sys.modules if m.split(".")[0] == "bench_stand_in"]:
+        del sys.modules[name]
+
+
+def test_the_node_index_lists_the_librarys_nodes_where_the_agent_reads_them(
+    stand_in_library, tmp_path
+):
+    """From discovery, without the harness module, at the mirror's folder."""
+    mirror = tmp_path / "mirror" / "bench_stand_in"
+
+    index = ars.build_node_index(mirror)
+
+    assert "## bench_stand_in.atomistic.nodes\n- `Double(x: float)` -> y" in index
+    assert "bench_stand_in.benchmark" not in index
+    assert f"is the file `{mirror}/a/b.py`" in index
+    assert str(stand_in_library) not in index
 
 
 def test_one_changed_character_of_the_library_is_a_new_condition(tmp_path):
@@ -207,11 +271,12 @@ def test_what_the_agent_is_not_shown_is_not_part_of_the_library(tmp_path):
     assert library_digest(lib) == before
 
 
-def test_a_copy_of_the_library_is_the_same_library(tmp_path):
+def test_a_copy_of_the_library_is_the_same_library(stand_in_library, tmp_path):
     """The digest is of what the agent reads, not of where it lies, so a
     rebuilt mirror resumes the runs of the last one."""
     first = _library(tmp_path / "a")
     second = _library(tmp_path / "b")
+    assert ars.build_node_index(first) != ars.build_node_index(second), "names its root"
 
     assert library_digest(first) == library_digest(second)
     assert _build(lib_dir=first) == _build(lib_dir=second)

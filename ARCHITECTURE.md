@@ -77,7 +77,7 @@ restores nodes as rows; `settings.py` (`DatabaseSettings`) holds the connection;
 ### Node discovery (`aiflow.discovery`)
 
 A subpackage above `aiflow.core` with its own extra, `discovery` (sim-atlas,
-sim-atlas-toolkit, sim-atlas-models), which the `gui` extra includes.
+sim-atlas-toolkit, sim-atlas-models), which the `ai` and `gui` extras include.
 
 - **Libraries**: one `NodeDiscovery` (per process: `get_discovery()`) answers which
   node libraries and nodes exist. Libraries are installed plugins (entry point group
@@ -135,8 +135,11 @@ to the network.
 - **Front ends**: `AssistantSession` runs the loop with the `assistant` prompt set
   on an `AssistantHost` (the GUI widget, or `WorkflowHost` headless), using the
   harness named in `AssistantConfig.harness`. The GUI offers the harnesses
-  `available_harnesses()` returns. `aiflow.ai.settings` holds the `ai` section
-  of the config file and the API-key slots.
+  `available_harnesses()` returns. The assistant reads node libraries through
+  `aiflow.discovery` (every discovered library is readable; `NODE_INDEX.md` lists
+  their installed nodes) and writes new nodes only into the `custom_nodes` package.
+  `aiflow.ai.settings` holds the `ai` section of the config file and the API-key
+  slots.
 
 ### GUI (`aiflow.gui`, `frontend/`)
 
@@ -157,7 +160,9 @@ run tag and the manifest are derived from it, and a result is reused only under 
 identical condition.
 
 Modules of `aiflow_evals`: `task_suite` (the tasks), `arm_setup`
-(what each arm reads and is told: library mirror, node index, prompts, policy),
+(what each arm reads and is told: library mirror, node index, prompts, policy; the
+library comes from `aiflow.discovery`, and the agent gets exactly what the shipped
+assistant gets),
 `condition` (`RunCondition`, run directories), `ladder` (each arm's
 validation ladder), `runner` (one cell; a suite run's plan), `outcomes` (the
 record and resume), `chat_logs`, `aggregate` and `bench_stats` (statistics and

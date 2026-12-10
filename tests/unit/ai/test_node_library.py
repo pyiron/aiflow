@@ -44,39 +44,6 @@ def _toy_library(root: pathlib.Path) -> pathlib.Path:
     return lib
 
 
-def test_node_index_lists_every_node_with_its_ports(tmp_path):
-    index = nl.build_node_index(_toy_library(tmp_path))
-
-    assert "## my_nodes.atomistic.engine" in index
-    assert "`Emt(fix: bool=True)` -> engine" in index
-    assert "The ASE EMT potential." in index
-    assert "`Pair(a: int=1)` -> a, a" in index, "labels come from the return statement"
-    assert "[group]" in index and "Combo" in index
-    assert "not_a_node" not in index, "only decorated nodes are nodes"
-
-
-def test_node_index_survives_a_module_whose_dependency_is_missing(tmp_path):
-    """Pure ``ast``: the index must not inherit the library's import problems.
-
-    This is the whole reason it is parsed rather than imported — the drift that
-    broke ``M3GNet`` would otherwise have taken the catalogue down with it.
-    """
-    index = nl.build_node_index(_toy_library(tmp_path))
-
-    assert "`Survivor(x: int=0)` -> y" in index
-
-
-def test_write_node_index_lands_in_the_agents_workdir_not_the_library(tmp_path):
-    lib = _toy_library(tmp_path)
-    workdir = tmp_path / "run"
-
-    target = nl.write_node_index(lib, workdir)
-
-    assert target == workdir / nl.NODE_INDEX_NAME
-    assert target.is_file() and "Emt" in target.read_text()
-    assert not (lib / nl.NODE_INDEX_NAME).exists(), "never write into the library"
-
-
 def test_return_labels_ignores_a_nested_helpers_return():
     import ast
 
@@ -88,25 +55,6 @@ def test_return_labels_ignores_a_nested_helpers_return():
         "    return a, x\n"
     ).body[0]
     assert nl._return_labels(func) == ["a", "x"]
-
-
-def test_node_index_names_modules_after_the_import_name_not_the_directory(tmp_path):
-    lib = _toy_library(tmp_path)
-
-    index = nl.build_node_index(lib, name="their_nodes")
-
-    assert "# their_nodes node index" in index
-    assert "## their_nodes.atomistic.engine" in index
-
-
-def test_node_index_example_is_a_real_node_unless_one_is_given(tmp_path):
-    lib = _toy_library(tmp_path)
-
-    derived = nl.build_node_index(lib, exclude=("Workflows",))
-    given = nl.build_node_index(lib, example_import="from my_nodes.x import Y")
-
-    assert "    from my_nodes.atomistic.engine import Emt\n" in derived
-    assert "    from my_nodes.x import Y\n" in given
 
 
 def test_node_index_leaves_out_what_a_library_excludes(tmp_path):

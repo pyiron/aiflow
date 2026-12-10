@@ -199,6 +199,7 @@ def validate_workflow_file(
     child_module: str = CHILD_MODULE,
     child_args: Sequence[str] = (),
     static_check: Callable[[str], tuple[bool, str]] | None = None,
+    safe_path: bool = True,
 ) -> ValidationResult:
     """Run the ladder on *path*, up to and including *stop_after*.
 
@@ -255,6 +256,10 @@ def validate_workflow_file(
 
     cmd = [
         sys.executable,
+        # ``-P``: not even the working directory (the artifact's folder) on
+        # sys.path, so what the artifact imports is installed and what passes
+        # reloads anywhere.
+        *(["-P"] if safe_path else []),
         "-m",
         child_module,
         "--validate",
@@ -417,25 +422,21 @@ def _results_equal(a: Any, b: Any) -> bool | None:
         return None
 
 
-def _import_workflow_module(path: Path):
-    """Import *path* under its own stem so ``wf.save()`` emits resolvable imports.
+def _import_workflow_module(path: Path, name: str = "__main__"):
+    """Run *path* as module *name* and return it; ``sys.path`` is left alone.
 
-    ``Graph.save_as_code`` writes ``from <module> import <NodeClass>`` for nodes
-    defined in the workflow file itself.  Importing the file as ``workflow``
-    (its stem) with its directory on ``sys.path`` is what makes the tier-4
-    reload find those classes again.
+    As ``__main__`` (a workflow file), nodes defined in the file are local, so
+    ``wf.save()`` writes their source rather than an import of a module that
+    exists only here, and a saved workflow reloads anywhere.  The ladder's
+    only way of loading an artifact.  For the throwaway child process only,
+    which this replaces as ``__main__``.
     """
-    import importlib.util
+    import types
 
-    parent = str(path.parent)
-    if parent not in sys.path:
-        sys.path.insert(0, parent)
-
-    name = path.stem
-    spec = importlib.util.spec_from_file_location(name, str(path))
-    module = importlib.util.module_from_spec(spec)
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
     sys.modules[name] = module
-    spec.loader.exec_module(module)
+    exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
     return module
 
 
