@@ -202,6 +202,10 @@ command line).
   `tests/unit/core/test_graph_serialization.py`. Code export: `save_as_code`,
   `load_from_code`; rule: graphs round-trip; tests:
   `tests/unit/core/test_roundtrip_corpus.py`.
+- Workflow code → graph: `workflow_code_to_graph` is the one loader;
+  `Graph.load_from_code` and `workflow_code_to_graph_and_run` (the GUI's run action)
+  call it. Rule: every entry point loads the same code into the same graph; tests:
+  `tests/unit/core/test_workflow_to_graph.py` (the `load` fixture).
 - Node identity: `get_hash`. Rule: a graph loaded from its file hashes like the
   graph that was saved, and a change to a hash is deliberate; tests:
   `tests/unit/core/test_hash_pins.py`.
