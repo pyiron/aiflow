@@ -644,6 +644,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Running workflow code from the GUI loads it the way opening it does.**  The
+  run action (`workflow_code_to_graph_and_run`) had its own copy of the loading
+  steps, which had drifted: it gave no lazy annotations (an annotation not
+  defined yet raised `NameError`), set no description from the module
+  docstring, and in indented code inferred other output labels (so the node
+  hashed differently) and built nodes that could not be copied.  It now loads
+  through `workflow_code_to_graph` and then runs the graph (#82).
 - **A sweep cell run on a queue keeps who ran it, when, and for how long.**  A
   cell never goes through `Node.run` on the client, so its check-point and
   completed rows had no user, start time or cpu time.  The cell is now stamped

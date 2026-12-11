@@ -90,10 +90,9 @@ def workflow_code_to_graph(
         else "from __future__ import annotations\n" + clean_code
     )
 
-    try:
-        compile(exec_code, "<workflow>", "exec")
-    except SyntaxError:
-        raise
+    # Raise a syntax error as itself, before the namespace is built, rather
+    # than as an error during execution.
+    compile(exec_code, "<workflow>", "exec")
 
     namespace = _build_namespace(force_module_reload, workflow_source=clean_code)
 
@@ -106,9 +105,7 @@ def workflow_code_to_graph(
 
     graph = _extract_graph(namespace)
     if graph is not None:
-        import ast as _ast
-
-        _doc = _ast.get_docstring(_ast.parse(clean_code))
+        _doc = ast.get_docstring(ast.parse(clean_code))
         if _doc:
             graph.description = _doc
         return graph
@@ -126,35 +123,16 @@ def workflow_code_to_graph_and_run(
     force_module_reload: bool | None = None,
 ) -> "tuple[Graph, object, str]":
     """
-    Execute *code*, extract the Graph, run it once, return
+    Load *code* with :func:`workflow_code_to_graph`, run the graph once, return
     (graph, run_result, stdout_output).  *run_result* is what ``Graph.run()``
     returns: ``{label: {port: value}}`` for every node.
     """
     import contextlib
     import io
 
-    # Strip bare .run() calls so the workflow is not executed during exec
-    clean_code = _strip_run_calls(code)
-
-    try:
-        compile(textwrap.dedent(clean_code), "<workflow>", "exec")
-    except SyntaxError:
-        raise
-
-    namespace = _build_namespace(force_module_reload, workflow_source=clean_code)
-
     buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf):
-            exec(textwrap.dedent(clean_code), namespace)  # noqa: S102
-    except Exception as exc:
-        raise Exception(
-            f"Workflow code raised an error during execution: {exc}"
-        ) from exc
-
-    graph = _extract_graph(namespace)
-    if graph is None:
-        raise ValueError("No Workflow or Graph found after execution.")
+    with contextlib.redirect_stdout(buf):
+        graph = workflow_code_to_graph(code, force_module_reload)
 
     # Run once and capture stdout
     run_result = None

@@ -1,7 +1,10 @@
 """
 tests/unit/core/test_workflow_to_graph.py
 ─────────────────────────────────────────
-Tests for ``aiflow.core.workflow_to_graph.workflow_code_to_graph``.
+Tests for turning workflow code into a graph: ``workflow_code_to_graph``,
+``Graph.load_from_code`` and ``workflow_code_to_graph_and_run`` (the GUI's run
+action).  They must load the same code into the same graph, so the tests of
+how code is loaded run through every one of them (the ``load`` fixture).
 
 Two things are interesting here.
 
@@ -17,10 +20,38 @@ and has to go through the definition the decorator captured.
 
 import copy
 import pickle
+import textwrap
 
 import pytest
 
-from aiflow.core.workflow_to_graph import workflow_code_to_graph
+from aiflow.core.graph import Graph
+from aiflow.core.workflow_to_graph import (
+    workflow_code_to_graph,
+    workflow_code_to_graph_and_run,
+)
+
+
+@pytest.fixture(
+    params=[
+        "workflow_code_to_graph",
+        "Graph.load_from_code",
+        "workflow_code_to_graph_and_run",
+    ]
+)
+def load(request, tmp_path):
+    """Every way of turning workflow code into a graph."""
+    if request.param == "workflow_code_to_graph":
+        return workflow_code_to_graph
+    if request.param == "Graph.load_from_code":
+
+        def via_file(code):
+            path = tmp_path / "workflow.py"
+            path.write_text(code, encoding="utf-8")
+            return Graph.load_from_code(path)
+
+        return via_file
+    return lambda code: workflow_code_to_graph_and_run(code)[0]
+
 
 LONG_DOCSTRING = (
     '"""\n' + "\n".join(f"documentation line {i}" for i in range(45)) + '\n"""'
@@ -39,7 +70,7 @@ BODY = (
 )
 
 
-def test_a_workflow_that_asks_for_lazy_annotations_itself_still_applies():
+def test_a_workflow_that_asks_for_lazy_annotations_itself_still_applies(load):
     """Regression: the second `from __future__` line was a SyntaxError.
 
     Prepending one demotes the docstring above it to an ordinary statement, so
@@ -48,15 +79,16 @@ def test_a_workflow_that_asks_for_lazy_annotations_itself_still_applies():
     """
     code = f"{LONG_DOCSTRING}\n\nfrom __future__ import annotations\n\n{BODY}"
 
-    graph = workflow_code_to_graph(code)
+    graph = load(code)
 
     assert list(graph.nodes) == ["d"]
     assert graph.description.startswith("documentation line 0")
 
 
-def test_a_workflow_without_one_is_given_lazy_annotations_anyway():
+def test_a_workflow_without_one_is_given_lazy_annotations_anyway(load):
     """The point of the rewriting: an unimportable hint must not stop exec."""
     code = (
+        '"""Wraps a thing."""\n'
         "from aiflow.core import Workflow, as_function_node\n"
         "\n"
         '@as_function_node("out")\n'
@@ -68,12 +100,15 @@ def test_a_workflow_without_one_is_given_lazy_annotations_anyway():
         "wf.w = Wrap()\n"
     )
 
-    assert list(workflow_code_to_graph(code).nodes) == ["w"]
+    graph = load(code)
+
+    assert list(graph.nodes) == ["w"]
+    assert graph.description == "Wraps a thing."
 
 
-def test_a_syntax_error_is_reported_as_the_one_the_user_wrote():
+def test_a_syntax_error_is_reported_as_the_one_the_user_wrote(load):
     with pytest.raises(SyntaxError) as exc:
-        workflow_code_to_graph("wf = (\n")
+        load("wf = (\n")
 
     assert "__future__" not in str(exc.value)
 
@@ -157,26 +192,39 @@ _WRAP = (
 )
 
 
-def test_from_imports_get_the_exec_safe_decorator():
+@pytest.mark.parametrize("indent", ["", "    "])
+def test_from_imports_get_the_exec_safe_decorator(load, indent):
     """Only the exec-safe ``as_function_node`` captures the definition, which
-    is what lets a node whose class lives in the workflow file be copied."""
+    is what lets a node whose class lives in the workflow file be copied.
+
+    Indented code (pasted from inside a function or a notebook cell) is
+    dedented first, and the definition is captured from the dedented code.
+    """
     header = "from aiflow.core import Workflow, as_function_node"
-    graph = workflow_code_to_graph(
-        header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
+    code = header + "\n" + _WRAP.format(deco="as_function_node", wf="Workflow")
+    code += (
+        "\n@as_function_node\n"
+        "def Add(a: int = 1):\n"
+        "    result = a + 1\n"
+        "    return result\n"
+        "\nwf.a = Add()\n"
     )
+    graph = load(textwrap.indent(code, indent))
 
     duplicate = copy.deepcopy(graph.nodes["t"])
 
     assert list(duplicate.inputs.ports) == ["x"]
     assert duplicate.inputs["x"].value == 4
+    # The output label is inferred from the captured source.
+    assert list(graph.nodes["a"].outputs.ports) == ["result"]
 
 
-def test_a_plain_module_import_builds_the_graph():
+def test_a_plain_module_import_builds_the_graph(load):
     code = "import aiflow.core\n" + _WRAP.format(
         deco="aiflow.core.as_function_node", wf="aiflow.core.Workflow"
     )
 
-    assert list(workflow_code_to_graph(code).nodes) == ["t"]
+    assert list(load(code).nodes) == ["t"]
 
 
 def test_a_node_that_cannot_stand_on_its_own_says_so():
@@ -225,15 +273,16 @@ def test_a_bare_run_call_is_not_executed_while_the_graph_is_built(tmp_path):
     assert not marker.exists()
 
 
-def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path):
-    """The GUI's run action runs the graph itself, so only once."""
-    from aiflow.core.workflow_to_graph import workflow_code_to_graph_and_run
-
+def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path, capsys):
+    """The GUI's run action runs the graph itself, so only once, and returns
+    what the code printed while loading and running."""
     log = tmp_path / "runs"
     code = (
         "from aiflow.core import Workflow, as_function_node\n"
+        "print('loading')\n"
         "\n@as_function_node\n"
         "def Count(path: str):\n"
+        "    print('running')\n"
         "    with open(path, 'a') as f:\n"
         "        f.write('x')\n"
         "    done = True\n"
@@ -242,9 +291,11 @@ def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path):
         f"wf.c = Count(path={str(log)!r})\n"
         "wf.run()\n"
     )
-    workflow_code_to_graph_and_run(code)
+    _, _, stdout_output = workflow_code_to_graph_and_run(code)
 
     assert log.read_text() == "x"
+    assert stdout_output == "loading\nrunning\n"
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize(
