@@ -38,6 +38,13 @@ def Mul(x: float = 1.0, y: float = 1.0, store=False) -> float:
     return result
 
 
+@as_function_node
+def ScaleBy(x: float, factor: float) -> float:
+    """Both parameters are required: neither has a default to fall back on."""
+    result = x * factor
+    return result
+
+
 @as_function_node("mean")
 def Mean(values: list = None) -> float:
     mean = sum(values) / len(values) if values else 0.0

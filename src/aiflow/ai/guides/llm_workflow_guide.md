@@ -303,6 +303,9 @@ wf = Workflow("my_workflow")
 wf.description = "One-paragraph markdown description of what this workflow does."
 ```
 
+Name the workflow after the file it is saved in: `my_workflow.py` contains
+`Workflow("my_workflow")`, in snake_case.
+
 Set `wf.description` to a markdown string immediately after creating the
 workflow.  It is saved as a module-level docstring in the `.py` file, loaded
 back automatically, and shown as a rendered markdown preview in the GUI.

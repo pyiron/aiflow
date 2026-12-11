@@ -244,16 +244,19 @@ def _restore_on_client(node, input_label, value, cells):
     return future
 
 
-def _store_on_client(out, node, input_label, value, cells):
+def _store_on_client(out, node, input_label, value, cells, cache_directory=None):
     """Save one remotely computed cell, as :func:`_run_cell` does in-process.
 
     A template that does not store saves only a record of the run, if the
     store keeps records: the completion of a cell that was check-pointed for
-    recovery.
+    recovery.  The cell never ran on this side, so its user, start time and the
+    job's runtime come from its check-point row and *cache_directory*.
     """
     from aiflow.core.node import set_node_outputs
+    from aiflow.core.remote_cache import carry_over_provenance
 
     _set_sweep_inputs(node, input_label, value)
+    carry_over_provenance(node, cells.store, get_hash(node), cache_directory)
     node.run_info.parent_hash = cells.parent_hash
     run_cached(
         node,
@@ -338,6 +341,7 @@ def _submit_cells(node, input_label, values, executor, cells, stores, to_store) 
         queue_status_for,
         record_submission,
         run_is_non_modal,
+        stamp_submission,
         wait_for_queue_id,
     )
 
@@ -399,6 +403,7 @@ def _submit_cells(node, input_label, values, executor, cells, stores, to_store) 
                 pending.append(cell_hash)  # still out from an earlier run
                 continue
 
+        stamp_submission(node)
         record_submission(
             node,
             cells.store,
@@ -588,6 +593,9 @@ def _run_sweep_unguarded(
             futures[future] = (idx, value)
 
     if executor is not None:
+        from aiflow.core.remote_cache import executor_cache_directory
+
+        cache_directory = executor_cache_directory(executor)
         results = [None] * len(values)
         errors: list[str | None] = [None] * len(values)
         for future in as_completed(futures):
@@ -595,7 +603,14 @@ def _run_sweep_unguarded(
             try:
                 out = future.result()
                 if future in to_store:
-                    _store_on_client(out, node, input_label, val, cells)
+                    _store_on_client(
+                        out,
+                        node,
+                        input_label,
+                        val,
+                        cells,
+                        cache_directory=cache_directory,
+                    )
                 if copy_results:
                     out = copy(out)
                 err = None

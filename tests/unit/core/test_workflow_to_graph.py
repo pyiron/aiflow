@@ -311,4 +311,18 @@ def test_a_bare_run_call_does_not_run_the_workflow_twice(tmp_path, capsys):
 def test_only_bare_run_calls_are_stripped(line, stripped):
     from aiflow.core.workflow_to_graph import _strip_run_calls
 
-    assert _strip_run_calls(line).lstrip().startswith("# [stripped] ") is stripped
+    assert ("[stripped]" in _strip_run_calls(line)) is stripped
+
+
+def test_stripping_run_calls_leaves_valid_python_when_the_call_is_a_whole_block():
+    """A workflow file may end in ``if __name__ == "__main__": wf.run()``."""
+    from aiflow.core.workflow_to_graph import workflow_code_to_graph
+
+    code = (
+        "from aiflow.core import Workflow\n"
+        'wf = Workflow("w")\n'
+        'if __name__ == "__main__":\n'
+        "    wf.run()\n"
+    )
+
+    assert workflow_code_to_graph(code) is not None

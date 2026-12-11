@@ -910,6 +910,10 @@ class GroupNode(Node):
         self._factory_source: str | None = None
         self._factory_version: str | None = None
         self._factory_inputs: dict = {}
+        # Defaults the factory signature declared, by parameter.  Kept apart from
+        # ``Port._has_explicit_default``, which is cleared on ports still at
+        # their default so the node hash ignores the signature.
+        self._factory_defaults: dict = {}
 
         # exec()'d classes have __module__=None; treat them as __main__ so that
         # the stored module path is consistent with notebook-defined classes
