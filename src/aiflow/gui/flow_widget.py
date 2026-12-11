@@ -151,6 +151,21 @@ def _load_workflow(path: pathlib.Path, force_module_reload: bool | None) -> Grap
     return Graph.load(str(path), force_module_reload=force_module_reload)
 
 
+def _workflow_name_mismatch(path: pathlib.Path, graph: Graph) -> str | None:
+    """Warning text when a ``.py`` workflow's name differs from its file name.
+
+    A workflow saved as ``<name>.py`` is expected to be ``Workflow("<name>")``;
+    otherwise it is saved and restored under a different name than the file the
+    user sees.  ``None`` when they match, or for JSON files or unnamed graphs.
+    """
+    if path.suffix != ".py" or not graph.label or graph.label == path.stem:
+        return None
+    return (
+        f"Workflow name '{graph.label}' does not match its file name "
+        f"'{path.name}'; use Workflow(\"{path.stem}\") so both agree."
+    )
+
+
 def _looks_like_workflow_source(source: str) -> bool:
     """
     Return True if *source* binds a module-level ``wf``/``graph``/``workflow``/``g``.
@@ -2122,7 +2137,9 @@ class PyironFlowWidget:
                 rows.append(
                     {
                         "id": int(i),
-                        "status": str(row.get("status", "") or "")
+                        # No stored status means the run finished: only
+                        # "Submitted" and "Pending" are ever written.
+                        "status": str(row.get("status", "") or "Completed")
                         if _has_status
                         else "",
                         "queue_id": report.get("queue_id"),
@@ -2488,38 +2505,9 @@ class PyironFlowWidget:
         belongs to whoever submitted it.  ``cpu_time`` is the only one the row
         cannot have had, and it is the one the output file knows.
         """
-        from aiflow.core.remote_cache import queue_runtime
+        from aiflow.core.remote_cache import carry_over_provenance
 
-        try:
-            previous = self.db.read(node_hash)
-        except Exception:
-            previous = None
-
-        start_time = getattr(previous, "start_time", None)
-        if start_time is not None:
-            node.run_info.start_time = start_time
-
-        # A sweep cell's link to the sweep that ran it lives only on the row:
-        # ``store_node_in_database`` reads it off ``run_info.parent_hash``, which a node
-        # rebuilt from the database does not have — so without this, collecting
-        # a cell would orphan it from its sweep's Cells view.
-        master_hash = getattr(previous, "master_hash", None)
-        if master_hash:
-            node.run_info.parent_hash = master_hash
-
-        user = getattr(previous, "user", None)
-        if not user:
-            import getpass
-
-            user = getpass.getuser()
-        node.run_info.user = user
-
-        # Left unset rather than guessed when the output file does not carry it:
-        # submission-to-collection would be the only other number available, and
-        # a job collected the next morning would read as fourteen hours of work.
-        runtime = queue_runtime(cache_dir, node_hash)
-        if runtime is not None:
-            node.run_info.execution_time = runtime
+        carry_over_provenance(node, self.db, node_hash, cache_dir)
 
     def _collect_into(self, node, graph, node_hash: str, cache_dir: str) -> bool:
         """Put a finished queue result into *node* and complete its row.
@@ -3160,6 +3148,8 @@ class PyironFlowWidget:
             graph = _load_workflow(path, force_module_reload=self._force_reload())
             graph.store = self._tab_store(None)
             self._seed_recording(graph)
+            if (mismatch := _workflow_name_mismatch(path, graph)) is not None:
+                self._add_log_entry("warning", mismatch)
             if not graph.label:
                 graph.label = path.parent.name
             self._open_graph_in_new_tab(graph)
@@ -6379,6 +6369,8 @@ class PyironFlowWidget:
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"Restored ← {p}")
+                if (mismatch := _workflow_name_mismatch(p, self.graph)) is not None:
+                    self._add_log_entry("warning", mismatch)
                 self._show_workflow_description()
             except Exception as e:
                 self._add_log_entry("error", f"Restore failed: {e}")
@@ -6413,6 +6405,8 @@ class PyironFlowWidget:
                 self._seed_recording(self.graph)
                 self._loaded_from_path = p
                 self._add_log_entry("info", f"[load] loaded: {p.name}")
+                if (mismatch := _workflow_name_mismatch(p, self.graph)) is not None:
+                    self._add_log_entry("warning", mismatch)
                 self._show_workflow_description()
                 if self.main_widget:
                     self.main_widget._broadcast_app_state()

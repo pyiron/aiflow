@@ -436,6 +436,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The GUI warns when a workflow's name differs from its file name.**  Opening
+  or restoring `<name>.py` whose `Workflow("...")` is not `<name>` logs a
+  warning, since the workflow would be saved and restored under another name.
 - **`aiflow.discovery.NodeDiscovery`: one interface to installed, configured
   and remote node libraries.**  It lists the installed plugins (an entry point
   in `aiflow.node_libraries` whose value names the package), the libraries and
@@ -641,6 +644,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **A sweep cell run on a queue keeps who ran it, when, and for how long.**  A
+  cell never goes through `Node.run` on the client, so its check-point and
+  completed rows had no user, start time or cpu time.  The cell is now stamped
+  when it is submitted, and when it is collected it takes the user and start
+  time from its check-point row and the job's runtime from the executor's cache
+  directory (`remote_cache.stamp_submission`, `carry_over_provenance`).
+- **A node restored from the database runs with its stored literal inputs.**
+  `restore_node_from_database` put the stored value back into an input port
+  that stayed not ready, so the GUI showed `temperature = 300.0` while the node
+  ran with the port's default (`None` for a parameter without one).  The
+  restored port is now ready; the hash is unchanged.
+- **Saving a workflow as code keeps a `@group_node` signature's defaults.**  The
+  regenerated factory used to list every parameter without its default, because
+  the hash flag the exporter read is cleared on ports still at their default.  The
+  group now records the signature's defaults (`factory_defaults` in its saved and
+  transported state) and the code generator writes them back, so a GUI save no
+  longer turns defaulted parameters into required ones or lets the inner node's
+  default replace the factory's.  Groups saved before this change keep the old
+  output.
 - The catalog client fetches a node by id from `GET /nodes/{id}`, the route
   sim-atlas servers have, instead of `artifacts/{id}`, and keeps a record's
   `packages` and `source_url`.

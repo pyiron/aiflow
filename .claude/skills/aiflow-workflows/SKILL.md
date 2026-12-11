@@ -46,6 +46,8 @@ broken most often.
 
 ## Workflows and groups
 
+- **Name:** a workflow saved as `workflows/<name>.py` is created with
+  `Workflow("<name>")`, the same lowercase snake_case string as the file name.
 - **Run** a complete workflow with `wf.run()`.  Call `node.pull()` only inside
   a higher-order node when a plugged-in node must be computed on demand.
 - **Group ports:** every parameter of a `@group_node` factory becomes an outer

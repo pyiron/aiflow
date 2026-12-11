@@ -304,6 +304,7 @@ def group_structure(node: GroupNode) -> dict:
         "factory_nested": node._factory_nested,
         "factory_source": node._factory_source,
         "factory_version": node._factory_version,
+        "factory_defaults": node._factory_defaults,
     }
 
 
@@ -605,6 +606,7 @@ def restore_group(node: GroupNode, entry: dict, subgraph) -> None:
     node._factory_source = entry.get("factory_source")
     node._factory_version = entry.get("factory_version")
     node._factory_inputs = entry.get("factory_inputs", {})
+    node._factory_defaults = entry.get("factory_defaults", {})
 
 
 def load_graph_into(graph, doc: dict) -> None:

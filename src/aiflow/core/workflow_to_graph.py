@@ -26,11 +26,12 @@ if TYPE_CHECKING:
 
 def _strip_run_calls(code: str) -> str:
     """
-    Comment out bare ``<name>.run()`` expression statements so the
+    Neutralise bare ``<name>.run()`` expression statements so the
     workflow is not executed during exec() — the caller runs it.
 
-    Preserves line numbers by replacing with a comment rather than
-    deleting lines.
+    Preserves line numbers by replacing the call with ``pass`` and a comment
+    rather than deleting the line: ``pass`` keeps a block that held nothing
+    else, such as ``if __name__ == "__main__":``, valid Python.
     """
     import re
 
@@ -41,7 +42,7 @@ def _strip_run_calls(code: str) -> str:
     for line in lines:
         if run_pattern.match(line):
             indent = len(line) - len(line.lstrip())
-            result.append(line[:indent] + "# [stripped] " + line[indent:])
+            result.append(line[:indent] + "pass  # [stripped] " + line[indent:])
         else:
             result.append(line)
     return "\n".join(result)

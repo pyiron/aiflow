@@ -1145,3 +1145,137 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# =========================================================================== #
+#  Factory signature defaults                                                   #
+# =========================================================================== #
+
+
+class TestFactoryDefaultsSurviveExport(unittest.TestCase):
+    """A @group_node signature's defaults must reappear in the generated code.
+
+    ``GroupFactory.__call__`` clears ``_has_explicit_default`` on ports still at
+    their default (to keep node hashes independent of the signature), so the
+    exporter cannot read the defaults from that flag.
+    """
+
+    @staticmethod
+    def _group():
+        from aiflow.core import group_node
+
+        @group_node("out")
+        def Scaled(x, factor=2.0, name="a", offset=None):
+            from aiflow.core import Workflow
+            from fixtures.nodes import Add, Greet, Mul
+
+            inner = Workflow("Scaled")
+            inner.mul = Mul(x=x, y=factor)
+            inner.add = Add(x=inner.mul.outputs.result, y=offset)
+            inner.greet = Greet(name=name)
+            return inner.add
+
+        return _local(Scaled(x=1.0))
+
+    def _export(self, group):
+        wf = Workflow("fd")
+        wf.group = group
+        return regenerate(wf._graph, workflow_name="fd", group_style="decorator")
+
+    def test_defaults_appear_in_exported_signature(self):
+        code, _ = self._export(self._group())
+        self.assertIn("def Scaled(x, factor=2.0, name='a', offset=None):", code)
+
+    def test_regenerated_group_has_same_defaults(self):
+        _, ns = self._export(self._group())
+        rebuilt = ns["wf"].group
+        values = {k: p._value for k, p in rebuilt.inputs.items()}
+        self.assertEqual(values["factor"], 2.0)
+        self.assertEqual(values["name"], "a")
+        self.assertIsNone(values["offset"])
+
+    def test_defaults_survive_save_and_transport(self):
+        import json
+        import pickle
+
+        from aiflow.core.graph_format import group_from_dict, group_to_dict
+        from aiflow.core.node import GroupNode
+
+        group = self._group()
+        doc = json.loads(json.dumps(group_to_dict(group)))
+        for restored in (
+            group_from_dict(GroupNode, doc),
+            pickle.loads(pickle.dumps(group)),
+        ):
+            self.assertEqual(restored._factory_defaults, group._factory_defaults)
+
+    def test_document_without_the_key_still_loads(self):
+        from aiflow.core.graph_format import group_from_dict, group_to_dict
+        from aiflow.core.node import GroupNode
+
+        doc = group_to_dict(self._group())
+        doc.pop("factory_defaults")
+        self.assertEqual(group_from_dict(GroupNode, doc)._factory_defaults, {})
+
+    def test_hash_flag_is_still_cleared_on_default_ports(self):
+        # The hash must keep ignoring the signature's defaults.
+        group = self._group()
+        self.assertFalse(group.inputs.ports["factor"]._has_explicit_default)
+
+
+class TestExplicitNoneSurvivesExport(unittest.TestCase):
+    """``wf.g = G(opt=None)`` for a parameter without a signature default.
+
+    The call used to be exported without ``opt=None``, so the reloaded group had
+    an unset (required) port instead of None.
+    """
+
+    @staticmethod
+    def _group():
+        from aiflow.core import as_function_node, group_node
+
+        @as_function_node
+        def Opt(a, b=None):
+            out = a
+            return out
+
+        @group_node("out")
+        def G(a, b):
+            from aiflow.core import Workflow
+
+            inner = Workflow("G")
+            inner.opt = Opt(a=a, b=b)
+            return inner.opt
+
+        return _local(G(a=1.0, b=None))
+
+    def test_none_is_written_to_the_call(self):
+        wf = Workflow("n")
+        wf.g = self._group()
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="n", group_style="decorator"
+        )
+        self.assertIn("b=None", code)
+
+    def test_signature_default_none_is_not_repeated(self):
+        from aiflow.core import as_function_node, group_node
+
+        @as_function_node
+        def Opt2(a, b=None):
+            out = a
+            return out
+
+        @group_node("out")
+        def H(a, b=None):
+            from aiflow.core import Workflow
+
+            inner = Workflow("H")
+            inner.opt = Opt2(a=a, b=b)
+            return inner.opt
+
+        wf = Workflow("n2")
+        wf.h = _local(H(a=1.0))
+        code = graph_to_workflow_code(
+            wf._graph, workflow_name="n2", group_style="decorator"
+        )
+        self.assertNotIn("b=None)", code.split("wf.h = ")[1])
