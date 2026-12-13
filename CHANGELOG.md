@@ -436,6 +436,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   not resumed.
 
 ### Added
+- **The Deep Agents harness suggests the models its OpenAI-compatible
+  endpoint lists.**  The GUI asks `/models` (5 s, no retries) with the stored
+  `OPENAI_API_KEY`; without a key or an answer it suggests the default
+  endpoint's model and the Anthropic ones as before.
 - **The GUI warns when a workflow's name differs from its file name.**  Opening
   or restoring `<name>.py` whose `Workflow("...")` is not `<name>` logs a
   warning, since the workflow would be saved and restored under another name.

@@ -450,8 +450,24 @@ class _Endpoint(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def do_GET(self):  # noqa: N802  (the handler's API)
+        ok = self.path == "/v1/models" and self.headers.get("Authorization")
+        data = json.dumps(
+            {"object": "list", "data": [{"id": m, "object": "model"} for m in _MODELS]}
+            if ok
+            else {"error": "unauthorized"}
+        ).encode()
+        self.send_response(200 if ok else 401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def log_message(self, *args):
         pass
+
+
+_MODELS = ["zeta-model", "alpha-model"]
 
 
 @pytest.fixture
@@ -497,6 +513,22 @@ def test_models_suggest_the_default_endpoints_model_and_anthropic_ones(monkeypat
     models = DeepAgentsHarness().models()
     assert not any(m.startswith("openai:") for m in models)
     assert any(m.startswith("anthropic:claude-") for m in models)
+
+
+def test_models_are_those_the_endpoint_lists(endpoint):
+    secrets.store(ai_settings.OPENAI_API_KEY, "test-key")
+    ai_settings.set_api_base(endpoint)
+    models = DeepAgentsHarness().models()
+    assert models[:2] == ["openai:alpha-model", "openai:zeta-model"]
+    assert any(m.startswith("anthropic:claude-") for m in models)
+
+
+def test_models_fall_back_when_the_endpoint_cannot_be_asked(endpoint):
+    ai_settings.set_api_base(endpoint)  # no key: the endpoint answers 401
+    assert not any(m.startswith("openai:") for m in DeepAgentsHarness().models())
+    secrets.store(ai_settings.OPENAI_API_KEY, "test-key")
+    ai_settings.set_api_base("http://127.0.0.1:1/v1")  # nothing listens there
+    assert not any(m.startswith("openai:") for m in DeepAgentsHarness().models())
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", ":model", "openai:"])
