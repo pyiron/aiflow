@@ -86,6 +86,7 @@ deepagents = [
     "pydantic>=2",
     "langchain-anthropic",
     "langchain-openai",
+    "openai",  # the harness lists the endpoint's models with it
 ]
 all = ["aiflow[gui,deepagents]"]
 
