@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.metadata
+import logging
 import queue
 import threading
 import time
@@ -53,6 +54,8 @@ ANTHROPIC_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")
 #: The agent graph's nodes whose messages make up a turn.
 _TURN_NODES = ("model", "tools")
 
+logger = logging.getLogger(__name__)
+
 #: LangGraph's step limit; the session's timeout is what bounds a turn.
 _RECURSION_LIMIT = 10_000
 
@@ -85,6 +88,34 @@ def chat_model(settings: HarnessSettings) -> BaseChatModel:
     return init_chat_model(
         settings.model, **{k: v for k, v in kwargs.items() if v is not None}
     )
+
+
+def _endpoint_models() -> list[str]:
+    """The model ids the OpenAI-compatible endpoint lists, its default first.
+
+    Empty when there is no ``OPENAI_API_KEY`` secret to ask with, or when the
+    endpoint cannot be reached or does not list its models; the caller then
+    suggests what it knows.  The question is short (5 s, no retries) because
+    the GUI asks it whenever its settings change.
+    """
+    api_key = ai_settings.get_api_key()
+    if not api_key:
+        return []
+    try:
+        from openai import OpenAI
+
+        client = OpenAI(
+            base_url=ai_settings.get_api_base(),
+            api_key=api_key,
+            timeout=5,
+            max_retries=0,
+        )
+        ids = sorted(m.id for m in client.models.list().data)
+    except Exception:
+        logger.debug("could not list the endpoint's models", exc_info=True)
+        return []
+    default = ai_settings.DEFAULT_OPENAI_MODEL
+    return ([default] if default in ids else []) + [m for m in ids if m != default]
 
 
 def _graph_tool(
@@ -298,7 +329,10 @@ class DeepAgentsHarness:
 
     def models(self) -> list[str]:
         models = [f"anthropic:{m}" for m in ANTHROPIC_MODELS]
-        if ai_settings.get_api_base() == ai_settings.DEFAULT_API_BASE:
+        listed = _endpoint_models()
+        if listed:
+            models = [f"openai:{m}" for m in listed] + models
+        elif ai_settings.get_api_base() == ai_settings.DEFAULT_API_BASE:
             models.insert(0, f"openai:{ai_settings.DEFAULT_OPENAI_MODEL}")
         return models
 
