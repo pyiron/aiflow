@@ -583,9 +583,10 @@ def delete_conversation(name: str, with_session: bool = True) -> dict[str, Any]:
 
     The session directory is only removed when it really is one: the path comes
     out of a JSON file a user could have edited, so it is deleted only if it
-    resolves to somewhere inside ``AI_STORAGE/sessions``.  Without that check a
-    hand-written ``session_dir`` would turn this button into ``rm -rf`` on an
-    arbitrary path.
+    resolves to a direct child of ``AI_STORAGE/sessions``: not the root itself,
+    which holds every other session, and not something below a session.  Without
+    that check a hand-written ``session_dir`` would turn this button into
+    ``rm -rf`` on an arbitrary path.
 
     Returns what was removed, so the caller can report it.
     """
@@ -607,7 +608,7 @@ def delete_conversation(name: str, with_session: bool = True) -> dict[str, Any]:
         candidate = Path(session_dir)
         sessions_root = _ai_storage() / "sessions"
         try:
-            inside = candidate.resolve().is_relative_to(sessions_root.resolve())
+            inside = candidate.resolve().parent == sessions_root.resolve()
         except (OSError, ValueError):
             inside = False
         if inside and candidate.is_dir():

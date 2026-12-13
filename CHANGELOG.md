@@ -644,6 +644,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Deleting a chat can no longer remove every assistant session.**  The
+  session directory named in a saved chat is deleted only if it is a direct
+  child of `AI_STORAGE/sessions`; the sessions root itself and paths below a
+  session are left alone.
 - **Running workflow code from the GUI loads it the way opening it does.**  The
   run action (`workflow_code_to_graph_and_run`) had its own copy of the loading
   steps, which had drifted: it gave no lazy annotations (an annotation not
