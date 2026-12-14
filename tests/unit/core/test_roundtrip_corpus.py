@@ -13,8 +13,8 @@ opposed to validating on *every* ``save()`` call (which would re-execute the
 emitted source on each save — see the "Round-trip test" section of the doc).
 
 The reusable helper ``graph_iso`` compares two graphs up to the deterministic
-label-renaming allowed by assumption (A3): node set, node class, per-node
-unconnected input-port values, and the full edge-tuple set — recursing into
+label-renaming allowed by assumption (A3): node set, node class, isolate
+switch, per-node unconnected input-port values, and the full edge-tuple set — recursing into
 ``GroupNode`` subgraphs.
 
 NOTE: this module deliberately does NOT use ``from __future__ import
@@ -119,8 +119,8 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
     """Return ``(is_isomorphic, differences)`` for two graphs.
 
     Structural isomorphism up to assumption (A3): identical node labels, node
-    classes, unconnected input-port values, and edge tuples, recursing into
-    ``GroupNode`` subgraphs; and the same storage switch
+    classes, isolate switches, unconnected input-port values, and edge tuples,
+    recursing into ``GroupNode`` subgraphs; and the same storage switch
     (``Workflow.storage_enabled``).
     """
     diffs: list[str] = []
@@ -140,6 +140,9 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
             diffs.append(
                 f"{label}: class {_node_class_path(a)} != {_node_class_path(b)}"
             )
+        ia, ib = getattr(a, "isolate", False), getattr(b, "isolate", False)
+        if ia != ib:
+            diffs.append(f"{label}: isolate {ia} != {ib}")
         va, vb = _input_values(a), _input_values(b)
         if _differences(va, vb):
             diffs.append(f"{label}: input values {va} != {vb}")
@@ -475,6 +478,9 @@ _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribu
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
 _FILE_NODE_JSON = "a node defined in workflow code is written to JSON under a type nothing can import, and loads as a placeholder"
+_ISOLATE_JSON = (
+    "a node's isolate switch is not written to JSON, and reloads as the class default"
+)
 _NOT_JSON = (
     "a value that is not JSON (tuple, Path, numpy value) is refused at save (#215)"
 )
@@ -492,6 +498,7 @@ _EXPECTED_FAILURES = {
     ("file_node_reserved_ports", "code"): _RESERVED_PORTS,
     ("file_node_reserved_ports", "json"): _RESERVED_PORTS,
     ("file_node_using_import", "json"): _FILE_NODE_JSON,
+    ("isolate", "json"): _ISOLATE_JSON,
     ("nested_group_defaults", "json"): _NESTED_SENTINEL_JSON,
     ("numpy_equal_to_default", "code"): _REPR,
     ("numpy_equal_to_default", "json"): _NOT_JSON,
