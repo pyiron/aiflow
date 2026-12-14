@@ -70,10 +70,10 @@ from __future__ import annotations
 import ast
 import builtins as _builtins_module
 import inspect
-import json
 import keyword
 import textwrap
 import types as _types
+import unicodedata
 from typing import Any, Dict, List, Literal, Set, Tuple
 
 from aiflow.core import Port
@@ -101,11 +101,14 @@ def port_reference(
         label.isidentifier()
         and not keyword.iskeyword(label)
         and not keyword.issoftkeyword(label)
+        # Python normalizes identifiers in source (PEP 3131): `n.inputs.ﬁ`
+        # would look up "fi".
+        and unicodedata.normalize("NFKC", label) == label
         # An instance, so that attributes set in __init__ count too.
         and not hasattr(PortCollection(None), label)
     ):
         return f"{node_expr}.{direction}.{label}"
-    return f"{node_expr}.{direction}[{json.dumps(label)}]"
+    return f"{node_expr}.{direction}[{label!r}]"
 
 
 # =========================================================================== #

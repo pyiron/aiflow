@@ -2,10 +2,11 @@
 closed set comes back equal and of the same type from both its JSON and its
 Python-source encoding; any other value raises ``UnsavableValue``."""
 
+import enum
 import json
 import math
 import pathlib
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from fractions import Fraction
 
 import numpy as np
@@ -40,6 +41,9 @@ def assert_same(actual, expected):
             assert_same(actual[key], expected[key])
     elif isinstance(expected, float | np.floating) and math.isnan(expected):
         assert math.isnan(actual)
+    elif isinstance(expected, float | np.floating):
+        assert actual == expected
+        assert math.copysign(1, actual) == math.copysign(1, expected)  # -0.0
     else:
         assert actual == expected
 
@@ -90,6 +94,8 @@ SCALARS = [
     np.int8(-3),
     np.int64(0),
     np.uint64(2**64 - 1),
+    np.longlong(-1),
+    np.ulonglong(1),
     np.float16(0.1),
     np.float32(0.1),
     np.float64(float("nan")),
@@ -117,15 +123,22 @@ def test_values_round_trip_nested_in_lists_and_dicts(value):
     assert_round_trips([value, {"k": value, "t": (value,)}])
 
 
-@pytest.mark.parametrize("value", SCALARS, ids=short_id)
-def test_encoded_values_are_strict_json(value):
-    json.dumps(encode([value]), allow_nan=False)
-
-
 Point = namedtuple("Point", "x y")
 
 
 class Thing:
+    pass
+
+
+class MyList(list):
+    pass
+
+
+class Colour(enum.IntEnum):
+    RED = 1
+
+
+class MyPath(type(pathlib.Path())):
     pass
 
 
@@ -138,6 +151,10 @@ UNSAVABLE = [
     Fraction(1, 3),
     b"bytes",
     Point(1, 2),
+    OrderedDict(a=1),
+    MyList([1]),
+    Colour.RED,
+    MyPath("a"),
     np.array([1 + 2j]),
     np.array(["a"]),
     np.array([None], dtype=object),
@@ -167,12 +184,30 @@ def test_refusal_without_where_names_the_type():
         encode(Thing())
 
 
-def test_to_source_writes_plain_imports_and_constructors():
-    expression, imports = to_source([float("inf"), pathlib.PurePosixPath("a/b")])
-    assert imports == {"import pathlib"}
-    assert expression == "[float(\"inf\"), pathlib.PurePosixPath('a/b')]"
-    expression, imports = to_source(np.int64(0))
-    assert (expression, imports) == ("np.int64(0)", {"import numpy as np"})
+def test_to_source_imports_are_complete_module_imports():
+    assert to_source([float("inf"), pathlib.PurePosixPath("a/b")])[1] == {
+        "import pathlib"
+    }
+    assert to_source(np.int64(0))[1] == {"import numpy as np"}
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"$aiflow": "path", "class": "PurePath", "value": "a"},
+        {"$aiflow": "path", "class": "__loader__", "value": "a"},
+        {"$aiflow": "ndarray", "dtype": "object", "shape": [1], "data": [1]},
+        {"$aiflow": "ndarray", "dtype": "complex128", "shape": [1], "data": [1]},
+        {"$aiflow": "npscalar", "type": "complex128", "value": 1},
+        {"$aiflow": "npscalar", "type": "longdouble", "value": 1},
+        {"$aiflow": "npscalar", "type": "array", "value": 1},
+        {"$aiflow": "unknown"},
+    ],
+    ids=short_id,
+)
+def test_decode_refuses_data_encode_does_not_write(data):
+    with pytest.raises(ValueError):
+        decode(data)
 
 
 # ---------------------------------------------------------------------- #

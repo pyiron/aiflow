@@ -31,6 +31,10 @@ LABELS = [
     "it's",
     "back\\slash",
     "new\nline",
+    "a-\U0001f600",
+    # identifiers that Python normalizes in source (PEP 3131)
+    "\ufb01",
+    "\u2115",
 ]
 
 

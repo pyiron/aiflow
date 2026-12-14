@@ -73,6 +73,34 @@ def _supported_dtype(dtype: np.dtype) -> bool:
     return dtype.kind in "biu" or (dtype.kind == "f" and dtype.itemsize <= 8)
 
 
+# Reading accepts only what encode writes.
+
+
+def _path_class(name: str) -> type:
+    if name not in _PATH_CLASSES.values():
+        raise ValueError(f"unknown saved path class {name!r}")
+    return getattr(pathlib, name)
+
+
+def _array_dtype(name: str) -> np.dtype:
+    dtype = np.dtype(name)
+    if not _supported_dtype(dtype):
+        raise ValueError(f"unsupported saved array dtype {name!r}")
+    return dtype
+
+
+def _scalar_type(name: str) -> type:
+    cls = getattr(np, name, None)
+    if not (
+        isinstance(cls, type)
+        and issubclass(cls, np.generic)
+        and cls.__name__ == name
+        and _supported_dtype(np.dtype(cls))
+    ):
+        raise ValueError(f"unsupported saved numpy scalar type {name!r}")
+    return cls
+
+
 # ---------------------------------------------------------------------- #
 #  JSON                                                                    #
 # ---------------------------------------------------------------------- #
@@ -112,9 +140,11 @@ def encode(value: Any, *, where: str | None = None) -> Any:
             "data": [encode(item) for item in value.ravel().tolist()],
         }
     if isinstance(value, np.generic) and _supported_dtype(value.dtype):
+        # The type's name, not its dtype: np.longlong and np.int64 share a
+        # dtype but are different types.
         return {
             TAG: "npscalar",
-            "dtype": str(value.dtype),
+            "type": cls.__name__,
             "value": encode(value.item()),
         }
     raise UnsavableValue(value, where)
@@ -136,12 +166,12 @@ def decode(data: Any) -> Any:
     if kind == "dict":
         return {key: decode(item) for key, item in data["items"].items()}
     if kind == "path":
-        return getattr(pathlib, data["class"])(data["value"])
+        return _path_class(data["class"])(data["value"])
     if kind == "ndarray":
         items = [decode(item) for item in data["data"]]
-        return np.array(items, dtype=data["dtype"]).reshape(data["shape"])
+        return np.array(items, dtype=_array_dtype(data["dtype"])).reshape(data["shape"])
     if kind == "npscalar":
-        return np.dtype(data["dtype"]).type(decode(data["value"]))
+        return _scalar_type(data["type"])(decode(data["value"]))
     raise ValueError(f"unknown saved value kind {kind!r}")
 
 
@@ -185,7 +215,7 @@ def _source(data: Any, imports: set[str]) -> str:
         items = _source(data["data"], imports)
         return f"np.array({items}, dtype={data['dtype']!r}).reshape({tuple(data['shape'])!r})"
     # npscalar
-    name = np.dtype(data["dtype"]).type.__name__
+    name = _scalar_type(data["type"]).__name__
     return f"np.{name}({_source(data['value'], imports)})"
 
 
