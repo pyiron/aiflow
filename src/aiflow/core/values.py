@@ -141,7 +141,11 @@ def encode(value: Any, *, where: str | None = None) -> Any:
             "shape": list(value.shape),
             "data": [encode(item) for item in value.ravel().tolist()],
         }
-    if isinstance(value, np.generic) and _supported_dtype(value.dtype):
+    if (
+        isinstance(value, np.generic)
+        and getattr(np, cls.__name__, None) is cls  # not a subclass
+        and _supported_dtype(value.dtype)
+    ):
         # The type's name, not its dtype: np.longlong and np.int64 share a
         # dtype but are different types.
         return {

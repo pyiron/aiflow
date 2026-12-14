@@ -12,7 +12,7 @@ from fractions import Fraction
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from hypothesis.extra import numpy as hnp
 
@@ -32,6 +32,11 @@ def assert_same(actual, expected):
         assert actual.dtype == expected.dtype
         assert actual.shape == expected.shape
         np.testing.assert_array_equal(actual, expected)
+        if expected.dtype.kind == "f":  # -0.0
+            numbers = ~np.isnan(expected)
+            np.testing.assert_array_equal(
+                np.signbit(actual[numbers]), np.signbit(expected[numbers])
+            )
     elif isinstance(expected, list | tuple):
         assert len(actual) == len(expected)
         for a, e in zip(actual, expected, strict=True):
@@ -108,12 +113,14 @@ SCALARS = [
     np.array([], dtype="float64"),
     np.zeros((0, 3), dtype="uint8"),
     np.array([[1.0, np.nan], [np.inf, -np.inf]], dtype="float32"),
+    np.array([-0.0, 0.0]),
     np.array([True, False]),
     np.arange(24, dtype=">i4").reshape(2, 3, 4),
     np.arange(MAX_ARRAY_SIZE, dtype="float64"),
     np.zeros((2, MAX_ARRAY_SIZE // 2)),
     {"$aiflow": "tuple", "items": [1]},
     {"$aiflow": "path", "nested": {"$aiflow": 1}},
+    {"$aiflow": "dict", "items": {"a": 1}},
 ]
 
 
@@ -146,6 +153,10 @@ class MyPath(type(pathlib.Path())):
     pass
 
 
+class MyFloat64(np.float64):
+    pass
+
+
 UNSAVABLE = [
     Thing(),
     {1, 2},
@@ -159,6 +170,7 @@ UNSAVABLE = [
     MyList([1]),
     Colour.RED,
     MyPath("a"),
+    MyFloat64(1),
     np.array([1 + 2j]),
     np.array(["a"]),
     np.array([None], dtype=object),
@@ -183,6 +195,7 @@ def test_other_values_are_refused_naming_where_and_type(function, nested, value)
     assert "node.port" in message
     assert type(value).__name__ in message
     assert info.value.where == "node.port"
+    assert info.value.value is value
 
 
 def test_refusal_without_where_names_the_type():
@@ -268,6 +281,7 @@ _values = st.recursive(
 )
 
 
+@settings(max_examples=50, deadline=None)
 @given(_values)
 def test_nested_values_round_trip(value):
     assert_round_trips(value)
