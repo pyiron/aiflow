@@ -19,4 +19,7 @@ format adds a new directory of documents; it does not touch these.
 | `omitted.json` | a value JSON cannot hold, listed under `"omitted"` |
 | `group_document.json` | a group saved by itself, as the database stores it (`"format": "aiflow.group"`) |
 
-The node types are in `tests/unit/fixtures/nodes.py`.
+The node types are in `tests/unit/fixtures/nodes.py`.  The documents name
+them by module and name, and record the groups' source and version, so those
+fixtures must keep their names, signatures and bodies: a change there makes
+these files fail to load for a reason that has nothing to do with the format.

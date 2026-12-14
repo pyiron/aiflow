@@ -265,6 +265,7 @@ def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_pat
     changed = TEST_MODULE_CODE.replace("x + y", "x + y + 100")
     src = Path(aiflow.__file__).parents[1]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(module_dir)])}
+    env.pop("PYIRONFLOW_RELOAD_MODULES", None)  # None defers to it
     child = subprocess.run(
         [sys.executable, "-c", _RELOAD_CASE, str(module_dir), loader, str(flag)]
         + [changed],

@@ -516,7 +516,7 @@ _REPR = (
 )
 _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
-_KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.not), which does not parse (#215)"
+_KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
 _COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
@@ -558,6 +558,19 @@ _EXPECTED_FAILURES = {
     ("value_tuple", "json"): _NOT_JSON,
 }
 
+# How each reason fails, where it is not a failed comparison (AssertionError):
+# a pair that starts failing in another way no longer counts as expected.
+# Loading code wraps any error raised by the workflow code in a bare Exception.
+_RAISES = {
+    _KEYWORD_LABEL: ValueError,  # the printed code does not parse
+    _NESTED_SENTINEL_JSON: ValueError,
+    _NOT_JSON: ValueError,
+    _PATH_REPR: Exception,
+    _REPR: Exception,
+    _RESERVED_PORTS: Exception,
+    _RESERVED_PORTS_JSON: Exception,
+}
+
 
 # =========================================================================== #
 #  Round-trip corpus test                                                       #
@@ -568,7 +581,12 @@ def _cases():
     for name in sorted(CORPUS):
         for fmt in FORMATS:
             reason = _EXPECTED_FAILURES.get((name, fmt))
-            marks = [pytest.mark.xfail(strict=True, reason=reason)] if reason else []
+            raises = _RAISES.get(reason, AssertionError)
+            marks = (
+                [pytest.mark.xfail(strict=True, reason=reason, raises=raises)]
+                if reason
+                else []
+            )
             yield pytest.param(name, fmt, marks=marks, id=f"{name}-{fmt}")
 
 
