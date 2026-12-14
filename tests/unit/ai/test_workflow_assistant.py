@@ -714,16 +714,34 @@ def test_deleting_a_chat_takes_its_working_directory_with_it(ai_storage):
     assert removed["session_dir"] == str(session)
 
 
-def test_a_session_directory_outside_the_storage_is_left_alone(ai_storage, tmp_path):
+@pytest.mark.parametrize(
+    "target",
+    [
+        "elsewhere",  # outside the storage
+        "sessions_root",  # the root itself would take every other session along
+        "sessions_root/other/..",  # resolves to the root
+        "inside_a_session",  # below a session, not a session
+    ],
+)
+def test_only_a_session_directory_is_ever_deleted(ai_storage, tmp_path, target):
     # The path comes out of a JSON file a user could have edited by hand; the
     # delete button must not become rm -rf on whatever it names.
-    elsewhere = tmp_path / "not_a_session"
-    elsewhere.mkdir()
-    wa.save_conversation("tampered", chat(), session_dir=str(elsewhere))
+    root = ai_storage / "sessions"
+    (root / "other").mkdir(parents=True)
+    (root / "mine" / "sub").mkdir(parents=True)
+    (tmp_path / "elsewhere").mkdir()
+    named = {
+        "elsewhere": tmp_path / "elsewhere",
+        "sessions_root": root,
+        "sessions_root/other/..": root / "other" / "..",
+        "inside_a_session": root / "mine" / "sub",
+    }[target]
+    wa.save_conversation("tampered", chat(), session_dir=str(named))
 
     removed = wa.delete_conversation("tampered")
 
-    assert elsewhere.exists()
+    assert (root / "other").exists() and (root / "mine" / "sub").exists()
+    assert (tmp_path / "elsewhere").exists()
     assert removed["session_dir"] == ""
 
 
