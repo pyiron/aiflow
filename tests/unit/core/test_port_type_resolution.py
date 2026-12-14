@@ -14,9 +14,11 @@ import uuid
 import warnings
 from typing import Literal
 
+import numpy as np
 import pytest
 
 from aiflow.core import Node
+from aiflow.core.node import create_node_from_source
 from aiflow.core.ports import get_port_list, resolve_port_types
 
 
@@ -76,18 +78,28 @@ def test_an_annotation_that_is_not_a_string_passes_through():
 def test_an_unresolvable_annotation_stays_a_string_and_warns(annotation):
     ns = _define(
         f"""
+        from __future__ import annotations
         import importlib
         import numpy as np
 
-        def LoadData(path: str, data: {annotation!r}) -> int:
+        class Structure:
+            pass
+
+        def LoadData(path: str, data: {annotation!r}, s: Structure) -> np.ndarray:
             pass
         """
     )
     with pytest.warns(UserWarning) as record:
         types = resolve_port_types(ns["LoadData"])
 
-    # The other parameters still resolve: one bad name spoils nothing else.
-    assert types == {"path": str, "data": annotation, "return": int}
+    # The other parameters still resolve against the globals: one bad name
+    # spoils nothing else.
+    assert types == {
+        "path": str,
+        "data": annotation,
+        "s": ns["Structure"],
+        "return": np.ndarray,
+    }
     assert len(record) == 1
     message = str(record[0].message)
     assert "LoadData" in message and "'data'" in message
@@ -102,6 +114,23 @@ def test_an_unresolvable_return_annotation_warns_naming_the_return():
     )
     with pytest.warns(UserWarning, match="Make.*return"):
         assert resolve_port_types(ns["Make"]) == {"x": int, "return": "Missing"}
+
+
+def test_an_unresolvable_dataclass_field_stays_a_string_and_warns():
+    ns = _define(
+        """
+        from __future__ import annotations
+        from dataclasses import dataclass
+
+        @dataclass
+        class Settings:
+            steps: int
+            data: Missing
+        """
+    )
+    with pytest.warns(UserWarning, match="Settings.*'data'"):
+        types = resolve_port_types(ns["Settings"])
+    assert types == {"steps": int, "data": "Missing"}
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -153,7 +182,11 @@ def Relax(
 
 
 @as_function_node
-def Evaluate(calc: Node, values: PortList[int] = PortList(["v0", "v1"])) -> float:
+def Evaluate(
+    calc: Node,
+    values: PortList[int] = PortList(["v0", "v1"]),
+    structures: PortList[Structure] = PortList(["s0"]),
+) -> float:
     energy = 0.0
     return energy
 
@@ -224,6 +257,7 @@ def test_future_import_strings_become_the_module_objects(node_modules):
     assert evaluate.inputs["calc"].type is Node
     assert future.Settings().inputs["structure"].type is future.Structure
     assert get_port_list(evaluate.inputs["values"]).item_type is int
+    assert get_port_list(evaluate.inputs["structures"]).item_type is future.Structure
     assert get_port_list(future.Pipeline().inputs["values"]).item_type is int
 
 
@@ -238,8 +272,12 @@ def test_an_unresolvable_port_type_warns_once_per_node_class():
             from numpy import ndarray
 
 
+        class Kernel:
+            pass
+
+
         @as_function_node("result")
-        def Smooth(width: int, data: ndarray) -> float:
+        def Smooth(width: int, data: ndarray, kernel: Kernel) -> float:
             result = 0.0
             return result
     """
@@ -254,6 +292,7 @@ def test_an_unresolvable_port_type_warns_once_per_node_class():
     for node in (first, second):
         assert node.inputs["data"].type == "ndarray"
         assert node.inputs["width"].type is int
+        assert node.inputs["kernel"].type is ns["Kernel"]
         assert node.outputs["result"].type is float
 
 
@@ -270,3 +309,55 @@ def test_port_list_annotation_alone_declares_its_item_type():
         """
     )
     assert get_port_list(ns["Total"]().inputs["values"]).item_type is float
+
+
+# ═══════════════════════════════════════════════════════════════════════
+#  Nodes defined by code run with exec
+# ═══════════════════════════════════════════════════════════════════════
+
+_EXEC_SOURCE = """
+{future}
+from aiflow.core import as_function_node, as_inp_dataclass_node, as_out_dataclass_node
+
+
+class Structure:
+    pass
+
+
+@as_inp_dataclass_node
+class Settings:
+    structure: Structure
+
+
+@as_out_dataclass_node
+class Report:
+    structure: Structure
+
+
+@as_function_node("relaxed")
+def Relax(structure: Structure) -> Structure:
+    return structure
+"""
+
+
+def _structure_port(node):
+    side = node.outputs if node.label == "Report" else node.inputs
+    return side["structure"]
+
+
+@pytest.mark.parametrize("future", ["from __future__ import annotations", ""])
+@pytest.mark.parametrize("node_class", ["Settings", "Report", "Relax"])
+def test_nodes_from_exec_code_resolve_against_that_code(future, node_class):
+    """The workflow loader runs a file in a namespace of its own, and a stored
+    node is rebuilt from its source as ``__main__``; neither is the module the
+    node's class names."""
+    source = textwrap.dedent(_EXEC_SOURCE.format(future=future))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        ns = _define(source)
+        node = ns[node_class]()
+        rebuilt, error = create_node_from_source(source, node_class)
+    assert error is None
+    assert _structure_port(node).type is ns["Structure"]
+    rebuilt_type = _structure_port(rebuilt).type
+    assert isinstance(rebuilt_type, type) and rebuilt_type.__name__ == "Structure"

@@ -23,6 +23,7 @@ import copy
 import importlib
 import inspect
 import logging
+import sys
 import textwrap
 import weakref
 from dataclasses import MISSING, dataclass, fields
@@ -2345,6 +2346,16 @@ def as_function_node(output_label=None, *, isolate: bool = False):
 # ---------------------------------------------------------------------------
 
 
+def _defining_namespace(cls: type) -> dict | None:
+    """The globals of the code that applied a dataclass node decorator to
+    *cls*, if they aren't its module's: code run with ``exec`` (the workflow
+    loader, :func:`create_node_from_source`) has no module to look them up in.
+    """
+    namespace = sys._getframe(2).f_globals
+    module = sys.modules.get(cls.__module__)
+    return None if getattr(module, "__dict__", None) is namespace else namespace
+
+
 def as_inp_dataclass_node(cls):
     """Convert a dataclass into a Node with one input port per field and one
     output port ``'output'`` holding the constructed dataclass instance.
@@ -2359,6 +2370,7 @@ def as_inp_dataclass_node(cls):
             lr: float = 1e-3
             epochs: int = 10
     """
+    globalns = _defining_namespace(cls)
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
 
@@ -2394,7 +2406,7 @@ def as_inp_dataclass_node(cls):
                     )
 
             super().__init__(label or cls.__name__)
-            port_types = resolve_port_types(cls)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
                 port_type = port_types.get(field.name)
                 has_default = field.default is not MISSING
@@ -2515,6 +2527,7 @@ def as_out_dataclass_node(cls):
         # Produces ports:  input → Point instance
         #                  x, y  → float values
     """
+    globalns = _defining_namespace(cls)
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
 
@@ -2545,7 +2558,7 @@ def as_out_dataclass_node(cls):
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             super().__init__(label or cls.__name__)
             self.add_input("input", port_type=cls)
-            port_types = resolve_port_types(cls)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
                 port_type = port_types.get(field.name)
                 self.add_output(field.name, port_type=port_type)

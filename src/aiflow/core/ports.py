@@ -282,7 +282,7 @@ def as_port_list(candidate: Any) -> "PortList | None":
 _port_types_cache: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 
 
-def resolve_port_types(obj: Any) -> dict[str, Any]:
+def resolve_port_types(obj: Any, globalns: dict | None = None) -> dict[str, Any]:
     """The port types *obj*'s annotations declare, resolved as Python would.
 
     *obj* is a node's function (each annotated parameter, and ``"return"`` for
@@ -290,7 +290,10 @@ def resolve_port_types(obj: Any) -> dict[str, Any]:
     ``from __future__ import annotations`` annotations are strings; each is
     evaluated against the globals of the module that defines *obj*, as
     :func:`typing.get_type_hints` does, so the future import makes no
-    difference to the port types.  An annotation that is not a string passes
+    difference to the port types.  A function carries those globals; a class
+    doesn't, and code run with ``exec`` has no module to find them in, so
+    *globalns* gives the namespace that defined the class (and its bases from
+    the same module); without it, the class's module is used.  An annotation that is not a string passes
     through.  A string the module's globals can't resolve may still name
     builtins and :mod:`typing` constructs (``"Optional[int]"``), as type
     strings read from documents do.
@@ -308,15 +311,15 @@ def resolve_port_types(obj: Any) -> dict[str, Any]:
     except KeyError:
         pass
     except TypeError:  # not weakly referenceable: resolve, don't cache
-        return _resolve_annotations(obj)
-    resolved = _resolve_annotations(obj)
+        return _resolve_annotations(obj, globalns)
+    resolved = _resolve_annotations(obj, globalns)
     _port_types_cache[obj] = resolved
     return dict(resolved)
 
 
-def _resolve_annotations(obj: Any) -> dict[str, Any]:
+def _resolve_annotations(obj: Any, namespace: dict | None) -> dict[str, Any]:
     resolved: dict[str, Any] = {}
-    for name, annotation, globalns, localns in _annotations(obj):
+    for name, annotation, globalns, localns in _annotations(obj, namespace):
         if not isinstance(annotation, str):
             resolved[name] = annotation
             continue
@@ -329,17 +332,20 @@ def _resolve_annotations(obj: Any) -> dict[str, Any]:
             # them, as they always have for type strings.
             value = _resolve_type(annotation)
             if isinstance(value, str):
-                _warn_unresolved(obj, name, annotation, exc)
+                _warn_unresolved(obj, name, annotation, exc, namespace)
         resolved[name] = value
     return resolved
 
 
-def _annotations(obj: Any):
+def _annotations(obj: Any, namespace: dict | None):
     """``(name, annotation, globals, locals)`` for each annotation of *obj*."""
     if isinstance(obj, type):
         for base in reversed(obj.__mro__):
-            module = sys.modules.get(base.__module__)
-            globalns = getattr(module, "__dict__", {})
+            if namespace is not None and base.__module__ == obj.__module__:
+                globalns = namespace
+            else:
+                module = sys.modules.get(base.__module__)
+                globalns = getattr(module, "__dict__", {})
             localns = dict(vars(base))
             for name, annotation in inspect.get_annotations(base).items():
                 yield name, annotation, globalns, localns
@@ -353,7 +359,9 @@ def _annotations(obj: Any):
         yield "return", sig.return_annotation, globalns, None
 
 
-def _warn_unresolved(obj: Any, name: str, annotation: str, exc: Exception) -> None:
+def _warn_unresolved(
+    obj: Any, name: str, annotation: str, exc: Exception, namespace: dict | None
+) -> None:
     """Warn at *obj*'s definition that the annotation of *name* stays a string."""
     port = "the return value" if name == "return" else f"port '{name}'"
     message = (
@@ -362,16 +370,27 @@ def _warn_unresolved(obj: Any, name: str, annotation: str, exc: Exception) -> No
         f"string and values on it are not type checked."
     )
     code = getattr(inspect.unwrap(obj), "__code__", None)
-    if code is None:
-        warnings.warn(message, UserWarning, stacklevel=4)
-        return
+    if code is not None:
+        filename, lineno = code.co_filename, code.co_firstlineno
+    else:
+        # A class: its source, unless *namespace* says it isn't in its module.
+        try:
+            if namespace is not None:
+                raise OSError
+            filename = inspect.getsourcefile(obj)
+            lineno = inspect.getsourcelines(obj)[1]
+        except (OSError, TypeError):
+            filename = None
+        if filename is None:
+            warnings.warn(message, UserWarning, stacklevel=5)
+            return
     warnings.warn_explicit(
         message,
         UserWarning,
-        code.co_filename,
-        code.co_firstlineno,
+        filename,
+        lineno,
         # Without a module, a warning from exec'd code ("<string>") is dropped.
-        module=getattr(obj, "__module__", None) or code.co_filename,
+        module=getattr(obj, "__module__", None) or filename,
     )
 
 
