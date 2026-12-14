@@ -81,6 +81,7 @@ from aiflow.core import Port
 from .graph import Graph, GroupNode
 from .node import Node, NotData
 from .ports import PortCollection, PortList, _item_type_to_str, get_port_list
+from .values import string_literal
 
 # =========================================================================== #
 #  Port references                                                              #
@@ -108,7 +109,7 @@ def port_reference(
         and not hasattr(PortCollection(None), label)
     ):
         return f"{node_expr}.{direction}.{label}"
-    return f"{node_expr}.{direction}[{label!r}]"
+    return f"{node_expr}.{direction}[{string_literal(label)}]"
 
 
 # =========================================================================== #

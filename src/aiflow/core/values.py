@@ -15,8 +15,10 @@ is wrapped in the ``dict`` kind, so it never reads as a tag.
 
 from __future__ import annotations
 
+import json
 import math
 import pathlib
+import re
 from typing import Any
 
 import numpy as np
@@ -191,10 +193,23 @@ def to_source(value: Any, *, where: str | None = None) -> tuple[str, frozenset[s
     return expression, frozenset(imports)
 
 
+def string_literal(text: str) -> str:
+    """Return a double-quoted Python string literal for ``text``."""
+    # JSON's escapes are Python's; a lone surrogate can't be written as UTF-8,
+    # so it is escaped too.
+    return re.sub(
+        "[\ud800-\udfff]",
+        lambda match: f"\\u{ord(match.group()):04x}",
+        json.dumps(text, ensure_ascii=False),
+    )
+
+
 def _source(data: Any, imports: set[str]) -> str:
     """The expression for encoded ``data``, adding its imports to ``imports``."""
     if isinstance(data, list):
         return "[" + ", ".join(_source(item, imports) for item in data) + "]"
+    if isinstance(data, str):
+        return string_literal(data)
     if not isinstance(data, dict):
         return repr(data)
     if TAG not in data:
@@ -209,16 +224,19 @@ def _source(data: Any, imports: set[str]) -> str:
         return _dict_source(data["items"], imports)
     if kind == "path":
         imports.add(_PATHLIB_IMPORT)
-        return f"pathlib.{data['class']}({data['value']!r})"
+        return f"pathlib.{data['class']}({string_literal(data['value'])})"
     imports.add(_NUMPY_IMPORT)
     if kind == "ndarray":
         items = _source(data["data"], imports)
-        return f"np.array({items}, dtype={data['dtype']!r}).reshape({tuple(data['shape'])!r})"
+        return f"np.array({items}, dtype={string_literal(data['dtype'])}).reshape({tuple(data['shape'])!r})"
     # npscalar
     name = _scalar_type(data["type"]).__name__
     return f"np.{name}({_source(data['value'], imports)})"
 
 
 def _dict_source(items: dict, imports: set[str]) -> str:
-    entries = (f"{key!r}: {_source(item, imports)}" for key, item in items.items())
+    entries = (
+        f"{string_literal(key)}: {_source(item, imports)}"
+        for key, item in items.items()
+    )
     return "{" + ", ".join(entries) + "}"

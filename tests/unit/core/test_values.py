@@ -2,6 +2,7 @@
 closed set comes back equal and of the same type from both its JSON and its
 Python-source encoding; any other value raises ``UnsavableValue``."""
 
+import ast
 import enum
 import json
 import math
@@ -54,11 +55,12 @@ def from_json(value):
 
 
 def from_source(value):
+    """Run the source as a saved file would: compiled from UTF-8 bytes."""
     expression, imports = to_source(value)
     namespace: dict = {}
     for line in sorted(imports):
         exec(line, namespace)
-    return eval(expression, namespace)
+    return eval(compile(expression.encode("utf-8"), "<saved>", "eval"), namespace)
 
 
 def short_id(value):
@@ -80,6 +82,7 @@ SCALARS = [
     -0.0,
     "",
     "text with 'quotes' and \"more\"\n",
+    "\\ \x00\x7f\u2028\U0001f600 lone \ud800",
     float("inf"),
     float("-inf"),
     float("nan"),
@@ -108,6 +111,7 @@ SCALARS = [
     np.array([True, False]),
     np.arange(24, dtype=">i4").reshape(2, 3, 4),
     np.arange(MAX_ARRAY_SIZE, dtype="float64"),
+    np.zeros((2, MAX_ARRAY_SIZE // 2)),
     {"$aiflow": "tuple", "items": [1]},
     {"$aiflow": "path", "nested": {"$aiflow": 1}},
 ]
@@ -159,8 +163,10 @@ UNSAVABLE = [
     np.array(["a"]),
     np.array([None], dtype=object),
     np.arange(MAX_ARRAY_SIZE + 1),
+    np.zeros((2, MAX_ARRAY_SIZE // 2 + 1)),
     np.complex128(1),
-    np.longdouble(1),
+    # longdouble is float64 on some platforms (Windows, macOS on arm64)
+    *([np.longdouble(1)] if np.dtype(np.longdouble).itemsize > 8 else []),
     np.str_("a"),
     np.ma.masked_array([1, 2]),
 ]
@@ -184,30 +190,43 @@ def test_refusal_without_where_names_the_type():
         encode(Thing())
 
 
-def test_to_source_imports_are_complete_module_imports():
-    assert to_source([float("inf"), pathlib.PurePosixPath("a/b")])[1] == {
-        "import pathlib"
-    }
-    assert to_source(np.int64(0))[1] == {"import numpy as np"}
+def test_to_source_imports_bind_module_names_only():
+    """Plain ``import x [as y]`` lines, so that no class name (``Path``) can
+    clash with a name in a workflow."""
+    _, imports = to_source([float("inf"), pathlib.PurePosixPath("a"), np.int64(0)])
+    for line in imports:
+        assert [type(node) for node in ast.parse(line).body] == [ast.Import], line
+
+
+def _replace_string(data, old, new):
+    if isinstance(data, dict):
+        return {key: _replace_string(item, old, new) for key, item in data.items()}
+    if isinstance(data, list):
+        return [_replace_string(item, old, new) for item in data]
+    return new if data == old else data
 
 
 @pytest.mark.parametrize(
-    "data",
+    "value, old, new",
     [
-        {"$aiflow": "path", "class": "PurePath", "value": "a"},
-        {"$aiflow": "path", "class": "__loader__", "value": "a"},
-        {"$aiflow": "ndarray", "dtype": "object", "shape": [1], "data": [1]},
-        {"$aiflow": "ndarray", "dtype": "complex128", "shape": [1], "data": [1]},
-        {"$aiflow": "npscalar", "type": "complex128", "value": 1},
-        {"$aiflow": "npscalar", "type": "longdouble", "value": 1},
-        {"$aiflow": "npscalar", "type": "array", "value": 1},
-        {"$aiflow": "unknown"},
+        (pathlib.PurePosixPath("a"), "PurePosixPath", "__loader__"),
+        (np.array([1.0]), "float64", "object"),
+        (np.array([1.0]), "float64", "complex128"),
+        (np.float64(1), "float64", "complex128"),
+        (np.float64(1), "float64", "array"),
     ],
-    ids=short_id,
+    ids=lambda v: v if isinstance(v, str) else None,
 )
-def test_decode_refuses_data_encode_does_not_write(data):
+def test_decode_refuses_names_encode_does_not_write(value, old, new):
+    data = _replace_string(encode(value), old, new)
+    assert data != encode(value)
     with pytest.raises(ValueError):
         decode(data)
+
+
+def test_decode_refuses_unknown_kinds():
+    with pytest.raises(ValueError):
+        decode({"$aiflow": "unknown"})
 
 
 # ---------------------------------------------------------------------- #
