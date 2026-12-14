@@ -1,0 +1,26 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "force_module_reload",
+  "description": "",
+  "force_module_reload": true,
+  "nodes": {
+    "add": {
+      "type": "fixtures.nodes.Add",
+      "label": "add",
+      "inputs": {
+        "x": {
+          "value": 1.0
+        },
+        "y": {
+          "value": 2.0
+        },
+        "store": {
+          "value": false
+        }
+      },
+      "expanded": false
+    }
+  },
+  "edges": []
+}

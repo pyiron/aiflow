@@ -1,4 +1,6 @@
 import json
+import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -553,3 +555,45 @@ def test_a_node_type_that_cannot_be_imported_loads_as_a_placeholder_and_warns():
     with pytest.warns(UserWarning, match="no_such_module.Gone"):
         restored = Graph.from_dict(doc)
     assert type(restored.nodes["a"]) is Node
+
+
+# ---------------------------------------------------------------------------
+# Saved files keep loading
+# ---------------------------------------------------------------------------
+
+V1_DOCUMENTS = Path(__file__).parent / "data" / "graph_documents_v1"
+_LOADERS = {"aiflow.graph": Graph.from_dict, "aiflow.group": GroupNode.from_dict}
+
+
+def _loaded_nodes(pairs, prefix=""):
+    """Every ``(label path, node entry, loaded node)``, recursing into groups,
+    from ``(entry, node)`` pairs."""
+    for entry, node in pairs:
+        yield prefix + entry["label"], entry, node
+        if "subgraph" in entry:
+            yield from _loaded_nodes(
+                [
+                    (e, node.subgraph.nodes[k])
+                    for k, e in entry["subgraph"]["nodes"].items()
+                ],
+                f"{prefix}{entry['label']}/",
+            )
+
+
+@pytest.mark.parametrize(
+    "path", sorted(V1_DOCUMENTS.glob("*.json")), ids=lambda p: p.stem
+)
+def test_a_saved_version_1_document_loads(path):
+    """A file saved by an earlier aiflow loads without a warning, and every node,
+    at every depth, is the node it saved, not a placeholder."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loaded = _LOADERS[doc["format"]](doc)
+    if doc["format"] == "aiflow.group":
+        pairs = [(doc, loaded)]
+    else:
+        pairs = [(e, loaded.nodes[k]) for k, e in doc["nodes"].items()]
+    for where, entry, node in _loaded_nodes(pairs):
+        assert type(node) is not Node, where
+        assert node.label == entry["label"], where
