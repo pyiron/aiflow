@@ -35,6 +35,7 @@ site/
 docs/reference/
 .coverage
 .ruff_cache/
+.hypothesis/
 # The sim-atlas server writes this into the working directory when it starts
 # without a config, with a freshly generated JWT secret in it.  aiflow never
 # imports the server (sim_atlas.server); running one here still writes it.
