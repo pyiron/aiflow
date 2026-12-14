@@ -3,6 +3,7 @@ Unit tests for module reloading functionality.
 """
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -201,6 +202,60 @@ class TestEdgeCases:
         # Second import - still should work
         node2 = get_node_from_path("test_reload_node.TestNode", graph=graph)
         assert node2 is not None
+
+
+def _save_json(graph, path):
+    graph.save(str(path))
+
+
+_SAVE_AND_LOAD = {
+    "load": (_save_json, Graph.load, "graph.json"),
+    "load_from_code": (Graph.save_as_code, Graph.load_from_code, "graph.py"),
+}
+
+
+_FOLLOWS_THE_FILE = pytest.mark.xfail(
+    strict=True,
+    reason="Graph.load ignores its force_module_reload argument and applies the "
+    "saved graph's (#108)",
+)
+_NO_RELOAD = pytest.mark.xfail(
+    strict=True,
+    reason="Graph.load_from_code ignores force_module_reload=True (#108)",
+)
+
+
+@pytest.mark.parametrize(
+    "loader, flag",
+    [
+        pytest.param("load", True, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load", False, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load", None, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load_from_code", True, marks=_NO_RELOAD),
+        ("load_from_code", False),
+        ("load_from_code", None),
+    ],
+)
+def test_a_loader_applies_its_force_module_reload_argument(
+    loader, flag, test_module_path, tmp_path
+):
+    """Loading with ``force_module_reload=True`` picks up a node module changed
+    on disk since it was imported; ``False`` and ``None`` (the default) keep the
+    imported one.  The saved graph's own setting, the opposite, has no say."""
+    save, load, name = _SAVE_AND_LOAD[loader]
+    graph = Graph("g", force_module_reload=flag is not True)
+    node = get_node_from_path("test_reload_node.TestNode", graph=graph)
+    node.label = "node"
+    node.inputs.x.value = 1
+    graph.add_node(node)
+    save(graph, tmp_path / name)
+
+    module_file = Path(test_module_path) / "test_reload_node.py"
+    module_file.write_text(TEST_MODULE_CODE.replace("x + y", "x + y + 100"))
+
+    loaded = load(tmp_path / name, force_module_reload=flag)
+    reloaded = loaded.run()["node"]["result"] == 101
+    assert reloaded is (flag is True)
 
 
 if __name__ == "__main__":
