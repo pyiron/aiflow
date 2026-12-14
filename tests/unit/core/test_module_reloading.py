@@ -219,9 +219,13 @@ _FOLLOWS_THE_FILE = pytest.mark.xfail(
     reason="Graph.load ignores its force_module_reload argument and applies the "
     "saved graph's (#108)",
 )
+# Not run: today the call reloads aiflow.core in place instead of the workflow's
+# own imports, which leaves stale classes behind for every later test.
 _NO_RELOAD = pytest.mark.xfail(
     strict=True,
-    reason="Graph.load_from_code ignores force_module_reload=True (#108)",
+    run=False,
+    reason="Graph.load_from_code ignores force_module_reload=True for the "
+    "workflow's imports and reloads aiflow.core instead (#108)",
 )
 
 
