@@ -47,7 +47,7 @@ def test_a_node_port_takes_a_node_by_its_label(future):
             from aiflow.core import Node, as_function_node
 
             @as_function_node("label")
-            def Describe(calc: Node = None) -> str:
+            def Describe(calc: Node) -> str:
                 return calc.label
             """
         ),
