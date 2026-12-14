@@ -475,19 +475,16 @@ _REPR = (
 _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
 _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.not), which does not parse (#215)"
-_FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label"
+_FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
-_FILE_NODE_JSON = "a node defined in workflow code is written to JSON under a type nothing can import, and loads as a placeholder"
-_ISOLATE_JSON = (
-    "a node's isolate switch is not written to JSON, and reloads as the class default"
-)
+_RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports (#81); once it accepts them, it is written to JSON under a type nothing can import (no issue)"
+_FILE_NODE_JSON = "a node defined in workflow code is written to JSON under a type nothing can import, and loads as a placeholder (no issue)"
+_ISOLATE_JSON = "a node's isolate switch is not written to JSON, and reloads as the class default (no issue)"
 _NOT_JSON = (
     "a value that is not JSON (tuple, Path, numpy value) is refused at save (#215)"
 )
-_NUMPY_FLOAT_JSON = (
-    "a numpy float is written to JSON as a number, and reloads as a Python float"
-)
-_NESTED_SENTINEL_JSON = "a nested group's argument taken from its parent's port is not JSON when left at its default, and is refused at save"
+_NUMPY_FLOAT_JSON = "a numpy float is written to JSON as a number, and reloads as a Python float (no issue)"
+_NESTED_SENTINEL_JSON = "a nested group's argument taken from its parent's port is not JSON when left at its default, and is refused at save (no issue)"
 
 _EXPECTED_FAILURES = {
     ("equal_to_default", "json"): _NOT_JSON,
@@ -496,7 +493,7 @@ _EXPECTED_FAILURES = {
     ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
     ("file_node", "json"): _FILE_NODE_JSON,
     ("file_node_reserved_ports", "code"): _RESERVED_PORTS,
-    ("file_node_reserved_ports", "json"): _RESERVED_PORTS,
+    ("file_node_reserved_ports", "json"): _RESERVED_PORTS_JSON,
     ("file_node_using_import", "json"): _FILE_NODE_JSON,
     ("isolate", "json"): _ISOLATE_JSON,
     ("nested_group_defaults", "json"): _NESTED_SENTINEL_JSON,
@@ -530,7 +527,7 @@ def _cases():
             yield pytest.param(name, fmt, marks=marks, id=f"{name}-{fmt}")
 
 
-@pytest.mark.parametrize("name, fmt", _cases())
+@pytest.mark.parametrize("name, fmt", list(_cases()))
 def test_a_saved_workflow_reloads_to_the_same_graph(name, fmt, tmp_path):
     """load(save(w)) is graph-isomorphic to w, writes the same document, gives
     every node the same hash, and runs to the same results, in both formats."""
@@ -560,6 +557,42 @@ class TestGraphIso(unittest.TestCase):
         ok, diffs = graph_iso(wf_a._graph, wf_b._graph)
         self.assertFalse(ok)
         self.assertTrue(diffs)
+
+
+_DIFFERENT_VALUES = [
+    (0, 0.0),
+    (0, False),
+    (0.0, -0.0),
+    (1.0, np.float64(1.0)),
+    ((1, 2), [1, 2]),
+    (np.array([1]), np.array([1.0])),
+    (np.array([1, 2]), np.array([[1, 2]])),
+    (np.array([1, 2]), np.array([1, 3])),
+    ({"a": 1}, {"a": 1.0}),
+]
+_SAME_VALUES = [
+    (float("nan"), float("nan")),
+    (np.array([1.0, float("nan")]), np.array([1.0, float("nan")])),
+    ({"a": [1, (2.0,)]}, {"a": [1, (2.0,)]}),
+]
+
+
+@pytest.mark.parametrize("a, b", _DIFFERENT_VALUES, ids=repr)
+def test_graph_iso_tells_apart_values_that_are_not_the_same_input(a, b):
+    assert not graph_iso(_wf_value(a)()._graph, _wf_value(b)()._graph)[0]
+    assert not graph_iso(_wf_value(b)()._graph, _wf_value(a)()._graph)[0]
+
+
+@pytest.mark.parametrize("a, b", _SAME_VALUES, ids=repr)
+def test_graph_iso_accepts_values_that_are_the_same_input(a, b):
+    assert graph_iso(_wf_value(a)()._graph, _wf_value(b)()._graph) == (True, [])
+
+
+def test_graph_iso_tells_apart_isolate_switches():
+    isolated = _wf_isolate()
+    plain = _wf_isolate()
+    plain.plain.isolate = False
+    assert not graph_iso(isolated._graph, plain._graph)[0]
 
 
 class TestHasExplicitDefaultAfterFactoryCall(unittest.TestCase):
