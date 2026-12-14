@@ -6,6 +6,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **Port types are resolved against the module that defines the node**
+  (`aiflow.core.ports.resolve_port_types`), once per node class.  Under
+  `from __future__ import annotations` a port annotated `np.ndarray`, `Atoms`
+  or any other name the module imports used to keep the string and went
+  unchecked; it now gets the real type, so values on it are type checked and
+  the GUI shows the type the code names.  `from __future__ import annotations`
+  makes no difference to a node any more.  A name the module can't resolve
+  (imported only under `TYPE_CHECKING`) stays a string, unchecked, and warns,
+  naming the node and the port.
 - **A node library registers itself with an entry point in
   `aiflow.node_libraries` that names its package** (`my_nodes = "my_nodes"`
   in the `[project.entry-points."aiflow.node_libraries"]` table of its

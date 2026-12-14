@@ -30,8 +30,10 @@ broken most often.
 - **Type-hint every input.**  The GUI renders input boxes from the hints; use
   `Literal[...]` for enum-like strings and `X | None` when `None` is valid
   (`Optional[X]`, common in node libraries, works too).
-- **Never add `from __future__ import annotations`** to a module that defines
-  nodes or group factories: the hints are evaluated at runtime.
+- **`from __future__ import annotations` is harmless:** port types resolve
+  against the module's globals either way.  Import the types ports use at
+  module level, not only under `TYPE_CHECKING` (such a port stays a string,
+  unchecked, with a warning).
 - **Import inside the node body** so the node stays self-contained.
 - **Output labels** are inferred from the variable names in the `return`
   statement (`return a, b` gives ports `"a"` and `"b"`).  Pass labels to the
