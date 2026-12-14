@@ -31,9 +31,9 @@ broken most often.
   `Literal[...]` for enum-like strings and `X | None` when `None` is valid
   (`Optional[X]`, common in node libraries, works too).
 - **`from __future__ import annotations` is harmless:** port types resolve
-  against the module's globals either way.  Import the types ports use at
-  module level, not only under `TYPE_CHECKING` (such a port stays a string,
-  unchecked, with a warning).
+  against the module's globals either way.  A name imported only under
+  `TYPE_CHECKING` can't be resolved: its port stays a string, unchecked, and
+  aiflow warns.
 - **Import inside the node body** so the node stays self-contained.
 - **Output labels** are inferred from the variable names in the `return`
   statement (`return a, b` gives ports `"a"` and `"b"`).  Pass labels to the

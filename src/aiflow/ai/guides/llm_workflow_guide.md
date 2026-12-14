@@ -105,8 +105,7 @@ literal into the GUI.  For parameters like `temperature`, `n_steps`, or
   `PortList[int]` and classes imported at module level give the same ports with
   or without it.  A name imported only under `if TYPE_CHECKING:` can't be
   resolved: its port keeps the type as a string, isn't type checked, and aiflow
-  warns, naming the node and the port.  Import types the ports use at module
-  level.
+  warns, naming the node and the port.
 - `@group_node` factory parameters follow the same rule — they become the
   outer boundary ports that users see on the canvas.
 
