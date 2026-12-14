@@ -27,6 +27,7 @@ import pygments.formatters
 import pygments.lexers
 
 from aiflow.ai import settings as ai_settings
+from aiflow.ai.host import find_workflow_file
 from aiflow.core import (
     Edge,
     FunctionNode,
@@ -6785,7 +6786,12 @@ class PyironFlowWidget:
             raise
 
     def load(self, name: str) -> None:
-        self._cmd_load_workflow(name)
+        path = find_workflow_file(name, self.workflow_dirs)
+        if path is None:
+            searched = ", ".join(str(d) for d in self.workflow_dirs)
+            self._add_log_entry("warning", f"No workflow {name!r} found in: {searched}")
+            return
+        self._cmd_load_workflow(str(path))
 
     def emit(self, role: str, text: str, **meta) -> None:
         self._ai_emit(role, text, **meta)
