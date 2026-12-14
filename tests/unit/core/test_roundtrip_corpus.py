@@ -213,6 +213,24 @@ def ItemsGroup(keys: float = 1.0):
     return wf.collect
 
 
+@group_node("items", "or")
+def KeywordOutputsGroup(x: bool = True, y: bool = False):
+    """Two outputs, labelled like a port-collection attribute and a keyword."""
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": x, "x2": y})
+    wf.either = Or(x=x, y=y)
+    return wf.collect, wf.either
+
+
+@group_node("items", "keys")
+def CollectionOutputsGroup(x: float = 1.0, y: float = 2.0):
+    """Two outputs, labelled like port-collection attributes."""
+    wf = Workflow("inner")
+    wf.collect = ListOf(items={"x1": x, "x2": y})
+    wf.add = Add(x=x, y=y)
+    return wf.collect, wf.add
+
+
 @group_node("total")
 def InnerGroup(x: float = 1.0, y: float = 2.0):
     wf = Workflow("inner")
@@ -318,6 +336,26 @@ def _wf_collection_labels():
     return wf
 
 
+def _wf_multi_output_collection_labels():
+    """References to outputs labelled ``items`` and ``keys`` on a node with
+    more than one output, which code spells out in full."""
+    wf = Workflow("multi_output_collection_labels")
+    wf.grp = CollectionOutputsGroup(x=3.0, y=4.0)
+    wf.tail = Echo(value=wf.grp.outputs["items"])
+    wf.double = Mul(x=wf.grp.outputs["keys"], y=2.0)
+    return wf
+
+
+def _wf_multi_output_keyword_labels():
+    """References to outputs labelled ``items`` and ``or`` on a node with more
+    than one output, which code spells out in full."""
+    wf = Workflow("multi_output_keyword_labels")
+    wf.grp = KeywordOutputsGroup(x=False, y=True)
+    wf.tail = Echo(value=wf.grp.outputs["items"])
+    wf.negated = Not(x=wf.grp.outputs["or"])
+    return wf
+
+
 def _wf_nested_group_defaults():
     """Groups with defaults of their own and overrides at each call site."""
     wf = Workflow("nested_group_defaults")
@@ -331,6 +369,8 @@ def _wf_isolate():
     wf.iso = Isolated(x=2.0)
     wf.plain = Linear(x=1.0)
     wf.plain.isolate = True
+    wf.iso_off = Isolated(x=1.0)
+    wf.iso_off.isolate = False
     return wf
 
 
@@ -449,6 +489,8 @@ CORPUS = {
     "isolate": _wf_isolate,
     "keyword_labels": _wf_keyword_labels,
     "multi_out_group": _wf_multi_output_group,
+    "multi_output_collection_labels": _wf_multi_output_collection_labels,
+    "multi_output_keyword_labels": _wf_multi_output_keyword_labels,
     "nested_group_defaults": _wf_nested_group_defaults,
     "numpy_equal_to_default": _wf_numpy_equal_to_default,
     "port_list": _wf_port_list,
@@ -475,6 +517,7 @@ _REPR = (
 _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
 _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.not), which does not parse (#215)"
+_COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
 _RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports (#81); once it accepts them, it is written to JSON under a type nothing can import (no issue)"
@@ -496,6 +539,8 @@ _EXPECTED_FAILURES = {
     ("file_node_reserved_ports", "json"): _RESERVED_PORTS_JSON,
     ("file_node_using_import", "json"): _FILE_NODE_JSON,
     ("isolate", "json"): _ISOLATE_JSON,
+    ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
+    ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
     ("nested_group_defaults", "json"): _NESTED_SENTINEL_JSON,
     ("numpy_equal_to_default", "code"): _REPR,
     ("numpy_equal_to_default", "json"): _NOT_JSON,

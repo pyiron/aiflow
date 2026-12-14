@@ -274,8 +274,8 @@ def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_pat
         cwd=tmp_path,
     )
     assert child.returncode == 0, child.stderr
-    reloaded = child.stdout.split()[-1] == "101"
-    assert reloaded is (flag is True)
+    result = child.stdout.split()[-1]
+    assert result == ("101" if flag is True else "1")
 
 
 if __name__ == "__main__":

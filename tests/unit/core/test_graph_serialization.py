@@ -582,9 +582,10 @@ def _loaded_nodes(pairs, prefix=""):
 
 
 def _node_modules(doc):
-    """The modules of every node type in a document, at every depth."""
+    """The modules of every node type in a document, at every depth: the types
+    of entries with a label, not those of their ports."""
     if isinstance(doc, dict):
-        if isinstance(doc.get("type"), str):
+        if isinstance(doc.get("type"), str) and "label" in doc:
             yield doc["type"].rpartition(".")[0]
         for value in doc.values():
             yield from _node_modules(value)
