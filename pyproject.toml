@@ -99,6 +99,7 @@ all = ["aiflow[gui,deepagents]"]
 # base-install job runs them on `pip install -e . --group test` alone.
 test = [
     "pytest",
+    "hypothesis",  # property tests, e.g. of the value codec; also in ../pixi.toml
     "pytest-markdown-docs==0.9.2",  # pytest.ini passes its option; docs/conftest.py uses its private runner API
     "mcp>=2",  # mcp.Client in tests/unit/ai/test_claude_harness.py; the SDK allows mcp 1
 ]

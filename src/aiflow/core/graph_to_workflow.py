@@ -70,6 +70,8 @@ from __future__ import annotations
 import ast
 import builtins as _builtins_module
 import inspect
+import json
+import keyword
 import textwrap
 import types as _types
 from typing import Any, Dict, List, Literal, Set, Tuple
@@ -78,7 +80,33 @@ from aiflow.core import Port
 
 from .graph import Graph, GroupNode
 from .node import Node, NotData
-from .ports import PortList, _item_type_to_str, get_port_list
+from .ports import PortCollection, PortList, _item_type_to_str, get_port_list
+
+# =========================================================================== #
+#  Port references                                                              #
+# =========================================================================== #
+
+
+def port_reference(
+    node_expr: str, direction: Literal["inputs", "outputs"], label: str
+) -> str:
+    """Return an expression for port *label* of the node *node_expr* names.
+
+    The attribute form (``n.inputs.x``) is used where it resolves to the port;
+    a keyword, a non-identifier or a name the port collection itself has
+    (``items``, ``ports``, ...) is written in the bracket form
+    (``n.inputs["items"]``).
+    """
+    if (
+        label.isidentifier()
+        and not keyword.iskeyword(label)
+        and not keyword.issoftkeyword(label)
+        # An instance, so that attributes set in __init__ count too.
+        and not hasattr(PortCollection(None), label)
+    ):
+        return f"{node_expr}.{direction}.{label}"
+    return f"{node_expr}.{direction}[{json.dumps(label)}]"
+
 
 # =========================================================================== #
 #  Node classification                                                          #
