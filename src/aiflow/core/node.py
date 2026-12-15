@@ -23,6 +23,7 @@ import copy
 import importlib
 import inspect
 import logging
+import sys
 import textwrap
 import weakref
 from dataclasses import MISSING, dataclass, fields
@@ -38,6 +39,7 @@ from .ports import (
     declared_port_list,
     get_port_list,
     is_port_list_port,
+    resolve_port_types,
     resolve_port_value,
 )
 
@@ -1647,6 +1649,7 @@ class FunctionNode(Node):
         RESERVED_PORT_NAMES = {"label"}
 
         sig = inspect.signature(self.func)
+        port_types = resolve_port_types(self.func)
         param_names = set(sig.parameters)
         for name, param in sig.parameters.items():
             # Check for reserved port names
@@ -1659,16 +1662,14 @@ class FunctionNode(Node):
 
             # A PortList parameter becomes a hidden parent port; its labels
             # become the visible input ports.
-            declared = declared_port_list(param)
+            declared = declared_port_list(
+                param.default, port_types.get(name, inspect.Parameter.empty)
+            )
             if declared is not None:
                 self._setup_port_list(name, declared, param_names)
                 continue
 
-            port_type = (
-                param.annotation
-                if param.annotation != inspect.Parameter.empty
-                else None
-            )
+            port_type = port_types.get(name)
             has_default = param.default != inspect.Parameter.empty
             if has_default:
                 self.add_input(
@@ -1684,9 +1685,7 @@ class FunctionNode(Node):
                 self.inputs[name]._value = NotData
                 self.inputs[name].ready = False
 
-        return_type = sig.return_annotation
-        if return_type == inspect.Parameter.empty:
-            return_type = None
+        return_type = port_types.get("return")
 
         labels = output_labels or self._infer_output_labels()
         if labels is None:
@@ -1757,9 +1756,7 @@ class FunctionNode(Node):
 
     def _resolve_port_arg(self, port: Port) -> Any:
         """Return the value to pass to the wrapped function for *port*."""
-        if _is_plain_node_type(port.type) or (
-            isinstance(port.type, str) and port.type == "Node"
-        ):
+        if _is_plain_node_type(port.type):
             val = (
                 port.value.copy()
                 if hasattr(port.value, "copy")
@@ -2023,7 +2020,12 @@ def _is_plain_node_type(typ) -> bool:
     whose `node_type` marks them as dataclass wrappers.  Ports annotated with
     those classes carry plain data values, not node references, and must not
     trigger the "self"-edge / node-copy path.
+
+    The string ``"Node"`` is one too: documents saved while port types were
+    not yet resolved against the defining module carry it.
     """
+    if isinstance(typ, str):
+        return typ == "Node"
     if not (isinstance(typ, type) and issubclass(typ, Node)):
         return False
     return getattr(typ, "node_type", None) not in (
@@ -2344,6 +2346,16 @@ def as_function_node(output_label=None, *, isolate: bool = False):
 # ---------------------------------------------------------------------------
 
 
+def _defining_namespace(cls: type) -> dict | None:
+    """The globals of the code that applied a dataclass node decorator to
+    *cls*, if they aren't its module's: code run with ``exec`` (the workflow
+    loader, :func:`create_node_from_source`) has no module to look them up in.
+    """
+    namespace = sys._getframe(2).f_globals
+    module = sys.modules.get(cls.__module__)
+    return None if getattr(module, "__dict__", None) is namespace else namespace
+
+
 def as_inp_dataclass_node(cls):
     """Convert a dataclass into a Node with one input port per field and one
     output port ``'output'`` holding the constructed dataclass instance.
@@ -2358,6 +2370,7 @@ def as_inp_dataclass_node(cls):
             lr: float = 1e-3
             epochs: int = 10
     """
+    globalns = _defining_namespace(cls)
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
 
@@ -2393,8 +2406,9 @@ def as_inp_dataclass_node(cls):
                     )
 
             super().__init__(label or cls.__name__)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
-                port_type = field.type if field.type is not MISSING else None
+                port_type = port_types.get(field.name)
                 has_default = field.default is not MISSING
                 default = field.default if has_default else None
                 if getattr(field, "default_factory", MISSING) is not MISSING:
@@ -2513,6 +2527,7 @@ def as_out_dataclass_node(cls):
         # Produces ports:  input → Point instance
         #                  x, y  → float values
     """
+    globalns = _defining_namespace(cls)
     if not hasattr(cls, "__dataclass_fields__"):
         cls = dataclass(cls)
 
@@ -2543,8 +2558,9 @@ def as_out_dataclass_node(cls):
         def __init__(self, *pos_args, label: str | None = None, **kwargs):
             super().__init__(label or cls.__name__)
             self.add_input("input", port_type=cls)
+            port_types = resolve_port_types(cls, globalns)
             for field in fields(cls):
-                port_type = field.type if field.type is not MISSING else None
+                port_type = port_types.get(field.name)
                 self.add_output(field.name, port_type=port_type)
             self._source = _captured_source
             self._module_path = (

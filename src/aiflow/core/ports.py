@@ -10,10 +10,11 @@ Public API
     PortCollection          Ordered container for ports; supports dot + dict access
     PortList                Declaration of a variable-length group of input ports
     as_port_list            Coerce a default/annotation to a PortList, or None
-    declared_port_list      The PortList a function parameter declares, or None
+    declared_port_list      The PortList a parameter's default/annotation declare
     get_port_list           Return the PortList a port declares, or None
     is_port_list_port       True when a port is a PortList declaration
     is_union                True for Union/Optional and ``X | Y`` alike
+    resolve_port_types      A function's or dataclass's annotations, resolved
 
 Internal helpers (not exported)
 --------------------------------
@@ -26,8 +27,11 @@ Internal helpers (not exported)
 from __future__ import annotations
 
 import inspect
+import sys
 import types
 import typing
+import warnings
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from ._html import html_table
@@ -275,8 +279,127 @@ def as_port_list(candidate: Any) -> "PortList | None":
     return None
 
 
-def declared_port_list(param: "inspect.Parameter") -> "PortList | None":
+_port_types_cache: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def resolve_port_types(obj: Any, globalns: dict | None = None) -> dict[str, Any]:
+    """The port types *obj*'s annotations declare, resolved as Python would.
+
+    *obj* is a node's function (each annotated parameter, and ``"return"`` for
+    its return annotation) or a dataclass (each annotated field).  Under
+    ``from __future__ import annotations`` annotations are strings; each is
+    evaluated against the globals of the module that defines *obj*, as
+    :func:`typing.get_type_hints` does, so the future import makes no
+    difference to the port types.  A function carries those globals; a class
+    doesn't, and code run with ``exec`` has no module to find them in, so
+    *globalns* gives the namespace that defined the class (and its bases from
+    the same module); without it, the class's module is used.  An annotation that is not a string passes
+    through.  A string the module's globals can't resolve may still name
+    builtins and :mod:`typing` constructs (``"Optional[int]"``), as type
+    strings read from documents do.
+
+    Each annotation is resolved on its own: one that fails (a name imported
+    only under ``TYPE_CHECKING``, an import that raises) stays the string, is
+    not type checked, and warns, naming the node and the port.  The others
+    still resolve.  Unannotated parameters are absent from the result.
+
+    The result is computed once per *obj*: a node class asks for it every
+    time it is instantiated.
+    """
+    try:
+        return dict(_port_types_cache[obj])
+    except KeyError:
+        pass
+    except TypeError:  # not weakly referenceable: resolve, don't cache
+        return _resolve_annotations(obj, globalns)
+    resolved = _resolve_annotations(obj, globalns)
+    _port_types_cache[obj] = resolved
+    return dict(resolved)
+
+
+def _resolve_annotations(obj: Any, namespace: dict | None) -> dict[str, Any]:
+    resolved: dict[str, Any] = {}
+    for name, annotation, globalns, localns in _annotations(obj, namespace):
+        if not isinstance(annotation, str):
+            resolved[name] = annotation
+            continue
+        try:
+            value = eval(annotation, globalns, localns)  # noqa: S307
+            if isinstance(value, str):  # a quoted annotation, quoted again
+                value = eval(value, globalns, localns)  # noqa: S307
+        except Exception as exc:
+            # Builtins and typing names resolve even where the module lacks
+            # them, as they always have for type strings.
+            value = _resolve_type(annotation)
+            if isinstance(value, str):
+                _warn_unresolved(obj, name, annotation, exc, namespace)
+        resolved[name] = value
+    return resolved
+
+
+def _annotations(obj: Any, namespace: dict | None):
+    """``(name, annotation, globals, locals)`` for each annotation of *obj*."""
+    if isinstance(obj, type):
+        for base in reversed(obj.__mro__):
+            if namespace is not None and base.__module__ == obj.__module__:
+                globalns = namespace
+            else:
+                module = sys.modules.get(base.__module__)
+                globalns = getattr(module, "__dict__", {})
+            localns = dict(vars(base))
+            for name, annotation in inspect.get_annotations(base).items():
+                yield name, annotation, globalns, localns
+        return
+    globalns = getattr(inspect.unwrap(obj), "__globals__", {})
+    sig = inspect.signature(obj)
+    for name, param in sig.parameters.items():
+        if param.annotation is not inspect.Parameter.empty:
+            yield name, param.annotation, globalns, None
+    if sig.return_annotation is not inspect.Signature.empty:
+        yield "return", sig.return_annotation, globalns, None
+
+
+def _warn_unresolved(
+    obj: Any, name: str, annotation: str, exc: Exception, namespace: dict | None
+) -> None:
+    """Warn at *obj*'s definition that the annotation of *name* stays a string."""
+    port = "the return value" if name == "return" else f"port '{name}'"
+    message = (
+        f"Node '{getattr(obj, '__qualname__', obj)}': the type {annotation!r} of "
+        f"{port} cannot be resolved ({type(exc).__name__}: {exc}); it stays a "
+        f"string and values on it are not type checked."
+    )
+    code = getattr(inspect.unwrap(obj), "__code__", None)
+    if code is not None:
+        filename, lineno = code.co_filename, code.co_firstlineno
+    else:
+        # A class: its source, unless *namespace* says it isn't in its module.
+        try:
+            if namespace is not None:
+                raise OSError
+            filename = inspect.getsourcefile(obj)
+            lineno = inspect.getsourcelines(obj)[1]
+        except (OSError, TypeError):
+            filename = None
+        if filename is None:
+            warnings.warn(message, UserWarning, stacklevel=5)
+            return
+    warnings.warn_explicit(
+        message,
+        UserWarning,
+        filename,
+        lineno,
+        # Without a module, a warning from exec'd code ("<string>") is dropped.
+        module=getattr(obj, "__module__", None) or filename,
+    )
+
+
+def declared_port_list(default: Any, annotation: Any) -> "PortList | None":
     """Return the :class:`PortList` a function parameter declares, or ``None``.
+
+    *default* is the parameter's default and *annotation* its annotation as
+    :func:`resolve_port_types` gives it; ``inspect.Parameter.empty`` stands
+    for either being absent.
 
     Recognised forms::
 
@@ -296,10 +419,8 @@ def declared_port_list(param: "inspect.Parameter") -> "PortList | None":
     raise, which breaks the node catalogue's separate reflection path.
     """
     empty = inspect.Parameter.empty
-    from_default = as_port_list(param.default) if param.default is not empty else None
-    from_annotation = (
-        as_port_list(param.annotation) if param.annotation is not empty else None
-    )
+    from_default = as_port_list(default) if default is not empty else None
+    from_annotation = as_port_list(annotation) if annotation is not empty else None
     if from_default is None:
         return from_annotation
     if (

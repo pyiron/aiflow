@@ -200,7 +200,11 @@ class Workflow:
         for port_label, port in ports_to_check.items():
             value = port._value
 
-            if port.type == "Node" and isinstance(value, str):
+            if (
+                _is_plain_node_type(port.type)
+                and isinstance(value, str)
+                and value is not NotData
+            ):
                 if value in self._graph.nodes:
                     value = self._graph.nodes[value]
                     port.value = value
@@ -313,11 +317,7 @@ class Workflow:
         port = node.inputs.ports.get(input_label)
         if port is None:
             raise ValueError(f"Input port '{input_label}' not found on '{node.label}'.")
-        if isinstance(port.type, str):
-            return port.type == "Node"
-        if _is_plain_node_type(port.type):
-            return True
-        return False
+        return _is_plain_node_type(port.type)
 
     # ================================================================== #
     #  Group management                                                    #

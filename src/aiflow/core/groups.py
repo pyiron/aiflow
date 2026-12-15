@@ -23,7 +23,13 @@ from functools import wraps
 from typing import Any
 
 from .node import GroupNode, Node, Port
-from .ports import NotData, PortList, declared_port_list, get_port_list
+from .ports import (
+    NotData,
+    PortList,
+    declared_port_list,
+    get_port_list,
+    resolve_port_types,
+)
 
 __all__ = [
     "GroupPortRegistry",
@@ -253,8 +259,11 @@ class WorkflowGroupFactory:
         # ports do not exist until the body has run, so their kwargs are held
         # back from the usual scalar/connection split and applied afterwards.
         self._portlist_aliases: dict[str, PortList] = {}
+        port_types = resolve_port_types(fn)
         for pname, param in inspect.signature(fn).parameters.items():
-            declared = declared_port_list(param)
+            declared = declared_port_list(
+                param.default, port_types.get(pname, inspect.Parameter.empty)
+            )
             if declared is not None:
                 self._portlist_aliases[pname] = declared
         wraps(fn)(self)

@@ -209,6 +209,10 @@ command line).
 - Node identity: `get_hash`. Rule: a graph loaded from its file hashes like the
   graph that was saved, and a change to a hash is deliberate; tests:
   `tests/unit/core/test_hash_pins.py`.
+- Port types: `resolve_port_types`. Rule: resolved once when a node class is
+  created, against the defining function's globals; `from __future__ import
+  annotations` makes no difference. Tests:
+  `tests/unit/core/test_port_type_resolution.py`.
 - Result stores: `resolve_store` → `FileStore` or a `CheckpointStore`
   (`PostgreSQLInstanceDatabase`). Rule: every store keeps one contract; tests:
   `tests/unit/contracts/result_store.py`.
