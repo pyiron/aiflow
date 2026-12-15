@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **`rename_node_type` and `rename_port` also rewrite saved JSON workflows and
+  the database's group definitions**, and report one change record per
+  changed file or database row, saying what was renamed, instead of one per
+  edited line.  `targets` now collects `.json` files too; a saved workflow
+  (`aiflow.graph` or `aiflow.group`) is renamed as a document and written back
+  in the current format version, other JSON files are left alone.  In `.py`
+  files a rename now touches only the references that resolve, through the
+  file's imports, to the renamed class or to the port on its nodes; the rest
+  of the file is left byte for byte.  A rename to a name that would leave a
+  file invalid Python is reported as an error and the file is not written.
 - **Workflows saved as JSON use version 2 of the document.**  It holds tuples,
   `Path`s, `inf`/`nan`, numpy scalars and small arrays as tagged values, and
   records each node's output labels, its `isolate` switch and, for a node
@@ -698,6 +708,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   are not part of the node hash, so cached results are unaffected.
 
 ### Fixed
+- **Renaming a node class or port touches only its references** (#42, #89).
+  `rename_node_type` no longer renames a class of the same name imported from
+  another module, keeps an import alias (`as`) at the call sites, splits an
+  import when only one of its names moves, and handles parenthesised
+  multi-line imports, which it used to turn into a syntax error.
+  `rename_port` no longer renames an output when an input of the same name is
+  renamed (or the other way round), follows nodes inside `@group_node` bodies,
+  and writes a port renamed to a Python keyword in the bracket form
+  (`n.inputs["class"]`, `Node(**{"class": ...})`).  In the database, renaming
+  an output now also renames it in the inputs connected to it.
 - **The assistant's `load_workflow` reads only workflow files.**  A name is
   looked up in the workflow directories (the workflow path and the extra ones,
   as `list_saved_workflows` lists them) and loads only if the file resolves to
