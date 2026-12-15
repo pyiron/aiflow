@@ -346,6 +346,14 @@ def _wf_keyword_labels():
     return wf
 
 
+def _wf_keyword_input_labels():
+    """Inputs labelled with Python keywords, which can't be keyword arguments."""
+    wf = Workflow("keyword_input_labels")
+    wf.add = Add(x=1.0, y=2.0)
+    wf.join = JoinValues(items={"or": 1, "class": wf.add})
+    return wf
+
+
 def _wf_collection_labels():
     wf = Workflow("collection_labels")
     wf.grp = ItemsGroup(keys=3.0)
@@ -523,6 +531,7 @@ CORPUS = {
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
     "higher_order": _wf_higher_order,
     "isolate": _wf_isolate,
+    "keyword_input_labels": _wf_keyword_input_labels,
     "keyword_labels": _wf_keyword_labels,
     "multi_out_group": _wf_multi_output_group,
     "multi_output_collection_labels": _wf_multi_output_collection_labels,
@@ -547,39 +556,12 @@ FORMATS = ("code", "json")
 # Every (entry, format) pair that does not round-trip today, and the rule it
 # breaks.  One pair per line, sorted by entry: delete a line when its pair
 # passes, and a reason when no line uses it any more.
-_REPR = (
-    "a saved value is written as its repr, which the loaded code cannot evaluate (#41)"
-)
-_EXPLICIT_NONE = "an explicit None on a port whose default is not None is not written, and reloads as the default (#41)"
-_PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
-_KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
-_COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
-_FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
-
-_EXPECTED_FAILURES = {
-    ("explicit_none", "code"): _EXPLICIT_NONE,
-    ("file_group", "code"): _FILE_GROUP_LABEL,
-    ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
-    ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("numpy_equal_to_default", "code"): _REPR,
-    ("value_inf", "code"): _REPR,
-    ("value_nan", "code"): _REPR,
-    ("value_ndarray", "code"): _REPR,
-    ("value_neg_inf", "code"): _REPR,
-    ("value_np_float64", "code"): _REPR,
-    ("value_np_int64", "code"): _REPR,
-    ("value_path", "code"): _PATH_REPR,
-}
+_EXPECTED_FAILURES = {}
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
-_RAISES = {
-    _KEYWORD_LABEL: ValueError,  # the printed code does not parse
-    _PATH_REPR: Exception,
-    _REPR: Exception,
-}
+_RAISES = {}
 
 
 # =========================================================================== #

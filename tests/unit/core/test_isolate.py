@@ -469,7 +469,7 @@ def test_a_toggled_flag_survives_save_and_load():
     wf.a = Add(x=1, y=2)
     wf.a.isolate = True
 
-    code = graph_to_workflow_code(wf._graph, workflow_name="saved")
+    code = graph_to_workflow_code(wf._graph)
     assert "wf.a.isolate = True" in code
 
 
@@ -481,9 +481,9 @@ def test_a_library_default_is_not_re_emitted():
     wf = Workflow("saved")
     wf.p = WherePidIsolated()
 
-    code = graph_to_workflow_code(wf._graph, workflow_name="saved")
+    code = graph_to_workflow_code(wf._graph)
     assert ".isolate" not in code
 
     wf.p.isolate = False
-    code = graph_to_workflow_code(wf._graph, workflow_name="saved")
+    code = graph_to_workflow_code(wf._graph)
     assert "wf.p.isolate = False" in code

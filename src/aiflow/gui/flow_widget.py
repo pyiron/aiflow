@@ -3697,9 +3697,6 @@ class PyironFlowWidget:
             elif command == "convert_to_code":
                 self._cmd_convert_to_code()
 
-            elif command == "regenerate_code_with_options":
-                self._cmd_regenerate_code_with_options(payload)
-
             # ── Code editor commands ──────────────────────────────────
             elif command == "applyWorkflowCode":
                 self._cmd_apply_workflow_code(payload)
@@ -3967,7 +3964,7 @@ class PyironFlowWidget:
         try:
             from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
-            return graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
+            return graph_to_workflow_code(self.graph)
         except Exception as e:
             self._add_log_entry("warning", f"undo: could not snapshot graph: {e}")
             return None
@@ -5714,7 +5711,7 @@ class PyironFlowWidget:
                 try:
                     from aiflow.core.graph_to_workflow import group_node_definition_code
 
-                    code = group_node_definition_code(node, group_label=node.label)
+                    code = group_node_definition_code(node)
                     code = f"# {node.module_path}\n{code}"
                     self._add_log_entry(
                         "info",
@@ -6657,7 +6654,7 @@ class PyironFlowWidget:
         try:
             from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
-            code = graph_to_workflow_code(self.graph, workflow_name=self.graph.label)
+            code = graph_to_workflow_code(self.graph)
             highlighted = pygments.highlight(
                 code,
                 pygments.lexers.PythonLexer(),
@@ -6684,52 +6681,6 @@ class PyironFlowWidget:
             self._add_log_entry("info", "Converted to Python code.")
         except Exception as e:
             self._add_log_entry("error", f"convert_to_code: {e}")
-
-    def _cmd_regenerate_code_with_options(self, payload: str):
-        try:
-            from aiflow.core.graph_to_workflow import graph_to_workflow_code
-
-            options = json.loads(payload)
-            group_style = options.get("groupStyle", "decorator")
-            inline_local = options.get("inlineLocalNodes", True)
-
-            code = graph_to_workflow_code(
-                self.graph,
-                workflow_name=self.graph.label,
-                group_style=group_style,
-                inline_local_nodes=inline_local,
-            )
-            highlighted = pygments.highlight(
-                code,
-                pygments.lexers.PythonLexer(),
-                pygments.formatters.HtmlFormatter(
-                    style="friendly",
-                    noclasses=True,
-                    prestyles=(
-                        "margin:0;padding:10px;font-size:12px;"
-                        "font-family:'JetBrains Mono','Fira Code',"
-                        "monospace;border-radius:6px;overflow-x:auto;"
-                    ),
-                ),
-            )
-            self._set_mime_output(
-                [
-                    {
-                        "mime_type": "text/html",
-                        "data": highlighted,
-                        "metadata": {"editor_mode": "view"},
-                    }
-                ]
-            )
-            self._hide_ipy_output()
-            self._add_log_entry(
-                "info",
-                f"Code regenerated: group_style={group_style}, "
-                f"inline_local_nodes={inline_local}",
-            )
-        except Exception as e:
-            self._add_log_entry("error", f"regenerate_code_with_options: {e}")
-            self._add_log_entry("error", traceback.format_exc()[:600])
 
     # -----------------------------------------------------------------------
     # The assistant's host: ``aiflow.ai.host.AssistantHost``

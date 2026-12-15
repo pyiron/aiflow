@@ -239,8 +239,7 @@ class TestGroupPortListPersistence:
 
         from aiflow.core.graph_to_workflow import graph_to_workflow_code
 
-        code = graph_to_workflow_code(g, workflow_name="wf", group_style="decorator")
-        assert "PortList(['alpha', 'b', 'inputs_list_1'])" in code
+        code = graph_to_workflow_code(g)
 
         namespace: dict = {}
         exec(code, namespace)
