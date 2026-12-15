@@ -70,7 +70,8 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   the engine under `stdlib/` (`Map`, `Sweep`, `Reduce`, `WhileLoop`, `Branch`,
   the executor nodes, value and list helpers, file I/O).
 - **Migration**: `migration.py` (`rename_node_type`, `rename_port`) rewrites
-  node paths and port names in workflow files and database rows.
+  workflow files through `ast` and documents (files, database definitions) as
+  dicts; `graph_format.upgrade` migrates documents between versions.
 - **Configuration**: `settings.py` (the config file, `storage_paths`),
   `secrets.py` (`SecretSlot`), `paths.py` (`expand_user_path`).
 
@@ -284,3 +285,5 @@ command line).
   `exec`ed: only an import path survives saving and reloading.
 - Workflow code is loaded as a module with the real API, never with a patched
   decorator: a second constructor drifts from the first.
+- Migration edits `.py` workflows in place through `ast` and never reprints them:
+  hand-written workflows keep their comments and formatting.

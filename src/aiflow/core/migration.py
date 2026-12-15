@@ -1,5 +1,5 @@
 """
-Rename/migration utilities for aiflow workflow .py files and the database.
+Rename/migration utilities for aiflow workflow files and the database.
 
 Public functions
 ----------------
@@ -10,16 +10,28 @@ rename_port(node_path, old_port, new_port, is_input=True, targets=None, db=None,
     Rename a port on a specific node type in workflow files and the DB.
 
 Both functions return a MigrationReport listing every change made (or that
-would be made when dry_run=True).
+would be made when dry_run=True), one record per changed file or row.
+
+Workflow ``.py`` files are edited in place through :mod:`ast`: names are
+resolved through the file's imports, and only the source spans of the
+references to the renamed node or port are replaced, so comments and
+formatting elsewhere stay as they are.  Saved documents (``.json`` files and
+the database's ``definition`` column) are brought to the current version by
+:func:`aiflow.core.graph_format.upgrade` and transformed as dicts.
 """
 
 from __future__ import annotations
 
 import ast
+import copy
 import json
+import keyword
 import re
+import unicodedata
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 # ─── Report types ────────────────────────────────────────────────────────────
@@ -71,18 +83,20 @@ def _split_path(dotted_path: str) -> tuple[str, str]:
 _SKIP_DIRS = frozenset(
     {"__pycache__", ".venv", "venv", "site-packages", ".git", "node_modules"}
 )
+_SUFFIXES = (".py", ".json")
 
 
 def _discover_targets(targets: list[str | Path] | None) -> list[Path]:
-    """Collect .py files from *targets* (or cwd when None)."""
+    """Collect .py and .json files from *targets* (or cwd when None)."""
 
     def _walk(root: Path) -> list[Path]:
-        result = []
-        for p in root.rglob("*.py"):
-            if any(part in _SKIP_DIRS for part in p.parts):
-                continue
-            result.append(p)
-        return result
+        return [
+            p
+            for p in sorted(root.rglob("*"))
+            if p.suffix in _SUFFIXES
+            and p.is_file()
+            and not any(part in _SKIP_DIRS for part in p.parts)
+        ]
 
     if targets is None:
         return _walk(Path.cwd())
@@ -92,471 +106,620 @@ def _discover_targets(targets: list[str | Path] | None) -> list[Path]:
         p = Path(t)
         if p.is_dir():
             result.extend(_walk(p))
-        elif p.suffix == ".py":
+        elif p.suffix in _SUFFIXES:
             result.append(p)
     return result
 
 
-# ─── Python-file migration ────────────────────────────────────────────────────
+# ─── Python files: names resolved through imports, spans spliced ─────────────
+
+Edit = tuple[int, int, str]
 
 
-def _migrate_py_node_type(
-    path: Path,
-    old_module: str,
-    old_qualname: str,
-    new_module: str,
-    new_qualname: str,
-    dry_run: bool,
-) -> list[ChangeRecord]:
-    """Rewrite one .py workflow file for a node-type rename."""
-    try:
-        source = path.read_text(encoding="utf-8")
-    except Exception as exc:
-        return [ChangeRecord(str(path), f"read error: {exc}", "", "")]
+class _Source:
+    """A source text addressed the way :mod:`ast` positions are: line numbers
+    and UTF-8 byte columns."""
 
-    original = source
-    changes: list[ChangeRecord] = []
-    path_str = str(path)
+    def __init__(self, text: str):
+        self.data = text.encode("utf-8")
+        self._line_starts = [0]
+        for line in self.data.splitlines(keepends=True):
+            self._line_starts.append(self._line_starts[-1] + len(line))
 
-    # Fast exit: neither old name nor old module appears in the file
-    if old_qualname not in source and old_module not in source:
-        return changes
+    def start(self, node: ast.AST) -> int:
+        return self._line_starts[node.lineno - 1] + node.col_offset
 
-    # Step 1 — rename the class name everywhere (imports + call sites)
-    if old_qualname != new_qualname:
-        new_source = re.sub(
-            r"\b" + re.escape(old_qualname) + r"\b", new_qualname, source
-        )
-        if new_source != source:
-            changes.append(
-                ChangeRecord(
-                    path_str,
-                    f"rename class {old_qualname!r} → {new_qualname!r}",
-                    old_qualname,
-                    new_qualname,
-                )
-            )
-            source = new_source
+    def end(self, node: ast.AST) -> int:
+        return self._line_starts[node.end_lineno - 1] + node.end_col_offset
 
-    # Step 2 — update the import module if it changed
-    # After step 1 the affected imports read: from old_module import new_qualname [, ...]
-    if old_module != new_module:
-        source, mod_changes = _update_import_module(
-            source, old_module, new_module, new_qualname, path_str
-        )
-        changes.extend(mod_changes)
+    def segment(self, node: ast.AST) -> str:
+        return self.data[self.start(node) : self.end(node)].decode("utf-8")
 
-    if not dry_run and source != original:
-        path.write_text(source, encoding="utf-8")
+    def line_start(self, node: ast.AST) -> int:
+        return self._line_starts[node.lineno - 1]
 
-    return changes
+    def insert_line_after(self, node: ast.AST, line: str) -> Edit:
+        """The edit that puts *line* after the last line of *node*, past any
+        trailing comment, indented like the line *node* starts on."""
+        first = self.data[self.line_start(node) : self.start(node)].decode("utf-8")
+        indent = first[: len(first) - len(first.lstrip())]
+        at = self._line_starts[node.end_lineno]
+        before = "" if self.data[:at].endswith((b"\n", b"\r")) else "\n"
+        return (at, at, f"{before}{indent}{line}\n")
+
+    def apply(self, edits: list[Edit]) -> str:
+        """The text with each ``(start, end, replacement)`` byte span replaced.
+
+        Applied from the end backwards so earlier offsets stay valid.
+        """
+        data = self.data
+        bound = len(data)
+        for start, end, text in sorted(edits, reverse=True):
+            assert end <= bound, "overlapping edits"
+            data = data[:start] + text.encode("utf-8") + data[end:]
+            bound = start
+        return data.decode("utf-8")
 
 
-def _update_import_module(
-    source: str,
-    old_module: str,
-    new_module: str,
-    qualname: str,
-    path_str: str,
-) -> tuple[str, list[ChangeRecord]]:
-    """Move *qualname* from *old_module* import to *new_module* import."""
-    changes: list[ChangeRecord] = []
+class _Imports:
+    """What each name a file imports stands for, as a dotted path."""
 
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return source, changes
+    def __init__(self, tree: ast.Module):
+        #: bound name → dotted path of the module or object it is bound to
+        self.paths: dict[str, str] = {}
+        #: the statement that binds each name
+        self.statements: dict[str, ast.Import | ast.ImportFrom] = {}
+        #: names that ``from m import x`` binds without ``as``
+        self.plain_from: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+                for a in node.names:
+                    if a.name != "*":
+                        self._bind(a.asname or a.name, f"{node.module}.{a.name}", node)
+                        if a.asname is None:
+                            self.plain_from.add(a.name)
+            elif isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        self._bind(a.asname, a.name, node)
+                    else:  # `import a.b` binds `a`
+                        top = a.name.partition(".")[0]
+                        self._bind(top, top, node)
 
-    lines = source.splitlines(keepends=True)
+    def _bind(self, name: str, path: str, statement) -> None:
+        self.paths[name] = path
+        self.statements[name] = statement
 
-    # Find ImportFrom nodes for old_module that contain qualname
-    old_import_info: list[tuple[int, list[str]]] = []  # (1-indexed lineno, all names)
-    new_module_lineno: int | None = None
-    new_module_names: list[str] = []
+    def resolve(self, expr: ast.AST) -> str | None:
+        """The dotted path a name or attribute chain refers to, if imported."""
+        if isinstance(expr, ast.Name):
+            return self.paths.get(expr.id)
+        if isinstance(expr, ast.Attribute):
+            base = self.resolve(expr.value)
+            return None if base is None else f"{base}.{expr.attr}"
+        return None
+
+    def name_for(self, path: str) -> str | None:
+        """A name already bound to *path*, if there is one."""
+        return next((n for n, p in self.paths.items() if p == path), None)
+
+
+def _from_import_edits(
+    src: _Source, stmt: ast.ImportFrom, old_path: str, new_path: str
+) -> list[Edit]:
+    """Edits that make *stmt* import *new_path* where it imported *old_path*;
+    the statement is split when other names stay."""
+    moving = [a for a in stmt.names if f"{stmt.module}.{a.name}" == old_path]
+    if not moving:
+        return []
+    old_name = _split_path(old_path)[1]
+    new_module, new_name = _split_path(new_path)
+    edits = []
+    if new_name != old_name:
+        for a in moving:
+            start = src.start(a)
+            edits.append((start, start + len(old_name.encode()), new_name))
+    if new_module == stmt.module:
+        return edits
+
+    if len(moving) == len(stmt.names):
+        # Everything moves: only the module (and maybe the names) change, and
+        # the statement keeps its layout and comments.
+        segment = src.segment(stmt)
+        prefix = re.match(r"from\s+", segment).group()
+        if not segment[len(prefix) :].startswith(stmt.module):
+            # `from a . b import x`, spaced out: written anew.
+            return [(src.start(stmt), src.end(stmt), _import_from(new_path, moving))]
+        start = src.start(stmt) + len(prefix.encode())
+        return [*edits, (start, start + len(stmt.module.encode()), new_module)]
+
+    # Some names stay: cut the moving ones out of the statement, and import
+    # them from the new module on the next line.
+    edits = [_cut_alias(src, stmt.names, i, moving) for i in range(len(stmt.names))]
+    edits = [edit for edit in edits if edit is not None]
+    edits.append(src.insert_line_after(stmt, _import_from(new_path, moving)))
+    return edits
+
+
+def _cut_alias(
+    src: _Source, names: list[ast.alias], i: int, moving: list[ast.alias]
+) -> Edit | None:
+    """The edit that removes ``names[i]`` from its import, if it is moving."""
+    a = names[i]
+    if a not in moving:
+        return None
+    line_start, start, end = src.line_start(a), src.start(a), src.end(a)
+    # Alone on its line (a parenthesised import): the line goes, with its
+    # comment, which is about this name.
+    rest = re.match(rb"[ \t]*,?[ \t]*(#[^\r\n]*)?(\r\n|\n|\r)", src.data[end:])
+    continued = src.data[:line_start].rstrip(b"\r\n").endswith(b"\\")
+    alone = not continued and not src.data[line_start:start].strip()
+    if rest and alone:
+        return (line_start, end + rest.end(), "")
+    # Otherwise with its separator: the one after it, or the one before it if
+    # only moving names follow (they are cut the same way).
+    if any(b not in moving for b in names[i + 1 :]):
+        return (start, src.start(names[i + 1]), "")
+    if alone:
+        # Last, before the closing parenthesis on its line: the comma left
+        # after the name before is valid there, and so is that name's comment.
+        return (line_start, end, "")
+    return (src.end(names[i - 1]), end, "")
+
+
+def _import_from(path: str, aliases: list[ast.alias]) -> str:
+    module, name = _split_path(path)
+    names = ", ".join(
+        name if a.asname is None else f"{name} as {a.asname}" for a in aliases
+    )
+    return f"from {module} import {names}"
+
+
+def _retype_source(text: str, old_path: str, new_path: str) -> str:
+    """*text* with every reference to the node class *old_path* made one to
+    *new_path*."""
+    tree = ast.parse(text)
+    src = _Source(text)
+    imports = _Imports(tree)
+    old_name = _split_path(old_path)[1]
+    new_module, new_name = _split_path(new_path)
+    edits: list[Edit] = []
+    added_import = False
 
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom):
+        if isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            edits += _from_import_edits(src, node, old_path, new_path)
+        elif not isinstance(getattr(node, "ctx", None), ast.Load):
             continue
-        node_module = node.module or ""
-        names = [a.name for a in node.names]
-        if node_module == old_module and qualname in names:
-            old_import_info.append((node.lineno, names))
-        if node_module == new_module:
-            new_module_lineno = node.lineno
-            new_module_names = list(names)
+        elif isinstance(node, ast.Name) and imports.resolve(node) == old_path:
+            # Bound by `from m import Old`: the reference follows the name;
+            # an alias (`as B`) stays as it is.
+            if node.id in imports.plain_from and new_name != old_name:
+                edits.append((src.start(node), src.end(node), new_name))
+        elif isinstance(node, ast.Attribute) and imports.resolve(node) == old_path:
+            if imports.resolve(node.value) == new_module:
+                # `m.Old` → `m.New`
+                edits.append((src.end(node.value), src.end(node), f".{new_name}"))
+                continue
+            # The class moved to another module: refer to it through that
+            # module, imported after the import the old reference went through.
+            module_ref = imports.name_for(new_module)
+            if module_ref is None:
+                module_ref = new_module
+                if not added_import:
+                    added_import = True
+                    stmt = imports.statements[_dotted(node).partition(".")[0]]
+                    edits.append(src.insert_line_after(stmt, f"import {new_module}"))
+            edits.append((src.start(node), src.end(node), f"{module_ref}.{new_name}"))
+    return src.apply(edits)
 
-    if not old_import_info:
-        return source, changes
 
-    last_old_lineno = max(ln for ln, _ in old_import_info)
+def _dotted(expr: ast.AST) -> str | None:
+    """``wf.calc`` for a chain of names, ``None`` for any other expression."""
+    if isinstance(expr, ast.Name):
+        return expr.id
+    if isinstance(expr, ast.Attribute):
+        base = _dotted(expr.value)
+        return None if base is None else f"{base}.{expr.attr}"
+    return None
 
-    # Rewrite each old import line
-    for lineno, names in old_import_info:
-        idx = lineno - 1
-        old_line = lines[idx]
-        remaining = [n for n in names if n != qualname]
-        new_line = (
-            f"from {old_module} import {', '.join(remaining)}\n" if remaining else ""
+
+def _keyword_argument(name: str) -> bool:
+    """Whether *name* can be passed as ``name=value`` in a call."""
+    return (
+        name.isidentifier()
+        and not keyword.iskeyword(name)
+        and unicodedata.normalize("NFKC", name) == name
+    )
+
+
+class _PortReferences(ast.NodeVisitor):
+    """Collects the edits that rename one port of the nodes of one class.
+
+    A node is a call of the class, or an expression (``wf.calc``, ``calc``)
+    that the same function, or the module, last assigned such a call to.
+    """
+
+    def __init__(self, src, imports, node_path, old, new, is_input):
+        self.src = src
+        self.imports = imports
+        self.node_path = node_path
+        self.old = old
+        self.new = new
+        self.direction = "inputs" if is_input else "outputs"
+        self.scopes: list[set[str]] = [set()]
+        self.edits: list[Edit] = []
+
+    def _is_node_call(self, expr: ast.AST) -> bool:
+        return (
+            isinstance(expr, ast.Call)
+            and self.imports.resolve(expr.func) == self.node_path
         )
-        changes.append(
-            ChangeRecord(
-                path_str,
-                f"update import for {qualname!r}: module {old_module!r} → {new_module!r}",
-                old_line.rstrip(),
-                new_line.rstrip(),
-            )
+
+    def _is_node(self, expr: ast.AST) -> bool:
+        return self._is_node_call(expr) or _dotted(expr) in self.scopes[-1]
+
+    def _is_ports(self, expr: ast.AST) -> bool:
+        """Whether *expr* is ``<node>.inputs`` (or ``.outputs``)."""
+        return (
+            isinstance(expr, ast.Attribute)
+            and expr.attr == self.direction
+            and self._is_node(expr.value)
         )
-        lines[idx] = new_line
 
-    # Add qualname to the new_module import (merge or insert)
-    if new_module_lineno is not None:
-        idx = new_module_lineno - 1
-        merged_names = new_module_names + [qualname]
-        new_line = f"from {new_module} import {', '.join(merged_names)}\n"
-        changes.append(
-            ChangeRecord(
-                path_str,
-                f"merge {qualname!r} into existing import from {new_module!r}",
-                lines[idx].rstrip(),
-                new_line.rstrip(),
-            )
-        )
-        lines[idx] = new_line
-    else:
-        # Insert a new import line after the last modified old import
-        new_import = f"from {new_module} import {qualname}\n"
-        changes.append(
-            ChangeRecord(
-                path_str,
-                f"add 'from {new_module} import {qualname}'",
-                "",
-                new_import.rstrip(),
-            )
-        )
-        lines.insert(last_old_lineno, new_import)
+    # Scopes and bindings
 
-    return "".join(lines), changes
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        for expr in [*node.decorator_list, node.args, node.returns]:
+            if expr is not None:
+                self.visit(expr)
+        self.scopes.append(set())
+        for stmt in node.body:
+            self.visit(stmt)
+        self.scopes.pop()
 
+    visit_AsyncFunctionDef = visit_FunctionDef
 
-def _migrate_py_port(
-    path: Path,
-    node_qualname: str,
-    old_port: str,
-    new_port: str,
-    is_input: bool,
-    dry_run: bool,
-) -> list[ChangeRecord]:
-    """Rewrite one .py workflow file for a port rename on a specific node class."""
-    try:
-        source = path.read_text(encoding="utf-8")
-    except Exception as exc:
-        return [ChangeRecord(str(path), f"read error: {exc}", "", "")]
+    def visit_Assign(self, node: ast.Assign) -> None:
+        self.visit(node.value)
+        is_node = self._is_node_call(node.value)
+        bound = self.scopes[-1]
+        for target in node.targets:
+            self.visit(target)
+            name = _dotted(target)
+            if name is None:
+                continue
+            # Rebinding `wf` also rebinds everything reached through it.
+            bound -= {b for b in bound if b == name or b.startswith(f"{name}.")}
+            if is_node:
+                bound.add(name)
 
-    # Fast exit: the class name is not in the file at all
-    if node_qualname not in source:
-        return []
+    # References
 
-    original = source
-    changes: list[ChangeRecord] = []
-    path_str = str(path)
-
-    # Step 1 — build {instance_label: class_name} from assignment lines
-    instance_map: dict[str, str] = {}
-    for m in re.finditer(
-        r"(?m)^[ \t]*\w+\.(\w+)\s*=\s*(\w+)\s*\(",
-        source,
-    ):
-        instance_map[m.group(1)] = m.group(2)
-    affected_labels = {lbl for lbl, cls in instance_map.items() if cls == node_qualname}
-
-    # Step 2 — rename kwargs in ClassName(old_port=...) call sites via AST
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return []
-
-    source_lines = source.splitlines()
-    kwarg_positions: list[tuple[int, int]] = []  # (0-indexed line, col_offset)
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
+    def visit_Call(self, node: ast.Call) -> None:
+        if self.direction == "inputs" and self._is_node_call(node):
+            for kw in node.keywords:
+                if kw.arg == self.old:
+                    self._rename_keyword(kw)
         func = node.func
-        func_name = (
-            func.id
-            if isinstance(func, ast.Name)
-            else (func.attr if isinstance(func, ast.Attribute) else None)
+        if (
+            isinstance(func, ast.Attribute)
+            and self._is_ports(func.value)
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == self.old
+        ):
+            # `wf.calc.inputs.set_port_list("old", [...])` and the like
+            from .values import string_literal
+
+            arg = node.args[0]
+            self.edits.append(
+                (self.src.start(arg), self.src.end(arg), string_literal(self.new))
+            )
+        self.generic_visit(node)
+
+    def _rename_keyword(self, kw: ast.keyword) -> None:
+        start = self.src.start(kw)
+        if _keyword_argument(self.new):
+            self.edits.append((start, start + len(self.old.encode()), self.new))
+            return
+        # `class` can't be written as `class=...`
+        from .values import string_literal
+
+        value_end = self.src.end(kw.value)
+        self.edits.append(
+            (start, self.src.start(kw.value), f"**{{{string_literal(self.new)}: ")
         )
-        if func_name != node_qualname:
-            continue
-        for kw in node.keywords:
-            if kw.arg == old_port:
-                kwarg_positions.append((kw.lineno - 1, kw.col_offset))
+        self.edits.append((value_end, value_end, "}"))
 
-    if kwarg_positions:
-        expected = old_port + "="
-        for line_idx, col_offset in sorted(kwarg_positions, reverse=True):
-            line = source_lines[line_idx]
-            if line[col_offset : col_offset + len(expected)] == expected:
-                source_lines[line_idx] = (
-                    line[:col_offset]
-                    + new_port
-                    + "="
-                    + line[col_offset + len(expected) :]
-                )
-        changes.append(
-            ChangeRecord(
-                path_str,
-                f"rename kwarg {old_port!r} → {new_port!r} in {node_qualname}() call(s)",
-                old_port,
-                new_port,
-            )
-        )
-        source = "\n".join(source_lines)
-        if original.endswith("\n") and not source.endswith("\n"):
-            source += "\n"
+    def _rename_reference(self, node: ast.Attribute | ast.Subscript) -> None:
+        from .graph_to_workflow import port_reference
 
-    # Step 3 — rename .outputs.old_port references on known instances
-    for label in sorted(affected_labels):
-        pattern = (
-            r"\b" + re.escape(label) + r"\.outputs\." + re.escape(old_port) + r"\b"
-        )
-        replacement = f"{label}.outputs.{new_port}"
-        new_source = re.sub(pattern, replacement, source)
-        if new_source != source:
-            changes.append(
-                ChangeRecord(
-                    path_str,
-                    f"rename {label}.outputs.{old_port!r} → {label}.outputs.{new_port!r}",
-                    f"{label}.outputs.{old_port}",
-                    f"{label}.outputs.{new_port}",
-                )
-            )
-            source = new_source
+        base_end = self.src.end(node.value.value)
+        tail = port_reference("", self.direction, self.new)
+        if isinstance(node.ctx, ast.Store) and tail.endswith("]"):
+            # `n.inputs.x = v` sets the port's value; the collection has no
+            # `n.inputs["x"] = v`.
+            tail += ".value"
+        self.edits.append((base_end, self.src.end(node), tail))
 
-    # Step 4 — rename string literals in restore lines for known instances
-    for label in sorted(affected_labels):
-        for method in ("inputs.add", "inputs.set_port_list"):
-            old_str = f'.{method}("{old_port}"'
-            new_str = f'.{method}("{new_port}"'
-            label_pattern = re.compile(
-                r"(?<=" + re.escape(label) + r")" + re.escape(old_str)
-            )
-            new_source = label_pattern.sub(new_str, source)
-            if new_source != source:
-                changes.append(
-                    ChangeRecord(
-                        path_str,
-                        f"rename .{method}({old_port!r}, ...) on {label!r}",
-                        old_str,
-                        new_str,
-                    )
-                )
-                source = new_source
+    def visit_Attribute(self, node: ast.Attribute) -> None:
+        # `n.inputs.items` is the collection's method, never a port of that name.
+        from .graph_to_workflow import port_reference
 
-    if not dry_run and source != original:
-        path.write_text(source, encoding="utf-8")
+        is_port = port_reference("", self.direction, self.old).endswith(f".{self.old}")
+        if is_port and node.attr == self.old and self._is_ports(node.value):
+            self._rename_reference(node)
+        self.generic_visit(node)
 
-    return changes
+    def visit_Subscript(self, node: ast.Subscript) -> None:
+        if (
+            isinstance(node.slice, ast.Constant)
+            and node.slice.value == self.old
+            and self._is_ports(node.value)
+        ):
+            self._rename_reference(node)
+        self.generic_visit(node)
 
 
-# ─── Database migration ───────────────────────────────────────────────────────
+def _rename_port_in_source(
+    text: str, node_path: str, old: str, new: str, is_input: bool
+) -> str:
+    """*text* with every reference to port *old* of the nodes of class
+    *node_path* made one to port *new*."""
+    tree = ast.parse(text)
+    src = _Source(text)
+    visitor = _PortReferences(src, _Imports(tree), node_path, old, new, is_input)
+    visitor.visit(tree)
+    return src.apply(visitor.edits)
 
 
-def _rewrite_type_in_definition(obj: Any, old_type: str, new_type: str) -> Any:
-    """Recursively rewrite 'type' values in a parsed GroupNode definition."""
-    if isinstance(obj, dict):
-        return {
-            k: (
-                new_type
-                if k == "type" and v == old_type
-                else _rewrite_type_in_definition(v, old_type, new_type)
-            )
-            for k, v in obj.items()
+# ─── Documents: dict transforms ──────────────────────────────────────────────
+
+
+def _retype_document(doc: dict, old_path: str, new_path: str) -> dict:
+    """A copy of *doc* (current version) with node class *old_path* renamed
+    *new_path*: node types and group factories."""
+    old_factory = _split_path(old_path)
+    new_module, new_name = _split_path(new_path)
+
+    def entry(e: dict) -> None:
+        if e.get("type") == old_path:
+            e["type"] = new_path
+        if "subgraph" in e:
+            if (e.get("factory_module"), e.get("factory_name")) == old_factory:
+                e["factory_module"], e["factory_name"] = new_module, new_name
+            body(e["subgraph"])
+
+    def body(b: dict) -> None:
+        for e in b.get("nodes", {}).values():
+            entry(e)
+
+    return _transform_document(doc, entry, body)
+
+
+def _rename_port_in_document(
+    doc: dict, node_path: str, old: str, new: str, is_input: bool
+) -> dict:
+    """A copy of *doc* (current version) with port *old* of the nodes of class
+    *node_path* renamed *new*: on those nodes, their edges and the groups that
+    expose the port."""
+    side = "input" if is_input else "output"
+
+    def rename_key(d: dict | None) -> None:
+        if d and old in d:
+            for k in list(d):  # keeps the order
+                d[new if k == old else k] = d.pop(k)
+
+    def rename_item(items: list | None) -> None:
+        for i, item in enumerate(items or []):
+            if item == old:
+                items[i] = new
+
+    def own_ports(e: dict) -> None:
+        """The ports of an entry that is a node of the class."""
+        if "subgraph" not in e:
+            if is_input:
+                rename_key(e.get("inputs"))
+                rename_key(e.get("portlists"))
+                rename_item(e.get("omitted"))
+            else:
+                rename_item(e.get("outputs"))
+            return
+        for key in (
+            f"{side}_ports",
+            f"{side}_boundaries",
+            f"exposed_{side}_map",
+            f"{side}_aliases",
+        ):
+            rename_key(e.get(key))
+        for bp in e.get(f"{side}_boundaries", {}).values():
+            if bp.get("group_port_name") == old:
+                bp["group_port_name"] = new
+        if is_input:
+            for key in (
+                "extra_exposed_input_map",
+                "factory_inputs",
+                "factory_defaults",
+            ):
+                rename_key(e.get(key))
+            omitted = e.get("omitted", [])
+            for i, item in enumerate(omitted):
+                key, _, name = item.rpartition(".")
+                if name == old and key in ("", "factory_inputs", "factory_defaults"):
+                    omitted[i] = f"{key}.{new}" if key else new
+            for port in e.get("input_ports", {}).values():
+                if port.get("portlist_parent") == old:
+                    port["portlist_parent"] = new
+
+    def child_ports(e: dict) -> None:
+        """A group's references to the port on its children of the class."""
+        children = {
+            label
+            for label, child in e["subgraph"].get("nodes", {}).items()
+            if child.get("type") == node_path
         }
-    if isinstance(obj, list):
-        return [_rewrite_type_in_definition(item, old_type, new_type) for item in obj]
-    return obj
-
-
-def _rewrite_port_in_definition(
-    obj: Any, old_port: str, new_port: str, is_input: bool
-) -> Any:
-    """Recursively rewrite port names in a parsed GroupNode definition."""
-    if isinstance(obj, dict):
-        result: dict = {}
-        for k, v in obj.items():
-            new_v = _rewrite_port_in_definition(v, old_port, new_port, is_input)
-            # Rename keys in 'inputs' sub-dicts when migrating input ports
-            if k == "inputs" and isinstance(v, dict) and is_input and old_port in v:
-                new_v = {
-                    (new_port if pk == old_port else pk): pv for pk, pv in new_v.items()
-                }
-            result[k] = new_v
-        return result
-    if isinstance(obj, list):
-        return [
-            _rewrite_port_in_definition(item, old_port, new_port, is_input)
-            for item in obj
+        pairs = [
+            *e.get(f"exposed_{side}_map", {}).values(),
+            *e.get(f"{side}_aliases", {}).values(),
         ]
-    # Scalar string values inside 'outputs' / 'connected_inputs' lists
-    if isinstance(obj, str) and obj == old_port:
-        return new_port
-    return obj
+        if is_input:
+            for extra in e.get("extra_exposed_input_map", {}).values():
+                pairs += extra
+        for pair in pairs:
+            if pair[0] in children and pair[1] == old:
+                pair[1] = new
+        for bp in e.get(f"{side}_boundaries", {}).values():
+            if bp.get("internal_node") in children and bp.get("internal_port") == old:
+                bp["internal_port"] = new
+
+    def entry(e: dict) -> None:
+        if "subgraph" in e:
+            body(e["subgraph"])
+            child_ports(e)
+        if e.get("type") == node_path:
+            own_ports(e)
+
+    def body(b: dict) -> None:
+        nodes = b.get("nodes", {})
+        for e in nodes.values():
+            entry(e)
+        matching = {label for label, e in nodes.items() if e.get("type") == node_path}
+        end, handle = (
+            ("target", "targetHandle") if is_input else ("source", "sourceHandle")
+        )
+        for edge in b.get("edges", []):
+            if edge.get(end) in matching and edge.get(handle) == old:
+                edge[handle] = new
+
+    return _transform_document(doc, entry, body)
 
 
-def _migrate_db_node_type(
-    db: Any,
-    old_module: str,
-    old_qualname: str,
-    new_module: str,
-    new_qualname: str,
-    dry_run: bool,
-) -> list[ChangeRecord]:
-    changes: list[ChangeRecord] = []
-    try:
-        from sqlalchemy import select, update
+def _transform_document(
+    doc: dict, entry: Callable[[dict], None], body: Callable[[dict], None]
+) -> dict:
+    """A copy of *doc* with *entry* applied to it if it is a group document,
+    *body* if it is a graph document."""
+    from .graph_format import FORMAT_GROUP
 
-        tbl = db.table
-        with db.engine.connect() as conn:
-            rows = conn.execute(
-                select(tbl.c.hash, tbl.c.definition).where(
-                    (tbl.c.qualname == old_qualname) & (tbl.c.module == old_module)
-                )
-            ).fetchall()
+    doc = copy.deepcopy(doc)
+    (entry if doc.get("format") == FORMAT_GROUP else body)(doc)
+    return doc
 
-        old_full = f"{old_module}.{old_qualname}"
-        new_full = f"{new_module}.{new_qualname}"
 
-        for row in rows:
-            h, definition = row.hash, row.definition
+def _as_document(data: Any) -> dict | None:
+    """*data* in the current version, if it is a saved graph or group."""
+    from .graph_format import FORMAT_GRAPH, FORMAT_GROUP, upgrade
 
-            new_def = definition
-            if definition:
-                try:
-                    def_obj = json.loads(definition)
-                    def_obj = _rewrite_type_in_definition(def_obj, old_full, new_full)
-                    new_def = json.dumps(def_obj)
-                except Exception:
-                    pass
+    if isinstance(data, dict) and data.get("format") in (FORMAT_GRAPH, FORMAT_GROUP):
+        return upgrade(data)
+    return None
 
-            changes.append(
-                ChangeRecord(
-                    f"db:{h}",
-                    f"rename {old_qualname!r} → {new_qualname!r} in {old_module!r}",
-                    old_full,
-                    new_full,
-                )
-            )
 
+# ─── Files and database rows ─────────────────────────────────────────────────
+
+
+@dataclass
+class _Rename:
+    """One rename, as each kind of target applies it."""
+
+    #: a file that doesn't contain it can't refer to the renamed node
+    needle: str
+    source: Callable[[str], str]
+    document: Callable[[dict], dict]
+    #: the changed columns of a database row, given the hashes of the rows of
+    #: the renamed node's class
+    row: Callable[[Any, set[str]], dict]
+    module: str
+    qualname: str
+    description: str
+    old: str
+    new: str
+
+    def record(self, where: str) -> ChangeRecord:
+        return ChangeRecord(where, self.description, self.old, self.new)
+
+
+def _migrate_file(path: Path, rename: _Rename, dry_run: bool) -> bool:
+    """Rewrite one ``.py`` or ``.json`` file; whether it changed."""
+    raw = path.read_bytes()
+    if rename.needle.encode("utf-8") not in raw:
+        return False
+    if path.suffix == ".json":
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError:
+            return False  # not a document
+        doc = _as_document(data)
+        if doc is None:
+            return False
+        new_doc = rename.document(doc)
+        if new_doc == doc:
+            return False
+        new_raw = json.dumps(new_doc, indent=2).encode("utf-8")
+    else:
+        text = raw.decode("utf-8")
+        new_text = rename.source(text)
+        if new_text == text:
+            return False
+        try:
+            ast.parse(new_text)
+        except SyntaxError as exc:
+            raise ValueError(
+                f"not rewritten: the result would not be valid Python ({exc})"
+            ) from exc
+        new_raw = new_text.encode("utf-8")
+    if not dry_run:
+        path.write_bytes(new_raw)
+    return True
+
+
+def _migrate_db(db: Any, rename: _Rename, report: MigrationReport, dry_run: bool):
+    from sqlalchemy import select
+
+    with db.engine.connect() as conn:
+        rows = [SimpleNamespace(**r._mapping) for r in conn.execute(select(db.table))]
+    matching = {
+        r.hash
+        for r in rows
+        if (r.module, r.qualname) == (rename.module, rename.qualname)
+    }
+    for row in rows:
+        try:
+            values = rename.row(row, matching)
+            doc = _as_document(json.loads(row.definition)) if row.definition else None
+            if doc is not None:
+                new_doc = rename.document(doc)
+                if new_doc != doc:
+                    values["definition"] = json.dumps(new_doc)
+        except Exception as exc:
+            report.errors.append(f"db:{row.hash}: {exc}")
+            continue
+        if values:
+            report.changes.append(rename.record(f"db:{row.hash}"))
             if not dry_run:
-                with db.engine.begin() as conn:
-                    conn.execute(
-                        update(tbl)
-                        .where(tbl.c.hash == h)
-                        .values(
-                            qualname=new_qualname,
-                            module=new_module,
-                            definition=new_def,
-                        )
-                    )
-    except Exception as exc:
-        changes.append(ChangeRecord("db", f"DB migration error: {exc}", "", ""))
-    return changes
+                db.update(row.hash, **values)
 
 
-def _migrate_db_port(
+def _migrate(
+    rename: _Rename,
+    targets: list[str | Path] | None,
     db: Any,
-    node_module: str,
-    node_qualname: str,
-    old_port: str,
-    new_port: str,
-    is_input: bool,
     dry_run: bool,
-) -> list[ChangeRecord]:
-    changes: list[ChangeRecord] = []
-    try:
-        from sqlalchemy import select, update
-
-        tbl = db.table
-        with db.engine.connect() as conn:
-            rows = conn.execute(
-                select(
-                    tbl.c.hash,
-                    tbl.c.inputs,
-                    tbl.c.outputs,
-                    tbl.c.connected_inputs,
-                    tbl.c.definition,
-                ).where(
-                    (tbl.c.qualname == node_qualname) & (tbl.c.module == node_module)
-                )
-            ).fetchall()
-
-        for row in rows:
-            h = row.hash
-            inputs = row.inputs or {}
-            outputs = row.outputs or []
-            connected_inputs = row.connected_inputs or []
-            definition = row.definition
-
-            new_inputs = inputs
-            new_outputs = outputs
-            new_connected = connected_inputs
-            new_def = definition
-            modified = False
-
-            if is_input and old_port in inputs:
-                new_inputs = {
-                    (new_port if k == old_port else k): v for k, v in inputs.items()
-                }
-                modified = True
-
-            if not is_input and old_port in outputs:
-                new_outputs = [new_port if v == old_port else v for v in outputs]
-                modified = True
-
-            if old_port in connected_inputs:
-                new_connected = [
-                    new_port if v == old_port else v for v in connected_inputs
-                ]
-                modified = True
-
-            if definition:
-                try:
-                    def_obj = json.loads(definition)
-                    def_obj = _rewrite_port_in_definition(
-                        def_obj, old_port, new_port, is_input
-                    )
-                    new_def = json.dumps(def_obj)
-                    if new_def != definition:
-                        modified = True
-                except Exception:
-                    pass
-
-            if modified:
-                changes.append(
-                    ChangeRecord(
-                        f"db:{h}",
-                        f"rename port {old_port!r} → {new_port!r} on {node_qualname}",
-                        old_port,
-                        new_port,
-                    )
-                )
-                if not dry_run:
-                    with db.engine.begin() as conn:
-                        conn.execute(
-                            update(tbl)
-                            .where(tbl.c.hash == h)
-                            .values(
-                                inputs=new_inputs,
-                                outputs=new_outputs,
-                                connected_inputs=new_connected,
-                                definition=new_def,
-                            )
-                        )
-    except Exception as exc:
-        changes.append(ChangeRecord("db", f"DB migration error: {exc}", "", ""))
-    return changes
+) -> MigrationReport:
+    report = MigrationReport()
+    for path in _discover_targets(targets):
+        try:
+            if _migrate_file(path, rename, dry_run):
+                report.changes.append(rename.record(str(path)))
+        except Exception as exc:
+            report.errors.append(f"{path}: {exc}")
+    if db is not None:
+        try:
+            _migrate_db(db, rename, report, dry_run)
+        except Exception as exc:
+            report.errors.append(f"database: {exc}")
+    return report
 
 
 # ─── Public API ───────────────────────────────────────────────────────────────
@@ -569,7 +732,7 @@ def rename_node_type(
     db: "Any | None" = None,
     dry_run: bool = False,
 ) -> MigrationReport:
-    """Rename a node class in workflow .py files and optionally the database.
+    """Rename a node class in workflow files and optionally the database.
 
     Parameters
     ----------
@@ -580,8 +743,11 @@ def rename_node_type(
         New fully-qualified class path,
         e.g. ``"my_nodes.bar.AseStatic"``.
     targets:
-        List of ``.py`` files or directories to scan.
-        Defaults to the current working directory (recursive).
+        List of ``.py`` and ``.json`` files or directories to scan.
+        Defaults to the current working directory (recursive).  A ``.py``
+        file is edited where it refers to the class through its imports; a
+        ``.json`` file that is a saved workflow or group is written back in
+        the current format version.
     db:
         Optional ``PostgreSQLInstanceDatabase`` instance.
         When given, database rows are also updated.
@@ -590,35 +756,29 @@ def rename_node_type(
     dry_run:
         When ``True``, return what would change without writing any files.
     """
-    report = MigrationReport()
     try:
         old_module, old_qualname = _split_path(old_path)
         new_module, new_qualname = _split_path(new_path)
     except ValueError as exc:
-        report.errors.append(str(exc))
-        return report
+        return MigrationReport(errors=[str(exc)])
 
-    for path in _discover_targets(targets):
-        try:
-            report.changes.extend(
-                _migrate_py_node_type(
-                    path, old_module, old_qualname, new_module, new_qualname, dry_run
-                )
-            )
-        except Exception as exc:
-            report.errors.append(f"{path}: {exc}")
+    def row(row: Any, matching: set[str]) -> dict:
+        if row.hash in matching:
+            return {"module": new_module, "qualname": new_qualname}
+        return {}
 
-    if db is not None:
-        try:
-            report.changes.extend(
-                _migrate_db_node_type(
-                    db, old_module, old_qualname, new_module, new_qualname, dry_run
-                )
-            )
-        except Exception as exc:
-            report.errors.append(f"database: {exc}")
-
-    return report
+    rename = _Rename(
+        needle=old_qualname,
+        source=lambda text: _retype_source(text, old_path, new_path),
+        document=lambda doc: _retype_document(doc, old_path, new_path),
+        row=row,
+        module=old_module,
+        qualname=old_qualname,
+        description=f"rename node type {old_path!r} → {new_path!r}",
+        old=old_path,
+        new=new_path,
+    )
+    return _migrate(rename, targets, db, dry_run)
 
 
 def rename_port(
@@ -630,7 +790,7 @@ def rename_port(
     db: "Any | None" = None,
     dry_run: bool = False,
 ) -> MigrationReport:
-    """Rename a port on a specific node type in workflow .py files and the database.
+    """Rename a port on a specific node type in workflow files and the database.
 
     Parameters
     ----------
@@ -644,44 +804,54 @@ def rename_port(
     is_input:
         ``True`` (default) for input ports, ``False`` for output ports.
     targets:
-        List of ``.py`` files or directories to scan.
+        List of ``.py`` and ``.json`` files or directories to scan.
         Defaults to the current working directory (recursive).
     db:
         Optional ``PostgreSQLInstanceDatabase`` instance.
     dry_run:
         When ``True``, return what would change without writing any files.
     """
-    report = MigrationReport()
     try:
         node_module, node_qualname = _split_path(node_path)
     except ValueError as exc:
-        report.errors.append(str(exc))
-        return report
+        return MigrationReport(errors=[str(exc)])
 
-    for path in _discover_targets(targets):
-        try:
-            report.changes.extend(
-                _migrate_py_port(
-                    path, node_qualname, old_port, new_port, is_input, dry_run
-                )
-            )
-        except Exception as exc:
-            report.errors.append(f"{path}: {exc}")
+    def rename_in(items: list) -> list:
+        return [new_port if k == old_port else k for k in items]
 
-    if db is not None:
-        try:
-            report.changes.extend(
-                _migrate_db_port(
-                    db,
-                    node_module,
-                    node_qualname,
-                    old_port,
-                    new_port,
-                    is_input,
-                    dry_run,
-                )
-            )
-        except Exception as exc:
-            report.errors.append(f"database: {exc}")
+    def row(row: Any, matching: set[str]) -> dict:
+        values: dict = {}
+        inputs = dict(row.inputs or {})
+        if row.hash in matching and is_input:
+            inputs = {(new_port if k == old_port else k): v for k, v in inputs.items()}
+            if old_port in (row.connected_inputs or []):
+                values["connected_inputs"] = rename_in(row.connected_inputs)
+        if row.hash in matching and not is_input and old_port in (row.outputs or []):
+            values["outputs"] = rename_in(row.outputs)
+        if not is_input:
+            # A connected input names its source as "<hash>@<output port>".
+            for k in row.connected_inputs or []:
+                source, _, port = str(inputs.get(k, "")).partition("@")
+                if source in matching and port == old_port:
+                    inputs[k] = f"{source}@{new_port}"
+        if inputs != (row.inputs or {}):
+            values["inputs"] = inputs
+        return values
 
-    return report
+    side = "input" if is_input else "output"
+    rename = _Rename(
+        needle=node_qualname,
+        source=lambda text: _rename_port_in_source(
+            text, node_path, old_port, new_port, is_input
+        ),
+        document=lambda doc: _rename_port_in_document(
+            doc, node_path, old_port, new_port, is_input
+        ),
+        row=row,
+        module=node_module,
+        qualname=node_qualname,
+        description=f"rename {side} port {old_port!r} → {new_port!r} of {node_path!r}",
+        old=old_port,
+        new=new_port,
+    )
+    return _migrate(rename, targets, db, dry_run)
