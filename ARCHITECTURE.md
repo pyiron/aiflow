@@ -47,9 +47,14 @@ and no stdlib node uses pandas (`tests/unit/core/stdlib/test_stdlib_dependencies
   `workflow.py` (`Workflow`), `graph_utils.py`.
 - **Code ↔ graph**: `workflow_to_graph.py` (`workflow_code_to_graph`, which
   `exec`s the code) and `graph_to_workflow.py` (`graph_to_workflow_code`).
-- **Serialization**: `graph_format.py`, the JSON save format
-  (`{"format": "aiflow.graph" | "aiflow.group", "version": 1, …}`);
-  `transport.py`, pickle and copy state.
+- **Save format**: `graph_format.py` defines the document (`{"format":
+  "aiflow.graph" | "aiflow.group", "version": 2, …}`), the one model of a saved
+  workflow. It has one writer, one reader, and `upgrade` for older versions.
+  Values go through the value codec (`values.py`: JSON-native plus tagged tuple,
+  `Path`, `inf`/`nan`, numpy scalars and small arrays), which also writes them as
+  Python source; any other value is refused at save. A node without an import
+  path carries its self-contained definition (`node_source.py`). `transport.py`
+  is pickle and copy state, not a save format.
 - **Identity**: `identity.py` (`get_hash`) hashes a JSON form of the node: its
   module path, version, inputs and the hashes of the nodes its connected inputs
   come from; the `store`, `executor` and `debug` ports are left out.
@@ -184,8 +189,9 @@ command line).
   under a lock, at mode 0600. Storage roots come from `storage_paths()`.
 - **Secrets**: every secret is a `SecretSlot`, resolved from the keyring, then
   the config file, then the session, then the environment.
-- **Persistence**: graphs as JSON (`graph_format`) or Python code; node outputs
-  as `<hash>.hdf5` (`FileStore`) or database rows (`CheckpointStore`); the
+- **Persistence**: graphs as the `graph_format` document, written as JSON or
+  printed as Python; node outputs as `<hash>.hdf5` (`FileStore`) or database rows
+  (`CheckpointStore`); the
   assistant's sessions and conversations under `storage_paths().ai`; the
   benchmark's runs under `storage_paths().ai / "bench_runs"`.
 - **Tests**: `tests/unit/<package>` per package and cross-package rules directly
@@ -197,11 +203,14 @@ command line).
 
 ## Boundaries and rules
 
-- Saved graphs: `Graph.save`/`load` → `graph_format`. Rule: a document of an
-  unknown format or version is refused; tests:
+- Saved graphs: `Graph.save`/`load` → `graph_format`. Rule: older documents load
+  through `upgrade`, and an unknown future version is refused; tests:
   `tests/unit/core/test_graph_serialization.py`. Code export: `save_as_code`,
   `load_from_code`; rule: graphs round-trip; tests:
   `tests/unit/core/test_roundtrip_corpus.py`.
+- Values in saved workflows: the value codec (`values.py`). Rule: a value outside
+  its set is refused at save, never written as `repr`. Tests:
+  `tests/unit/core/test_values.py`.
 - Workflow code → graph: `workflow_code_to_graph` is the one loader;
   `Graph.load_from_code` and `workflow_code_to_graph_and_run` (the GUI's run action)
   call it. Rule: every entry point loads the same code into the same graph; tests:

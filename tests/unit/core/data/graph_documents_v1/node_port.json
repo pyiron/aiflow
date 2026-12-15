@@ -1,0 +1,133 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "node_port",
+  "description": "",
+  "force_module_reload": null,
+  "nodes": {
+    "calc": {
+      "type": "fixtures.nodes.Add",
+      "label": "calc",
+      "inputs": {
+        "x": {
+          "value": 0.0
+        },
+        "y": {
+          "value": 1.0
+        },
+        "store": {
+          "value": false
+        }
+      },
+      "expanded": false
+    },
+    "group": {
+      "type": "aiflow.core.node.GroupNode",
+      "label": "group",
+      "expanded": false,
+      "input_boundaries": {
+        "calculator": {
+          "group_port_name": "calculator",
+          "internal_node": "evaluate",
+          "internal_port": "calculator",
+          "is_input": true
+        },
+        "x_values": {
+          "group_port_name": "x_values",
+          "internal_node": "evaluate",
+          "internal_port": "x_values",
+          "is_input": true
+        }
+      },
+      "output_boundaries": {
+        "results": {
+          "group_port_name": "results",
+          "internal_node": "evaluate",
+          "internal_port": "results",
+          "is_input": false
+        }
+      },
+      "exposed_input_map": {
+        "x_values": [
+          "evaluate",
+          "x_values"
+        ]
+      },
+      "exposed_output_map": {
+        "results": [
+          "evaluate",
+          "results"
+        ]
+      },
+      "extra_exposed_input_map": {},
+      "input_aliases": {},
+      "output_aliases": {},
+      "factory_name": null,
+      "factory_module": null,
+      "factory_nested": false,
+      "factory_source": null,
+      "factory_version": null,
+      "factory_defaults": {},
+      "input_ports": {
+        "calculator": {
+          "type": "Node",
+          "value": "NotData",
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        },
+        "x_values": {
+          "type": "list",
+          "value": [
+            0.0,
+            1.0,
+            2.0
+          ],
+          "default": null,
+          "has_explicit_default": false,
+          "ready": true
+        }
+      },
+      "output_ports": {
+        "results": {
+          "type": null,
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        }
+      },
+      "factory_inputs": {},
+      "subgraph": {
+        "label": "",
+        "description": "",
+        "force_module_reload": null,
+        "nodes": {
+          "evaluate": {
+            "type": "fixtures.future_nodes.EvaluateAt",
+            "label": "evaluate",
+            "inputs": {
+              "x_values": {
+                "value": [
+                  0.0,
+                  1.0,
+                  2.0
+                ]
+              }
+            },
+            "expanded": false
+          }
+        },
+        "edges": []
+      }
+    }
+  },
+  "edges": [
+    {
+      "source": "calc",
+      "sourceHandle": "self",
+      "target": "group",
+      "targetHandle": "calculator"
+    }
+  ]
+}

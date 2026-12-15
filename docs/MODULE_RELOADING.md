@@ -37,7 +37,7 @@ A per-graph configuration flag `force_module_reload` that controls module reload
      - `True`: Always reload modules
      - `False`: Never reload modules (use cached imports)
      - `None`: Use environment variable (default)
-   - Preserved when saving/loading the graph as JSON (`Graph.save` / `Graph.load`); a workflow saved as Python code does not keep it
+   - Not saved with the workflow: pass it to `Graph.load` when you load one
    - Example:
      ```python
      from aiflow.core import Graph
@@ -125,20 +125,19 @@ for wf_widget in pf.wf_widgets:
 
 This is particularly useful in interactive development environments where you want all workflows to use the latest code.
 
-### Example 5: Per-Workflow JSON Files
+### Example 5: Loading a Saved Workflow
 
-The `force_module_reload` setting is preserved in workflows saved as JSON (not
-in workflows saved as Python code, which is how the GUI saves them):
+The setting belongs to the session, so a saved workflow does not carry it.  Pass
+it when you load one:
 
 ```python
 from aiflow.core import Graph
 
-# Create and save a workflow with reloading enabled
-graph = Graph(label="MyWorkflow", force_module_reload=True)
+graph = Graph(label="MyWorkflow")
 graph.save("my_workflow.json")
 
-# Load it back - the flag is preserved
-loaded_graph = Graph.load("my_workflow.json")
+# Reload the modules its nodes come from
+loaded_graph = Graph.load("my_workflow.json", force_module_reload=True)
 print(loaded_graph.force_module_reload)  # Output: True
 ```
 
@@ -186,9 +185,9 @@ If you've set `force_module_reload=True` but changes aren't appearing:
 
 2. Check if you're loading from a saved workflow:
    ```{.python continuation}
-   # JSON workflow files preserve their original flag; inside the GUI the
-   # widget's setting replaces it.  Check the loaded graph's setting
-   loaded_graph = Graph.load("my_workflow.json")
+   # A saved workflow does not carry the flag: pass it to Graph.load (the GUI
+   # passes the widget's setting)
+   loaded_graph = Graph.load("my_workflow.json", force_module_reload=True)
    print(loaded_graph.force_module_reload)
    ```
 

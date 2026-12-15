@@ -16,10 +16,11 @@ format adds a new directory of documents; it does not touch these.
 | `port_lists.json` | `PortList` ports on a node and on a group |
 | `isolate.json` | a node whose `isolate` was switched on (version 1 does not record it) |
 | `force_module_reload.json` | a graph with `force_module_reload` set to `true` |
+| `node_port.json` | a group with a port of type `Node`, fed by a node reference; version 1 wrote that type as the bare string `"Node"` |
 | `omitted.json` | a value JSON cannot hold, listed under `"omitted"` |
 | `group_document.json` | a group saved by itself, as the database stores it (`"format": "aiflow.group"`) |
 
-The node types are in `tests/unit/fixtures/nodes.py`.  The documents name
+The node types are in `tests/unit/fixtures/nodes.py` and `future_nodes.py`.  The documents name
 them by module and name, and record the groups' source and version, so those
 fixtures must keep their names, signatures and bodies: a change there makes
 these files fail to load for a reason that has nothing to do with the format.

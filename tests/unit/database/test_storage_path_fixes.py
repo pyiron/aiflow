@@ -97,6 +97,52 @@ def test_groupnode_definition_stored_in_db(tmp_path):
     assert "input_ports" in state
 
 
+def test_a_group_holding_an_unsavable_value_is_stored_without_it(tmp_path):
+    """A row is a record of a run, so a value the format can't hold doesn't stop
+    it: the definition lists the value instead."""
+    import json
+
+    from aiflow.core.graph_format import omitted_ports
+    from aiflow.database.instance_database.node import store_node_in_database
+
+    grp = _make_add_group()
+    (inner,) = grp.subgraph.nodes.values()
+    inner.inputs["x"].value = object()
+    db = MemoryDB(storage_path=tmp_path)
+    row = db.read(store_node_in_database(db, grp, node_hash="h", store_outputs=False))
+    assert omitted_ports(json.loads(row.definition)) == [f"grp/{inner.label}.x"]
+
+
+def test_a_version_1_definition_is_restored(tmp_path):
+    """Rows written by an earlier aiflow keep loading, with a port it typed as
+    the string "Node" a node reference again."""
+    import json
+
+    from aiflow.core import Graph, Node, get_hash
+    from aiflow.database.instance_database.node import (
+        restore_node_from_database,
+        store_node_in_database,
+    )
+
+    documents = pathlib.Path(__file__).parents[1] / "core/data/graph_documents_v1"
+    saved = json.loads((documents / "node_port.json").read_text(encoding="utf-8"))
+    group = Graph.from_dict(saved).nodes["group"]
+    db = MemoryDB(storage_path=tmp_path)
+    node_hash = store_node_in_database(
+        db, group, store_outputs=False, store_input_nodes_recursively=True
+    )
+    old = {"format": "aiflow.group", "version": 1, **saved["nodes"]["group"]}
+    db.update(node_hash, definition=json.dumps(old))
+
+    restored, graph = restore_node_from_database(db, node_hash)
+    assert restored.inputs["calculator"].type is Node
+    assert [(e.sourceHandle, e.targetHandle) for e in graph.edges] == [
+        ("self", "calculator")
+    ]
+    assert get_hash(restored) == node_hash
+    assert graph.run()["group"] == {"results": [1.0, 2.0, 3.0]}
+
+
 def test_groupnode_definition_not_stored_for_function_node(tmp_path):
     """FunctionNodes should have definition=None."""
     from aiflow.database.instance_database.node import store_node_in_database

@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed (breaking)
+- **Workflows saved as JSON use version 2 of the document.**  It holds tuples,
+  `Path`s, `inf`/`nan`, numpy scalars and small arrays as tagged values, and
+  records each node's output labels, its `isolate` switch and, for a node
+  defined in a script, notebook or workflow file, its definition.  Version 1
+  files and database definitions still load, through
+  `aiflow.core.graph_format.upgrade`; a file written by a newer aiflow is
+  refused.  `graph_format.graph_from_dict` takes only the document, not a class.
+- **`Graph.load` applies its `force_module_reload` argument**, which it used to
+  ignore, and a saved JSON workflow no longer carries the setting.
+- **`Graph.save` raises `aiflow.core.values.UnsavableValue`**, a `ValueError`
+  that names `node.port`, for a value it can't save, instead of listing the
+  ports it would omit.  `Graph.to_dict` and `GroupNode.to_dict` raise it too;
+  the database still stores such a group without the value.
 - **Port types are resolved against the module that defines the node**
   (`aiflow.core.ports.resolve_port_types`), once per node class.  Under
   `from __future__ import annotations` a port annotated `np.ndarray`, `Atoms`
@@ -663,6 +676,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   somewhere inside them: `../x.py` and absolute paths elsewhere are no longer
   found, in the GUI and in the headless host.  When nothing loads, the tool
   now says so instead of reporting the old canvas as loaded.
+- A node defined in a script, notebook or workflow file saves to JSON and loads
+  as the node it was, not as a placeholder that can't run.
+- A node's `isolate` switch is saved to JSON, and a workflow with a group fed by
+  another node, or a nested group left at its defaults, can be saved to JSON.
 - **Deleting a chat can no longer remove every assistant session.**  The
   session directory named in a saved chat is deleted only if it is a direct
   child of `AI_STORAGE/sessions`; the sessions root itself and paths below a

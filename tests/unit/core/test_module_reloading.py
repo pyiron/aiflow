@@ -63,12 +63,10 @@ class TestGraphForceModuleReload:
         graph = Graph("test", force_module_reload=False)
         assert graph.force_module_reload is False
 
-    def test_serialization_preserves_setting(self):
-        """Test that force_module_reload is preserved during serialization."""
+    def test_a_document_does_not_carry_the_setting(self):
+        """It belongs to the session that loads the workflow, not to the workflow."""
         graph = Graph("test", force_module_reload=True)
-        new_graph = Graph.from_dict(graph.to_dict())
-
-        assert new_graph.force_module_reload is True
+        assert Graph.from_dict(graph.to_dict()).force_module_reload is None
 
 
 class TestGetNodeFromPathReload:
@@ -224,18 +222,20 @@ node = get_node_from_path("test_reload_node.TestNode", graph=graph)
 node.label = "node"
 node.inputs.x.value = 1
 graph.add_node(node)
+inner = get_node_from_path("test_reload_inner.TestNode", graph=graph)
+inner.label = "inner"
+inner.inputs.x.value = 1
+graph.add_node(inner)
+graph.group_nodes(["inner"], group_name="group")
 saved = Path(module_dir).parent / ("graph.json" if loader == "load" else "graph.py")
 graph.save(str(saved)) if loader == "load" else graph.save_as_code(saved)
-(Path(module_dir) / "test_reload_node.py").write_text(code)
+for module in ("test_reload_node.py", "test_reload_inner.py"):
+    (Path(module_dir) / module).write_text(code)
 loaded = getattr(Graph, loader)(saved, force_module_reload=flag)
-print(loaded.run()["node"]["result"])
+results = loaded.run()
+print(results["node"]["result"], results["group"]["result"])
 """
 
-_FOLLOWS_THE_FILE = pytest.mark.xfail(
-    strict=True,
-    reason="Graph.load ignores its force_module_reload argument and applies the "
-    "saved graph's (#108)",
-)
 _NO_RELOAD = pytest.mark.xfail(
     strict=True,
     reason="Graph.load_from_code ignores force_module_reload=True for the "
@@ -247,9 +247,9 @@ _NO_RELOAD = pytest.mark.xfail(
 @pytest.mark.parametrize(
     "loader, flag",
     [
-        pytest.param("load", True, marks=_FOLLOWS_THE_FILE),
-        pytest.param("load", False, marks=_FOLLOWS_THE_FILE),
-        pytest.param("load", None, marks=_FOLLOWS_THE_FILE),
+        ("load", True),
+        ("load", False),
+        ("load", None),
         pytest.param("load_from_code", True, marks=_NO_RELOAD),
         ("load_from_code", False),
         ("load_from_code", None),
@@ -258,10 +258,12 @@ _NO_RELOAD = pytest.mark.xfail(
 def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_path):
     """Loading with ``force_module_reload=True`` picks up a node module changed
     on disk since it was imported; ``False`` and ``None`` (the default) keep the
-    imported one.  The saved graph's own setting, the opposite, has no say."""
+    imported one, also inside a group.  The saved graph's own setting, the
+    opposite, has no say."""
     module_dir = tmp_path / "test_modules"
     module_dir.mkdir()
-    (module_dir / "test_reload_node.py").write_text(TEST_MODULE_CODE)
+    for module in ("test_reload_node.py", "test_reload_inner.py"):
+        (module_dir / module).write_text(TEST_MODULE_CODE)
     changed = TEST_MODULE_CODE.replace("x + y", "x + y + 100")
     src = Path(aiflow.__file__).parents[1]
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(module_dir)])}
@@ -275,8 +277,8 @@ def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_pat
         cwd=tmp_path,
     )
     assert child.returncode == 0, child.stderr
-    result = child.stdout.split()[-1]
-    assert result == ("101" if flag is True else "1")
+    expected = "101" if flag is True else "1"
+    assert child.stdout.split()[-2:] == [expected, expected]
 
 
 if __name__ == "__main__":
