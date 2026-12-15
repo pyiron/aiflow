@@ -388,6 +388,42 @@ wf = Workflow("file_node")
 wf.double = Double(x=3.0)
 """
 
+# The outputs are named by the code loader: as_function_node can't name them.
+_FILE_NODE_INFERRED_LABELS = """
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node
+def Double(x: float = 1.0):
+    return 2 * x
+
+
+@as_function_node
+def WithNext(x: float = 1.0):
+    return x, x + 1
+
+
+wf = Workflow("file_node_inferred_labels")
+wf.double = Double(x=3.0)
+wf.both = WithNext(x=wf.double)
+"""
+
+_FILE_DATACLASS_NODE = """
+from dataclasses import dataclass
+
+from aiflow.core import Workflow, as_inp_dataclass_node
+
+
+@as_inp_dataclass_node
+@dataclass
+class Settings:
+    scale: float = 1.0
+
+
+wf = Workflow("file_dataclass_node")
+wf.settings = Settings(scale=2.0)
+"""
+
 _FILE_NODE_USING_IMPORT = """
 from math import sqrt as root
 
@@ -476,9 +512,11 @@ CORPUS = {
     "collection_labels": _wf_collection_labels,
     "equal_to_default": _wf_equal_to_default,
     "explicit_none": _wf_explicit_none,
+    "file_dataclass_node": _wf_from_code(_FILE_DATACLASS_NODE),
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
     "file_node": _wf_from_code(_FILE_NODE),
+    "file_node_inferred_labels": _wf_from_code(_FILE_NODE_INFERRED_LABELS),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
     "higher_order": _wf_higher_order,
@@ -514,12 +552,15 @@ _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not wr
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
 _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
 _COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
+_FILE_DATACLASS = "a dataclass node defined in workflow code gets the module path builtins.<name> and no definition (no issue)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
 _RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
 
 _EXPECTED_FAILURES = {
     ("explicit_none", "code"): _EXPLICIT_NONE,
+    ("file_dataclass_node", "code"): _FILE_DATACLASS,
+    ("file_dataclass_node", "json"): _FILE_DATACLASS,
     ("file_group", "code"): _FILE_GROUP_LABEL,
     ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
     ("file_node_reserved_ports", "code"): _RESERVED_PORTS,
@@ -540,6 +581,7 @@ _EXPECTED_FAILURES = {
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
 _RAISES = {
+    _FILE_DATACLASS: Exception,
     _KEYWORD_LABEL: ValueError,  # the printed code does not parse
     _PATH_REPR: Exception,
     _REPR: Exception,

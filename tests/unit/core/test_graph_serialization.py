@@ -1,5 +1,6 @@
 import copy
 import json
+import math
 import os
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import aiflow
-from aiflow.core import Workflow, as_function_node, get_hash
+from aiflow.core import Workflow, as_function_node, get_hash, group_node
 from aiflow.core.edge import Edge
 from aiflow.core.graph import Graph
 from aiflow.core.graph_format import (
@@ -394,6 +395,19 @@ def _port_list_group():
     return wf.graph
 
 
+@group_node("echoed")
+def UnlimitedEchoGroup(value: object = None, limit: float = float("inf")):
+    wf = Workflow("inner")
+    wf.echo = Echo(value=value, k=limit)
+    return wf.echo
+
+
+def _group_called_with_tagged_values():
+    wf = Workflow("w")
+    wf.g = UnlimitedEchoGroup(value=(Path("a"), 1.5))
+    return wf.graph
+
+
 SHAPES = {
     "plain": _plain,
     "group": _group,
@@ -401,8 +415,9 @@ SHAPES = {
     "group_nodes": _group_nodes,
     "port_list_node": _port_list_node,
     "port_list_group": _port_list_group,
+    "tagged_group": _group_called_with_tagged_values,
 }
-GROUP_SHAPES = ["group", "nested", "group_nodes", "port_list_group"]
+GROUP_SHAPES = ["group", "nested", "group_nodes", "port_list_group", "tagged_group"]
 
 
 def _hashes(graph):
@@ -469,7 +484,7 @@ class TestGroupSaveFormat:
 
     def test_round_trip_keeps_the_document_and_the_hash(self, shape):
         for node in self._groups(shape):
-            doc = json.loads(json.dumps(node.to_dict()))
+            doc = json.loads(json.dumps(node.to_dict(), allow_nan=False))
             restored = GroupNode.from_dict(doc)
             assert restored.to_dict() == doc
             assert get_hash(restored) == get_hash(node)
@@ -620,7 +635,7 @@ def test_a_node_type_that_cannot_be_imported_loads_as_a_placeholder_and_warns():
 _SCRIPT = """
 import sys
 from dataclasses import dataclass
-from math import sqrt as root
+from math import pi, sqrt as root
 
 import numpy as np
 
@@ -643,6 +658,11 @@ Two = as_function_node(["same", "rooted"])(_two)
 Two.__name__ = "_two"
 
 
+@as_function_node("area")
+def Area(r: float = 1.0):
+    return pi * r**2
+
+
 @as_inp_dataclass_node
 @dataclass
 class Settings:
@@ -661,6 +681,7 @@ def Collect(a: float = 1.0):
 wf = Workflow("script")
 wf.norm = Norm(x=np.array([6.0, 8.0]))
 wf.two = Two(x=4.0)
+wf.area = Area(r=2.0)
 wf.settings = Settings(scale=2.0)
 wf.collect = Collect(a=7.0)
 wf.graph.save(sys.argv[1])
@@ -686,6 +707,7 @@ def test_nodes_defined_in_a_script_load_in_another_process(tmp_path):
     results = graph.run()
     assert results["norm"] == {"norm": 10.0}
     assert results["two"] == {"same": 4.0, "rooted": 2.0}
+    assert results["area"] == {"area": 4 * math.pi}
     assert results["settings"]["output"].scale == 2.0
     assert list(results["collect"]["items"]) == [7.0, 5.0]
 
@@ -693,6 +715,38 @@ def test_nodes_defined_in_a_script_load_in_another_process(tmp_path):
     namespace = {"Norm": type(graph.nodes["norm"])}
     exec(graph.to_dict()["nodes"]["collect"]["factory_source"], namespace)
     assert list(namespace["Collect"](a=1.0).run()) == [1.0, 5.0]
+
+
+def test_a_rebuilt_node_keeps_the_definition_it_was_saved_with(monkeypatch, tmp_path):
+    """Also where the running script defines another class of the same name."""
+    script = tmp_path / "script.py"
+    script.write_text("class Settings:\n    other: int = 0\n")
+    monkeypatch.setattr(sys.modules["__main__"], "__file__", str(script), raising=False)
+    source = (
+        "from dataclasses import dataclass\n"
+        "from aiflow.core import as_inp_dataclass_node\n"
+        "@as_inp_dataclass_node\n@dataclass\nclass Settings:\n    a: float = 1.0"
+    )
+    doc = _plain().to_dict()
+    entry = {"type": "__main__.Settings", "label": "s", "inputs": {}, "source": source}
+    doc.update(nodes={"s": entry}, edges=[])
+    assert Graph.from_dict(doc).to_dict()["nodes"]["s"]["source"] == source
+
+
+_OFFSET = 3
+
+
+def _shifted(x: float = 0.0):
+    return x + _OFFSET
+
+
+def test_saving_warns_about_a_name_the_definition_cannot_take_along():
+    Shifted = as_function_node("y")(_shifted)
+    wf = Workflow("w")
+    wf.a = Shifted()
+    wf.a._module_path = "__main__._shifted"
+    with pytest.warns(UserWarning, match="'a'.*_OFFSET"):
+        wf.graph.to_dict()
 
 
 def test_a_definition_that_does_not_run_loads_as_a_placeholder_and_warns():
@@ -805,9 +859,28 @@ def _without_what_version_1_lacks(doc):
     return doc
 
 
-# Loading fills in what these two leave open: the default where a value was
-# omitted, and the port state that version 1 left unset beside an edge.
-_FILLED_IN_ON_LOAD = {"omitted", "node_port"}
+# What loading fills in where a document leaves it open: the default of a value
+# that was omitted, the state of a port beside an edge, and the class behind a
+# type that version 1 wrote as its annotation's text.
+_CALCULATOR = ("nodes", "group", "input_ports", "calculator")
+_FILLED_IN_ON_LOAD = {
+    "omitted": [("nodes", "echo", "inputs", "value")],
+    "node_port": [
+        (*_CALCULATOR, "ready"),
+        (*_CALCULATOR, "value"),
+        ("nodes", "group", "input_ports", "x_values", "type"),
+    ],
+}
+
+
+def _without(doc, paths):
+    doc = copy.deepcopy(doc)
+    for *parents, key in paths:
+        place = doc
+        for parent in parents:
+            place = place[parent]
+        place.pop(key, None)
+    return doc
 
 
 @_V1_PATHS
@@ -817,30 +890,36 @@ def test_an_upgraded_document_is_the_one_the_loaded_graph_writes(path):
     upgraded = upgrade(doc)
     assert doc == before
     assert upgraded["version"] == FORMAT_VERSION
-    if path.stem in _FILLED_IN_ON_LOAD:
-        return
     write = group_to_dict if doc["format"] == "aiflow.group" else graph_to_dict
     written = write(_LOADERS[doc["format"]](doc))
-    assert _without_what_version_1_lacks(written) == _without_what_version_1_lacks(
-        upgraded
+    filled_in = _FILLED_IN_ON_LOAD.get(path.stem, [])
+    assert _without(_without_what_version_1_lacks(written), filled_in) == _without(
+        _without_what_version_1_lacks(upgraded), filled_in
     )
 
 
 def test_upgrade_keeps_version_1_values_and_imports_no_node():
     """Version 1 wrote values as plain JSON, so nothing in them is a tag, and
-    ``inf`` as a number."""
+    ``inf`` as a number: on a node, in every field of a group that holds values,
+    and on a node inside the group."""
     values = {"x": {"$aiflow": "tuple", "items": []}, "y": [float("inf")]}
+    leaf = {
+        "type": "no_such_module.Gone",
+        "label": "n",
+        "inputs": {k: {"value": v} for k, v in values.items()},
+    }
+    group = _group().to_dict()["nodes"]["g"]
+    template = next(iter(group["input_ports"].values()))
+    group["input_ports"] = {
+        k: {**template, "label": k, "value": v, "default": v} for k, v in values.items()
+    }
+    group["factory_inputs"] = group["factory_defaults"] = values
+    group["subgraph"] = {**group["subgraph"], "nodes": {"n": leaf}, "edges": []}
     doc = {
         "format": "aiflow.graph",
         "version": 1,
         "label": "w",
-        "nodes": {
-            "n": {
-                "type": "no_such_module.Gone",
-                "label": "n",
-                "inputs": {k: {"value": v} for k, v in values.items()},
-            }
-        },
+        "nodes": {"n": leaf, "g": group},
         "edges": [],
     }
     with warnings.catch_warnings():
@@ -848,8 +927,12 @@ def test_upgrade_keeps_version_1_values_and_imports_no_node():
         upgraded = upgrade(doc)
     json.dumps(upgraded, allow_nan=False)
     with pytest.warns(UserWarning, match="no_such_module"):
-        node = graph_from_dict(upgraded).nodes["n"]
-    assert {k: node.inputs[k].value for k in values} == values
+        nodes = graph_from_dict(upgraded).nodes
+    g = nodes["g"]
+    for node in (nodes["n"], g, g.subgraph.nodes["n"]):
+        assert {k: node.inputs[k].value for k in values} == values
+    assert {k: g.inputs[k].default for k in values} == values
+    assert g._factory_inputs == g._factory_defaults == values
 
 
 def test_upgrade_returns_a_current_document_as_it_is():
@@ -857,7 +940,7 @@ def test_upgrade_returns_a_current_document_as_it_is():
     assert upgrade(doc) == doc
 
 
-@pytest.mark.parametrize("read", [upgrade, Graph.from_dict])
+@pytest.mark.parametrize("read", [upgrade, Graph.from_dict, GroupNode.from_dict])
 @pytest.mark.parametrize(
     "version, message",
     [
@@ -868,7 +951,9 @@ def test_upgrade_returns_a_current_document_as_it_is():
     ],
 )
 def test_a_document_of_an_unknown_version_is_refused(read, version, message):
-    doc = {**_plain().to_dict(), "version": version}
+    graph = _group()
+    saved = graph.nodes["g"] if read == GroupNode.from_dict else graph
+    doc = {**saved.to_dict(), "version": version}
     with pytest.raises(ValueError, match=message):
         read(doc)
 

@@ -677,7 +677,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   found, in the GUI and in the headless host.  When nothing loads, the tool
   now says so instead of reporting the old canvas as loaded.
 - A node defined in a script, notebook or workflow file saves to JSON and loads
-  as the node it was, not as a placeholder that can't run.
+  as the node it was, not as a placeholder that can't run.  Saving warns when
+  its definition uses a name that is neither defined in it nor imported.  A
+  dataclass node defined in a workflow `.py` file is not covered yet.
+- Exported code keeps the output labels and `isolate` of a node made by calling
+  `as_function_node(...)` on a function, and imports names under their alias.
 - A node's `isolate` switch is saved to JSON, and a workflow with a group fed by
   another node, or a nested group left at its defaults, can be saved to JSON.
 - **Deleting a chat can no longer remove every assistant session.**  The

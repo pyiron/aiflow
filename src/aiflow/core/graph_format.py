@@ -532,8 +532,9 @@ def _node_from_source(node_type: str, source: str) -> Node:
     if node is None:
         raise RuntimeError(why)
     node._module_path = node_type  # part of the node's hash
-    if node._source is None:  # a dataclass: inspect can't find its source
-        node._source = source
+    # Not what inspect finds: for a dataclass that is a class of the same name in
+    # the running script, and for a function it lacks the imports.
+    node._source = source
     return node
 
 

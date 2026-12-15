@@ -234,6 +234,8 @@ for module in ("test_reload_node.py", "test_reload_inner.py"):
 loaded = getattr(Graph, loader)(saved, force_module_reload=flag)
 results = loaded.run()
 print(results["node"]["result"], results["group"]["result"])
+if loader == "load":
+    assert loaded.force_module_reload is flag
 """
 
 _NO_RELOAD = pytest.mark.xfail(

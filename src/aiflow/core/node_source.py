@@ -13,9 +13,11 @@ from __future__ import annotations
 import ast
 import builtins as _builtins_module
 import inspect
+import linecache
 import sys
 import textwrap
 import types as _types
+import warnings
 from typing import Any, Set
 
 import aiflow.core as _core
@@ -185,6 +187,30 @@ def node_definition(node: Node) -> str:
     return source
 
 
+def _with_stated_labels(definition: str, node: Node) -> str:
+    """*definition* with *node*'s output labels written into an
+    ``@as_function_node`` that leaves them to be inferred: what is inferred
+    depends on who runs the definition (the code loader names an output that
+    ``as_function_node`` refuses to name)."""
+    for statement in _parse(definition).body:
+        if not isinstance(statement, ast.FunctionDef):
+            continue
+        for decorator in statement.decorator_list:
+            called = isinstance(decorator, ast.Call)
+            name = ast.unparse(decorator.func if called else decorator)
+            stated = called and (
+                decorator.args
+                or any(k.arg == "output_label" for k in decorator.keywords)
+            )
+            if name.rpartition(".")[2] == "as_function_node" and not stated:
+                lines = definition.splitlines()
+                lines[decorator.lineno - 1 : decorator.end_lineno] = [
+                    _decorator_line(node)
+                ]
+                return "\n".join(lines)
+    return definition
+
+
 def _parse(source: str) -> ast.Module:
     try:
         return ast.parse(source)
@@ -331,6 +357,20 @@ def _import_line(name: str, obj: Any) -> str | None:
     return None
 
 
+def _import_line_in_file(name: str, obj: Any, file: str | None) -> str | None:
+    """The import in *file* that binds *name* to *obj*.  A plain value
+    (``from math import pi``) doesn't say itself where it comes from."""
+    for statement in _parse("".join(linecache.getlines(file or ""))).body:
+        if not isinstance(statement, ast.ImportFrom) or statement.level:
+            continue
+        for alias in statement.names:
+            if (alias.asname or alias.name) == name and (
+                getattr(sys.modules.get(statement.module), alias.name, None) is obj
+            ):
+                return ast.unparse(ast.ImportFrom(statement.module, [alias], 0))
+    return None
+
+
 def import_lines(source: str, namespace: dict) -> dict[str, str]:
     """The import line for each name that the definitions in *source* read and
     *source* doesn't import itself, by name.
@@ -347,7 +387,12 @@ def import_lines(source: str, namespace: dict) -> dict[str, str]:
     lines = {}
     names = _annotation_names_in_source(source) | _body_names_in_source(source)
     for name in sorted(names - imported - _BUILTIN_ANNOTATION_NAMES):
-        line = _import_line(name, namespace[name]) if name in namespace else None
+        line = None
+        if name in namespace:
+            obj = namespace[name]
+            line = _import_line(name, obj) or _import_line_in_file(
+                name, obj, namespace.get("__file__")
+            )
         line = line or _KNOWN_IMPORT_FALLBACKS.get(name)
         if line is not None:
             lines[name] = line
@@ -372,8 +417,25 @@ def _self_contained(definition: str, namespace: dict) -> str:
 
 
 def self_contained_node_source(node: Node) -> str:
-    """The import lines *node*'s definition needs, then the definition."""
-    return _self_contained(node_definition(node), node_namespace(node))
+    """The import lines *node*'s definition needs, then the definition.
+
+    Warns about a name that no import provides, such as a constant or a helper
+    defined beside the node: the definition won't run without it.
+    """
+    definition = _with_stated_labels(node_definition(node), node)
+    namespace = node_namespace(node)
+    source = _self_contained(definition, namespace)
+    missing = (_body_names_in_source(source) & set(namespace)) - (
+        _locally_bound_names(_parse(source)) | _BUILTIN_ANNOTATION_NAMES
+    )
+    if missing:
+        warnings.warn(
+            f"Node {node.label!r}: its definition uses {', '.join(sorted(missing))}, "
+            f"defined outside it and not imported; the saved node won't run "
+            f"without it. Define it inside the node or import it from a module.",
+            stacklevel=2,
+        )
+    return source
 
 
 def self_contained_factory_source(group_node: GroupNode) -> str | None:
