@@ -24,6 +24,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `aiflow.core.graph_format.upgrade`; a file written by a newer aiflow is
   refused.  Loading a file runs the definitions in it, as loading a `.py`
   workflow does.  `graph_format.graph_from_dict` takes only the document, not a class.
+- **A workflow saved as code is printed from its save document**
+  (`aiflow.core.graph_to_workflow.document_to_code`; `graph_to_workflow_code`
+  prints a graph's document).  Groups are always written as `@group_node`
+  factories: the list style and the `group_style` and `inline_local_nodes`
+  arguments of `graph_to_workflow_code` and `Graph.save_as_code` are removed,
+  and so are the GUI's code-view options; `graph_to_workflow_code` no longer
+  takes `workflow_name` or `wf_var`.  A printed file starts with a marker line
+  naming the document version (`PRINTED_MARKER`, `is_printed_by_aiflow`), writes
+  values as the codec's expressions (`float("inf")`, `pathlib.Path(...)`,
+  `np.array(...)`), every set input including those at their default, ports
+  whose label is a keyword or a port-collection name in brackets
+  (`.outputs["or"]`), and the definitions of nodes defined in a script or
+  notebook as they were saved.  Older `.py` files still load.
+- **`Graph.save_as_code` raises `aiflow.core.values.UnsavableValue`**, naming
+  `node.port`, for a value it can't save, before writing anything; it used to
+  write the value's `repr`, which did not load.
 - **`Graph.load` applies its `force_module_reload` argument**, which it used to
   ignore, and a saved JSON workflow no longer carries the setting.
 - **`Graph.save` raises `aiflow.core.values.UnsavableValue`**, a `ValueError`
@@ -718,6 +734,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and writes a port renamed to a Python keyword in the bracket form
   (`n.inputs["class"]`, `Node(**{"class": ...})`).  In the database, renaming
   an output now also renames it in the inputs connected to it.
+- **Workflows saved as code load back as they were saved** (#41, #80, #215):
+  `inf`, `nan`, numpy values, arrays and `Path`s; an explicit `None` on a port
+  whose default is not `None`; ports labelled with a keyword (`or`) or a
+  port-collection name (`items`, `keys`); a group's own defaults beside the
+  values its call sets; and a group defined in a workflow file keeps the label
+  of its inner workflow.
 - **The assistant's `load_workflow` reads only workflow files.**  A name is
   looked up in the workflow directories (the workflow path and the extra ones,
   as `list_saved_workflows` lists them) and loads only if the file resolves to
