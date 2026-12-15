@@ -42,6 +42,7 @@ from fixtures.nodes import (
     AddGroup,
     ContainerDefaults,
     Echo,
+    EchoGroup,
     FloatZeroDefault,
     JoinValues,
     Mul,
@@ -331,6 +332,17 @@ def _wf_value(value):
     return build
 
 
+def _wf_group_value(value):
+    """A workflow holding *value* on the call of a group."""
+
+    def build():
+        wf = Workflow("group_value")
+        wf.group = EchoGroup(value=value, k=1.0)
+        return wf
+
+    return build
+
+
 def _wf_explicit_none():
     """``None`` set on a port whose default is not ``None``."""
     wf = Workflow("explicit_none")
@@ -529,6 +541,14 @@ CORPUS = {
     "file_node": _wf_from_code(_FILE_NODE),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
+    "group_value_inf": _wf_group_value(float("inf")),
+    "group_value_nan": _wf_group_value(float("nan")),
+    "group_value_ndarray": _wf_group_value(np.array([[1.5, -2.0], [0.0, 3.0]])),
+    "group_value_neg_inf": _wf_group_value(float("-inf")),
+    "group_value_np_float64": _wf_group_value(np.float64(1.5)),
+    "group_value_np_int64": _wf_group_value(np.int64(3)),
+    "group_value_path": _wf_group_value(Path("data") / "input.txt"),
+    "group_value_tuple": _wf_group_value((1, 2.5)),
     "higher_order": _wf_higher_order,
     "isolate": _wf_isolate,
     "keyword_input_labels": _wf_keyword_input_labels,
@@ -556,12 +576,21 @@ FORMATS = ("code", "json")
 # Every (entry, format) pair that does not round-trip today, and the rule it
 # breaks.  One pair per line, sorted by entry: delete a line when its pair
 # passes, and a reason when no line uses it any more.
-_EXPECTED_FAILURES = {}
+_GROUP_NAN = "a @group_node factory finds the inner port an argument feeds by comparing values with ==, so a nan argument is not bound to its parameter (no issue)"
+_GROUP_ARRAY = "a @group_node factory finds the inner port an argument feeds by comparing values with ==, which raises for an array (no issue)"
+
+_EXPECTED_FAILURES = {
+    ("group_value_nan", "code"): _GROUP_NAN,
+    ("group_value_ndarray", "code"): _GROUP_ARRAY,
+    ("group_value_ndarray", "json"): _GROUP_ARRAY,
+}
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
-_RAISES = {}
+_RAISES = {
+    _GROUP_ARRAY: ValueError,
+}
 
 
 # =========================================================================== #
