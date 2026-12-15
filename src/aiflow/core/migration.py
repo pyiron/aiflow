@@ -252,7 +252,8 @@ def _cut_alias(
     # Alone on its line (a parenthesised import): the line goes, with its
     # comment, which is about this name.
     rest = re.match(rb"[ \t]*,?[ \t]*(#[^\r\n]*)?(\r\n|\n|\r)", src.data[end:])
-    if rest and not src.data[line_start:start].strip():
+    continued = src.data[:line_start].rstrip(b"\r\n").endswith(b"\\")
+    if rest and not continued and not src.data[line_start:start].strip():
         return (line_start, end + rest.end(), "")
     # Otherwise with its separator: the one after it, or the one before it if
     # only moving names follow (they are cut the same way).
@@ -431,6 +432,10 @@ class _PortReferences(ast.NodeVisitor):
 
         base_end = self.src.end(node.value.value)
         tail = port_reference("", self.direction, self.new)
+        if isinstance(node.ctx, ast.Store) and tail.endswith("]"):
+            # `n.inputs.x = v` sets the port's value; the collection has no
+            # `n.inputs["x"] = v`.
+            tail += ".value"
         self.edits.append((base_end, self.src.end(node), tail))
 
     def visit_Attribute(self, node: ast.Attribute) -> None:

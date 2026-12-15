@@ -13,8 +13,9 @@ must be on ``sys.path``.
 - ``mignodes.foo.Join``: a ``PortList`` input ``items`` (*items*);
 - ``mignodes.foo.Pair`` (*pair* names where it lives): a group of two ``Static``
   nodes, the second fed by the first, with input ``structure`` (*pair_inp*) and
-  output ``total``;
-- ``othernodes.Static``: a class of the same name in another module.
+  output ``energy`` (the group's own, not renamed with *out*);
+- ``othernodes.Static`` and ``othernodes.Join``: classes of the same names in
+  another module.
 """
 
 import importlib
@@ -31,6 +32,16 @@ def _function_node(name: str, inp: str, out: str) -> str:
 @as_function_node({out!r})
 def {name}(structure: str = "Al", {inp}: float = 0.0) -> float:
     return {inp} + len(structure)
+"""
+
+
+def _join(items: str) -> str:
+    return f"""
+
+@as_function_node("result")
+def Join({items}: PortList = PortList(["p", "q"])) -> list:
+    result = [value for _, value in {items}.items()]
+    return result
 """
 
 
@@ -56,16 +67,10 @@ def install_library(
         bar += _function_node(name, inp, out)
         foo += f"from mignodes.bar import {name}\n"
     foo += _function_node("Other", "energy", "energy")
-    foo += f"""
-
-@as_function_node("result")
-def Join({items}: PortList = PortList(["p", "q"])) -> list:
-    result = [value for _, value in {items}.items()]
-    return result
-"""
+    foo += _join(items)
     group = f"""
 
-@group_node("total")
+@group_node("energy")
 def {pair_name}({pair_inp}: str = "Al"):
     inner = Workflow({pair_name!r})
     inner.s = {name}(structure={pair_inp})
@@ -81,7 +86,7 @@ def {pair_name}({pair_inp}: str = "Al"):
     (package / "foo.py").write_text(foo)
     (package / "bar.py").write_text(bar)
     (root / "othernodes.py").write_text(
-        HEADER + _function_node("Static", "energy", "energy")
+        HEADER + _function_node("Static", "energy", "energy") + _join("items")
     )
     # A rewrite of the same size within a second would reuse stale bytecode.
     for cache in (root / "__pycache__", package / "__pycache__"):

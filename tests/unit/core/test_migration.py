@@ -44,7 +44,7 @@ wf = Workflow("wf")
 
 wf.a = Static(structure="Al")  # the first Static
 
-wf.b = Static(energy=wf.a)
+wf.größe = Static(energy=wf.a)
 """,
         """\
 from mignodes.foo import AseStatic
@@ -55,7 +55,7 @@ wf = Workflow("wf")
 
 wf.a = AseStatic(structure="Al")  # the first Static
 
-wf.b = AseStatic(energy=wf.a)
+wf.größe = AseStatic(energy=wf.a)
 """,
     ),
     "another module, same name, single-line import": (
@@ -112,6 +112,27 @@ wf.b = Other(energy=wf.a)
 from mignodes.foo import (
     Other,  # the reference
 )
+from mignodes.bar import AseStatic
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = AseStatic()
+wf.b = Other(energy=wf.a)
+""",
+    ),
+    "backslash-continued import, the last name moves: split": (
+        RETYPE_MOVE,
+        """\
+from mignodes.foo import Other, \\
+    Static
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static()
+wf.b = Other(energy=wf.a)
+""",
+        """\
+from mignodes.foo import Other
 from mignodes.bar import AseStatic
 from aiflow.core import Workflow
 
@@ -319,7 +340,7 @@ from othernodes import Static as Foreign
 from aiflow.core import Workflow
 
 wf = Workflow("wf")
-wf.a = Static(structure="Al", energy=1.0)  # energy in, energy out
+wf.a = Static(structure="Größe", energy=1.0)  # energy in, energy out
 wf.b = Static(energy=wf.a.outputs.energy)
 wf.c = Other(energy=wf.b.outputs.energy)
 wf.d = Foreign(energy=2.0)
@@ -333,7 +354,7 @@ from othernodes import Static as Foreign
 from aiflow.core import Workflow
 
 wf = Workflow("wf")
-wf.a = Static(structure="Al", shift=1.0)  # energy in, energy out
+wf.a = Static(structure="Größe", shift=1.0)  # energy in, energy out
 wf.b = Static(shift=wf.a.outputs.energy)
 wf.c = Other(energy=wf.b.outputs.energy)
 wf.d = Foreign(energy=2.0)
@@ -403,7 +424,29 @@ from aiflow.core import Workflow
 
 wf = Workflow("wf")
 wf.a = Static(**{"lambda": 1.0}, structure="Al")
-wf.a.inputs["lambda"] = 2.0
+wf.a.inputs["lambda"].value = 2.0
+""",
+    ),
+    "input renamed to a collection attribute: brackets, a value on assignment": (
+        ("energy", "items", True),
+        {"inp": "items"},
+        """\
+from mignodes.foo import Static
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static(energy=1.0)
+wf.a.inputs.energy = 2.0
+wf.b = Static(energy=wf.a.inputs.energy.value)
+""",
+        """\
+from mignodes.foo import Static
+from aiflow.core import Workflow
+
+wf = Workflow("wf")
+wf.a = Static(items=1.0)
+wf.a.inputs["items"].value = 2.0
+wf.b = Static(items=wf.a.inputs["items"].value)
 """,
     ),
     "output inside a @group_node body and its return alias": (
@@ -580,11 +623,14 @@ def test_rename_port_rewrites_port_list_lines_not_collection_methods(tmp_path, l
     path = tmp_path / "workflow.py"
     path.write_text("""\
 from mignodes.foo import Join
+from othernodes import Join as OtherJoin
 from aiflow.core import Workflow
 
 wf = Workflow("wf")
 wf.j = Join()
 wf.j.inputs.set_port_list("items", ["p", "q", "r"])
+wf.k = OtherJoin()
+wf.k.inputs.set_port_list("items", ["p", "q", "r"])
 names = [name for name, _ in wf.j.inputs.items()]
 """)
 
@@ -595,11 +641,14 @@ names = [name for name, _ in wf.j.inputs.items()]
         path.read_text()
         == """\
 from mignodes.foo import Join
+from othernodes import Join as OtherJoin
 from aiflow.core import Workflow
 
 wf = Workflow("wf")
 wf.j = Join()
 wf.j.inputs.set_port_list("tasks", ["p", "q", "r"])
+wf.k = OtherJoin()
+wf.k.inputs.set_port_list("items", ["p", "q", "r"])
 names = [name for name, _ in wf.j.inputs.items()]
 """
     )
@@ -684,7 +733,8 @@ def test_invalid_path_returns_error():
 
 def _saved(tmp_path: Path) -> tuple[Path, dict]:
     """A saved workflow of the library before the rename, and its document."""
-    from mignodes.foo import Other, Pair, Static
+    from mignodes.foo import Join, Other, Pair, Static
+    from othernodes import Static as Foreign
 
     wf = Workflow("wf")
     # String values equal to the old names, which a rename must leave alone.
@@ -692,6 +742,9 @@ def _saved(tmp_path: Path) -> tuple[Path, dict]:
     wf.b = Static(structure="energy", energy=wf.a)
     wf.c = Other(energy=wf.b.outputs.energy)
     wf.p = Pair(structure="Static")
+    wf.f = Foreign(structure="Al", energy=2.0)
+    wf.j = Join()
+    wf.j.inputs.set_port_list("items", ["energy", "q"])
     path = tmp_path / "workflow.json"
     wf.graph.save(str(path))
     return path, json.loads(path.read_text())
@@ -727,9 +780,9 @@ def _output_renamed(doc: dict) -> dict:
     for entry in pair["subgraph"]["nodes"].values():
         entry["outputs"] = ["total"]
     pair["subgraph"]["edges"][0]["sourceHandle"] = "total"
-    pair["output_boundaries"]["total"]["internal_port"] = "total"
-    pair["exposed_output_map"]["total"] = ["t", "total"]
-    pair["output_aliases"]["total"] = ["t", "total"]
+    pair["output_boundaries"]["energy"]["internal_port"] = "total"
+    pair["exposed_output_map"]["energy"] = ["t", "total"]
+    pair["output_aliases"]["energy"] = ["t", "total"]
     return doc
 
 
@@ -753,6 +806,11 @@ def _group_retyped(doc: dict) -> dict:
     pair["type"] = "mignodes.bar.Couple"
     pair["factory_name"] = "Couple"
     pair["factory_module"] = "mignodes.bar"
+    return doc
+
+
+def _port_list_renamed(doc: dict) -> dict:
+    _rename_key(doc["nodes"]["j"]["portlists"], "items", "tasks")
     return doc
 
 
@@ -780,6 +838,11 @@ JSON_CASES = {
         ),
         {"out": "total"},
         _output_renamed,
+    ),
+    "port list": (
+        lambda p: rename_port("mignodes.foo.Join", "items", "tasks", targets=[p]),
+        {"items": "tasks"},
+        _port_list_renamed,
     ),
     "input port of a group": (
         lambda p: rename_port(

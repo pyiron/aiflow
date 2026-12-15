@@ -114,9 +114,9 @@ def _output_renamed(rows):
         for child in children.values():
             child["outputs"] = ["total"]
         doc["subgraph"]["edges"][0]["sourceHandle"] = "total"
-        doc["output_boundaries"]["total"]["internal_port"] = "total"
-        doc["exposed_output_map"]["total"] = ["t", "total"]
-        doc["output_aliases"]["total"] = ["t", "total"]
+        doc["output_boundaries"]["energy"]["internal_port"] = "total"
+        doc["exposed_output_map"]["energy"] = ["t", "total"]
+        doc["output_aliases"]["energy"] = ["t", "total"]
 
     _definition(rows["pair"], edit)
     return {"static", "next", "other", "pair"}
