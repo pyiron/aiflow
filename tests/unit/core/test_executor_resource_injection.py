@@ -4,13 +4,15 @@ Unit tests for Option B: executor resource injection in FunctionNode.execute().
 When a FunctionNode has an executor attached, any keys in
 executor.info["executor_kwargs"] that match the function's declared
 parameters are injected into inputs before dispatch.  The executor
-value wins unconditionally over the port default or any manually set
-port value.
+value replaces the port default, never a value the node was given; a
+resource that reaches the function is part of the node's cache key.
 
 A synchronous MockExecutor is used so these tests run without SLURM.
 """
 
 import unittest
+
+import pytest
 
 from aiflow.core import as_function_node
 
@@ -76,12 +78,23 @@ class TestExecutorResourceInjection(unittest.TestCase):
         node.run()
         self.assertEqual(node.outputs["result"].value, 4)
 
-    def test_executor_wins_over_manual_port_value(self):
-        """Executor injection takes precedence even when the port is set explicitly."""
+    @pytest.mark.xfail(strict=True, reason="explicit inputs reach the function")
+    def test_an_explicit_input_wins_over_an_executor_resource(self):
+        """A value the node was given reaches the function unchanged."""
         EchoCores = self._make_echo_node()
         node = EchoCores(cores=2, executor=MockExecutor({"cores": 8}))
         node.run()
-        self.assertEqual(node.outputs["result"].value, 8)
+        self.assertEqual(node.outputs["result"].value, 2)
+
+    @pytest.mark.xfail(strict=True, reason="keys separate different computations")
+    def test_an_injected_resource_is_part_of_the_cache_key(self):
+        """Nodes that receive different resources get different keys."""
+        from aiflow.core import get_hash
+
+        EchoCores = self._make_echo_node()
+        four = EchoCores(executor=MockExecutor({"cores": 4}))
+        eight = EchoCores(executor=MockExecutor({"cores": 8}))
+        self.assertNotEqual(get_hash(four), get_hash(eight))
 
     def test_no_executor_uses_port_default(self):
         """Without an executor the function receives the port default unchanged."""
