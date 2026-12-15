@@ -1522,8 +1522,8 @@ class GroupNode(Node):
     def from_dict(cls, doc: dict) -> "GroupNode":
         """Rebuild a group from :meth:`to_dict`'s document.
 
-        Raises :class:`ValueError` for a document of another format or version.
-        Node definitions in the document are executed: load only documents you
+        A document of an older version is upgraded.  Raises :class:`ValueError`
+        for another format or a newer version.  Node definitions in the document are executed: load only documents you
         trust.
         """
         from .graph_format import group_from_dict

@@ -162,7 +162,8 @@ def serialise_port(
 
 
 def restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
-    """Put a port back from :func:`serialise_port`'s dict, its values decoded."""
+    """Put a port back from :func:`serialise_port`'s dict, whose values the
+    caller has decoded."""
     type_hint = pdata.get("type")
     if isinstance(type_hint, str):
         try:
@@ -503,7 +504,9 @@ def upgrade(doc: dict) -> dict:
             f"this document was written by a newer aiflow: it has format version "
             f"{version}, and this aiflow reads up to version {FORMAT_VERSION}"
         )
-    if version != FORMAT_VERSION and version not in _UPGRADES:
+    if type(version) is not int or (
+        version != FORMAT_VERSION and version not in _UPGRADES
+    ):
         raise ValueError(
             f"not a saved aiflow document: its format version is {version!r}; "
             f"re-create it from the workflow's .py source"
@@ -538,10 +541,10 @@ def _node_from_source(node_type: str, source: str) -> Node:
     return node
 
 
-def _make_node(graph, label: str, entry: dict) -> Node:
+def _make_node(graph, label: str, entry: dict, prefix: str = "") -> Node:
     if "subgraph" in entry:
         node = object.__new__(GroupNode)
-        _fill_group(node, entry, graph.force_module_reload)
+        _fill_group(node, entry, graph.force_module_reload, prefix)
         return node
 
     node_type = entry.get("type", "")
@@ -569,7 +572,7 @@ def _make_node(graph, label: str, entry: dict) -> Node:
 
     _restore_port_lists(node, entry)
     for name, data in entry.get("inputs", {}).items():
-        value = _decode(data["value"], f"{label}.{name}")
+        value = _decode(data["value"], f"{prefix}{label}.{name}")
         if name in node.inputs:
             node.inputs[name].value = value
         else:
@@ -583,7 +586,10 @@ def _make_node(graph, label: str, entry: dict) -> Node:
     return node
 
 
-def _fill_graph(graph, body: dict, force_module_reload: bool | None) -> None:
+def _fill_graph(
+    graph, body: dict, force_module_reload: bool | None, prefix: str = ""
+) -> None:
+    """*prefix* is the path of groups *body* sits in, for error messages."""
     from .graph import EdgeCollection, NodesDict
 
     graph.label = body.get("label", "")
@@ -600,7 +606,7 @@ def _fill_graph(graph, body: dict, force_module_reload: bool | None) -> None:
     graph.edges = EdgeCollection()
 
     for label, entry in body.get("nodes", {}).items():
-        node = _make_node(graph, label, entry)
+        node = _make_node(graph, label, entry, prefix)
         node.parent = None
         node._graph = graph
         graph.nodes[label] = node
@@ -675,21 +681,24 @@ def wire_edges(graph) -> None:
         tgt_port._connected = True
 
 
-def _fill_group(node: GroupNode, entry: dict, force_module_reload: bool | None) -> None:
+def _fill_group(
+    node: GroupNode, entry: dict, force_module_reload: bool | None, prefix: str = ""
+) -> None:
     from .graph import Graph
 
     subgraph = Graph()
-    _fill_graph(subgraph, entry["subgraph"], force_module_reload)
+    path = f"{prefix}{entry['label']}"
+    _fill_graph(subgraph, entry["subgraph"], force_module_reload, f"{path}/")
 
     def values(data: dict) -> dict:
-        return {k: _decode(v, f"{entry['label']}.{k}") for k, v in data.items()}
+        return {k: _decode(v, f"{path}.{k}") for k, v in data.items()}
 
     decoded = {
         key: {
             name: {
                 **port,
                 **{
-                    k: _decode(port[k], f"{entry['label']}.{name}")
+                    k: _decode(port[k], f"{path}.{name}")
                     for k in ("value", "default")
                     if k in port
                 },

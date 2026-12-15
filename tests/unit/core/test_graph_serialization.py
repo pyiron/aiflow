@@ -638,9 +638,15 @@ def test_an_entry_records_what_its_type_does_not_say():
 
 @pytest.mark.parametrize("data", [{"$aiflow": "tuple"}, {"$aiflow": "no such kind"}])
 def test_a_malformed_saved_value_is_refused_by_name(data):
+    """By the path of groups it sits in, as saving names it."""
     doc = _plain().to_dict()
     doc["nodes"]["a"]["inputs"]["x"]["value"] = data
     with pytest.raises(ValueError, match="a.x"):
+        Graph.from_dict(doc)
+    doc = _nested().to_dict()
+    inner = doc["nodes"]["g"]["subgraph"]["nodes"]["inner"]
+    inner["input_ports"]["k"]["value"] = data
+    with pytest.raises(ValueError, match="g/inner.k"):
         Graph.from_dict(doc)
 
 
@@ -799,6 +805,7 @@ def test_saving_warns_about_a_name_the_definition_cannot_take_along(func):
     Shifted = as_function_node("y")(func)
     wf = Workflow("w")
     wf.a = Shifted()
+    # As if defined in a script; a test module can be imported, so isn't local.
     wf.a._module_path = "__main__._shifted"
     with pytest.warns(UserWarning, match="'a'.*_OFFSET"):
         wf.graph.to_dict()
@@ -1006,6 +1013,9 @@ def test_upgrade_returns_a_current_document_as_it_is():
         ("2", "version is '2'"),
         (None, "version is None"),
         (..., "version is None"),  # no version at all
+        (True, "version is True"),
+        (1.0, "version is 1.0"),
+        ([1], "version is \\[1\\]"),
     ],
 )
 def test_a_document_of_an_unknown_version_is_refused(read, version, message):

@@ -502,7 +502,8 @@ class TestWorkflowSaveLoadCode(unittest.TestCase):
         """With the labels the call gave it."""
         wf = Workflow("w")
         wf.h = as_function_node(["first", "second"], isolate=True)(_halves)(x=3.0)
-        wf.h._module_path = "__main__._halves"  # as if defined in a script
+        # As if defined in a script; a test module can be imported, so isn't local.
+        wf.h._module_path = "__main__._halves"
         with tempfile.TemporaryDirectory() as td:
             loaded = Workflow.load(wf.save(td, format="code"))
         self.assertEqual(loaded.run(), {"h": {"first": 1.5, "second": 1.5}})

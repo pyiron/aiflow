@@ -555,7 +555,7 @@ _COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, ke
 _FILE_DATACLASS = "a dataclass node defined in workflow code gets the module path builtins.<name> and no definition (no issue)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
-_RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
+_RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports (#81); once it accepts them, it is written to JSON under a type nothing can import (no issue)"
 
 _EXPECTED_FAILURES = {
     ("explicit_none", "code"): _EXPLICIT_NONE,
