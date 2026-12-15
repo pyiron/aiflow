@@ -1,4 +1,7 @@
 import json
+import sys
+import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -553,3 +556,112 @@ def test_a_node_type_that_cannot_be_imported_loads_as_a_placeholder_and_warns():
     with pytest.warns(UserWarning, match="no_such_module.Gone"):
         restored = Graph.from_dict(doc)
     assert type(restored.nodes["a"]) is Node
+
+
+# ---------------------------------------------------------------------------
+# Saved files keep loading
+# ---------------------------------------------------------------------------
+
+V1_DOCUMENTS = Path(__file__).parent / "data" / "graph_documents_v1"
+_LOADERS = {"aiflow.graph": Graph.from_dict, "aiflow.group": GroupNode.from_dict}
+
+
+def _loaded_nodes(pairs, prefix=""):
+    """Every ``(label path, node entry, loaded node)``, recursing into groups,
+    from ``(entry, node)`` pairs."""
+    for entry, node in pairs:
+        yield prefix + entry["label"], entry, node
+        if "subgraph" in entry:
+            yield from _loaded_nodes(
+                [
+                    (e, node.subgraph.nodes[k])
+                    for k, e in entry["subgraph"]["nodes"].items()
+                ],
+                f"{prefix}{entry['label']}/",
+            )
+
+
+def _node_modules(doc):
+    """The modules of every node type in a document, at every depth: the types
+    of entries with a label, not those of their ports."""
+    if isinstance(doc, dict):
+        if isinstance(doc.get("type"), str) and "label" in doc:
+            yield doc["type"].rpartition(".")[0]
+        for value in doc.values():
+            yield from _node_modules(value)
+    elif isinstance(doc, list):
+        for value in doc:
+            yield from _node_modules(value)
+
+
+@pytest.fixture
+def restore_node_modules():
+    """Put back the classes of node modules a loaded document reloads in place
+    (``force_module_reload``), so later tests keep the classes they imported."""
+    saved = {}
+
+    def remember(doc):
+        for name in _node_modules(doc):
+            if name in sys.modules:
+                saved[name] = dict(sys.modules[name].__dict__)
+
+    yield remember
+    for name, namespace in saved.items():
+        sys.modules[name].__dict__.update(namespace)
+
+
+# What each document computes today; port_lists.json is left out because its
+# group has unset inputs and doesn't run.
+_V1_RESULTS = {
+    "chain": {"add": {"result": 7.0}, "mul": {"result": 14.0}},
+    "force_module_reload": {"add": {"result": 3.0}},
+    "group_document": 3.0,
+    "isolate": {"add": {"result": 3.0}},
+    "nested_groups": {
+        "muladd": {"product": 6.0, "total": 6.0},
+        "nested": {"echoed": None},
+        "tail": {"result": 7.0},
+    },
+    "omitted": {"echo": {"echoed": None}},
+}
+
+
+def _edges(edges):
+    return sorted(
+        (e["source"], e["sourceHandle"], e["target"], e["targetHandle"]) for e in edges
+    )
+
+
+@pytest.mark.parametrize(
+    "path", sorted(V1_DOCUMENTS.glob("*.json")), ids=lambda p: p.stem
+)
+def test_a_saved_version_1_document_loads(path, restore_node_modules):
+    """A file saved by an earlier aiflow loads without a warning as the workflow
+    it saved: at every depth the same nodes (not placeholders), input values and
+    edges, and it computes what it computed then."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    restore_node_modules(doc)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        loaded = _LOADERS[doc["format"]](doc)
+    if doc["format"] == "aiflow.group":
+        pairs = [(doc, loaded)]
+    else:
+        pairs = [(e, loaded.nodes[k]) for k, e in doc["nodes"].items()]
+        assert _edges(e.asdict() for e in loaded.edges) == _edges(doc["edges"])
+    for where, entry, node in _loaded_nodes(pairs):
+        assert type(node) is not Node, where
+        assert node.label == entry["label"], where
+        saved = {**entry.get("inputs", {}), **entry.get("input_ports", {})}
+        for port, data in saved.items():
+            value = node.inputs[port].value
+            if "portlist" in data:  # a port-list declaration, not a value
+                assert value.to_dict() == data["portlist"], (where, port)
+                continue
+            assert type(value) is type(data["value"]), (where, port)
+            assert value == data["value"], (where, port)
+        if "subgraph" in entry:
+            loaded_edges = _edges(e.asdict() for e in node.subgraph.edges)
+            assert loaded_edges == _edges(entry["subgraph"]["edges"]), where
+    if path.stem in _V1_RESULTS:
+        assert loaded.run() == _V1_RESULTS[path.stem]

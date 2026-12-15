@@ -1,0 +1,418 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "nested_groups",
+  "description": "",
+  "force_module_reload": null,
+  "nodes": {
+    "nested": {
+      "type": "fixtures.nodes.NestedEchoGroup",
+      "label": "nested",
+      "expanded": false,
+      "input_boundaries": {
+        "k": {
+          "group_port_name": "k",
+          "internal_node": "inner",
+          "internal_port": "k",
+          "is_input": true
+        }
+      },
+      "output_boundaries": {
+        "echoed": {
+          "group_port_name": "echoed",
+          "internal_node": "inner",
+          "internal_port": "echoed",
+          "is_input": false
+        }
+      },
+      "exposed_input_map": {
+        "k": [
+          "inner",
+          "k"
+        ]
+      },
+      "exposed_output_map": {
+        "echoed": [
+          "inner",
+          "echoed"
+        ]
+      },
+      "extra_exposed_input_map": {},
+      "input_aliases": {
+        "k": [
+          "inner",
+          "k"
+        ]
+      },
+      "output_aliases": {
+        "echoed": [
+          "inner",
+          "echoed"
+        ]
+      },
+      "factory_name": "NestedEchoGroup",
+      "factory_module": "fixtures.nodes",
+      "factory_nested": false,
+      "factory_source": "@group_node(\"echoed\")\ndef NestedEchoGroup(k: float = 0.0):\n    wf = Workflow(\"outer\")\n    wf.inner = EchoGroup(k=k)\n    return wf.inner\n",
+      "factory_version": "6960050b1d8357ba",
+      "factory_defaults": {
+        "k": 0.0
+      },
+      "input_ports": {
+        "k": {
+          "type": "builtins.float",
+          "value": 2.0,
+          "default": 0.0,
+          "has_explicit_default": true,
+          "ready": true
+        }
+      },
+      "output_ports": {
+        "echoed": {
+          "type": null,
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        }
+      },
+      "factory_inputs": {
+        "k": 2.0
+      },
+      "subgraph": {
+        "label": "outer",
+        "description": "",
+        "force_module_reload": null,
+        "nodes": {
+          "inner": {
+            "type": "fixtures.nodes.EchoGroup",
+            "label": "inner",
+            "expanded": false,
+            "input_boundaries": {
+              "value": {
+                "group_port_name": "value",
+                "internal_node": "echo",
+                "internal_port": "value",
+                "is_input": true
+              },
+              "k": {
+                "group_port_name": "k",
+                "internal_node": "echo",
+                "internal_port": "k",
+                "is_input": true
+              }
+            },
+            "output_boundaries": {
+              "echoed": {
+                "group_port_name": "echoed",
+                "internal_node": "echo",
+                "internal_port": "echoed",
+                "is_input": false
+              }
+            },
+            "exposed_input_map": {
+              "value": [
+                "echo",
+                "value"
+              ],
+              "k": [
+                "echo",
+                "k"
+              ]
+            },
+            "exposed_output_map": {
+              "echoed": [
+                "echo",
+                "echoed"
+              ]
+            },
+            "extra_exposed_input_map": {},
+            "input_aliases": {
+              "value": [
+                "echo",
+                "value"
+              ],
+              "k": [
+                "echo",
+                "k"
+              ]
+            },
+            "output_aliases": {
+              "echoed": [
+                "echo",
+                "echoed"
+              ]
+            },
+            "factory_name": "EchoGroup",
+            "factory_module": "fixtures.nodes",
+            "factory_nested": false,
+            "factory_source": "@group_node(\"echoed\")\ndef EchoGroup(value: object = None, k: float = 0.0):\n    wf = Workflow(\"inner\")\n    wf.echo = Echo(value=value, k=k)\n    return wf.echo\n",
+            "factory_version": "7e3fc5e302c9a700",
+            "factory_defaults": {
+              "value": null,
+              "k": 0.0
+            },
+            "input_ports": {
+              "value": {
+                "type": "builtins.object",
+                "value": null,
+                "default": null,
+                "has_explicit_default": false,
+                "ready": true
+              },
+              "k": {
+                "type": "builtins.float",
+                "value": 2.0,
+                "default": 0.0,
+                "has_explicit_default": true,
+                "ready": true
+              }
+            },
+            "output_ports": {
+              "echoed": {
+                "type": null,
+                "value": null,
+                "default": null,
+                "has_explicit_default": false,
+                "ready": false
+              }
+            },
+            "factory_inputs": {
+              "value": null,
+              "k": 2.0
+            },
+            "subgraph": {
+              "label": "inner",
+              "description": "",
+              "force_module_reload": null,
+              "nodes": {
+                "echo": {
+                  "type": "fixtures.nodes.Echo",
+                  "label": "echo",
+                  "inputs": {
+                    "value": {
+                      "value": null
+                    },
+                    "k": {
+                      "value": 2.0
+                    }
+                  },
+                  "expanded": false
+                }
+              },
+              "edges": []
+            }
+          }
+        },
+        "edges": []
+      }
+    },
+    "muladd": {
+      "type": "fixtures.nodes.MulAddGroup",
+      "label": "muladd",
+      "expanded": false,
+      "input_boundaries": {
+        "x": {
+          "group_port_name": "x",
+          "internal_node": "mul",
+          "internal_port": "x",
+          "is_input": true
+        },
+        "y": {
+          "group_port_name": "y",
+          "internal_node": "mul",
+          "internal_port": "y",
+          "is_input": true
+        },
+        "z": {
+          "group_port_name": "z",
+          "internal_node": "add",
+          "internal_port": "y",
+          "is_input": true
+        }
+      },
+      "output_boundaries": {
+        "product": {
+          "group_port_name": "product",
+          "internal_node": "mul",
+          "internal_port": "result",
+          "is_input": false
+        },
+        "total": {
+          "group_port_name": "total",
+          "internal_node": "add",
+          "internal_port": "result",
+          "is_input": false
+        }
+      },
+      "exposed_input_map": {
+        "x": [
+          "mul",
+          "x"
+        ],
+        "y": [
+          "mul",
+          "y"
+        ],
+        "z": [
+          "add",
+          "y"
+        ]
+      },
+      "exposed_output_map": {
+        "product": [
+          "mul",
+          "result"
+        ],
+        "total": [
+          "add",
+          "result"
+        ]
+      },
+      "extra_exposed_input_map": {},
+      "input_aliases": {
+        "x": [
+          "mul",
+          "x"
+        ],
+        "y": [
+          "mul",
+          "y"
+        ],
+        "z": [
+          "add",
+          "y"
+        ]
+      },
+      "output_aliases": {
+        "product": [
+          "mul",
+          "result"
+        ],
+        "total": [
+          "add",
+          "result"
+        ]
+      },
+      "factory_name": "MulAddGroup",
+      "factory_module": "fixtures.nodes",
+      "factory_nested": false,
+      "factory_source": "@group_node(\"product\", \"total\")\ndef MulAddGroup(x: float = 1.0, y: float = 1.0, z: float = 0.0):\n    wf = Workflow(\"inner\")\n    wf.mul = Mul(x=x, y=y)\n    wf.add = Add(x=wf.mul.outputs.result, y=z)\n    return wf.mul, wf.add\n",
+      "factory_version": "237c21e1d2bc60ef",
+      "factory_defaults": {
+        "x": 1.0,
+        "y": 1.0,
+        "z": 0.0
+      },
+      "input_ports": {
+        "x": {
+          "type": "builtins.float",
+          "value": 2.0,
+          "default": 1.0,
+          "has_explicit_default": true,
+          "ready": true
+        },
+        "y": {
+          "type": "builtins.float",
+          "value": 3.0,
+          "default": 1.0,
+          "has_explicit_default": true,
+          "ready": true
+        },
+        "z": {
+          "type": "builtins.float",
+          "value": 0.0,
+          "default": 0.0,
+          "has_explicit_default": false,
+          "ready": true
+        }
+      },
+      "output_ports": {
+        "product": {
+          "type": "builtins.float",
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        },
+        "total": {
+          "type": "builtins.float",
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        }
+      },
+      "factory_inputs": {
+        "x": 2.0,
+        "y": 3.0,
+        "z": 0.0
+      },
+      "subgraph": {
+        "label": "inner",
+        "description": "",
+        "force_module_reload": null,
+        "nodes": {
+          "mul": {
+            "type": "fixtures.nodes.Mul",
+            "label": "mul",
+            "inputs": {
+              "x": {
+                "value": 2.0
+              },
+              "y": {
+                "value": 3.0
+              },
+              "store": {
+                "value": false
+              }
+            },
+            "expanded": false
+          },
+          "add": {
+            "type": "fixtures.nodes.Add",
+            "label": "add",
+            "inputs": {
+              "y": {
+                "value": 0.0
+              },
+              "store": {
+                "value": false
+              }
+            },
+            "expanded": false
+          }
+        },
+        "edges": [
+          {
+            "source": "mul",
+            "sourceHandle": "result",
+            "target": "add",
+            "targetHandle": "x"
+          }
+        ]
+      }
+    },
+    "tail": {
+      "type": "fixtures.nodes.Add",
+      "label": "tail",
+      "inputs": {
+        "y": {
+          "value": 1.0
+        },
+        "store": {
+          "value": false
+        }
+      },
+      "expanded": false
+    }
+  },
+  "edges": [
+    {
+      "source": "muladd",
+      "sourceHandle": "total",
+      "target": "tail",
+      "targetHandle": "x"
+    }
+  ]
+}

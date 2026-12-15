@@ -2,10 +2,14 @@
 Unit tests for module reloading functionality.
 """
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
+import aiflow
 from aiflow.core import Graph, get_node_from_path
 
 # Create a temporary test module
@@ -201,6 +205,78 @@ class TestEdgeCases:
         # Second import - still should work
         node2 = get_node_from_path("test_reload_node.TestNode", graph=graph)
         assert node2 is not None
+
+
+# Each case runs in a child process: a reload replaces classes in place, and
+# load_from_code(force_module_reload=True) today reloads aiflow.core itself,
+# which would leave stale classes behind for every later test.
+_RELOAD_CASE = """
+import sys
+from pathlib import Path
+
+from aiflow.core import Graph, get_node_from_path
+
+module_dir, loader, flag, code = sys.argv[1:]
+flag = {"True": True, "False": False, "None": None}[flag]
+sys.path.insert(0, module_dir)
+graph = Graph("g", force_module_reload=flag is not True)
+node = get_node_from_path("test_reload_node.TestNode", graph=graph)
+node.label = "node"
+node.inputs.x.value = 1
+graph.add_node(node)
+saved = Path(module_dir).parent / ("graph.json" if loader == "load" else "graph.py")
+graph.save(str(saved)) if loader == "load" else graph.save_as_code(saved)
+(Path(module_dir) / "test_reload_node.py").write_text(code)
+loaded = getattr(Graph, loader)(saved, force_module_reload=flag)
+print(loaded.run()["node"]["result"])
+"""
+
+_FOLLOWS_THE_FILE = pytest.mark.xfail(
+    strict=True,
+    reason="Graph.load ignores its force_module_reload argument and applies the "
+    "saved graph's (#108)",
+)
+_NO_RELOAD = pytest.mark.xfail(
+    strict=True,
+    reason="Graph.load_from_code ignores force_module_reload=True for the "
+    "workflow's imports and reloads aiflow.core instead (#108)",
+)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "loader, flag",
+    [
+        pytest.param("load", True, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load", False, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load", None, marks=_FOLLOWS_THE_FILE),
+        pytest.param("load_from_code", True, marks=_NO_RELOAD),
+        ("load_from_code", False),
+        ("load_from_code", None),
+    ],
+)
+def test_a_loader_applies_its_force_module_reload_argument(loader, flag, tmp_path):
+    """Loading with ``force_module_reload=True`` picks up a node module changed
+    on disk since it was imported; ``False`` and ``None`` (the default) keep the
+    imported one.  The saved graph's own setting, the opposite, has no say."""
+    module_dir = tmp_path / "test_modules"
+    module_dir.mkdir()
+    (module_dir / "test_reload_node.py").write_text(TEST_MODULE_CODE)
+    changed = TEST_MODULE_CODE.replace("x + y", "x + y + 100")
+    src = Path(aiflow.__file__).parents[1]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(src), str(module_dir)])}
+    env.pop("PYIRONFLOW_RELOAD_MODULES", None)  # None defers to it
+    child = subprocess.run(
+        [sys.executable, "-c", _RELOAD_CASE, str(module_dir), loader, str(flag)]
+        + [changed],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+    )
+    assert child.returncode == 0, child.stderr
+    result = child.stdout.split()[-1]
+    assert result == ("101" if flag is True else "1")
 
 
 if __name__ == "__main__":

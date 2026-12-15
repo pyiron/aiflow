@@ -1,0 +1,124 @@
+{
+  "format": "aiflow.group",
+  "version": 1,
+  "type": "fixtures.nodes.AddGroup",
+  "label": "group",
+  "expanded": false,
+  "input_boundaries": {
+    "x": {
+      "group_port_name": "x",
+      "internal_node": "add",
+      "internal_port": "x",
+      "is_input": true
+    },
+    "y": {
+      "group_port_name": "y",
+      "internal_node": "add",
+      "internal_port": "y",
+      "is_input": true
+    }
+  },
+  "output_boundaries": {
+    "sum": {
+      "group_port_name": "sum",
+      "internal_node": "add",
+      "internal_port": "result",
+      "is_input": false
+    }
+  },
+  "exposed_input_map": {
+    "x": [
+      "add",
+      "x"
+    ],
+    "y": [
+      "add",
+      "y"
+    ]
+  },
+  "exposed_output_map": {
+    "sum": [
+      "add",
+      "result"
+    ]
+  },
+  "extra_exposed_input_map": {},
+  "input_aliases": {
+    "x": [
+      "add",
+      "x"
+    ],
+    "y": [
+      "add",
+      "y"
+    ]
+  },
+  "output_aliases": {
+    "sum": [
+      "add",
+      "result"
+    ]
+  },
+  "factory_name": "AddGroup",
+  "factory_module": "fixtures.nodes",
+  "factory_nested": false,
+  "factory_source": "@group_node(\"sum\")\ndef AddGroup(x: float = 0.0, y: float = 0.0):\n    wf = Workflow(\"inner\")\n    wf.add = Add(x=x, y=y)\n    return wf.add\n",
+  "factory_version": "0bd0ddecbb77c42d",
+  "factory_defaults": {
+    "x": 0.0,
+    "y": 0.0
+  },
+  "input_ports": {
+    "x": {
+      "type": "builtins.float",
+      "value": 1.0,
+      "default": 0.0,
+      "has_explicit_default": true,
+      "ready": true
+    },
+    "y": {
+      "type": "builtins.float",
+      "value": 2.0,
+      "default": 0.0,
+      "has_explicit_default": true,
+      "ready": true
+    }
+  },
+  "output_ports": {
+    "sum": {
+      "type": "builtins.float",
+      "value": null,
+      "default": null,
+      "has_explicit_default": false,
+      "ready": false
+    }
+  },
+  "factory_inputs": {
+    "x": 1.0,
+    "y": 2.0
+  },
+  "subgraph": {
+    "label": "inner",
+    "description": "",
+    "force_module_reload": null,
+    "nodes": {
+      "add": {
+        "type": "fixtures.nodes.Add",
+        "label": "add",
+        "inputs": {
+          "x": {
+            "value": 1.0
+          },
+          "y": {
+            "value": 2.0
+          },
+          "store": {
+            "value": false
+          }
+        },
+        "expanded": false
+      }
+    },
+    "edges": []
+  }
+}

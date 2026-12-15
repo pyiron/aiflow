@@ -1,0 +1,46 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "chain",
+  "description": "",
+  "force_module_reload": null,
+  "nodes": {
+    "add": {
+      "type": "fixtures.nodes.Add",
+      "label": "add",
+      "inputs": {
+        "x": {
+          "value": 3.0
+        },
+        "y": {
+          "value": 4.0
+        },
+        "store": {
+          "value": false
+        }
+      },
+      "expanded": false
+    },
+    "mul": {
+      "type": "fixtures.nodes.Mul",
+      "label": "mul",
+      "inputs": {
+        "y": {
+          "value": 2.0
+        },
+        "store": {
+          "value": false
+        }
+      },
+      "expanded": false
+    }
+  },
+  "edges": [
+    {
+      "source": "add",
+      "sourceHandle": "result",
+      "target": "mul",
+      "targetHandle": "x"
+    }
+  ]
+}

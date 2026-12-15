@@ -1,0 +1,188 @@
+{
+  "format": "aiflow.graph",
+  "version": 1,
+  "label": "port_lists",
+  "description": "",
+  "force_module_reload": null,
+  "nodes": {
+    "join": {
+      "type": "fixtures.nodes.JoinValues",
+      "label": "join",
+      "inputs": {
+        "p": {
+          "value": 1
+        },
+        "q": {
+          "value": 2
+        }
+      },
+      "expanded": false,
+      "portlists": {
+        "items": {
+          "labels": [
+            "p",
+            "q"
+          ],
+          "item_type": null,
+          "prefix": null,
+          "required": true
+        }
+      }
+    },
+    "group": {
+      "type": "fixtures.nodes.CombineGroup",
+      "label": "group",
+      "expanded": false,
+      "input_boundaries": {
+        "inputs_list": {
+          "group_port_name": "inputs_list",
+          "internal_node": "combine",
+          "internal_port": "items",
+          "is_input": true
+        },
+        "a": {
+          "group_port_name": "a",
+          "internal_node": "combine",
+          "internal_port": "a",
+          "is_input": true
+        },
+        "b": {
+          "group_port_name": "b",
+          "internal_node": "combine",
+          "internal_port": "b",
+          "is_input": true
+        }
+      },
+      "output_boundaries": {
+        "result": {
+          "group_port_name": "result",
+          "internal_node": "combine",
+          "internal_port": "result",
+          "is_input": false
+        }
+      },
+      "exposed_input_map": {
+        "inputs_list": [
+          "combine",
+          "items"
+        ],
+        "a": [
+          "combine",
+          "a"
+        ],
+        "b": [
+          "combine",
+          "b"
+        ]
+      },
+      "exposed_output_map": {
+        "result": [
+          "combine",
+          "result"
+        ]
+      },
+      "extra_exposed_input_map": {},
+      "input_aliases": {
+        "inputs_list": [
+          "combine",
+          "items"
+        ],
+        "a": [
+          "combine",
+          "a"
+        ],
+        "b": [
+          "combine",
+          "b"
+        ]
+      },
+      "output_aliases": {
+        "result": [
+          "combine",
+          "result"
+        ]
+      },
+      "factory_name": "CombineGroup",
+      "factory_module": "fixtures.nodes",
+      "factory_nested": false,
+      "factory_source": "@group_node(\"result\")\ndef CombineGroup(inputs_list: PortList = PortList([\"a\", \"b\"])):\n    wf = Workflow(\"CombineGroup\")\n    wf.combine = JoinValues(items=inputs_list)\n    return wf.combine\n",
+      "factory_version": "0586beb4407e63e7",
+      "factory_defaults": {},
+      "input_ports": {
+        "inputs_list": {
+          "type": "aiflow.core.ports.PortList",
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": true,
+          "portlist": {
+            "labels": [
+              "a",
+              "b"
+            ],
+            "item_type": null,
+            "prefix": null,
+            "required": true
+          }
+        },
+        "a": {
+          "type": null,
+          "value": "NotData",
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false,
+          "portlist_parent": "inputs_list"
+        },
+        "b": {
+          "type": null,
+          "value": "NotData",
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false,
+          "portlist_parent": "inputs_list"
+        }
+      },
+      "output_ports": {
+        "result": {
+          "type": "builtins.list",
+          "value": null,
+          "default": null,
+          "has_explicit_default": false,
+          "ready": false
+        }
+      },
+      "factory_inputs": {
+        "inputs_list": [
+          "a",
+          "b"
+        ]
+      },
+      "subgraph": {
+        "label": "CombineGroup",
+        "description": "",
+        "force_module_reload": null,
+        "nodes": {
+          "combine": {
+            "type": "fixtures.nodes.JoinValues",
+            "label": "combine",
+            "inputs": {},
+            "expanded": false,
+            "portlists": {
+              "items": {
+                "labels": [
+                  "a",
+                  "b"
+                ],
+                "item_type": null,
+                "prefix": null,
+                "required": true
+              }
+            }
+          }
+        },
+        "edges": []
+      }
+    }
+  },
+  "edges": []
+}
