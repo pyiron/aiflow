@@ -53,12 +53,6 @@ from fixtures.nodes import (
 # =========================================================================== #
 
 
-def _node_class_path(node) -> str:
-    """Fully-qualified class identity of a node (module + qualname)."""
-    cls = type(node)
-    return f"{cls.__module__}.{cls.__qualname__}"
-
-
 def _input_values(node) -> dict:
     """Map of unconnected input-port label -> value.
 
@@ -136,10 +130,10 @@ def graph_iso(g1, g2) -> tuple[bool, list[str]]:
 
     for label in n1:
         a, b = g1.nodes[label], g2.nodes[label]
-        if _node_class_path(a) != _node_class_path(b):
-            diffs.append(
-                f"{label}: class {_node_class_path(a)} != {_node_class_path(b)}"
-            )
+        # Not the Python class: a class defined by a workflow file is made anew
+        # by each loader, and its module path is what the hash and document hold.
+        if a.module_path != b.module_path:
+            diffs.append(f"{label}: class {a.module_path} != {b.module_path}")
         ia, ib = getattr(a, "isolate", False), getattr(b, "isolate", False)
         if ia != ib:
             diffs.append(f"{label}: isolate {ia} != {ib}")
@@ -394,7 +388,45 @@ wf = Workflow("file_node")
 wf.double = Double(x=3.0)
 """
 
+# The outputs are named by the code loader: as_function_node can't name them.
+_FILE_NODE_INFERRED_LABELS = """
+from aiflow.core import Workflow, as_function_node
+
+
+@as_function_node
+def Double(x: float = 1.0):
+    return 2 * x
+
+
+@as_function_node
+def WithNext(x: float = 1.0):
+    return x, x + 1
+
+
+wf = Workflow("file_node_inferred_labels")
+wf.double = Double(x=3.0)
+wf.both = WithNext(x=wf.double)
+"""
+
+_FILE_DATACLASS_NODE = """
+from dataclasses import dataclass
+
+from aiflow.core import Workflow, as_inp_dataclass_node
+
+
+@as_inp_dataclass_node
+@dataclass
+class Settings:
+    scale: float = 1.0
+
+
+wf = Workflow("file_dataclass_node")
+wf.settings = Settings(scale=2.0)
+"""
+
 _FILE_NODE_USING_IMPORT = """
+from math import sqrt as root
+
 import numpy as np
 
 from aiflow.core import Workflow, as_function_node
@@ -402,7 +434,7 @@ from aiflow.core import Workflow, as_function_node
 
 @as_function_node("y")
 def Total(x: np.ndarray = None) -> float:
-    y = float(np.sum(x))
+    y = root(np.sum(x))
     return y
 
 
@@ -480,9 +512,11 @@ CORPUS = {
     "collection_labels": _wf_collection_labels,
     "equal_to_default": _wf_equal_to_default,
     "explicit_none": _wf_explicit_none,
+    "file_dataclass_node": _wf_from_code(_FILE_DATACLASS_NODE),
     "file_group": _wf_from_code(_FILE_GROUP),
     "file_group_keyword_labels": _wf_from_code(_FILE_GROUP_KEYWORD_LABELS),
     "file_node": _wf_from_code(_FILE_NODE),
+    "file_node_inferred_labels": _wf_from_code(_FILE_NODE_INFERRED_LABELS),
     "file_node_reserved_ports": _wf_from_code(_FILE_NODE_RESERVED_PORTS),
     "file_node_using_import": _wf_from_code(_FILE_NODE_USING_IMPORT),
     "higher_order": _wf_higher_order,
@@ -518,53 +552,37 @@ _EXPLICIT_NONE = "an explicit None on a port whose default is not None is not wr
 _PATH_REPR = "a saved Path is written as its repr, PosixPath(...), which the loaded code cannot evaluate (#215)"
 _KEYWORD_LABEL = "a port labelled with a Python keyword is written as an attribute (.outputs.or), which does not parse (#215)"
 _COLLECTION_LABEL = "a port labelled like a port-collection attribute (items, keys) is written as an attribute, which resolves to the method (#215)"
+_FILE_DATACLASS = "a dataclass node defined in workflow code gets the module path builtins.<name> and no definition (no issue)"
 _FILE_GROUP_LABEL = "a group defined in workflow code is written with its factory name as its subgraph's label (no issue)"
 _RESERVED_PORTS = "a node defined in workflow code rejects the reserved ports store, executor and debug (#81)"
 _RESERVED_PORTS_JSON = "a node defined in workflow code rejects the reserved ports (#81); once it accepts them, it is written to JSON under a type nothing can import (no issue)"
-_FILE_NODE_JSON = "a node defined in workflow code is written to JSON under a type nothing can import, and loads as a placeholder (no issue)"
-_ISOLATE_JSON = "a node's isolate switch is not written to JSON, and reloads as the class default (no issue)"
-_NOT_JSON = (
-    "a value that is not JSON (tuple, Path, numpy value) is refused at save (#215)"
-)
-_NUMPY_FLOAT_JSON = "a numpy float is written to JSON as a number, and reloads as a Python float (no issue)"
-_NESTED_SENTINEL_JSON = "a nested group's argument taken from its parent's port is not JSON when left at its default, and is refused at save (no issue)"
 
 _EXPECTED_FAILURES = {
-    ("equal_to_default", "json"): _NOT_JSON,
     ("explicit_none", "code"): _EXPLICIT_NONE,
+    ("file_dataclass_node", "code"): _FILE_DATACLASS,
+    ("file_dataclass_node", "json"): _FILE_DATACLASS,
     ("file_group", "code"): _FILE_GROUP_LABEL,
     ("file_group_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("file_node", "json"): _FILE_NODE_JSON,
     ("file_node_reserved_ports", "code"): _RESERVED_PORTS,
     ("file_node_reserved_ports", "json"): _RESERVED_PORTS_JSON,
-    ("file_node_using_import", "json"): _FILE_NODE_JSON,
-    ("isolate", "json"): _ISOLATE_JSON,
     ("multi_output_collection_labels", "code"): _COLLECTION_LABEL,
     ("multi_output_keyword_labels", "code"): _KEYWORD_LABEL,
-    ("nested_group_defaults", "json"): _NESTED_SENTINEL_JSON,
     ("numpy_equal_to_default", "code"): _REPR,
-    ("numpy_equal_to_default", "json"): _NOT_JSON,
     ("value_inf", "code"): _REPR,
     ("value_nan", "code"): _REPR,
     ("value_ndarray", "code"): _REPR,
-    ("value_ndarray", "json"): _NOT_JSON,
     ("value_neg_inf", "code"): _REPR,
     ("value_np_float64", "code"): _REPR,
-    ("value_np_float64", "json"): _NUMPY_FLOAT_JSON,
     ("value_np_int64", "code"): _REPR,
-    ("value_np_int64", "json"): _NOT_JSON,
     ("value_path", "code"): _PATH_REPR,
-    ("value_path", "json"): _NOT_JSON,
-    ("value_tuple", "json"): _NOT_JSON,
 }
 
 # How each reason fails, where it is not a failed comparison (AssertionError):
 # a pair that starts failing in another way no longer counts as expected.
 # Loading code wraps any error raised by the workflow code in a bare Exception.
 _RAISES = {
+    _FILE_DATACLASS: Exception,
     _KEYWORD_LABEL: ValueError,  # the printed code does not parse
-    _NESTED_SENTINEL_JSON: ValueError,
-    _NOT_JSON: ValueError,
     _PATH_REPR: Exception,
     _REPR: Exception,
     _RESERVED_PORTS: Exception,

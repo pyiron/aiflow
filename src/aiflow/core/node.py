@@ -1522,7 +1522,9 @@ class GroupNode(Node):
     def from_dict(cls, doc: dict) -> "GroupNode":
         """Rebuild a group from :meth:`to_dict`'s document.
 
-        Raises :class:`ValueError` for a document of another format or version.
+        A document of an older version is upgraded.  Raises :class:`ValueError`
+        for another format or a newer version.  Node definitions in the document are executed: load only documents you
+        trust.
         """
         from .graph_format import group_from_dict
 
@@ -2020,12 +2022,7 @@ def _is_plain_node_type(typ) -> bool:
     whose `node_type` marks them as dataclass wrappers.  Ports annotated with
     those classes carry plain data values, not node references, and must not
     trigger the "self"-edge / node-copy path.
-
-    The string ``"Node"`` is one too: documents saved while port types were
-    not yet resolved against the defining module carry it.
     """
-    if isinstance(typ, str):
-        return typ == "Node"
     if not (isinstance(typ, type) and issubclass(typ, Node)):
         return False
     return getattr(typ, "node_type", None) not in (

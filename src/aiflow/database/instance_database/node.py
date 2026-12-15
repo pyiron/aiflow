@@ -6,6 +6,7 @@ import warnings
 from typing import Any
 
 from aiflow.core import Edge, Graph
+from aiflow.core.graph_format import group_to_dict
 from aiflow.core.identity import (
     format_hash_diff,
     get_hash,
@@ -227,8 +228,8 @@ def store_node_in_database(
                 continue
 
             # Check if this is a "self" connection (node-typed input)
-            is_node_typed = input.type == "Node" or (
-                isinstance(input.type, type) and issubclass(input.type, Node)
+            is_node_typed = isinstance(input.type, type) and issubclass(
+                input.type, Node
             )
 
             if is_node_typed:
@@ -354,7 +355,7 @@ def store_node_in_database(
 
     definition = None
     if isinstance(node, GroupNode):
-        defn_dict = node.to_dict()
+        defn_dict = group_to_dict(node, on_unsavable="omit")
         if _reserved_vals:
             defn_dict["reserved_inputs"] = _reserved_vals
         if _provenance_vals:

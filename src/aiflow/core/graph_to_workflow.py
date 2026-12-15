@@ -67,20 +67,24 @@ print(graph_to_workflow_code(graph, workflow_name="my_wf",
 
 from __future__ import annotations
 
-import ast
-import builtins as _builtins_module
-import inspect
 import keyword
-import textwrap
-import types as _types
 import unicodedata
-from typing import Any, Dict, List, Literal, Set, Tuple
+from typing import Dict, List, Literal, Set, Tuple
 
 from aiflow.core import Port
 
 from .graph import Graph, GroupNode
 from .node import Node, NotData
-from .ports import PortCollection, PortList, _item_type_to_str, get_port_list
+from .node_source import (
+    format_literal,
+    format_port_list,
+    import_lines,
+    is_local_group_node,
+    is_local_node,
+    node_definition,
+    node_namespace,
+)
+from .ports import PortCollection, PortList, get_port_list
 from .values import string_literal
 
 # =========================================================================== #
@@ -113,77 +117,6 @@ def port_reference(
 
 
 # =========================================================================== #
-#  Node classification                                                          #
-# =========================================================================== #
-
-
-def _is_local_node(node: Node) -> bool:
-    """
-    Return True when *node* was defined in a non-importable context
-    (e.g. ``__main__``, a Jupyter notebook cell, or has no module path).
-
-    Such nodes cannot be reconstructed via ``from module import Name``
-    and must be inlined as ``@as_function_node`` source code.
-    """
-    module_path = getattr(node, "_module_path", None)
-    if not module_path:
-        return True
-    module = module_path.rpartition(".")[0]
-    if not module:
-        return True
-    if module == "__main__":
-        return True
-    # Jupyter kernels use names like "ipykernel_<pid>.xxx" or "__session__"
-    if module.startswith("ipykernel") or module.startswith("__session__"):
-        return True
-    return False
-
-
-def _is_local_group_node(group_node: GroupNode) -> bool:
-    """Return True when the group node's factory was defined in a non-importable context."""
-    if getattr(group_node, "_factory_nested", False):
-        return True
-    module = getattr(group_node, "_factory_module", None)
-    if not module:
-        return True
-    if module == "__main__":
-        return True
-    if module.startswith("ipykernel") or module.startswith("__session__"):
-        return True
-    return False
-
-
-def _get_node_source(node: Node) -> str | None:
-    """
-    Return the source code of the function wrapped by *node*, or None.
-
-    Works for nodes created with ``@as_function_node`` which store the
-    original function in ``_original_func`` and its source in ``_source``.
-    """
-    # Prefer the pre-captured source (handles notebooks correctly).
-    # Reject placeholder comment strings (set when inspect.getsource failed
-    # at capture time) — treat them the same as None so callers fall through
-    # to a proper stub.
-    src = getattr(node, "_source", None)
-    if src and not src.strip().startswith("#"):
-        return textwrap.dedent(src)
-
-    # Fall back to inspect on the original function
-    func = getattr(node, "_original_func", None)
-    if func is not None:
-        try:
-            return textwrap.dedent(inspect.getsource(func))
-        except (OSError, TypeError):
-            pass
-
-    # Last resort: try inspect on the class itself
-    try:
-        return textwrap.dedent(inspect.getsource(node.__class__))
-    except (OSError, TypeError):
-        return None
-
-
-# =========================================================================== #
 #  Reserved-port persistence                                                    #
 # =========================================================================== #
 
@@ -195,35 +128,6 @@ _RESERVED_PORT_DEFAULTS: Dict[str, Tuple[str, str]] = {
     "executor": ("object", "None"),
     "debug": ("bool", "False"),
 }
-
-
-def _format_item_type(item_type: Any) -> str | None:
-    """Source for a ``PortList`` *item_type* argument, or ``None`` if untyped.
-
-    Builtins are emitted bare (``item_type=str``); everything else becomes a
-    string spec (``item_type="Literal['a', 'b']"``, ``item_type="ase.atoms.Atoms"``)
-    because ``PortList.__init__`` resolves those, so no import has to be added
-    to the generated file.  An unresolvable spec stays a string and the ports
-    degrade to untyped rather than failing to load.
-    """
-    if item_type is None:
-        return None
-    spec = _item_type_to_str(item_type)
-    if spec in ("str", "int", "float", "bool"):
-        return f"item_type={spec}"
-    return f"item_type={spec!r}"
-
-
-def _format_port_list(port_list: PortList) -> str:
-    """Source for a ``PortList(...)`` constructor call."""
-    parts = [repr(list(port_list.labels))]
-    if (item_type := _format_item_type(port_list.item_type)) is not None:
-        parts.append(item_type)
-    if port_list.prefix is not None:
-        parts.append(f"prefix={port_list.prefix!r}")
-    if not port_list.required:
-        parts.append("required=False")
-    return f"PortList({', '.join(parts)})"
 
 
 def _port_list_labels_arg(port, port_list) -> str | None:
@@ -304,7 +208,7 @@ def _dynamic_port_restore_lines(
             # like "items", so inputs.items would resolve to the method.
             result.append(
                 f'{prefix}.{label}.inputs["{child_label}"].value = '
-                f"{_format_literal(value)}"
+                f"{format_literal(value)}"
             )
     return result
 
@@ -387,7 +291,7 @@ def _collect_imports(
 
     iterator = _iter_all_nodes(graph) if recurse else _iter_top_level_leaf_nodes(graph)
     for node in iterator:
-        if inline_local and _is_local_node(node):
+        if inline_local and is_local_node(node):
             continue
         full_type = getattr(
             node,
@@ -405,64 +309,6 @@ def _collect_imports(
 # =========================================================================== #
 #  Local node source collection                                                 #
 # =========================================================================== #
-
-
-def _stub_source_from_node(node: Node) -> str:
-    """
-    Build a valid ``@as_function_node`` stub for *node* when the original
-    source is unavailable (e.g. defined in exec()'d or dynamic code).
-
-    The stub preserves the port structure (output labels, input names and
-    defaults) so that the generated file is syntactically valid and the
-    workflow can be reconstructed once the function is re-implemented.
-    The stub body raises ``NotImplementedError`` so the user gets a clear
-    error instead of a silent wrong result.
-    """
-    # Output labels
-    out_labels = list(node.outputs.ports.keys())
-    if len(out_labels) == 1:
-        decorator = f'@as_function_node("{out_labels[0]}")'
-    else:
-        label_args = ", ".join(f'"{label}"' for label in out_labels)
-        decorator = f"@as_function_node({label_args})"
-
-    # Input parameters with defaults (skip reserved ports)
-    try:
-        from .node import RESERVED_PORTS as _SKIP
-    except ImportError:
-        _SKIP = frozenset({"store", "executor", "debug"})
-
-    params = []
-    for pname, port in node.inputs.ports.items():
-        if pname in _SKIP:
-            continue
-        port_list = get_port_list(port)
-        if port_list is not None:
-            # Reconstruct the declaration; _format_literal would emit a
-            # PortList repr that is not valid source.
-            params.append(f"{pname}={_format_port_list(port_list)}")
-            continue
-        if port._portlist_parent:
-            # Dynamic children are not parameters — the declaration recreates
-            # them.  Emitting them would collide with the labels.
-            continue
-        if port._has_explicit_default:
-            params.append(f"{pname}={_format_literal(port.default)}")
-        else:
-            params.append(pname)
-
-    required = [p for p in params if "=" not in p]
-    defaulted = [p for p in params if "=" in p]
-    param_str = ", ".join(required + defaulted)
-    func_name = node.__class__.__name__
-
-    lines = [
-        decorator,
-        f"def {func_name}({param_str}):",
-        "    # Source unavailable — re-implement this function.",
-        f'    raise NotImplementedError("{func_name}: source could not be recovered")',
-    ]
-    return "\n".join(lines)
 
 
 def _collect_local_node_sources(
@@ -483,150 +329,14 @@ def _collect_local_node_sources(
     seen: Dict[str, str] = {}  # class_name → source
 
     for node in _iter_all_nodes(graph):
-        if not _is_local_node(node):
+        if not is_local_node(node):
             continue
         class_name = node.__class__.__name__
         if class_name in seen:
             continue
-        src = _get_node_source(node)
-        if src is None:
-            # Source unavailable (exec'd / dynamic code) — emit a valid stub
-            # so the generated file is syntactically correct and loads cleanly.
-            seen[class_name] = _stub_source_from_node(node)
-        else:
-            # Ensure the @as_function_node decorator is present
-            stripped = src.strip()
-            if not stripped.startswith("@as_function_node"):
-                src = "@as_function_node\n" + stripped
-            seen[class_name] = src
+        seen[class_name] = node_definition(node, isolate=False)
 
     return seen
-
-
-# =========================================================================== #
-#  Annotation import collection                                                 #
-# =========================================================================== #
-
-_BUILTIN_ANNOTATION_NAMES: frozenset = frozenset(dir(_builtins_module))
-_SKIP_ANNOTATION_NAMES: frozenset = frozenset({"None", "True", "False", "self"})
-
-# Names that may not be in a user function's __globals__ but have a well-known
-# canonical import.  Covers core API types (e.g. lazy-annotation "Node") and
-# the standard scientific-Python aliases (pd, np, plt) that appear in function
-# bodies but are often absent from the exec namespace used for code generation.
-_KNOWN_IMPORT_FALLBACKS: dict = {
-    "Node": "from aiflow.core import Node",
-    "pd": "import pandas as pd",
-    "np": "import numpy as np",
-    "plt": "import matplotlib.pyplot as plt",
-    # typing names — emitted when found in annotations but absent from __globals__
-    "Any": "from typing import Any",
-    "Callable": "from typing import Callable",
-    "Dict": "from typing import Dict",
-    "List": "from typing import List",
-    "Literal": "from typing import Literal",
-    "Optional": "from typing import Optional",
-    "Sequence": "from typing import Sequence",
-    "Set": "from typing import Set",
-    "Tuple": "from typing import Tuple",
-    "Union": "from typing import Union",
-}
-
-
-def _annotation_root_names(ann_node: ast.expr) -> Set[str]:
-    """Return top-level names referenced in an annotation AST node."""
-    names: Set[str] = set()
-    if isinstance(ann_node, ast.Name):
-        names.add(ann_node.id)
-    elif isinstance(ann_node, ast.Attribute):
-        root = ann_node
-        while isinstance(root, ast.Attribute):
-            root = root.value
-        if isinstance(root, ast.Name):
-            names.add(root.id)
-    elif isinstance(ann_node, ast.Subscript):
-        names |= _annotation_root_names(ann_node.value)
-        names |= _annotation_root_names(ann_node.slice)
-    elif isinstance(ann_node, ast.Tuple):
-        for elt in ann_node.elts:
-            names |= _annotation_root_names(elt)
-    elif isinstance(ann_node, ast.BinOp):  # X | Y union syntax (3.10+)
-        names |= _annotation_root_names(ann_node.left)
-        names |= _annotation_root_names(ann_node.right)
-    return names
-
-
-def _annotation_names_in_source(source: str) -> Set[str]:
-    """Return all root names used in type annotations inside *source*."""
-    names: Set[str] = set()
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return names
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef):
-            for arg in node.args.args:
-                if arg.annotation:
-                    names |= _annotation_root_names(arg.annotation)
-            if node.returns:
-                names |= _annotation_root_names(node.returns)
-    return names
-
-
-def _locally_bound_names(func_node: ast.AST) -> Set[str]:
-    """Names bound anywhere inside *func_node* (its own scope and nested ones).
-
-    Covers parameters, assignment/loop/``with``/comprehension targets,
-    function-level imports, nested ``def``/``class`` names and ``except ... as``
-    names.  Nested scopes are folded in deliberately: a name bound there is far
-    more likely a local than a global the outer body also reads.
-    """
-    bound: Set[str] = set()
-    for child in ast.walk(func_node):
-        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
-            bound.add(child.id)
-        elif isinstance(child, ast.arg):
-            bound.add(child.arg)
-        elif isinstance(child, (ast.Import, ast.ImportFrom)):
-            for alias in child.names:
-                bound.add((alias.asname or alias.name).split(".")[0])
-        elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if child is not func_node:
-                bound.add(child.name)
-        elif isinstance(child, ast.ExceptHandler) and child.name:
-            bound.add(child.name)
-    return bound
-
-
-def _body_names_in_source(source: str) -> Set[str]:
-    """Return the free (global) names read by the functions in *source*.
-
-    These are candidates for global dependencies (e.g. ``pd`` from
-    ``pd.DataFrame(...)``).  The caller filters them against the function's
-    ``__globals__`` so only real imports survive.
-
-    Names bound inside the function — parameters, local variables, loop
-    variables, function-level imports — are excluded.  Otherwise a local such
-    as ``_`` in ``popt, _ = curve_fit(...)`` would be matched against a
-    same-named notebook global (IPython's ``_``, ``a``, ``i`` …) and emitted as
-    a bogus import that breaks the generated code.
-    """
-    names: Set[str] = set()
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return names
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            bound = _locally_bound_names(node)
-            for child in ast.walk(node):
-                if (
-                    isinstance(child, ast.Name)
-                    and isinstance(child.ctx, ast.Load)
-                    and child.id not in bound
-                ):
-                    names.add(child.id)
-    return names
 
 
 def _collect_annotation_imports(
@@ -642,7 +352,8 @@ def _collect_annotation_imports(
     these are the ones emitted at file level where annotation names are
     evaluated eagerly.
     """
-    already: Set[str] = set()
+    # The caller imports these two itself.
+    already: Set[str] = {"as_function_node", "PortList"}
     for names in existing_module_names.values():
         already |= names
 
@@ -656,48 +367,11 @@ def _collect_annotation_imports(
             continue
         seen_classes.add(class_name)
 
-        src = getattr(node, "_source", None)
-        if not src or src.strip().startswith("#"):
-            continue
-
-        func = getattr(node, "_original_func", None)
-        # Keep func=None path alive so the _KNOWN_IMPORT_FALLBACKS table can
-        # still fire even when the original function object is unavailable.
-        globs = getattr(func, "__globals__", {}) if func is not None else {}
-
-        # Annotation names (from source AST) + all bare names used anywhere in
-        # function bodies.  Body names are matched against globs first; for any
-        # name missing from globs we fall back to _KNOWN_IMPORT_FALLBACKS so
-        # that well-known aliases (pd, np, Node …) are always emitted.
-        names_to_check = _annotation_names_in_source(src) | _body_names_in_source(src)
-
-        for name in sorted(names_to_check):
-            if name in _BUILTIN_ANNOTATION_NAMES or name in _SKIP_ANNOTATION_NAMES:
-                continue
-            if name in already:
-                continue
-
-            obj = globs.get(name)
-            if obj is None:
-                # Fall back to canonical imports for well-known names (core
-                # types, standard scientific-Python aliases, etc.).
-                line = _KNOWN_IMPORT_FALLBACKS.get(name)
-                if line is None:
-                    continue
-            elif isinstance(obj, _types.ModuleType):
-                mod_name = obj.__name__
-                line = (
-                    f"import {mod_name}"
-                    if name == mod_name
-                    else f"import {mod_name} as {name}"
-                )
-            else:
-                mod_name = getattr(obj, "__module__", None)
-                if not mod_name or mod_name in ("builtins", "__builtin__"):
-                    continue
-                line = f"from {mod_name} import {name}"
-
-            if line not in seen_lines:
+        imports = import_lines(
+            node_definition(node, isolate=False), node_namespace(node)
+        )
+        for name, line in imports.items():
+            if name not in already and line not in seen_lines:
                 seen_lines.add(line)
                 result.append(line)
 
@@ -738,11 +412,6 @@ def _build_subgraph_edge_lookup(
 # =========================================================================== #
 #  Literal formatting                                                           #
 # =========================================================================== #
-
-
-def _format_literal(value) -> str:
-    """Convert a literal value to a Python source-code representation."""
-    return repr(value)
 
 
 # =========================================================================== #
@@ -850,7 +519,7 @@ def _node_args(
         if isinstance(value, (Port, Node)):
             continue
 
-        arg_parts.append(f"{port_name}={_format_literal(value)}")
+        arg_parts.append(f"{port_name}={format_literal(value)}")
 
     return ", ".join(arg_parts)
 
@@ -966,7 +635,7 @@ def _group_node_decorator_fn_only(
             if not already_emitted:
                 uses_port_list = True
                 emitted_params.add(gport)
-                params.append(f"{param}={_format_port_list(gport_list)}")
+                params.append(f"{param}={format_port_list(gport_list)}")
             return
         if gport_obj is not None and gport_obj._portlist_parent:
             # Children are reached through their parent declaration, and are
@@ -983,11 +652,11 @@ def _group_node_decorator_fn_only(
             if gport in factory_defaults:
                 # The signature's own default.  The port's hash flag cannot say:
                 # it is cleared on ports still at their default.
-                params.append(f"{param}={_format_literal(factory_defaults[gport])}")
+                params.append(f"{param}={format_literal(factory_defaults[gport])}")
             elif gport_obj is not None and gport_obj._has_explicit_default:
                 default = gport_obj.default
                 if isinstance(default, (str, int, float, bool, type(None))):
-                    params.append(f"{param}={_format_literal(default)}")
+                    params.append(f"{param}={format_literal(default)}")
                 else:
                     params.append(param)  # complex default: emit as required parameter
             else:
@@ -1018,7 +687,7 @@ def _group_node_decorator_fn_only(
         sub_module_to_names.setdefault(module, set()).add(name)
     # Also import any importable GroupNode factories called directly in this body.
     for _child in group_node.subgraph.nodes.values():
-        if isinstance(_child, GroupNode) and not _is_local_group_node(_child):
+        if isinstance(_child, GroupNode) and not is_local_group_node(_child):
             _fm = getattr(_child, "_factory_module", None)
             _fn = getattr(_child, "_factory_name", None) or _child.label
             if _fm:
@@ -1150,12 +819,12 @@ def graph_to_workflow_code(
         for _node in graph.nodes.values():
             if not isinstance(_node, GroupNode):
                 continue
-            if _is_local_group_node(_node):
+            if is_local_group_node(_node):
                 has_local_groups = True
                 # Any importable group factories nested inside a local group also
                 # need a top-level import (the local group's body calls them).
                 for _nested in _iter_nested_group_nodes(_node, set()):
-                    if not _is_local_group_node(_nested):
+                    if not is_local_group_node(_nested):
                         _fm = getattr(_nested, "_factory_module", None)
                         _fn = getattr(_nested, "_factory_name", None) or _nested.label
                         if _fm:
@@ -1178,7 +847,7 @@ def graph_to_workflow_code(
             top_level_classes = {
                 n.__class__.__name__
                 for n in _iter_top_level_leaf_nodes(graph)
-                if _is_local_node(n)
+                if is_local_node(n)
             }
             local_sources = {
                 name: src for name, src in full.items() if name in top_level_classes
@@ -1244,7 +913,7 @@ def graph_to_workflow_code(
                 continue
             if isinstance(node, GroupNode):
                 factory_name = getattr(node, "_factory_name", None) or node.label
-                if not _is_local_group_node(node):
+                if not is_local_group_node(node):
                     # Importable factory — already collected into module_to_names
                     # during pre-scan; nothing to inline here.
                     seen_factory_names.add(factory_name)
@@ -1253,7 +922,7 @@ def graph_to_workflow_code(
                 # this factory's subgraph that are not at the top-level graph.
                 for nested in _iter_nested_group_nodes(node, seen_factory_names):
                     nested_name = getattr(nested, "_factory_name", None) or nested.label
-                    if not _is_local_group_node(nested):
+                    if not is_local_group_node(nested):
                         # Importable nested factory — collected in pre-scan.
                         seen_factory_names.add(nested_name)
                         continue
@@ -1413,7 +1082,7 @@ def _group_node_instantiation_line(
             and not isinstance(val, (Port, Node))
             and _differs_from_default(val, gport_obj.default)
         ):
-            call_args.append(f"{gport}={_format_literal(val)}")
+            call_args.append(f"{gport}={format_literal(val)}")
 
     for gport in getattr(group_node, "_input_boundaries", {}):
         _maybe_add(gport)
@@ -1437,7 +1106,7 @@ def _group_node_instantiation_line(
         val = port.value
         if val is NotData or isinstance(val, (Port, Node)):
             continue
-        call_args.append(f"{pname}={_format_literal(val)}")
+        call_args.append(f"{pname}={format_literal(val)}")
         emitted.add(pname)
 
     call_str = ", ".join(call_args)

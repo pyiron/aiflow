@@ -19,9 +19,10 @@ Covers:
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 
-from aiflow.core import PortList, Workflow
+from aiflow.core import PortList, Workflow, as_function_node
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.ports import get_port_list
 from fixtures.nodes import (
@@ -492,7 +493,21 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 # =========================================================================== #
 
 
+def _halves(x: float = 1.0):
+    return x / 2, x / 2
+
+
 class TestWorkflowSaveLoadCode(unittest.TestCase):
+    def test_a_node_made_by_calling_the_decorator_reloads(self):
+        """With the labels the call gave it."""
+        wf = Workflow("w")
+        wf.h = as_function_node(["first", "second"], isolate=True)(_halves)(x=3.0)
+        # As if defined in a script; a test module can be imported, so isn't local.
+        wf.h._module_path = "__main__._halves"
+        with tempfile.TemporaryDirectory() as td:
+            loaded = Workflow.load(wf.save(td, format="code"))
+        self.assertEqual(loaded.run(), {"h": {"first": 1.5, "second": 1.5}})
+
     def test_save_creates_py_file(self, tmp_path=None):
         import pathlib
         import tempfile
@@ -933,7 +948,7 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
 
     def test_stub_source_required_before_defaulted_params(self):
         """Stub source for unavailable nodes must put required params first."""
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = Add(x=1.0, y=2.0)
         # Make x required (no default) and y defaulted — x is first in ports.
@@ -1057,7 +1072,7 @@ class TestPortListPersistence(unittest.TestCase):
         self.assertNotIn("from aiflow.core import PortList", code)
 
     def test_stub_source_reconstructs_the_declaration(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = JoinValues(items=["a", "b"])
         stub = _stub_source_from_node(node)
@@ -1080,9 +1095,9 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
     """
 
     def _format(self, item_type):
-        from aiflow.core.graph_to_workflow import _format_port_list
+        from aiflow.core.node_source import format_port_list
 
-        return _format_port_list(PortList(["a"], item_type=item_type))
+        return format_port_list(PortList(["a"], item_type=item_type))
 
     def test_builtin_item_types_are_emitted_inline(self):
         self.assertEqual(self._format(str), "PortList(['a'], item_type=str)")
@@ -1115,7 +1130,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
                 self.assertEqual(rebuilt.item_type, item_type)
 
     def test_stub_source_keeps_the_item_type(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         stub = _stub_source_from_node(SumInts(a=1, b=2))
 

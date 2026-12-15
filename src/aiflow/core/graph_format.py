@@ -12,40 +12,57 @@ workers) is a different job and does not go through here.
 
 The document
 ------------
-A graph is ``{"format": "aiflow.graph", "version": 1, "label", "description",
-"force_module_reload", ["recording_enabled",] "nodes": {label: entry},
-"edges": [...]}``.  A group is written nested: its entry carries its own
-``"subgraph"`` (a graph without the ``format``/``version`` envelope) and every
-graph level carries its own ``"edges"``.  A group saved on its own, as the
+A graph is ``{"format": "aiflow.graph", "version": 2, "label", "description",
+["recording_enabled",] "nodes": {label: entry}, "edges": [...]}``.  A node entry
+is ``{"type", "label", "inputs": {name: {"value"}}, "outputs": [label, ...],
+"expanded"}`` plus, where they apply, ``"state"``, ``"portlists"``,
+``"isolate"`` (when it differs from the class default) and ``"source"`` (the
+self-contained definition of a node that has no import path, see
+:mod:`aiflow.core.node_source`).  A group is written nested: its entry carries
+its own ``"subgraph"`` (a graph without the ``format``/``version`` envelope) and
+every graph level carries its own ``"edges"``.  A group saved on its own, as the
 database does, carries the envelope ``"format": "aiflow.group"`` instead.
 
 What is written
 ---------------
-Values that JSON can hold: ``str``, ``int``, ``float``, ``bool``, ``None`` and
-lists and dicts (string keys) of them.  Anything else cannot be written, and is
-never dropped silently: the entry lists it under ``"omitted"`` and the port is
-restored unset.  Not part of the format, by rule: the ``store``, ``executor`` and
-``debug`` ports' non-writable values (run-context resources, never data), values
-of connected ports (the edge restores them) and an unset port (``NotData``).
+Every value goes through the value codec (:mod:`aiflow.core.values`).  A value
+outside its set raises :class:`~aiflow.core.values.UnsavableValue` naming the
+port; with ``on_unsavable="omit"`` the entry lists it under ``"omitted"`` instead
+and the port is restored unset.  Not part of the format, by rule: such values of
+the ``store``, ``executor`` and ``debug`` ports (run-context resources, never
+data), values of connected ports (the edge restores them), an unset port
+(``NotData``) and ``force_module_reload`` (an argument of the loader).
 
-Reading refuses a document whose ``format`` or ``version`` it does not know.
+Versions
+--------
+Documents are written in the current version.  Every reader goes through
+:func:`upgrade`, which brings an older document to it and refuses a newer one.
 """
 
 from __future__ import annotations
 
 import importlib
 import warnings
-from typing import Any
+from typing import Any, Literal
 
 from .edge import Edge
+from .groups import _is_sentinel
 from .node import (
     RESERVED_PORTS,
     GroupNode,
     Node,
     Port,
+    create_node_from_source,
     get_node_from_path,
 )
+from .node_source import (
+    is_local_group_node,
+    is_local_node,
+    self_contained_factory_source,
+    self_contained_node_source,
+)
 from .ports import NotData, PortList, get_port_list, is_port_list_port
+from .values import UnsavableValue, decode, encode
 
 __all__ = [
     "FORMAT_GRAPH",
@@ -58,22 +75,33 @@ __all__ = [
     "group_from_dict",
     "load_group_into",
     "omitted_ports",
+    "upgrade",
 ]
 
 FORMAT_GRAPH = "aiflow.graph"
 FORMAT_GROUP = "aiflow.group"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+
+OnUnsavable = Literal["raise", "omit"]
 
 
-def _writable(value: Any) -> bool:
-    """True when JSON can hold *value* and read it back as the same type."""
-    if isinstance(value, (str, int, float, bool, type(None))):
-        return True
-    if isinstance(value, list):
-        return all(_writable(v) for v in value)
-    if isinstance(value, dict):
-        return all(isinstance(k, str) and _writable(v) for k, v in value.items())
-    return False
+def _encode(value: Any, where: str, on_unsavable: OnUnsavable) -> tuple[Any, bool]:
+    """*value* encoded, and whether it had to be left out (``None`` then)."""
+    try:
+        return encode(value, where=where), False
+    except UnsavableValue:
+        if on_unsavable == "raise":
+            raise
+        return None, True
+
+
+def _decode(data: Any, where: str) -> Any:
+    try:
+        return decode(data)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            f"{where}: malformed saved value ({type(exc).__name__}: {exc})"
+        ) from exc
 
 
 def _is_unset(value: Any) -> bool:
@@ -85,12 +113,14 @@ def _is_unset(value: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def serialise_port(port: Port) -> tuple[dict, bool]:
+def serialise_port(
+    port: Port, where: str, on_unsavable: OnUnsavable
+) -> tuple[dict, bool]:
     """A port as a JSON-native dict, and whether a value had to be left out.
 
-    Always carries ``value`` and ``default`` (``None`` when unwritable) so that
+    Always carries ``value`` and ``default`` (``None`` when left out) so that
     :func:`restore_port_from_dict` can tell "explicitly ``None``" from "absent".
-    A value that cannot be written is not claimed ready.
+    A value that was left out is not claimed ready.  *where* names the port.
     """
     type_hint = port.type
     if type_hint is not None and not isinstance(type_hint, str):
@@ -105,20 +135,17 @@ def serialise_port(port: Port) -> tuple[dict, bool]:
             # going through it would drop the argument.  str() keeps it.
             type_hint = str(type_hint)
 
-    value = port._value
-    default = port.default
+    port_list = get_port_list(port)
     ready = port.ready
+    value = default = None
     lost = False
-    if port._connected or isinstance(value, (Port, Node)):
-        # The edge restores it.
-        value = None
-    elif not _writable(value):
-        value = None
-        ready = False
-        lost = True
-    if not _writable(default):
-        default = None
-        lost = True
+    # The edge restores a connected port; a PortList is carried separately.
+    if port_list is None:
+        if not (port._connected or isinstance(port._value, (Port, Node))):
+            value, lost = _encode(port._value, where, on_unsavable)
+            ready = ready and not lost
+        default, default_lost = _encode(port.default, where, on_unsavable)
+        lost = lost or default_lost
 
     out = {
         "type": type_hint,
@@ -127,21 +154,16 @@ def serialise_port(port: Port) -> tuple[dict, bool]:
         "has_explicit_default": port.has_explicit_default,
         "ready": ready,
     }
-    # A PortList is not writable as a value; carry it separately.
-    port_list = get_port_list(port)
     if port_list is not None:
         out["portlist"] = port_list.to_dict()
-        out["value"] = None
-        out["default"] = None
-        out["ready"] = port.ready
-        lost = False  # the declaration is carried, not a lost value
     if getattr(port, "_portlist_parent", None):
         out["portlist_parent"] = port._portlist_parent
     return out, lost
 
 
 def restore_port_from_dict(collection, port_name: str, pdata: dict) -> None:
-    """Put a port back from :func:`serialise_port`'s dict."""
+    """Put a port back from :func:`serialise_port`'s dict, whose values the
+    caller has decoded."""
     type_hint = pdata.get("type")
     if isinstance(type_hint, str):
         try:
@@ -225,7 +247,7 @@ def _restore_port_lists(node: Node, entry: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _node_entry(node: Node) -> dict:
+def _node_entry(node: Node, path: str, on_unsavable: OnUnsavable) -> dict:
     inputs: dict = {}
     omitted: list[str] = []
     for name, port in node.inputs.ports.items():
@@ -234,23 +256,30 @@ def _node_entry(node: Node) -> dict:
         value = port._value
         if _is_unset(value) or isinstance(value, (Port, Node)):
             continue
-        if _writable(value):
-            inputs[name] = {"value": value}
-        elif name not in RESERVED_PORTS:
+        reserved = name in RESERVED_PORTS
+        data, lost = _encode(
+            value, f"{path}.{name}", "omit" if reserved else on_unsavable
+        )
+        if not lost:
+            inputs[name] = {"value": data}
+        elif not reserved:
             omitted.append(name)
 
     entry = {
-        "type": getattr(
-            node,
-            "_module_path",
-            f"{node.__class__.__module__}.{node.__class__.__name__}",
-        ),
+        "type": node.module_path,
         "label": node.label,
         "inputs": inputs,
+        "outputs": list(node.outputs.ports),
         "expanded": getattr(node, "expanded", None),
     }
     if hasattr(node, "state"):
         entry["state"] = node.state
+    # The decorator records the node author's choice on the class.
+    isolate = bool(getattr(node, "isolate", False))
+    if isolate != getattr(type(node), "_isolate_default", False):
+        entry["isolate"] = isolate
+    if is_local_node(node):
+        entry["source"] = self_contained_node_source(node)
     # PortList declarations are not writable values, so the loop above skips
     # them.  Record them with item_type and requiredness so a restore can
     # recreate the child ports properly typed.
@@ -308,44 +337,57 @@ def group_structure(node: GroupNode) -> dict:
     }
 
 
-def _group_entry(node: GroupNode) -> dict:
+def _group_entry(node: GroupNode, path: str, on_unsavable: OnUnsavable) -> dict:
     omitted: list[str] = []
     input_ports = {}
     for name, port in node.inputs.ports.items():
-        doc, lost = serialise_port(port)
-        input_ports[name] = doc
-        if lost and name not in RESERVED_PORTS:
+        reserved = name in RESERVED_PORTS
+        input_ports[name], lost = serialise_port(
+            port, f"{path}.{name}", "omit" if reserved else on_unsavable
+        )
+        if lost and not reserved:
             omitted.append(name)
+    # An output's value is a result, which a run computes again.
     output_ports = {
-        name: serialise_port(port)[0] for name, port in node.outputs.ports.items()
+        name: serialise_port(port, f"{path}.{name}", "omit")[0]
+        for name, port in node.outputs.ports.items()
     }
-    factory_inputs = {}
-    for name, value in node._factory_inputs.items():
-        if _writable(value):
-            factory_inputs[name] = value
-        else:
-            omitted.append(f"factory_inputs.{name}")
+    factory: dict[str, dict] = {}
+    for key, values in (
+        ("factory_inputs", node._factory_inputs),
+        ("factory_defaults", node._factory_defaults),
+    ):
+        factory[key] = {}
+        for name, value in values.items():
+            if isinstance(value, (Port, Node)) or _is_sentinel(value):
+                continue  # connected: the edge restores it
+            data, lost = _encode(value, f"{path}.{name}", on_unsavable)
+            if lost:
+                omitted.append(f"{key}.{name}")
+            else:
+                factory[key][name] = data
 
     entry = {
         **group_structure(node),
         "input_ports": input_ports,
         "output_ports": output_ports,
-        "factory_inputs": factory_inputs,
-        "subgraph": _graph_body(node.subgraph),
+        **factory,
+        "subgraph": _graph_body(node.subgraph, f"{path}/", on_unsavable),
     }
+    if is_local_group_node(node):
+        entry["factory_source"] = self_contained_factory_source(node)
     if omitted:
         entry["omitted"] = omitted
     return entry
 
 
-def _graph_body(graph) -> dict:
+def _graph_body(graph, prefix: str, on_unsavable: OnUnsavable) -> dict:
     body = {
         "label": graph.label,
         "description": graph.description,
-        "force_module_reload": graph.force_module_reload,
         "nodes": {
-            node.label: (
-                _group_entry(node) if isinstance(node, GroupNode) else _node_entry(node)
+            node.label: (_group_entry if isinstance(node, GroupNode) else _node_entry)(
+                node, f"{prefix}{node.label}", on_unsavable
             )
             for node in graph.nodes.values()
         },
@@ -357,14 +399,26 @@ def _graph_body(graph) -> dict:
     return body
 
 
-def graph_to_dict(graph) -> dict:
-    """The save document of *graph*."""
-    return {"format": FORMAT_GRAPH, "version": FORMAT_VERSION, **_graph_body(graph)}
+def graph_to_dict(graph, *, on_unsavable: OnUnsavable = "raise") -> dict:
+    """The save document of *graph*.
+
+    Raises :class:`~aiflow.core.values.UnsavableValue` for a value that can't be
+    saved, or with ``on_unsavable="omit"`` lists it (:func:`omitted_ports`).
+    """
+    return {
+        "format": FORMAT_GRAPH,
+        "version": FORMAT_VERSION,
+        **_graph_body(graph, "", on_unsavable),
+    }
 
 
-def group_to_dict(node: GroupNode) -> dict:
-    """The save document of a group on its own."""
-    return {"format": FORMAT_GROUP, "version": FORMAT_VERSION, **_group_entry(node)}
+def group_to_dict(node: GroupNode, *, on_unsavable: OnUnsavable = "raise") -> dict:
+    """The save document of a group on its own; see :func:`graph_to_dict`."""
+    return {
+        "format": FORMAT_GROUP,
+        "version": FORMAT_VERSION,
+        **_group_entry(node, node.label, on_unsavable),
+    }
 
 
 def omitted_ports(doc: dict) -> list[str]:
@@ -389,58 +443,142 @@ def omitted_ports(doc: dict) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Versions
+# ---------------------------------------------------------------------------
+
+
+def _graph_v1_to_v2(body: dict) -> dict:
+    return {
+        **{k: v for k, v in body.items() if k != "force_module_reload"},
+        "nodes": {k: _entry_v1_to_v2(e) for k, e in body.get("nodes", {}).items()},
+    }
+
+
+def _entry_v1_to_v2(entry: dict) -> dict:
+    """Version 1 wrote values as plain JSON, and the type of a ``Node`` port as
+    the bare string ``"Node"`` where the annotation was one."""
+
+    def values(data: dict) -> dict:
+        return {k: encode(v) for k, v in data.items()}
+
+    def port(data: dict) -> dict:
+        new = {
+            **data,
+            **values({k: data[k] for k in ("value", "default") if k in data}),
+        }
+        if data.get("type") == "Node":
+            new["type"] = f"{Node.__module__}.{Node.__qualname__}"
+        return new
+
+    new = dict(entry)
+    if "inputs" in entry:
+        new["inputs"] = {k: values(v) for k, v in entry["inputs"].items()}
+    for key in ("input_ports", "output_ports"):
+        if key in entry:
+            new[key] = {k: port(v) for k, v in entry[key].items()}
+    for key in ("factory_inputs", "factory_defaults"):
+        if key in entry:
+            new[key] = values(entry[key])
+    if "subgraph" in entry:
+        new["subgraph"] = _graph_v1_to_v2(entry["subgraph"])
+    return new
+
+
+def _v1_to_v2(doc: dict) -> dict:
+    return _entry_v1_to_v2(doc) if "subgraph" in doc else _graph_v1_to_v2(doc)
+
+
+# The step from each older version to the next: pure, on plain dicts.
+_UPGRADES = {1: _v1_to_v2}
+
+
+def upgrade(doc: dict) -> dict:
+    """*doc* in the current version of the format; *doc* itself is unchanged.
+
+    Raises :class:`ValueError` for a document without a version this aiflow
+    knows, such as one written by a newer aiflow.
+    """
+    version = doc.get("version")
+    if type(version) is int and version > FORMAT_VERSION:
+        raise ValueError(
+            f"this document was written by a newer aiflow: it has format version "
+            f"{version}, and this aiflow reads up to version {FORMAT_VERSION}"
+        )
+    if type(version) is not int or (
+        version != FORMAT_VERSION and version not in _UPGRADES
+    ):
+        raise ValueError(
+            f"not a saved aiflow document: its format version is {version!r}; "
+            f"re-create it from the workflow's .py source"
+        )
+    while version != FORMAT_VERSION:
+        doc = {**_UPGRADES[version](doc), "version": version + 1}
+        version += 1
+    return doc
+
+
+# ---------------------------------------------------------------------------
 # Reading
 # ---------------------------------------------------------------------------
 
 
-def _check_envelope(doc: Any, expected: str) -> None:
-    if not isinstance(doc, dict):
-        raise ValueError(f"not an aiflow {expected!r} document: {type(doc).__name__}")
-    if "version" not in doc or doc.get("format") != expected:
-        raise ValueError(
-            f"not a version-{FORMAT_VERSION} aiflow {expected!r} document (it has "
-            f"no 'version' or another 'format'); re-create it from the workflow's "
-            f".py source"
-        )
-    if doc["version"] != FORMAT_VERSION:
-        raise ValueError(
-            f"unsupported version {doc['version']!r} of the aiflow {expected!r} "
-            f"format (this aiflow reads version {FORMAT_VERSION}); re-create it "
-            f"from the workflow's .py source"
-        )
+def _read_envelope(doc: Any, expected: str) -> dict:
+    """*doc* in the current version, if it is a document of format *expected*."""
+    if not isinstance(doc, dict) or doc.get("format") != expected:
+        found = doc.get("format") if isinstance(doc, dict) else type(doc).__name__
+        raise ValueError(f"not an aiflow {expected!r} document (found {found!r})")
+    return upgrade(doc)
 
 
-def _make_node(graph, label: str, entry: dict) -> Node:
+def _node_from_source(node_type: str, source: str) -> Node:
+    node, why = create_node_from_source(source, node_type.rpartition(".")[2])
+    if node is None:
+        raise RuntimeError(why)
+    node._module_path = node_type  # part of the node's hash
+    # Not what inspect finds: for a dataclass that is a class of the same name in
+    # the running script, and for a function it lacks the imports.
+    node._source = source
+    return node
+
+
+def _make_node(graph, label: str, entry: dict, prefix: str = "") -> Node:
     if "subgraph" in entry:
         node = object.__new__(GroupNode)
-        _fill_group(node, entry)
+        _fill_group(node, entry, graph.force_module_reload, prefix)
         return node
 
     node_type = entry.get("type", "")
-    if node_type.endswith(".Node"):
+    if "source" not in entry and node_type.endswith(".Node"):
         node = Node(label)
     else:
         try:
-            node = get_node_from_path(node_type, graph=graph)
+            if "source" in entry:
+                node = _node_from_source(node_type, entry["source"])
+            else:
+                node = get_node_from_path(node_type, graph=graph)
             if node is None:
                 raise ImportError(f"get_node_from_path returned None for {node_type!r}")
         except Exception as exc:
+            problem = "rebuilt from its source" if "source" in entry else "imported"
             warnings.warn(
-                f"Node {label!r}: its type {node_type!r} could not be imported "
+                f"Node {label!r}: its type {node_type!r} could not be {problem} "
                 f"({type(exc).__name__}: {exc}); loaded as a placeholder without "
                 f"behaviour.",
                 stacklevel=2,
             )
             node = Node(label)
-        # get_node_from_path names the node after its class.
+        # A new node is named after its class.
         node.label = entry["label"]
 
     _restore_port_lists(node, entry)
     for name, data in entry.get("inputs", {}).items():
+        value = _decode(data["value"], f"{prefix}{label}.{name}")
         if name in node.inputs:
-            node.inputs[name].value = data["value"]
+            node.inputs[name].value = value
         else:
-            node.inputs.add(name, None, None, data["value"])
+            node.inputs.add(name, None, None, value)
+    if "isolate" in entry:
+        node.isolate = entry["isolate"]
     if "state" in entry:
         node.state = entry["state"]
     if "expanded" in entry:
@@ -448,12 +586,15 @@ def _make_node(graph, label: str, entry: dict) -> Node:
     return node
 
 
-def _fill_graph(graph, body: dict) -> None:
+def _fill_graph(
+    graph, body: dict, force_module_reload: bool | None, prefix: str = ""
+) -> None:
+    """*prefix* is the path of groups *body* sits in, for error messages."""
     from .graph import EdgeCollection, NodesDict
 
     graph.label = body.get("label", "")
     graph.description = body.get("description", "")
-    graph.force_module_reload = body.get("force_module_reload")
+    graph.force_module_reload = force_module_reload
     # Restored only when the file recorded one.  Leaving it ``None`` otherwise is
     # the signal callers use to mean "this workflow expresses no preference,
     # apply the configured default"; setting it unconditionally would erase that.
@@ -465,7 +606,7 @@ def _fill_graph(graph, body: dict) -> None:
     graph.edges = EdgeCollection()
 
     for label, entry in body.get("nodes", {}).items():
-        node = _make_node(graph, label, entry)
+        node = _make_node(graph, label, entry, prefix)
         node.parent = None
         node._graph = graph
         graph.nodes[label] = node
@@ -540,17 +681,41 @@ def wire_edges(graph) -> None:
         tgt_port._connected = True
 
 
-def _fill_group(node: GroupNode, entry: dict) -> None:
+def _fill_group(
+    node: GroupNode, entry: dict, force_module_reload: bool | None, prefix: str = ""
+) -> None:
     from .graph import Graph
 
     subgraph = Graph()
-    _fill_graph(subgraph, entry["subgraph"])
-    restore_group(node, entry, subgraph)
+    path = f"{prefix}{entry['label']}"
+    _fill_graph(subgraph, entry["subgraph"], force_module_reload, f"{path}/")
+
+    def values(data: dict) -> dict:
+        return {k: _decode(v, f"{path}.{k}") for k, v in data.items()}
+
+    decoded = {
+        key: {
+            name: {
+                **port,
+                **{
+                    k: _decode(port[k], f"{path}.{name}")
+                    for k in ("value", "default")
+                    if k in port
+                },
+            }
+            for name, port in entry.get(key, {}).items()
+        }
+        for key in ("input_ports", "output_ports")
+    }
+    for key in ("factory_inputs", "factory_defaults"):
+        decoded[key] = values(entry.get(key, {}))
+    restore_group(node, {**entry, **decoded}, subgraph)
 
 
 def restore_group(node: GroupNode, entry: dict, subgraph) -> None:
     """Put *node* together from :func:`group_structure`, its port dicts
-    (:func:`restore_port_from_dict`'s shape), ``factory_inputs`` and *subgraph*."""
+    (:func:`restore_port_from_dict`'s shape), ``factory_inputs`` and *subgraph*.
+    Values are plain, not encoded: transport carries them as they are."""
     from .graph import BoundaryPort
 
     # __init__ sets up registries, factory attrs, _module_path and the boundary
@@ -609,22 +774,26 @@ def restore_group(node: GroupNode, entry: dict, subgraph) -> None:
     node._factory_defaults = entry.get("factory_defaults", {})
 
 
-def load_graph_into(graph, doc: dict) -> None:
+def load_graph_into(
+    graph, doc: dict, *, force_module_reload: bool | None = None
+) -> None:
     """Fill *graph* from a document written by :func:`graph_to_dict`."""
-    _check_envelope(doc, FORMAT_GRAPH)
-    _fill_graph(graph, doc)
+    _fill_graph(graph, _read_envelope(doc, FORMAT_GRAPH), force_module_reload)
 
 
-def graph_from_dict(cls, doc: dict):
-    graph = cls()
-    load_graph_into(graph, doc)
+def graph_from_dict(doc: dict, *, force_module_reload: bool | None = None):
+    """The graph of a document written by :func:`graph_to_dict`, with
+    *force_module_reload* applied to the modules its nodes come from."""
+    from .graph import Graph
+
+    graph = Graph()
+    load_graph_into(graph, doc, force_module_reload=force_module_reload)
     return graph
 
 
 def load_group_into(node: GroupNode, doc: dict) -> None:
     """Fill *node* from a document written by :func:`group_to_dict`."""
-    _check_envelope(doc, FORMAT_GROUP)
-    _fill_group(node, doc)
+    _fill_group(node, _read_envelope(doc, FORMAT_GROUP), None)
 
 
 def group_from_dict(cls, doc: dict):
