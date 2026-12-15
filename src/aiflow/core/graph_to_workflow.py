@@ -334,7 +334,7 @@ def _collect_local_node_sources(
         class_name = node.__class__.__name__
         if class_name in seen:
             continue
-        seen[class_name] = node_definition(node)
+        seen[class_name] = node_definition(node, isolate=False)
 
     return seen
 
@@ -367,7 +367,9 @@ def _collect_annotation_imports(
             continue
         seen_classes.add(class_name)
 
-        imports = import_lines(node_definition(node), node_namespace(node))
+        imports = import_lines(
+            node_definition(node, isolate=False), node_namespace(node)
+        )
         for name, line in imports.items():
             if name not in already and line not in seen_lines:
                 seen_lines.add(line)

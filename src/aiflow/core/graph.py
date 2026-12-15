@@ -3006,7 +3006,8 @@ class Graph:
         """Rebuild a graph from :meth:`to_dict`'s document.
 
         A document of an older version is upgraded.  Raises :class:`ValueError`
-        for another format or a newer version.
+        for another format or a newer version.  Node definitions in the document
+        are executed: load only documents you trust.
         """
         from .graph_format import load_graph_into
 
@@ -3051,6 +3052,9 @@ class Graph:
         cls, path: str, force_module_reload: bool | None = None, store=None
     ) -> "Graph":
         """Load a graph from the JSON file at *path*; runs use *store*.
+
+        Like a ``.py`` workflow, the file can hold node definitions, which are
+        executed to rebuild the nodes: load only files you trust.
 
         *force_module_reload* applies to the modules the nodes come from, and
         becomes the graph's own setting.

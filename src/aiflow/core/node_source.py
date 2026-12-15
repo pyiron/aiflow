@@ -120,16 +120,17 @@ def format_literal(value) -> str:
     return repr(value)
 
 
-def _decorator_line(node: Node) -> str:
-    """The ``@as_function_node`` line that gives *node* its output labels."""
+def _decorator_line(node: Node, isolate: bool = True) -> str:
+    """The ``@as_function_node`` line that gives *node* its output labels and,
+    with *isolate*, its class's ``isolate`` switch."""
     labels = list(node.outputs.ports)
     args = repr(labels[0] if len(labels) == 1 else labels)
-    if getattr(type(node), "_isolate_default", False):
+    if isolate and getattr(type(node), "_isolate_default", False):
         args += ", isolate=True"
     return f"@as_function_node({args})"
 
 
-def _stub_source_from_node(node: Node) -> str:
+def _stub_source_from_node(node: Node, isolate: bool = True) -> str:
     """
     Build a valid ``@as_function_node`` stub for *node* when the original
     source is unavailable (e.g. defined in exec()'d or dynamic code).
@@ -165,7 +166,7 @@ def _stub_source_from_node(node: Node) -> str:
     func_name = node.__class__.__name__
 
     lines = [
-        _decorator_line(node),
+        _decorator_line(node, isolate),
         f"def {func_name}({param_str}):",
         "    # Source unavailable — re-implement this function.",
         f'    raise NotImplementedError("{func_name}: source could not be recovered")',
@@ -173,17 +174,21 @@ def _stub_source_from_node(node: Node) -> str:
     return "\n".join(lines)
 
 
-def node_definition(node: Node) -> str:
+def node_definition(node: Node, isolate: bool = True) -> str:
     """The definition of *node*'s class, or a stub with its ports when the source
-    is unavailable (dynamic code)."""
+    is unavailable (dynamic code).
+
+    ``isolate=False`` leaves the switch out of a decorator line written here: the
+    code loader's ``as_function_node`` doesn't accept it.
+    """
     source = _get_node_source(node)
     if source is None:
-        return _stub_source_from_node(node)
+        return _stub_source_from_node(node, isolate)
     source = source.strip()
     first = _parse(source).body[:1]
     if first and isinstance(first[0], ast.FunctionDef) and not first[0].decorator_list:
         # The decorator was called on the function: as_function_node(...)(func).
-        return f"{_decorator_line(node)}\n{source}"
+        return f"{_decorator_line(node, isolate)}\n{source}"
     return source
 
 
@@ -371,6 +376,14 @@ def _import_line_in_file(name: str, obj: Any, file: str | None) -> str | None:
     return None
 
 
+def _is_builtin(name: str, namespace: dict) -> bool:
+    """Whether *name* is the builtin, not an import that replaces it."""
+    if name not in _BUILTIN_ANNOTATION_NAMES:
+        return False
+    builtin = getattr(_builtins_module, name)
+    return namespace.get(name, builtin) is builtin
+
+
 def import_lines(source: str, namespace: dict) -> dict[str, str]:
     """The import line for each name that the definitions in *source* read and
     *source* doesn't import itself, by name.
@@ -386,13 +399,17 @@ def import_lines(source: str, namespace: dict) -> dict[str, str]:
     }
     lines = {}
     names = _annotation_names_in_source(source) | _body_names_in_source(source)
-    for name in sorted(names - imported - _BUILTIN_ANNOTATION_NAMES):
+    for name in sorted(names - imported):
+        if _is_builtin(name, namespace):
+            continue
         line = None
         if name in namespace:
             obj = namespace[name]
-            line = _import_line(name, obj) or _import_line_in_file(
+            # As the author wrote it, if possible: an object's own __module__ is
+            # often a private one.
+            line = _import_line_in_file(
                 name, obj, namespace.get("__file__")
-            )
+            ) or _import_line(name, obj)
         line = line or _KNOWN_IMPORT_FALLBACKS.get(name)
         if line is not None:
             lines[name] = line
@@ -404,10 +421,15 @@ def _module_namespace(module: str | None) -> dict:
 
 
 def node_namespace(node: Node) -> dict:
-    """The globals *node*'s definition ran in."""
+    """The names *node*'s definition sees: the globals it ran in and, for one
+    inside a function, that function's variables."""
     func = getattr(node, "_original_func", None) or getattr(node, "func", None)
     if func is not None:
-        return func.__globals__
+        # The source is the innermost function's, so are the names.
+        func = inspect.unwrap(getattr(func, "__func__", func))
+        if not inspect.isfunction(func):
+            return {}
+        return {**func.__globals__, **inspect.getclosurevars(func).nonlocals}
     return _module_namespace(node.module_path.rpartition(".")[0])
 
 
@@ -425,9 +447,11 @@ def self_contained_node_source(node: Node) -> str:
     definition = _with_stated_labels(node_definition(node), node)
     namespace = node_namespace(node)
     source = _self_contained(definition, namespace)
-    missing = (_body_names_in_source(source) & set(namespace)) - (
-        _locally_bound_names(_parse(source)) | _BUILTIN_ANNOTATION_NAMES
-    )
+    missing = {
+        name
+        for name in _body_names_in_source(source) & set(namespace)
+        if not _is_builtin(name, namespace)
+    } - _locally_bound_names(_parse(source))
     if missing:
         warnings.warn(
             f"Node {node.label!r}: its definition uses {', '.join(sorted(missing))}, "

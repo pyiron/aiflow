@@ -19,9 +19,10 @@ Covers:
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 
-from aiflow.core import PortList, Workflow
+from aiflow.core import PortList, Workflow, as_function_node
 from aiflow.core.graph_to_workflow import graph_to_workflow_code
 from aiflow.core.ports import get_port_list
 from fixtures.nodes import (
@@ -492,7 +493,20 @@ class TestLocalNodeSourcesPlacement(unittest.TestCase):
 # =========================================================================== #
 
 
+def _halves(x: float = 1.0):
+    return x / 2, x / 2
+
+
 class TestWorkflowSaveLoadCode(unittest.TestCase):
+    def test_a_node_made_by_calling_the_decorator_reloads(self):
+        """With the labels the call gave it."""
+        wf = Workflow("w")
+        wf.h = as_function_node(["first", "second"], isolate=True)(_halves)(x=3.0)
+        wf.h._module_path = "__main__._halves"  # as if defined in a script
+        with tempfile.TemporaryDirectory() as td:
+            loaded = Workflow.load(wf.save(td, format="code"))
+        self.assertEqual(loaded.run(), {"h": {"first": 1.5, "second": 1.5}})
+
     def test_save_creates_py_file(self, tmp_path=None):
         import pathlib
         import tempfile

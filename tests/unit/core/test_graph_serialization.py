@@ -566,6 +566,28 @@ def test_a_value_the_format_cannot_write_is_not_dropped_silently(place, tmp_path
     Graph.from_dict(doc)  # still loads, with the input unset
 
 
+@as_function_node("made")
+def MakeObject(x: float = 0.0):
+    made = object()
+    return made
+
+
+@group_node("made")
+def MakeObjectGroup(x: float = 0.0):
+    wf = Workflow("inner")
+    wf.make = MakeObject(x=x)
+    return wf.make
+
+
+def test_a_workflow_is_saved_after_a_run_whatever_it_returned(tmp_path):
+    """Results are not part of the document."""
+    wf = Workflow("w")
+    wf.g = MakeObjectGroup()
+    wf.run()
+    wf.graph.save(tmp_path / "g.json")
+    assert type(Graph.load(tmp_path / "g.json").run()["g"]["made"]) is object
+
+
 def test_a_run_context_value_is_not_part_of_the_document():
     """An executor or store object is neither saved nor a reason to refuse, on a
     node and on a group; a plain switch is saved."""
@@ -631,13 +653,16 @@ def test_a_node_type_that_cannot_be_imported_loads_as_a_placeholder_and_warns():
     assert type(restored.nodes["a"]) is Node
 
 
-# Every way to define a node in a script, whose nodes no import can reach.
+# The ways to define a node in a script, whose nodes no import can reach, but
+# a dataclass node made by calling its decorator (as_out_dataclass_node(Cls)).
 _SCRIPT = """
 import sys
 from dataclasses import dataclass
+from functools import lru_cache
 from math import pi, sqrt as root
 
 import numpy as np
+from numpy import sum
 
 from aiflow.core import Workflow, as_function_node, as_inp_dataclass_node
 from aiflow.core import group_node
@@ -659,8 +684,24 @@ Two.__name__ = "_two"
 
 
 @as_function_node("area")
+@lru_cache
 def Area(r: float = 1.0):
     return pi * r**2
+
+
+@as_function_node("total")
+def Total(x: np.ndarray):
+    return sum(x)  # numpy's, not the builtin
+
+
+def _local():
+    from math import floor as down
+
+    @as_function_node("floor")
+    def Floor(x: float = 1.0):
+        return down(x)
+
+    return Floor
 
 
 @as_inp_dataclass_node
@@ -682,6 +723,8 @@ wf = Workflow("script")
 wf.norm = Norm(x=np.array([6.0, 8.0]))
 wf.two = Two(x=4.0)
 wf.area = Area(r=2.0)
+wf.total = Total(x=np.ones((2, 2)))
+wf.floor = _local()(x=2.5)
 wf.settings = Settings(scale=2.0)
 wf.collect = Collect(a=7.0)
 wf.graph.save(sys.argv[1])
@@ -707,6 +750,8 @@ def test_nodes_defined_in_a_script_load_in_another_process(tmp_path):
     results = graph.run()
     assert results["norm"] == {"norm": 10.0}
     assert results["two"] == {"same": 4.0, "rooted": 2.0}
+    assert results["total"] == {"total": 4.0}
+    assert results["floor"] == {"floor": 2}
     assert results["area"] == {"area": 4 * math.pi}
     assert results["settings"]["output"].scale == 2.0
     assert list(results["collect"]["items"]) == [7.0, 5.0]
@@ -740,8 +785,18 @@ def _shifted(x: float = 0.0):
     return x + _OFFSET
 
 
-def test_saving_warns_about_a_name_the_definition_cannot_take_along():
-    Shifted = as_function_node("y")(_shifted)
+def _shifted_by_local():
+    _OFFSET = 3
+
+    def _shifted(x: float = 0.0):
+        return x + _OFFSET
+
+    return _shifted
+
+
+@pytest.mark.parametrize("func", [_shifted, _shifted_by_local()])
+def test_saving_warns_about_a_name_the_definition_cannot_take_along(func):
+    Shifted = as_function_node("y")(func)
     wf = Workflow("w")
     wf.a = Shifted()
     wf.a._module_path = "__main__._shifted"
@@ -913,6 +968,7 @@ def test_upgrade_keeps_version_1_values_and_imports_no_node():
     group["input_ports"] = {
         k: {**template, "label": k, "value": v, "default": v} for k, v in values.items()
     }
+    group["output_ports"] = copy.deepcopy(group["input_ports"])
     group["factory_inputs"] = group["factory_defaults"] = values
     group["subgraph"] = {**group["subgraph"], "nodes": {"n": leaf}, "edges": []}
     doc = {
@@ -932,6 +988,7 @@ def test_upgrade_keeps_version_1_values_and_imports_no_node():
     for node in (nodes["n"], g, g.subgraph.nodes["n"]):
         assert {k: node.inputs[k].value for k in values} == values
     assert {k: g.inputs[k].default for k in values} == values
+    assert {k: g.outputs[k].value for k in values} == values
     assert g._factory_inputs == g._factory_defaults == values
 
 
@@ -948,12 +1005,15 @@ def test_upgrade_returns_a_current_document_as_it_is():
         (0, "version is 0.*\\.py"),
         ("2", "version is '2'"),
         (None, "version is None"),
+        (..., "version is None"),  # no version at all
     ],
 )
 def test_a_document_of_an_unknown_version_is_refused(read, version, message):
     graph = _group()
     saved = graph.nodes["g"] if read == GroupNode.from_dict else graph
     doc = {**saved.to_dict(), "version": version}
+    if version is ...:
+        del doc["version"]
     with pytest.raises(ValueError, match=message):
         read(doc)
 

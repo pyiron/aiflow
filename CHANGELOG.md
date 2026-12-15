@@ -12,7 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   defined in a script, notebook or workflow file, its definition.  Version 1
   files and database definitions still load, through
   `aiflow.core.graph_format.upgrade`; a file written by a newer aiflow is
-  refused.  `graph_format.graph_from_dict` takes only the document, not a class.
+  refused.  Loading a file runs the definitions in it, as loading a `.py`
+  workflow does.  `graph_format.graph_from_dict` takes only the document, not a class.
 - **`Graph.load` applies its `force_module_reload` argument**, which it used to
   ignore, and a saved JSON workflow no longer carries the setting.
 - **`Graph.save` raises `aiflow.core.values.UnsavableValue`**, a `ValueError`
@@ -680,7 +681,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   as the node it was, not as a placeholder that can't run.  Saving warns when
   its definition uses a name that is neither defined in it nor imported.  A
   dataclass node defined in a workflow `.py` file is not covered yet.
-- Exported code keeps the output labels and `isolate` of a node made by calling
+- Exported code keeps the output labels of a node made by calling
   `as_function_node(...)` on a function, and imports names under their alias.
 - A node's `isolate` switch is saved to JSON, and a workflow with a group fed by
   another node, or a nested group left at its defaults, can be saved to JSON.
