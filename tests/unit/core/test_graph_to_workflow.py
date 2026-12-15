@@ -933,7 +933,7 @@ class TestGeneratedCodeSyntax(unittest.TestCase):
 
     def test_stub_source_required_before_defaulted_params(self):
         """Stub source for unavailable nodes must put required params first."""
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = Add(x=1.0, y=2.0)
         # Make x required (no default) and y defaulted — x is first in ports.
@@ -1057,7 +1057,7 @@ class TestPortListPersistence(unittest.TestCase):
         self.assertNotIn("from aiflow.core import PortList", code)
 
     def test_stub_source_reconstructs_the_declaration(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         node = JoinValues(items=["a", "b"])
         stub = _stub_source_from_node(node)
@@ -1080,9 +1080,9 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
     """
 
     def _format(self, item_type):
-        from aiflow.core.graph_to_workflow import _format_port_list
+        from aiflow.core.node_source import format_port_list
 
-        return _format_port_list(PortList(["a"], item_type=item_type))
+        return format_port_list(PortList(["a"], item_type=item_type))
 
     def test_builtin_item_types_are_emitted_inline(self):
         self.assertEqual(self._format(str), "PortList(['a'], item_type=str)")
@@ -1115,7 +1115,7 @@ class TestPortListItemTypeCodegen(unittest.TestCase):
                 self.assertEqual(rebuilt.item_type, item_type)
 
     def test_stub_source_keeps_the_item_type(self):
-        from aiflow.core.graph_to_workflow import _stub_source_from_node
+        from aiflow.core.node_source import _stub_source_from_node
 
         stub = _stub_source_from_node(SumInts(a=1, b=2))
 
